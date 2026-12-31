@@ -5,7 +5,8 @@ use "./identifier.npk".*;
 use "./tokens.npk".*;
 use "./punctuator.npk".*;
 use "./literal.npk".*;
-use "../contracts.npk".*;
+use "./digits.npk".*;
+use "./numeric.npk".*;
 
 func:scan_name = Token(string:s, int64:lo) never fails {
     Token:t = raw token(Kind.Name, lo, lo);
@@ -47,30 +48,11 @@ pub func:is_word = bool(string:s, Token:t, string:word) never fails {
     pass true;
 };
 
-func:scan_body = Token(string:s, int64:from, Goal:goal) never fails {
-    int64:i = from;
-    if (i == s.len) { pass raw token(Kind.Eof, i, i); }
-    int64:lo = i;
-    uint8:b = s.ptr[i];
-    i += 1i64;
-    if (raw digit(b)) {
-        int64:v = (b => int64) - 48i64;
-        while (i < s.len && raw digit(s.ptr[i])) decreases s.len - i {
-            if (b == 48u8) { pass raw token(Kind.Unsupported, lo, i + 1i64); }
-            int64:d = (s.ptr[i] => int64) - 48i64;
-            if (v > (MAX_INTEGER - d) / 10i64) { pass raw token(Kind.TooBig, i, i + 1i64); }
-            v = v * 10i64 + d;
-            i += 1i64;
-        }
-        if (i < s.len) {
-            Point:next = raw from_utf8(s, i);
-            if (s.ptr[i] == 46u8 || s.ptr[i] == 92u8 || raw id_start(next.value)) {
-                pass raw token(Kind.Unsupported, lo, i + next.width);
-            }
-        }
-        Token:t = raw token(Kind.Number, lo, i);
-        t.number = v;
-        pass t;
+func:scan_body = Token(string:s, int64:lo, Goal:goal) never fails {
+    if (lo == s.len) { pass raw token(Kind.Eof, lo, lo); }
+    uint8:b = s.ptr[lo];
+    if (raw digit(b) || (b == 46u8 && lo + 1i64 < s.len && raw digit(s.ptr[lo + 1i64]))) {
+        pass raw numeric_literal(s, lo);
     }
     if (b >= 128u8 || b == 35u8 || b == 92u8 || raw id_start(b => int64)) {
         pass raw scan_name(s, lo);

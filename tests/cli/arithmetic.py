@@ -39,4 +39,17 @@ with tempfile.TemporaryDirectory(dir="build") as work:
         result = subprocess.run([BINARY, "-p", source], cwd=work, capture_output=True, timeout=5)
         if (result.returncode, result.stdout, result.stderr) != (0, f"{expected}\n".encode(), b""):
             raise AssertionError(f"seed {SEED}, {source} expected {expected}, got {result}")
-print(f"{BINARY}: {len(cases)} generated expressions passed, seed {SEED}")
+
+    # Derive the spellings from the expected values independently of npkjs.
+    values = [0, 1, 7, 8, 15, 16, 2**30, 2**31 - 1]
+    values.extend(RNG.randrange(2**31) for _ in range(120))
+    literals = [(format(n, fmt), n) for n in values for fmt in ("_d", "#_b", "#_o", "#_X")]
+    program = ";".join(f"console.log({s})" for s, _ in literals).encode()
+    result = subprocess.run([BINARY, "-"], cwd=work, input=program, capture_output=True, timeout=5)
+    if result.returncode or result.stderr:
+        raise AssertionError(f"seed {SEED}: exit {result.returncode}, stderr {result.stderr!r}")
+    outputs = result.stdout.splitlines(keepends=True)
+    for (source, expected), line in zip(literals, outputs, strict=True):
+        if line != f"{expected}\n".encode():
+            raise AssertionError(f"seed {SEED}, {source} expected {expected}, got {line!r}")
+print(f"{BINARY}: {len(cases)} generated expressions and {len(literals)} integers passed, seed {SEED}")

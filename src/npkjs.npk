@@ -22,8 +22,8 @@ func:run_input = int32(Input->:input) never fails {
     if (p.diag.code == OK) { drop parse_script(@p, input.body); }
     if (p.diag.code == OK && input.mode != Mode.Check) {
         Chunk:c = raw new_chunk();
-        drop lower_script(@p, @c, input.body.len);
-        drop execute(@c, input.body.len, input.mode == Mode.Print, @p.diag);
+        drop lower_script(@p, @c, input.body);
+        if (p.diag.code == OK) { drop execute(@c, input.body.len, input.mode == Mode.Print, @p.diag); }
     }
     if (p.diag.code == OK) { pass OK; }
     string:category = "InternalError";

@@ -1,0 +1,59 @@
+mod:numbers;
+
+use "../../src/contracts.npk".*;
+use "../../src/syntax/tokens.npk".*;
+use "../../src/syntax/scan.npk".*;
+use "../../src/syntax/parse.npk".*;
+use "../../src/code/chunk.npk".*;
+use "../../src/code/lower.npk".*;
+
+func:spelling = bool(string:s, Kind:k, int64:base, bool:legacy, bool:tail) never fails {
+    Token:t = raw scan_token(s, 0i64, Goal.RegExp);
+    pass t.kind == k && t.lo == 0i64 && t.hi == s.len
+        && t.radix == base && t.legacy == legacy && t.decimal_tail == tail;
+};
+
+pub func:check_numbers = int32() never fails {
+    string:member = "1..x";
+    Token:n = raw scan_token(member, 0i64, Goal.RegExp);
+    Token:dot = raw scan_token(member, n.hi, Goal.Div);
+    Token:bad = raw scan_token("1.x", 0i64, Goal.RegExp);
+    if (n.kind != Kind.Number || !n.decimal_tail || n.hi != 2i64 || dot.kind != Kind.Dot
+        || dot.lo != 2i64 || dot.hi != 3i64 || bad.kind != Kind.BadNumberEnd || bad.lo != 2i64) { pass 76i32; }
+    string:cond = "a?.3:0";
+    Token:q = raw scan_token(cond, 1i64, Goal.Div);
+    Token:f = raw scan_token(cond, q.hi, Goal.RegExp);
+    if (q.kind != Kind.Question || f.kind != Kind.Number || !f.decimal_tail
+        || f.lo != 2i64 || f.hi != 4i64) { pass 77i32; }
+
+    if (!(raw spelling("0", Kind.Number, 10i64, false, false))
+        || !(raw spelling("0xF_f", Kind.Number, 16i64, false, false))
+        || !(raw spelling("0B1_0n", Kind.BigInt, 2i64, false, false))
+        || !(raw spelling("0o7_0", Kind.Number, 8i64, false, false))
+        || !(raw spelling("999999999999999999999999999999n", Kind.BigInt, 10i64, false, false))
+        || !(raw spelling("1_2.3_4E-5_6", Kind.Number, 10i64, false, true))) { pass 78i32; }
+    if (!(raw spelling("000", Kind.Number, 8i64, true, false))
+        || !(raw spelling("0127", Kind.Number, 8i64, true, false))
+        || !(raw spelling("00790", Kind.Number, 10i64, true, false))
+        || !(raw spelling("008.2e+4", Kind.Number, 10i64, true, true))) { pass 79i32; }
+
+    Token:sep = raw scan_token("0x_1", 0i64, Goal.RegExp);
+    if (sep.kind != Kind.BadSeparator || sep.lo != 2i64 || sep.hi != 3i64) { pass 80i32; }
+    Token:missing = raw scan_token(".9e-", 0i64, Goal.Div);
+    Token:suffix = raw scan_token("42𐐀", 0i64, Goal.Div);
+    if (missing.kind != Kind.MissingExponent || missing.lo != 4i64 || missing.hi != 4i64
+        || suffix.kind != Kind.BadNumberEnd || suffix.lo != 2i64 || suffix.hi != 6i64) { pass 81i32; }
+
+    // Conversion belongs to lowering. Keep the exact spelling through parsing.
+    string:source = "1;\r\n0Xf_Fn";
+    Script:p = raw new_script();
+    drop parse_script(@p, source);
+    if (p.diag.code != OK || p.roots.count != 2i64) { pass 82i32; }
+    Token:t = p.nodes[p.roots[1i64]].token;
+    string:spelled = string_slice(source, t.lo, t.hi) ?| "";
+    if (t.kind != Kind.BigInt || !t.line_before || !string_equals(spelled, "0Xf_Fn")) { pass 82i32; }
+    Chunk:c = raw new_chunk();
+    drop lower_script(@p, @c, source);
+    if (p.diag.code != UNSUPPORTED || p.diag.offset != 4i64) { pass 82i32; }
+    pass 0i32;
+};

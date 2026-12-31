@@ -1,5 +1,6 @@
 mod:identifier;
 
+use "./digits.npk".*;
 use "../source/identifier_data.npk".*;
 use "../source/decode.npk".*;
 
@@ -29,13 +30,6 @@ pub func:id_part = bool(int64:cp) never fails {
     pass raw inside(cp, ID_CONTINUE[0i64...ID_CONTINUE.len]);
 };
 
-func:hex_value = int64(uint8:b) never fails {
-    if (b >= 48u8 && b <= 57u8) { pass (b => int64) - 48i64; }
-    if (b >= 65u8 && b <= 70u8) { pass (b => int64) - 55i64; }
-    if (b >= 97u8 && b <= 102u8) { pass (b => int64) - 87i64; }
-    pass -1i64;
-};
-
 fixed Point:BAD_ESCAPE = Point{ value: -1i64, width: -1i64 };
 
 // Start at the backslash. Accept the value of a surrogate here. It is the
@@ -51,7 +45,7 @@ pub func:unicode_escape = Point(string:s, int64:pos) never fails
         if (braced && s.ptr[i] == 125u8 && i > start) {
             pass Point{ value: value, width: i + 1i64 - pos };
         }
-        int64:d = raw hex_value(s.ptr[i]);
+        int64:d = raw digit_value(s.ptr[i]);
         if (d < 0i64) { pass BAD_ESCAPE; }
         value = value * 16i64 + d;
         if (value > 1114111i64) { pass BAD_ESCAPE; }

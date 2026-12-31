@@ -7,7 +7,7 @@ pub enum:Goal = { Div; RegExp; TemplateTail; RegExpOrTemplateTail; HashbangOrReg
 
 #[derive(Copy)]
 pub enum:Kind = {
-    Eof; Number; Name; PrivateName; RegExp;
+    Eof; Number; BigInt; Name; PrivateName; RegExp;
     NoSubTemplate; TemplateHead; TemplateMiddle; TemplateTail;
     LBrace; RBrace; LParen; RParen; LBracket; RBracket; Dot; Ellipsis; Semi; Comma;
     Less; Greater; LessEq; GreaterEq; Equal; NotEqual; StrictEqual; StrictNotEqual;
@@ -17,8 +17,9 @@ pub enum:Kind = {
     Assign; PlusAssign; MinusAssign; StarAssign; SlashAssign; PercentAssign; PowerAssign;
     ShiftLeftAssign; ShiftRightAssign; UnsignedShiftRightAssign;
     BitAndAssign; BitOrAssign; BitXorAssign; AndAssign; OrAssign; CoalesceAssign;
-    Invalid; Unsupported; TooBig; OpenComment; LateHashbang; BadStart; BadEscape;
+    Invalid; Unsupported; OpenComment; LateHashbang; BadStart; BadEscape;
     OpenRegExp; OpenTemplate;
+    BadSeparator; BadBigInt; BadNumberEnd; MissingBaseDigit; MissingExponent;
 };
 
 #[derive(Copy)]
@@ -26,13 +27,17 @@ pub struct:Token = {
     Kind:kind;
     int64:lo;
     int64:hi;
-    int64:number;
+    // Numeric spelling stays in [lo, hi), including separators and suffix.
+    int64:radix;
+    bool:legacy;
+    bool:decimal_tail;  // Decimal point or exponent.
     bool:line_before;
     bool:escaped;
 };
 
 pub func:token = Token(Kind:k, int64:lo, int64:hi) never fails {
-    pass Token{ kind: k, lo: lo, hi: hi, number: 0i64, line_before: false, escaped: false };
+    pass Token{
+        kind: k, lo: lo, hi: hi, radix: 0i64, legacy: false,
+        decimal_tail: false, line_before: false, escaped: false
+    };
 };
-
-pub func:digit = bool(uint8:b) never fails { pass b >= 48u8 && b <= 57u8; };

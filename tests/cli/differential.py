@@ -71,8 +71,15 @@ console.log(JSON.stringify(cases.map(s => {
     catch (e) { if (e instanceof SyntaxError) return false; throw e; }
 })));
 """
-valid = json.loads(subprocess.check_output(
-    ["node", "-e", reference], input=json.dumps(names).encode(), timeout=10))
+
+
+def script_syntax(sources):
+    answers = subprocess.check_output(
+        ["node", "-e", reference], input=json.dumps(sources).encode(), timeout=10)
+    return json.loads(answers)
+
+
+valid = script_syntax(names)
 for binary in BINARIES:
     for name, accepted in zip(names, valid, strict=True):
         code, out, err = run(binary, name.encode("utf-8"))
@@ -81,3 +88,22 @@ for binary in BINARIES:
         if code != expected_code or out or category not in err:
             raise AssertionError((binary, name, accepted, code, out, err))
     print(binary, len(names), "identifier syntax classifications agree")
+
+# Sloppy Script syntax only. Include separator insertions before and after
+# each part, including the base prefix, sign, decimal point and suffix.
+numbers = set()
+for stem in ("0", "00", "07", "008", "019", "123", "9_9", ".25", "1.", "1.2e+3", "0x",
+             "0b", "0O", "0B10", "0o71", "0Xff", "123n", "0x7_Fn", "2e-5"):
+    for i in range(1, len(stem) + 1):
+        numbers.add(stem[:i] + "_" + stem[i:])
+    for tail in ("", "0", "2", "9", "A", "n", "N", "e", "E+", "e-3", "e1_2", ".3", "π", r"\u0061"):
+        numbers.add(stem + tail)
+numbers = sorted(numbers)
+valid = script_syntax(numbers)
+for binary in BINARIES:
+    for source, accepted in zip(numbers, valid, strict=True):
+        result = subprocess.run([binary, "--check", "-"], input=source.encode(), capture_output=True, timeout=5)
+        diagnostic_ok = result.stderr == b"" if accepted else b"SyntaxError:" in result.stderr
+        if result.stdout or result.returncode != (0 if accepted else 1) or not diagnostic_ok:
+            raise AssertionError((binary, source, accepted, result))
+    print(binary, len(numbers), "numeric syntax classifications agree")

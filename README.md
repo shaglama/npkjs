@@ -5,7 +5,7 @@
 
 **npkjs is an experimental JavaScript engine and command-line runtime written in [Nitpick](https://github.com/alternative-intelligence-cp/nitpick).** The goal is a single static executable for x86-64 Linux that can run a script, start a REPL, load modules and serve HTTP. The parser, bytecode interpreter, garbage collector and event loop will all exercise the Nitpick compiler.
 
-**Status** · The [first milestone](roadmap/steps/01-shell.md) runs small JavaScript arithmetic programs. It accepts comments, a leading hashbang, Unicode whitespace, decimal integers, unary signs, addition, subtraction, multiplication, parentheses, semicolon-separated expressions and single-argument `console.log`. The engine parses the entire script, verifies its bytecode and executes it without another JavaScript runtime.
+**Status** · The [shell](roadmap/steps/01-shell.md) runs small JavaScript arithmetic programs. It accepts comments, a leading hashbang, Unicode whitespace, integer literals, unary signs, addition, subtraction, multiplication, parentheses, semicolon-separated expressions and single-argument `console.log`. The engine parses the entire script, verifies its bytecode and executes it without another JavaScript runtime.
 
 The scanner recognizes Unicode identifier names and escapes. For example, `\u0063onsole.l\u{6f}g(42)` prints `42`. Only the built-in `console.log` call is executable by name so far.
 
@@ -34,17 +34,21 @@ Use `-e` to evaluate source, `-p` to print its result, `-` to read stdin or `--c
 
 ```sh
 build/O2/npkjs -e 'console.log((8 - 3) * -2)'
+build/O2/npkjs -p '0x2a + 0b1_0 * 0o10 - 1_6'
+# 42
 printf 'console.log(6 * 7)' | build/O2/npkjs -
 build/O2/npkjs --check examples/first.js
 ```
 
-The current [subset](roadmap/runtime.md) requires semicolons between statements. It limits source to 1 MiB, nesting to 128 levels and each literal and intermediate result to the integer range −2,147,483,647 through 2,147,483,647. It preserves negative zero. Unsupported operations and out-of-range values produce diagnostics.
+The [shell](roadmap/runtime.md) evaluates decimal, binary, octal and hexadecimal integers, including numeric separators. Execution currently requires literals and intermediate results in the range −2,147,483,647 through 2,147,483,647. It preserves negative zero.
+
+`--check` also accepts well-formed [numeric literals](tests/unit/numbers.npk) outside that range, fractions, exponents, BigInts and legacy leading-zero forms in non-strict scripts. Executing those forms produces a diagnostic. Both modes require semicolons between statements and limit source to 1 MiB and nesting to 128 levels.
 
 ## Test the engine
 
 Install curl and CPython 3.10–3.14 with pip on a glibc system. Run `scripts/test.sh` to build and check both `-O0` and `-O2`. The first run downloads the pinned Unicode properties, Test262 archive and a hashed PyYAML wheel. [Test262 discovery](tests/test262/README.md) checks the manifest and runner rules. All upstream variants remain pending.
 
-The suite checks [byte I/O](tests/seed.npk), [identifier properties for every code point](tests/unit/identifiers.npk), [tokens, syntax trees and bytecode](tests/unit/core.npk), [CLI behavior](tests/cli/check.py) and [generated expressions](tests/cli/arithmetic.py). The optional `python3 tests/cli/differential.py` compares 3,000 expressions and 94 identifier cases against a locally installed Node.js and checks both builds on 1,000 byte inputs.
+The suite checks [byte I/O](tests/seed.npk), [identifier properties for every code point](tests/unit/identifiers.npk), [tokens, syntax trees and bytecode](tests/unit/core.npk), [CLI behavior](tests/cli/check.py) and [generated expressions](tests/cli/arithmetic.py). The optional `python3 tests/cli/differential.py` compares 3,000 expressions, 94 identifier cases and 322 numeric syntax cases against a locally installed Node.js and checks both builds on 1,000 byte inputs.
 
 ## What we're building
 
