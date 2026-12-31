@@ -81,7 +81,7 @@ def check_references(check, fail):
     for suffix in ("x.y += 2", "x[0]++", "f()", "console = 1"):
         fail("console.log(7); " + suffix, 17, "unsupported token", 4, "Unsupported")
     for op in ("||=", "&&=", "??="):
-        fail(f"console.log(7); x {op} 2", 19, "unsupported token", 4, "Unsupported")
+        fail(f"console.log(7); x {op} 2", 17, "name is not defined", 1, "ReferenceError", b"7\n")
 
     demo = str(Path("examples/bindings.js").resolve())
     output = (b"1. Deposit 125 cents\n2. Withdrawal 50 cents\n"

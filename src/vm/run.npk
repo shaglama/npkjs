@@ -11,6 +11,7 @@ use "../heap/collect.npk".*;
 use "./operate.npk".*;
 use "./environment.npk".*;
 use "../resolve/layout.npk".*;
+use "../value/coerce.npk".*;
 use "../value/big_text.npk".*;
 use "../heap/utf16.npk".*;
 use "../value/value.npk".*;
@@ -100,9 +101,29 @@ func:binding_error = NIL(Plan->:q, Diagnostic->:d, int64:at, int64:id, ValueStat
     pass raw diagnose(d, INTERNAL, at, "invalid binding state");
 };
 
+// A bounded branch trace stores positions and stack depths only. Keeping
+// it for inspection must never keep a guest object alive.
+#[derive(Copy)]
+pub struct:BranchStep = {
+    int64:pc; int64:next; int64:lo; int64:hi;
+    int64:height; int64:targets; bool:taken;
+};
+
+pub struct:BranchTrace = { List<BranchStep>:steps; int64:max_steps; bool:truncated; };
+
+pub func:branch_trace = BranchTrace(int64:max_steps) never fails {
+    pass BranchTrace{ steps: raw list_init::<BranchStep>(1i64), max_steps: max_steps, truncated: false };
+};
+
 // The completion is an unpinned value. Its caller must publish it before
 // the next guest allocation. Errors leave the first diagnostic intact.
 pub func:execute = Value(Chunk->:c, Heap->:h, int64:source_len, bool:print_result, Diagnostic->:d) never fails {
+    BranchTrace:trace = raw branch_trace(0i64);
+    pass raw execute_traced(c, h, source_len, print_result, d, @trace);
+};
+
+pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:print_result,
+    Diagnostic->:d, BranchTrace->:trace) never fails {
     int64:peak = raw verify(c, h, source_len);
     if (peak == 0i64) {
         drop diagnose(d, INTERNAL, 0i64, "invalid bytecode");
@@ -127,13 +148,44 @@ pub func:execute = Value(Chunk->:c, Heap->:h, int64:source_len, bool:print_resul
     VmRoots:vm = raw new_vm_roots(peak);
     List<Reference>:targets = raw list_init::<Reference>(4i64);
     int64:next_gc = h.byte_limit / 2i64;
-    for (int64:pc in 0i64...c.instructions.count) {
+    int64:pc = 0i64;
+    while (pc < c.instructions.count) decreases h.work.budget - h.work.used {
         Instruction:ins = c.instructions[pc];
         if (!(raw begin_instruction(@h.work))) {
             drop diagnose(d, LIMIT_ERROR, ins.lo, "work limit exceeded");
             pass EMPTY_COMPLETION;
         }
         Op:op = ins.op;
+        int64:at = pc;
+        pc += 1i64;
+        if (raw is_jump(op)) {
+            bool:taken = true;
+            if (op != Op.Jump) {
+                Value:v = vm.operands[vm.operands.count - 1i64];
+                if (op == Op.Coalesce || op == Op.CoalesceAssign) {
+                    taken = v.kind != ValueKind.Null && v.kind != ValueKind.Undefined;
+                } else {
+                    RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                        operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                    ValueResult:r = raw convert_primitive(h, views, Conversion.Boolean, v);
+                    if (r.status != ValueStatus.Ok) {
+                        drop failure(h, d, ins, r.status);
+                        pass EMPTY_COMPLETION;
+                    }
+                    taken = is (op == Op.Or || op == Op.OrAssign) : r.value.boolean : !r.value.boolean;
+                }
+                // A short circuit returns the original value without
+                // writing. The other edge still owns its saved target.
+                if (op == Op.JumpFalse || !taken) { discard(raw list_pop(@vm.operands)); }
+                if (taken && raw logical_store(op)) { discard(raw list_pop(@targets)); }
+            }
+            if (taken) { pc = ins.operand; }
+            if (trace.steps.count < trace.max_steps) {
+                drop list_push(@trace.steps, BranchStep{ pc: at, next: pc, lo: ins.lo, hi: ins.hi,
+                    height: vm.operands.count, targets: targets.count, taken: taken });
+            } else if (trace.max_steps > 0i64) { trace.truncated = true; }
+            continue;
+        }
         if (op == Op.Const) {
             drop list_push(@vm.operands, c.constants[ins.operand]);
             continue;

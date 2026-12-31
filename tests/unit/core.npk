@@ -11,6 +11,7 @@ use "./expressions.npk".*;
 use "./statements.npk".*;
 use "./environments.npk".*;
 use "./references.npk".*;
+use "./branches.npk".*;
 use "./values.npk".*;
 use "./conversion.npk".*;
 use "./heap.npk".*;
@@ -33,6 +34,8 @@ use "../../src/code/lower.npk".*;
 use "../../src/vm/run.npk".*;
 
 func:main = int32(cstring[]:argv) {
+    int32:branch_status = raw check_branches();
+    if (branch_status != 0i32) { exit branch_status; }
     int32:ref_status = raw check_references();
     if (ref_status != 0i32) { exit ref_status; }
     int32:environment_status = raw check_environments();

@@ -10,6 +10,7 @@ use "../heap/utf16.npk".*;
 #[derive(Copy)]
 pub enum:Op = {
     Const; Undefined; Log; Pop; End;
+    Jump; JumpFalse; And; Or; Coalesce; AndAssign; OrAssign; CoalesceAssign;
     Enter; Leave; Init; Load; LoadType; Target; Read; Store;
     PreInc; PreDec; PostInc; PostDec;
     Pos; Neg; Not; BitNot; Void; TypeOf;
@@ -109,99 +110,186 @@ func:visible = bool(Plan->:q, int64:scope, int64:id) never fails {
     pass false;
 };
 
-#[derive(Copy)]
-struct:TargetState = { int64:base; bool:read; };
+pub func:logical_store = bool(Op:op) never fails {
+    pass op == Op.AndAssign || op == Op.OrAssign || op == Op.CoalesceAssign;
+};
 
-// Zero means invalid. A valid chunk always produces a completion, even
-// for an empty script, so its peak stack height is at least one.
-pub func:verify = int64(Chunk->:c, Heap->:h, int64:source_len) never fails {
+pub func:is_jump = bool(Op:op) never fails {
+    pass op == Op.Jump || op == Op.JumpFalse || op == Op.And || op == Op.Or
+        || op == Op.Coalesce || raw logical_store(op);
+};
+
+// Entry state at each PC. A target points at the instruction that
+// produced it (Target or Read). Its own entry map gives the saved height
+// and previous target, so sharing a deep stack costs one index per PC.
+#[derive(Copy)]
+pub struct:StackMap = {
+    int64:height;  // -1 if unreachable
+    int64:target;  // -1 if empty
+    int64:region;
+};
+
+func:valid_pool = bool(Chunk->:c, Heap->:h) never fails {
     // The collector visits the whole pool, including unused entries.
     // Literal numbers are unsigned. Overflow can produce +Infinity.
     for (int64:i in 0i64...c.constants.count) {
         Value:v = c.constants[i];
         if (v.kind == ValueKind.Number) {
             if (!(v.number >= 0.0f64) || (raw number_class(v.number)) == NumberClass.NegativeZero
-                || !(raw absent_handle(v.handle))) { pass 0i64; }
+                || !(raw absent_handle(v.handle))) { pass false; }
         } else if (v.kind == ValueKind.BigInt) {
             BigShape?:info = raw big_shape(h, v);
-            if (info == NIL || (info ??! Unreachable).negative) { pass 0i64; }
+            if (info == NIL || (info ??! Unreachable).negative) { pass false; }
         } else if (v.kind == ValueKind.Null || v.kind == ValueKind.Boolean) {
-            if (!(raw absent_handle(v.handle))) { pass 0i64; }
+            if (!(raw absent_handle(v.handle))) { pass false; }
         } else if (v.kind == ValueKind.String) {
-            if ((raw unit_count(h, v.handle)) < 0i64) { pass 0i64; }
-        } else { pass 0i64; }
+            if ((raw unit_count(h, v.handle)) < 0i64) { pass false; }
+        } else { pass false; }
     }
-    if (!(raw valid_plan(@c.plan, source_len))) { pass 0i64; }
+    pass true;
+};
+
+// Check domains even in dead code. Expression branches stay within a
+// region of identical lexical scope and declaration initialization state.
+// They may land on the next initializer, but cannot skip it or repeat it.
+func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never fails {
+    int64:count = c.instructions.count;
+    if (count == 0i64 || c.instructions[count - 1i64].op != Op.End) { pass false; }
     int64:scope = SCRIPT_SCOPE;
     int64:next_scope = 2i64;
+    int64:region = 0i64;
     buffer:initialized = buffer_new(c.plan.bindings.count);
     for (int64:i in 0i64...initialized.len) { initialized[i] = 0u8; }
-    List<TargetState>:targets = raw list_init::<TargetState>(4i64);
-    int64:height = 0i64;
-    int64:peak = 0i64;
-    for (int64:pc in 0i64...c.instructions.count) {
+    for (int64:pc in 0i64...count) {
+        drop list_push(maps, StackMap{ height: -1i64, target: -1i64, region: region });
         Instruction:ins = c.instructions[pc];
-        if (ins.lo < 0i64 || ins.hi < ins.lo || ins.hi > source_len) { pass 0i64; }
+        if (ins.lo < 0i64 || ins.hi < ins.lo || ins.hi > source_len) { pass false; }
         Op:op = ins.op;
         int64:arg = ins.operand;
-        int64:top = targets.count - 1i64;
-        int64:base = is (top < 0i64) : 0i64 : targets[top].base;
         if (op == Op.Const) {
-            if (arg < 0i64 || arg >= c.constants.count) { pass 0i64; }
-            height += 1i64;
+            if (arg < 0i64 || arg >= c.constants.count) { pass false; }
         } else if (op == Op.Log) {
-            if (arg != 1i64 || height <= base) { pass 0i64; }
+            if (arg != 1i64) { pass false; }
         } else if (op == Op.Enter || op == Op.Leave) {
-            if (top >= 0i64 || arg < 2i64 || arg >= c.plan.scopes.count) { pass 0i64; }
+            if (arg < 2i64 || arg >= c.plan.scopes.count) { pass false; }
             if (op == Op.Enter) {
-                if (arg != next_scope || c.plan.scopes[arg].parent != scope) { pass 0i64; }
+                if (arg != next_scope || c.plan.scopes[arg].parent != scope) { pass false; }
                 scope = arg;
                 next_scope += 1i64;
             } else {
-                if (scope != arg) { pass 0i64; }
+                if (scope != arg) { pass false; }
                 scope = c.plan.scopes[arg].parent;
             }
+            region += 1i64;
         } else if (op == Op.Load || op == Op.LoadType || op == Op.Target || op == Op.Init) {
-            if (!(raw visible(@c.plan, scope, arg))) { pass 0i64; }
-            if (op == Op.LoadType && (pc + 1i64 >= c.instructions.count
-                || c.instructions[pc + 1i64].op != Op.TypeOf)) { pass 0i64; }
-            if (op == Op.Target) {
-                drop list_push(@targets, TargetState{ base: height, read: false });
-            } else if (op == Op.Init) {
-                if (top >= 0i64 || height < 1i64 || c.plan.bindings[arg].owner != scope
-                    || initialized[arg] != 0u8) { pass 0i64; }
+            if (!(raw visible(@c.plan, scope, arg))) { pass false; }
+            if (op == Op.LoadType && (pc + 1i64 >= count || c.instructions[pc + 1i64].op != Op.TypeOf)) {
+                pass false;
+            }
+            if (op == Op.Init) {
+                if (c.plan.bindings[arg].owner != scope || initialized[arg] != 0u8) { pass false; }
                 initialized[arg] = 1u8;
-                height -= 1i64;
-            } else { height += 1i64; }
+                region += 1i64;
+            }
+        } else if (raw is_jump(op)) {
+            if (arg < 0i64 || arg >= count) { pass false; }
+            // References and direct typeof queries have private continuation
+            // instructions that require their immediate predecessor.
+            Op:dest = c.instructions[arg].op;
+            if (dest == Op.Read || raw is_update(dest) || raw logical_store(dest)
+                || (dest == Op.TypeOf && arg > 0i64 && c.instructions[arg - 1i64].op == Op.LoadType)) {
+                pass false;
+            }
+        } else if (arg != 0i64) { pass false; }
+        if (op == Op.Read && (pc == 0i64 || c.instructions[pc - 1i64].op != Op.Target)) { pass false; }
+        if ((raw is_update(op) || raw logical_store(op))
+            && (pc == 0i64 || c.instructions[pc - 1i64].op != Op.Read)) { pass false; }
+        if (op == Op.End && pc + 1i64 != count) { pass false; }
+    }
+    if (scope != SCRIPT_SCOPE || next_scope < c.plan.scopes.count) { pass false; }
+    for (int64:i in 0i64...initialized.len) {
+        if (c.plan.bindings[i].owner != GLOBAL_OBJECT && initialized[i] == 0u8) { pass false; }
+    }
+    for (int64:pc in 0i64...count) {
+        Instruction:ins = c.instructions[pc];
+        if (raw is_jump(ins.op) && (<-maps)[pc].region != (<-maps)[ins.operand].region) { pass false; }
+    }
+    pass true;
+};
+
+// The first predecessor enqueues an instruction. Every other incoming
+// edge, including a backedge, must match the exact saved reference chain.
+func:join_edge = bool(List<StackMap>->:maps, List<int64>->:queue, int64:pc, int64:height, int64:target) never fails {
+    if (pc < 0i64 || pc >= maps.count || height < 0i64) { pass false; }
+    if ((<-maps)[pc].height >= 0i64) { pass (<-maps)[pc].height == height && (<-maps)[pc].target == target; }
+    (<-maps)[pc].height = height;
+    (<-maps)[pc].target = target;
+    drop list_push(queue, pc);
+    pass true;
+};
+
+// Zero means invalid. Keep at least one operand slot even for a chunk
+// whose only reachable paths loop until the instruction budget runs out.
+pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMap>->:maps) never fails {
+    if (maps.count != 0i64 || !(raw valid_pool(c, h)) || !(raw valid_plan(@c.plan, source_len))
+        || !(raw structure(c, source_len, maps))) { pass 0i64; }
+    List<int64>:queue = raw list_init::<int64>(c.instructions.count);
+    if (!(raw join_edge(maps, @queue, 0i64, 0i64, -1i64))) { pass 0i64; }
+    int64:peak = 1i64;
+    for (int64:i in 0i64...c.instructions.count) {
+        if (i >= queue.count) { break; }
+        int64:pc = queue[i];
+        Instruction:ins = c.instructions[pc];
+        Op:op = ins.op;
+        int64:height = (<-maps)[pc].height;
+        int64:target = (<-maps)[pc].target;
+        int64:base = is (target < 0i64) : 0i64 : (<-maps)[target].height;
+        bool:read = target >= 0i64 && c.instructions[target].op == Op.Read;
+        // The Read map points at its corresponding Target.
+        int64:origin = is (read) : (<-maps)[target].target : target;
+        if (op == Op.End) {
+            if (height != 1i64 || target >= 0i64) { pass 0i64; }
+            continue;
+        }
+        if (raw is_jump(op)) {
+            int64:taken = target;
+            if (op != Op.Jump && height <= base) { pass 0i64; }
+            if (raw logical_store(op)) {
+                if (!read || height != base + 1i64) { pass 0i64; }
+                taken = (<-maps)[origin].target;
+            }
+            if (op == Op.JumpFalse) { height -= 1i64; }
+            if (!(raw join_edge(maps, @queue, ins.operand, height, taken))) { pass 0i64; }
+            if (op == Op.Jump) { continue; }
+            if (op != Op.JumpFalse) { height -= 1i64; }
+        } else if (op == Op.Const || op == Op.Undefined || op == Op.Load || op == Op.LoadType) {
+            height += 1i64;
+        } else if (op == Op.Target) {
+            target = pc;
+        } else if (op == Op.Read) {
+            if (target < 0i64 || target != pc - 1i64 || height != base) { pass 0i64; }
+            target = pc;
+            height += 1i64;
+        } else if (op == Op.Store || raw is_update(op)) {
+            if (target < 0i64 || height != base + 1i64 || (op != Op.Store && !read)) { pass 0i64; }
+            target = (<-maps)[origin].target;
+        } else if (op == Op.Enter || op == Op.Leave) {
+            if (target >= 0i64) { pass 0i64; }
+        } else if (op == Op.Pop || op == Op.Init) {
+            if (height <= base || (op == Op.Init && target >= 0i64)) { pass 0i64; }
+            height -= 1i64;
         } else {
-            if (arg != 0i64) { pass 0i64; }
-            int64:arity = raw operator_arity(op);
-            if (op == Op.Undefined) { height += 1i64; }
-            else if (op == Op.Read) {
-                if (top < 0i64 || targets[top].read || height != base
-                    || c.instructions[pc - 1i64].op != Op.Target) { pass 0i64; }
-                targets[top].read = true;
-                height += 1i64;
-            } else if (op == Op.Store || raw is_update(op)) {
-                if (top < 0i64 || height != base + 1i64 || (op != Op.Store
-                    && (!targets[top].read || c.instructions[pc - 1i64].op != Op.Read))) { pass 0i64; }
-                discard(raw list_pop(@targets));
-            } else if (arity != 0i64) {
-                if (height - base < arity) { pass 0i64; }
-                height = height - arity + 1i64;
-            } else if (op == Op.Pop) {
-                if (height <= base) { pass 0i64; }
-                height -= 1i64;
-            } else if (op == Op.End) {
-                if (height != 1i64 || pc + 1i64 != c.instructions.count || top >= 0i64 || scope != SCRIPT_SCOPE
-                    || next_scope < c.plan.scopes.count) { pass 0i64; }
-                for (int64:i in 0i64...initialized.len) {
-                    if (c.plan.bindings[i].owner != GLOBAL_OBJECT && initialized[i] == 0u8) { pass 0i64; }
-                }
-                pass peak;
-            } else { pass 0i64; }
+            int64:arity = is (op == Op.Log) : 1i64 : raw operator_arity(op);
+            if (arity == 0i64 || height - base < arity) { pass 0i64; }
+            height = height - arity + 1i64;
         }
         if (height > peak) { peak = height; }
+        if (!(raw join_edge(maps, @queue, pc + 1i64, height, target))) { pass 0i64; }
     }
-    pass 0i64;
+    pass peak;
+};
+
+pub func:verify = int64(Chunk->:c, Heap->:h, int64:source_len) never fails {
+    List<StackMap>:maps = raw list_init::<StackMap>(c.instructions.count);
+    pass raw verify_maps(c, h, source_len, @maps);
 };
