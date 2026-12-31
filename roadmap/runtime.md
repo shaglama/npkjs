@@ -99,7 +99,7 @@ For `&&=`, `||=` and `??=`, read the name once. If its value wins, return it imm
 
 As of 04.04 the [interpreter](../tests/cli/control.py) runs `if` and `else`, `while`, `do…while`, traditional `for`, `switch`, labels, `break` and `continue`. A `for` continue runs the update before the next test. A `do…while` continue runs its test. A labelled jump exits every intervening block, including the shared scope of a switch. Each new block entry starts with fresh lexical slots. The work limit bounds even a loop with an empty body.
 
-An empty block, label or declaration can leave a previous completion intact. A conditional, loop or switch starts with `undefined`. For example, `1; {}` returns 1, `1; if (false) 2` returns `undefined` and `while (true) { 7; break }` returns 7. The loop initializer, test and update do not become its result.
+An empty block, label or declaration can leave a previous completion intact. A conditional, loop, switch or `with` statement starts with `undefined`. For example, `1; {}` returns 1, `1; if (false) 2` returns `undefined` and `while (true) { 7; break }` returns 7. The loop initializer, test and update do not become its result.
 
 A switch evaluates its discriminant once before entering the clause scope. It tests cases in order with strict equality, including those after a middle default. A match stops further tests. If there is no match, execution starts at default when present. Bodies fall through to the next body without retesting. A declaration in a skipped clause can still hide an outer name and leave its own slot uninitialized.
 
@@ -164,6 +164,14 @@ Limit expression depth to 128 and input to 1 MiB. Async arrows, spread arguments
 | `-p '2n ** -1n'` | RangeError at the exponentiation operator, exit 1. |
 | `-p 'console.log(1); 0 && 2'` | Exit 4, no stdout. |
 | `-e` without an operand | Exit 2. Empty source supplied explicitly succeeds. |
+
+## Object environments
+
+Non-strict [`with` statements](../tests/cli/with_scope.py) evaluate the base once in the enclosing environment. A null or undefined base throws a catchable `TypeError`. Rest arrays and mapped or unmapped arguments objects are executable. Other bases currently exit 4 at entry. Strict code rejects the statement during parsing, including in a skipped branch.
+
+A closer declaration wins, including during its temporal dead zone. Otherwise an indexed base supplies `length`. Assigning that name resizes an array or sets the arguments object's ordinary length property. This also applies to the initializer in `var length = 4`, even though the variable declaration belongs to the outer variable record. A function found on the object receives it as `this` in `length()` or `(length)()`. A function found in an outer binding makes a plain call.
+
+The engine recognizes the 16 names on the [initial Array.prototype unscopables object](https://262.ecma-international.org/17.0/#sec-array.prototype-%symbol.unscopables%). A lookup for `values` or `at` continues outward. A visible member that still requires a prototype or `arguments.callee` exits 4 on lookup. Custom masks, accessors, primitive boxing, global object properties and general object environments are pending.
 
 ## Host boundaries and scheduling
 

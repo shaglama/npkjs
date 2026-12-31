@@ -16,6 +16,7 @@ use "../syntax/tree.npk".*;
 use "../syntax/scan.npk".*;
 use "./chunk.npk".*;
 use "./labels.npk".*;
+use "./with_names.npk".*;
 
 // Recognize only the original shell intrinsic. The parser sees a normal
 // call. Suppress its callee during postorder emission, leaving the
@@ -121,7 +122,7 @@ func:classify = Emission(Script->:p, string:s) never fails {
     // Straight-line programs keep their compact instruction sequence.
     for (int64:i in 0i64...p.statements.count) {
         Stmt:k = p.statements[i].kind;
-        if (k == Stmt.If || k == Stmt.While || k == Stmt.DoWhile || k == Stmt.For
+        if (k == Stmt.With || k == Stmt.If || k == Stmt.While || k == Stmt.DoWhile || k == Stmt.For
             || k == Stmt.Label || k == Stmt.Switch || k == Stmt.Try || k == Stmt.Throw) { e.control = true; break; }
     }
     for (int64:i in 0i64...p.nodes.count) {
@@ -156,6 +157,13 @@ func:classify = Emission(Script->:p, string:s) never fails {
                 if (string_equals(w, "Symbol") || string_equals(w, "eval") || string_equals(w, "Function")) {
                     e.roles[id] = Role.Unsupported;
                 }
+            }
+            // A call through an object environment needs the base, but
+            // an outer declarative binding still makes a plain call.
+            if (base.kind == Expr.Reference && e.roles[id] == Role.Value
+                && raw crosses_with(@p.plan, base.left, base.right)) {
+                e.roles[id] = Role.Method;
+                e.roles[i] = Role.Method;
             }
         } else if (raw indexed_access(p, s, n)) {
             Node:base = p.nodes[n.left];
@@ -228,22 +236,25 @@ func:global_slot = int64(Plan->:q, string:s, Token:t, string:w, int64:nodes) nev
     }
     int64:k = raw binding_bucket(q, s, GLOBAL_OBJECT, w, raw name_hash(w));
     if (q.index[k] >= 0i64) { pass q.index[k]; }
-    int64:id = raw append_binding(q, Binding{ kind: raw global_kind(w), token: t,
+    int64:id = raw append_binding(q, Binding{ kind: raw global_kind(w), with_key: WithKey.Absent, token: t,
         owner: GLOBAL_OBJECT, slot: -1i64, next: -1i64, declaration: -1i64, function: -1i64, argument: -1i64,
         copy_from: -1i64, cell: -1i64 });
     q.index[k] = id;
     pass id;
 };
 
-func:emit_name = NIL(Script->:p, Chunk->:c, string:s, Token:t, int64:id, Role:role) never fails {
+func:emit_name = NIL(Script->:p, Chunk->:c, string:s, Token:t, int64:scope, int64:id, Role:role) never fails {
     string:w = raw name_value(s, t);
     if (role == Role.Console && id == UNRESOLVED) { pass NIL; }
-    if (role == Role.Console || role == Role.Unsupported || id == DYNAMIC_NAME
+    if (role == Role.Console || role == Role.Unsupported
         || (id == UNRESOLVED && string_equals(w, "console"))) {
         pass raw diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token");
     }
     if (id == UNRESOLVED) { id = raw global_slot(@c.plan, s, t, w, p.nodes.count); }
-    if (role == Role.Assign || role == Role.Modify) {
+    if (raw crosses_with(@c.plan, scope, id)) { c.plan.bindings[id].with_key = raw with_key(w); }
+    if (role == Role.Method) {
+        drop emit(c, Op.LoadMethod, id, t.lo, t.hi);
+    } else if (role == Role.Assign || role == Role.Modify) {
         drop emit(c, Op.Target, id, t.lo, t.hi);
         if (role == Role.Modify) { drop emit(c, Op.Read, 0i64, t.lo, t.hi); }
     } else {
@@ -344,7 +355,7 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e,
             arg = c.constants.count;
             drop list_push(@c.constants, (raw reference_value(ValueKind.String, ref)) ??! Unreachable);
         } else if (n.kind == Expr.Reference) {
-            drop emit_name(p, c, s, t, n.right, role);
+            drop emit_name(p, c, s, t, n.left, n.right, role);
             if (p.diag.code != OK) { pass NIL; }
             output = false;
         } else if (raw indexed_access(p, s, n)) {
@@ -404,7 +415,10 @@ func:declarators = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, 
         id = b.next;
         if (n.kind == Stmt.Var) {
             if (b.a < 0i64) { continue; }
-            drop emit(c, Op.Target, b.binding, t.lo, t.hi);
+            // A var initializer assigns through the environment at
+            // its source site even though the binding was hoisted.
+            drop emit_name(p, c, s, t, b.scope, b.binding, Role.Assign);
+            if (p.diag.code != OK) { pass NIL; }
         }
         if (b.a >= 0i64) {
             drop expression(p, c, h, s, e, b.a);
@@ -444,6 +458,13 @@ func:statements = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, i
             drop emit(c, Op.Return, 0i64, n.token.lo, n.token.hi);
         } else if (n.kind == Stmt.Var || n.kind == Stmt.Let || n.kind == Stmt.Const) {
             drop declarators(p, c, h, s, e, n);
+        } else if (n.kind == Stmt.With) {
+            drop emit(c, Op.Clear, 0i64, n.token.lo, n.token.hi);
+            drop expression(p, c, h, s, e, n.a);
+            if (p.diag.code != OK) { pass NIL; }
+            drop emit(c, Op.EnterWith, n.scope, n.token.lo, n.token.hi);
+            drop statements(p, c, h, s, e, n.b);
+            drop emit(c, Op.Leave, n.scope, n.token.lo, n.token.hi);
         } else if (n.kind == Stmt.Block) {
             drop emit(c, Op.Enter, n.scope, n.token.lo, n.token.hi);
             drop statements(p, c, h, s, e, n.a);

@@ -1,0 +1,113 @@
+mod:with_tests;
+
+use "./compile.npk".*;
+use "../../src/contracts.npk".*;
+use "../../src/work.npk".*;
+use "../../src/code/chunk.npk".*;
+use "../../src/code/with_names.npk".*;
+use "../../src/resolve/layout.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/indexed.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/vm/environment.npk".*;
+use "../../src/vm/run.npk".*;
+
+// The array has a values member, but its initial unscopables object
+// hides it. The same name on arguments misses at the presence check.
+func:visibility = int32() never fails {
+    WithKey:key = raw with_key("values");
+    if (key != WithKey.Blocked || !(raw has_member(IndexedKind.Array, key))
+        || raw with_member(IndexedKind.Array, key) || raw has_member(IndexedKind.Arguments, key)) { pass 1i32; }
+    if (!(raw with_member(IndexedKind.Array, raw with_key("push")))
+        || raw with_member(IndexedKind.MappedArguments, raw with_key("push"))
+        || !(raw with_member(IndexedKind.Arguments, raw with_key("callee")))
+        || !(raw with_member(IndexedKind.Array, raw with_key("length")))) { pass 2i32; }
+    pass 0i32;
+};
+
+func:check_layout = int32() never fails {
+    string:s = "function f(...a){with(a)return length(1)}";
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    Chunk:c = raw compile(@h, s);
+    int64:entry = -1i64;
+    int64:get = -1i64;
+    for (int64:i in 0i64...c.instructions.count) {
+        if (c.instructions[i].op == Op.EnterWith) { entry = i; }
+        if (c.instructions[i].op == Op.LoadMethod) { get = i; }
+    }
+    if (entry < 0i64 || get != entry + 1i64 || c.instructions[get + 2i64].op != Op.CallMethod) { pass 3i32; }
+    int64:id = c.instructions[entry].operand;
+    Layout:l = c.plan.scopes[id];
+    List<StackMap>:maps = raw list_init::<StackMap>(c.instructions.count);
+    if (l.kind != RecordKind.With || l.with_scope != id || l.cells != 1i64
+        || c.plan.bindings[l.first].kind != BindingKind.WithBase
+        || (raw verify_maps(@c, @h, s.len, @maps)) != 4i64
+        || maps[entry].height != 2i64 || maps[get].height != 1i64
+        || maps[get + 2i64].target != get || maps[get + 2i64].height != 4i64) { pass 4i32; }
+    c.plan.scopes[id].with_scope = -1i64;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 5i32; }
+    c.plan.scopes[id].with_scope = id;
+    c.instructions[entry].op = Op.Enter;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 6i32; }
+    c.instructions[entry].op = Op.EnterWith;
+    c.instructions[get + 2i64].op = Op.Call;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 7i32; }
+    c.instructions[get + 2i64].op = Op.CallMethod;
+    // The hidden binding is never a valid guest load, even in dead code.
+    c.instructions[get].operand = l.first;
+    Diagnostic:d = raw no_error();
+    discard(raw execute(@c, @h, s.len, false, @d));
+    if (d.code != INTERNAL || h.work.instructions != 0i64 || h.alloc.requests != 0i64) { pass 8i32; }
+    pass 0i32;
+};
+
+func:clean = bool(Heap->:h) never fails {
+    pass h.records.count == 0i64 && h.roots.count == 0i64 && !(raw scope_active(h))
+        && raw verify_heap(h) && raw collect_heap(h, NO_ROOTS) && h.live == 0i64 && h.aux_bytes == 0i64;
+};
+
+// After take returns, only the closure keeps the array and the captured
+// fallback x alive. Each call must resolve its compound target just once.
+func:retry = int32(bool:stress, int64:budget, int64:refusal) never fails {
+    string:s = "function take(...a){let x=4;with(a){return ()=>length+=x}}let g=take(1,2);g()+g()";
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    h.alloc.stress = stress;
+    Chunk:c = raw compile(@h, s);
+    if (h.work.used != 3i64 || h.alloc.requests != 0i64) { pass 9i32; }
+    h.alloc.fail_at = refusal;
+    h.work = raw new_work(budget);
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute(@c, @h, s.len, false, @d);
+    if (budget < 64i64 || refusal != 0i64) {
+        if (v.kind != ValueKind.Empty || d.code != LIMIT_ERROR || d.trace.sites.count != 0i64
+            || !(raw clean(@h)) || (refusal != 0i64 && h.alloc.requests != refusal)) { pass 10i32; }
+        h.work = raw new_work(64i64);
+        h.alloc.fail_at = 0i64;
+        d = raw no_error();
+        v = raw execute(@c, @h, s.len, false, @d);
+    } else if (h.alloc.requests != 19i64) { pass 11i32; }
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 16.0f64
+        || h.work.used != 64i64 || h.work.instructions != 36i64 || !(raw clean(@h))) { pass 12i32; }
+    if (h.work.resolutions != 13i64) { pass 13i32; }
+    pass 0i32;
+};
+
+pub func:check_with_scopes = int32() never fails {
+    int32:status = raw visibility();
+    if (status != 0i32) { pass status; }
+    status = raw check_layout();
+    if (status != 0i32) { pass status; }
+    for (int64:mode in 0i64...2i64) {
+        for (int64:i in 0i64...66i64) {
+            status = raw retry(mode != 0i64, i, 0i64);
+            if (status != 0i32) { pass status; }
+        }
+        for (int64:i in 1i64...20i64) {
+            status = raw retry(mode != 0i64, 64i64, i);
+            if (status != 0i32) { pass status; }
+        }
+    }
+    pass 0i32;
+};

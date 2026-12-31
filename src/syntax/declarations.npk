@@ -97,6 +97,14 @@ func:collect = NIL(Script->:p, List<Declared>->:names, int64:first, int64:owner)
             RecordKind:kind = is (k == Stmt.With) : RecordKind.With : RecordKind.Block;
             int64:local = raw add_layout(@p.plan, kind, owner, n.strict);
             p.statements[id].scope = local;
+            if (k == Stmt.With) {
+                // Hidden from the name index. The binding object outlives
+                // the statement whenever a closure keeps its context.
+                int64:base = raw append_binding(@p.plan, Binding{ kind: BindingKind.WithBase,
+                    with_key: WithKey.Absent, token: n.token, owner: local, slot: -1i64, next: -1i64,
+                    declaration: -1i64, function: -1i64, argument: -1i64, copy_from: -1i64, cell: -1i64 });
+                drop share_binding(@p.plan, base);
+            }
             if (k == Stmt.Catch) {
                 drop record_names(p, names, n.a, local, BindingKind.Catch, -1i64);
                 p.statements[n.b].scope = local;
@@ -187,7 +195,7 @@ func:declare = NIL(Script->:p, string:s, Declared:n) never fails {
                 int64:key = raw binding_bucket(@p.plan, s, params, w, h);
                 source = p.plan.index[key];
             }
-            id = raw append_binding(@p.plan, Binding{ kind: n.kind, token: t, owner: owner,
+            id = raw append_binding(@p.plan, Binding{ with_key: WithKey.Absent, kind: n.kind, token: t, owner: owner,
                 slot: -1i64, next: -1i64, declaration: n.id, function: n.function, argument: n.argument,
                 copy_from: source, cell: -1i64 });
             p.plan.index[k] = id;
@@ -204,7 +212,6 @@ func:declare = NIL(Script->:p, string:s, Declared:n) never fails {
 // parameter called arguments. Local lexicals and formals still win.
 func:resolve_arguments = int64(Plan->:q, string:s, Node:n, int64:id) never fails {
     int64:fn = raw activation(q, n.left);
-    if (id == DYNAMIC_NAME) { pass id; }
     // A local declaration in any intervening arrow wins. Otherwise
     // lookup continues in the enclosing invocation, even after return.
     while (q.scopes[fn].arrow) decreases fn {
@@ -227,7 +234,7 @@ func:resolve_arguments = int64(Plan->:q, string:s, Node:n, int64:id) never fails
     int64:args = q.scopes[fn].arguments;
     if (args < 0i64) {
         int64:key = raw binding_bucket(q, s, fn, "arguments", raw name_hash("arguments"));
-        args = raw append_binding(q, Binding{ kind: BindingKind.Arguments, token: n.token, owner: fn,
+        args = raw append_binding(q, Binding{ with_key: WithKey.Absent, kind: BindingKind.Arguments, token: n.token, owner: fn,
             slot: -1i64, next: -1i64, declaration: -1i64, function: -1i64, argument: -1i64,
             copy_from: -1i64, cell: -1i64 });
         q.index[key] = args;
@@ -255,7 +262,7 @@ func:capture_receivers = NIL(Script->:p, string:s) never fails {
         int64:owner = raw receiver_owner(@p.plan, n.left);
         int64:id = p.plan.scopes[owner].receiver;
         if (id < 0i64) {
-            id = raw append_binding(@p.plan, Binding{ kind: BindingKind.Receiver, token: n.token, owner: owner,
+            id = raw append_binding(@p.plan, Binding{ with_key: WithKey.Absent, kind: BindingKind.Receiver, token: n.token, owner: owner,
                 slot: -1i64, next: -1i64, declaration: -1i64, function: -1i64, argument: -1i64,
                 copy_from: -1i64, cell: -1i64 });
             p.plan.scopes[owner].receiver = id;
@@ -289,7 +296,7 @@ pub func:check_declarations = NIL(Script->:p, string:s) never fails {
             pass raw diagnose(@p.diag, INTERNAL, n.token.lo, "missing reference scope");
         }
         string:w = raw name_value(s, n.token);
-        int64:id = raw resolve_name(@p.plan, s, n.left, w);
+        int64:id = raw lexical_name(@p.plan, s, n.left, w);
         if (string_equals(w, "arguments")) { id = raw resolve_arguments(@p.plan, s, n, id); }
         p.nodes[i].right = id;
         drop note_capture(@p.plan, n.left, id);

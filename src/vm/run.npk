@@ -22,7 +22,15 @@ use "../value/number.npk".*;
 use "../value/print_number.npk".*;
 
 #[derive(Copy)]
-enum:Target = { Name(Reference); Element(ElementRef); };
+enum:Target = { Name(Reference); Element(ElementRef); WithLength(Value); };
+
+// Like a captured name, a selected with property stays rooted through
+// the active lexical context, including during calls on the RHS.
+func:name_target = Target(Heap->:h, Plan->:q, Instruction:ins, Diagnostic->:d) never fails {
+    Value:base = raw with_base(h, q, ins.operand, d, ins.lo);
+    if (base.kind != ValueKind.Undefined) { pass Target.WithLength(base); }
+    pass Target.Name(raw resolve_binding(h, q, ins.operand));
+};
 
 // All frames share a rooted operand stack. Frames store only indices,
 // so growing a stack never invalidates a caller or roots a dead value.
@@ -93,7 +101,9 @@ func:install_global_this = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm) never 
 // Direct reads and the cell shared by arrows select the same receiver.
 // A method's value is still rooted below the callee during entry.
 func:call_receiver = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Frame:frame, int64:body) never fails {
-    if (frame.destination < frame.callee) { pass raw value_ok(vm.operands[frame.destination]); }
+    if (frame.destination < frame.callee && vm.operands[frame.destination].kind != ValueKind.Undefined) {
+        pass raw value_ok(vm.operands[frame.destination]);
+    }
     if (c.plan.scopes[body].strict) { pass raw value_ok(UNDEFINED); }
     pass raw global_receiver(h, c, vm);
 };
@@ -500,13 +510,17 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
             continue;
         }
         if (op == Op.Target) {
-            drop list_push(@targets, Target.Name(raw resolve_binding(h, @c.plan, ins.operand)));
+            Target:target = raw name_target(h, @c.plan, ins, d);
+            if (d.code == OK) { drop list_push(@targets, target); }
             continue;
         }
-        if (op == Op.Load || op == Op.LoadType || op == Op.Read) {
+        if (op == Op.Load || op == Op.LoadType || op == Op.LoadMethod || op == Op.Read) {
             Target:target;
             if (op == Op.Read) { target = targets[targets.count - 1i64]; }
-            else { target = Target.Name(raw resolve_binding(h, @c.plan, ins.operand)); }
+            else { target = raw name_target(h, @c.plan, ins, d); }
+            if (d.code != OK) { continue; }
+            Value:receiver = UNDEFINED;
+            Value:value;
             pick (target) {
                 (Target.Name(name)) {
                     ValueResult:r = raw read_reference(h, @c.plan, name, op == Op.LoadType);
@@ -514,14 +528,22 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
                         drop binding_error(@c.plan, d, ins.lo, name.binding, r.status);
                         continue;
                     }
-                    drop list_push(@vm.operands, r.value);
+                    value = r.value;
+                },
+                (Target.WithLength(owner)) {
+                    receiver = owner;
+                    value = raw indexed_get(h, owner, LENGTH_KEY);
                 },
                 (Target.Element(ref)) {
-                    Value:v = raw read_element(h, vm.operands[ref.slot], ref, d);
+                    value = raw read_element(h, vm.operands[ref.slot], ref, d);
                     if (d.code != OK) { continue; }
-                    drop list_push(@vm.operands, v);
                 }
             }
+            if (op == Op.LoadMethod) {
+                drop list_push(@targets, target);
+                drop list_push(@vm.operands, receiver);
+            }
+            drop list_push(@vm.operands, value);
             continue;
         }
         if (op == Op.Init) {
@@ -594,11 +616,10 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
             int64:records = h.records.count;
             int64:destination = slot;
             if (op == Op.CallMethod) {
-                Target:method = raw list_pop(@targets);
-                pick (method) {
-                    (Target.Element(ref)) { destination = ref.slot; },
-                    (*) { !!! Unreachable; }
-                }
+                // Both GetMethod and LoadMethod leave a verified
+                // receiver/callee pair immediately below the arguments.
+                discard(raw list_pop(@targets));
+                destination = slot - 1i64;
             }
             Frame:frame = Frame{ resume: pc, callee: slot, destination: destination, base: base,
                 targets: targets.count, records: records };
@@ -655,6 +676,26 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
                 continue;
             }
             drop list_push(@vm.operands, r.value);
+        } else if (op == Op.EnterWith) {
+            Value:owner = vm.operands[base + 1i64];
+            if (owner.kind == ValueKind.Null || owner.kind == ValueKind.Undefined) {
+                drop uncaught(d, GuestError.Type, ins.lo, "cannot enter with on null or undefined");
+                continue;
+            }
+            if ((raw indexed_kind(h, owner)) == IndexedKind.None) {
+                drop diagnose(d, UNSUPPORTED, ins.lo, "unsupported with object");
+                pass EMPTY_COMPLETION;
+            }
+            {
+                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                ValueStatus:status = raw enter_with(h, views, @c.plan, ins.operand, owner);
+                if (status != ValueStatus.Ok) {
+                    drop failure(h, d, ins, status);
+                    continue;
+                }
+            }
+            discard(raw list_pop(@vm.operands));
         } else if (op == Op.Enter || op == Op.EnterSwitch || op == Op.Try || op == Op.Catch
             || op == Op.Finally || op == Op.NextIteration || op == Op.StartBody) {
             if (op == Op.Try) { vm.operands[base] = UNDEFINED; }
@@ -728,11 +769,17 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
                         continue;
                     }
                 },
+                (Target.WithLength(owner)) {
+                    RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                        operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                    drop write_element(h, views, owner, LENGTH_KEY, ins.lo, v, d, ins.lo);
+                    if (d.code != OK) { continue; }
+                },
                 (Target.Element(ref)) {
                     {
                         RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                             operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-                        drop write_element(h, views, ref, v, d, ins.lo);
+                        drop write_element(h, views, vm.operands[ref.slot], ref.key, ref.at, v, d, ins.lo);
                     }
                     if (d.code != OK) { continue; }
                     top = ref.slot;

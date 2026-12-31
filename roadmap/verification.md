@@ -125,6 +125,14 @@ for mode in O0 O2; do
 done
 ```
 
+### Indexed object environments
+
+The [native tests](../tests/unit/with_tests.npk) check that an array has a `values` member and that its initial unscopables mask hides it. They reject a corrupt parent link, plain block entry, a detached call opcode and a guest load of the hidden binding. The escaped arrow in `take` reads a captured variable while updating the captured array’s length twice. It returns 16 in 36 instructions with 13 resolutions and 64 execution work units. Exercise work allowances 0–65 and all 19 allocation requests in both collection modes. Each refusal must unwind completely and allow a retry against the same chunk and heap.
+
+The [CLI cases](../tests/cli/with_scope.py) check all 16 initial array exclusions, mapped and unmapped arguments, fallback references, grouping and receivers, one-time base evaluation and jumps through nested records. A chain of 128 statements passes and 129 fails during parsing. Repeat the final 1,000-closure test under 64 MiB with 25,000 iterations. At both levels, `--stats --heap-bytes 4096` must show pressure retries. With `--gc-stress` there must be one collection per request. Both runs print 125000 and finish with zero live cells.
+
+For the indexed portion of 04.09, in a disposable copy of [`with_member`](../src/vm/environment.npk) return true immediately after the property presence check. Run `python3 -B tests/cli/check.py` with each mutated binary. The `let at=6` case must now exit 4 at column 44 instead of returning 14. Retain the separate indirect-eval fault for the later part of 04.09. The [optional Node.js comparison](../tests/cli/differential.py) covers 1,040 cases with nested records and escaping arrows, 192 receiver and argument-order cases and 768 programs combining two to nine levels of scopes, calls and handlers with seed 40901.
+
 ### Finalizer results
 
 `python3 -B tests/cli/differential.py` checks 1,920 finalizer cases per build with forced collection. Compare the result, console output and exception class. The generator covers 1,120 combinations of function exits and catch arms, 288 loop exits and 512 nested cleanups using seed 4072.
