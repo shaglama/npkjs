@@ -11,7 +11,7 @@ The shell accepts a leading hashbang, comments, Unicode whitespace and escaped i
 
 The scanner also recognizes [punctuators and regular expression boundaries](tests/unit/lexical.npk). The syntax checker handles [quoted strings and templates](tests/unit/strings.npk), including nested substitutions. It also checks [expression precedence](tests/unit/expressions.npk), assignment targets, calls, `new`, optional chains and spread in calls, arrays and data objects.
 
-`--check` parses [statements](tests/unit/statements.npk) including blocks, declarations with simple names, ordinary function declarations with simple parameters, conditionals, loops, switches and exception handling. It checks labels, strict directives and conflicting bindings. Functions, `for…in`, `for…of`, exception handling and general property access are syntax-only. Destructuring, arrows, classes, regular expression validation, modules and async I/O are ahead. See [progress](roadmap/STATUS.md) and the [implementation plan](roadmap/README.md). Both npkjs and its compiler are experimental. Use trusted inputs.
+`--check` parses [statements](tests/unit/statements.npk) including blocks, declarations with simple names, conditionals, loops, switches and exception handling. It accepts ordinary function declarations and [named and anonymous function expressions](tests/cli/functions.py) with simple parameters. It checks labels, strict directives and conflicting bindings. Functions, `for…in`, `for…of`, exception handling and general property access are syntax-only. Destructuring, arrows, classes, regular expression validation, modules and async I/O are ahead. See [progress](roadmap/STATUS.md) and the [implementation plan](roadmap/README.md). Both npkjs and its compiler are experimental. Use trusted inputs.
 
 ## Build and run
 
@@ -76,6 +76,7 @@ build/O2/npkjs --check examples/first.js
 printf '%s\n' '`total: ${2 + 3}`' | build/O2/npkjs --check -
 printf '%s\n' 'total = cart?.sum(...items) ?? 0' | build/O2/npkjs --check -
 printf '%s\n' 'function first(xs) { for (const x of xs) return x }' | build/O2/npkjs --check -
+printf '%s\n' 'const fact = function f(n) { return n ? n * f(n-1) : 1 }' | build/O2/npkjs --check -
 printf 'console.log(6 * 7)\nconsole.log(8 - 3)\n' | build/O2/npkjs -
 ```
 
@@ -89,7 +90,7 @@ The [operators demo](examples/operators.js) compares a rounded Number with an ex
 
 The shell runs `==`, `!=`, `===`, `!==`, `<`, `<=`, `>`, `>=`, `!`, `void`, `~`, `&`, `|`, `^`, `<<`, `>>` and `>>>`. For example, `"42" == 42n` gives `true` and `"42" === 42n` gives `false`. The [conversion tests](tests/unit/coercions.npk) show why `+"010"` gives 10 and `+"1_000"` gives NaN. The shell provides the read-only globals `undefined`, `NaN` and `Infinity`.
 
-Both modes support automatic semicolon insertion. For example, `1` followed by a newline and `+2` still forms a single expression. Source is limited to 1 MiB, with separate limits of 128 levels for expression and statement nesting.
+Both modes support automatic semicolon insertion. For example, `1` followed by a newline and `+2` still forms a single expression. Source is limited to 1 MiB. Expressions and statements each allow 128 levels of nesting. Entering a function expression carries the surrounding expression depth into its body’s statement limit.
 
 The [bindings demo](examples/bindings.js) keeps an exact balance in BigInt cents. Each transaction has its own `amount` and updates the same outer `balance`. Arithmetic and bitwise compound assignments read the original value once. For example, `let x = 3; x += (x = 7); x` produces `10`. A comma expression runs both operands and returns the second. Declarations and empty statements preserve the last expression result for `-p`.
 
@@ -131,7 +132,7 @@ Run `python3 -B tests/unit/bigint_model.py` for an optional [comparison with Pyt
 
 With Node.js installed, `python3 -B tests/unit/coercion_model.py` compares 14 [conversion results](tests/unit/coerceprobe.npk) per input for 3,540 UTF-16 strings. These include every midpoint for clamping a byte, strings containing unpaired surrogates and large signed numbers.
 
-After the suite passes, `python3 tests/cli/differential.py` optionally compares both builds with a locally installed Node.js. It checks 1,101 binding cases, 1,280 expression branches and 1,255 statement cases under forced collection for matching results, output order and error classes. The suite covers primitive comparisons, shifts, BigInt operations and special powers, plus 3,000 arithmetic expressions, 94 identifier cases, 322 numeric spellings, 289 string and template cases, 1,017 expression syntax cases and 577 statement syntax cases. A [test-only reader](tests/unit/textprobe.npk) compares 1,200 raw and cooked UTF-16 values with Node.js. The script also compares the exact output bytes of 2,416 string expressions.
+After the suite passes, `python3 tests/cli/differential.py` optionally compares both builds with a locally installed Node.js. It checks 1,101 binding cases, 1,280 expression branches and 1,255 statement cases under forced collection for matching results, output order and error classes. The suite covers primitive comparisons, shifts, BigInt operations and special powers, plus 3,000 arithmetic expressions, 94 identifier cases, 322 numeric spellings, 289 string and template cases, 1,017 expression syntax cases, 1,040 function expression syntax cases and 577 statement syntax cases. A [test-only reader](tests/unit/textprobe.npk) compares 1,200 raw and cooked UTF-16 values with Node.js. The script also compares the exact output bytes of 2,416 string expressions.
 
 The same script checks decimal output on both sides of every positive, representable power of two. A [Number probe](tests/unit/numberprobe.npk) compares arithmetic, equality and decimal round trips on 2,624 pairs of binary64 values, including subnormals, infinities and NaNs. An independent rational model checks nondecimal output. The script also checks agreement between builds on 1,000 byte inputs.
 

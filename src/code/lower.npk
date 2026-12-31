@@ -97,7 +97,6 @@ struct:Emission = {
     List<Role>:roles;
     List<int64>:after;
     List<int64>:pending;
-    int64:cursor;
     int64:completion;
     bool:control;
     List<Destination>:destinations;
@@ -108,7 +107,7 @@ struct:Emission = {
 func:classify = Emission(Script->:p, string:s) never fails {
     Emission:e = Emission{ roles: raw list_init::<Role>(p.nodes.count),
         after: raw list_init::<int64>(p.nodes.count), pending: raw list_init::<int64>(4i64),
-        cursor: 0i64, completion: -1i64, control: false, destinations: raw list_init::<Destination>(4i64) };
+        completion: -1i64, control: false, destinations: raw list_init::<Destination>(4i64) };
     // Straight-line programs keep their compact instruction sequence.
     for (int64:i in 0i64...p.statements.count) {
         Stmt:k = p.statements[i].kind;
@@ -185,14 +184,13 @@ func:global_slot = int64(Plan->:q, string:s, Token:t, string:w, int64:nodes) nev
     int64:k = raw binding_bucket(q, s, GLOBAL_OBJECT, w, raw name_hash(w));
     if (q.index[k] >= 0i64) { pass q.index[k]; }
     int64:id = raw append_binding(q, Binding{ kind: raw global_kind(w), token: t,
-        owner: GLOBAL_OBJECT, slot: -1i64, next: -1i64, declaration: -1i64, function: -1i64, argument: -1i64 });
+        owner: GLOBAL_OBJECT, slot: -1i64, next: -1i64, declaration: -1i64, function: -1i64, argument: -1i64, cell: -1i64 });
     q.index[k] = id;
     pass id;
 };
 
-func:emit_name = NIL(Script->:p, Chunk->:c, string:s, Token:t, int64:scope, Role:role) never fails {
+func:emit_name = NIL(Script->:p, Chunk->:c, string:s, Token:t, int64:id, Role:role) never fails {
     string:w = raw name_value(s, t);
-    int64:id = raw resolve_name(@p.plan, s, scope, w);
     if (role == Role.Console && id == UNRESOLVED) { pass NIL; }
     if (role == Role.Console || role == Role.Unsupported || id == DYNAMIC_NAME
         || (id == UNRESOLVED && string_equals(w, "console"))) {
@@ -230,12 +228,18 @@ func:between = NIL(Chunk->:c, Emission->:e, Node:parent, Token:left) never fails
     pass NIL;
 };
 
-// Expressions occupy consecutive postorder ranges even across multiple
-// declarators. Both arms must compile before any guest effect.
+// Each root carries its own range. Emit a parent independently of every
+// nested function and of the order chosen for a loop or switch.
 func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e,
-    int64:scope, int64:root) never fails {
-    for (int64:i in e.cursor...root + 1i64) {
+    int64:root) never fails {
+    int64:cursor = p.nodes[root].start;
+    while (cursor <= root) decreases p.nodes.count - cursor {
+        int64:i = cursor;
         Node:n = p.nodes[i];
+        cursor = raw next_node(n, i);
+        if (n.kind == Expr.Function) {
+            pass raw diagnose(@p.diag, UNSUPPORTED, n.token.lo, "unsupported function expression");
+        }
         Role:role = e.roles[i];
         if (n.kind == Expr.Property || n.kind == Expr.Branches || n.kind == Expr.Item || role == Role.Hidden) {
             continue;
@@ -292,7 +296,7 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e,
             arg = c.constants.count;
             drop list_push(@c.constants, (raw reference_value(ValueKind.String, ref)) ??! Unreachable);
         } else if (n.kind == Expr.Reference) {
-            drop emit_name(p, c, s, t, scope, role);
+            drop emit_name(p, c, s, t, n.right, role);
             if (p.diag.code != OK) { pass NIL; }
             output = false;
         } else if (role == Role.Branch) {
@@ -324,7 +328,6 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e,
         if (e.after[i] >= 0i64) { drop between(c, e, p.nodes[e.after[i]], t); }
     }
     if (e.pending.count != 0i64) { pass raw diagnose(@p.diag, INTERNAL, p.nodes[root].token.lo, "open branch"); }
-    e.cursor = root + 1i64;
     pass NIL;
 };
 
@@ -339,7 +342,7 @@ func:declarators = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, 
             drop emit(c, Op.Target, b.binding, t.lo, t.hi);
         }
         if (b.a >= 0i64) {
-            drop expression(p, c, h, s, e, n.scope, b.a);
+            drop expression(p, c, h, s, e, b.a);
             if (p.diag.code != OK) { pass NIL; }
         } else { drop emit(c, Op.Undefined, 0i64, t.lo, t.hi); }
         if (n.kind == Stmt.Var) {
@@ -361,7 +364,7 @@ func:statements = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, i
                 Token:prev = p.nodes[e.completion].token;
                 drop emit(c, Op.Pop, 0i64, prev.lo, prev.hi);
             }
-            drop expression(p, c, h, s, e, n.scope, n.a);
+            drop expression(p, c, h, s, e, n.a);
             if (e.control) { drop emit(c, Op.Complete, 0i64, n.token.lo, n.token.hi); }
             else { e.completion = n.a; }
         } else if (n.kind == Stmt.Var || n.kind == Stmt.Let || n.kind == Stmt.Const) {
@@ -410,7 +413,7 @@ pub func:lower_script = NIL(Script->:p, Chunk->:c, Heap->:h, string:s) never fai
 func:conditional = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, Statement:n) never fails {
     Token:t = n.token;
     drop emit(c, Op.Clear, 0i64, t.lo, t.hi);
-    drop expression(p, c, h, s, e, n.scope, n.a);
+    drop expression(p, c, h, s, e, n.a);
     if (p.diag.code != OK) { pass NIL; }
     int64:skip = c.instructions.count;
     drop emit(c, Op.Unless, -1i64, t.lo, t.hi);
@@ -429,8 +432,8 @@ func:conditional = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, 
     pass NIL;
 };
 
-func:effect = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, int64:scope, int64:id) never fails {
-    drop expression(p, c, h, s, e, scope, id);
+func:effect = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, int64:id) never fails {
+    drop expression(p, c, h, s, e, id);
     Token:t = p.nodes[id].token;
     drop emit(c, Op.Pop, 0i64, t.lo, t.hi);
     pass NIL;
@@ -447,7 +450,7 @@ func:iteration = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, St
         Statement:header = p.statements[n.a];
         if (header.a >= 0i64) {
             Statement:init = p.statements[header.a];
-            if (init.kind == Stmt.Expression) { drop effect(p, c, h, s, e, n.scope, init.a); }
+            if (init.kind == Stmt.Expression) { drop effect(p, c, h, s, e, init.a); }
             else { drop declarators(p, c, h, s, e, init); }
             if (p.diag.code != OK) { pass NIL; }
         }
@@ -457,27 +460,20 @@ func:iteration = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, St
     int64:head = raw mark(c, t);
     int64:stop = -1i64;
     if (test >= 0i64 && n.kind != Stmt.DoWhile) {
-        drop expression(p, c, h, s, e, n.scope, test);
+        drop expression(p, c, h, s, e, test);
         if (p.diag.code != OK) { pass NIL; }
         stop = c.instructions.count;
         drop emit(c, Op.Unless, -1i64, t.lo, t.hi);
     }
-    // The for update occurs earlier in the arena than the body. Save
-    // its exact range and generate it after the body for a single backedge.
-    int64:step_start = e.cursor;
-    if (step >= 0i64) { e.cursor = step + 1i64; }
     drop statements(p, c, h, s, e, n.b);
     if (p.diag.code != OK) { pass NIL; }
     int64:again = head;
     if (step >= 0i64) {
         again = raw mark(c, p.nodes[step].token);
-        int64:after_body = e.cursor;
-        e.cursor = step_start;
-        drop effect(p, c, h, s, e, n.scope, step);
-        e.cursor = after_body;
+        drop effect(p, c, h, s, e, step);
     } else if (n.kind == Stmt.DoWhile) {
         again = raw mark(c, p.nodes[test].token);
-        drop expression(p, c, h, s, e, n.scope, test);
+        drop expression(p, c, h, s, e, test);
         stop = c.instructions.count;
         drop emit(c, Op.Unless, -1i64, t.lo, t.hi);
     }
@@ -496,7 +492,7 @@ func:iteration = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, St
 func:selection = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, Statement:n) never fails {
     Token:t = n.token;
     drop emit(c, Op.Clear, 0i64, t.lo, t.hi);
-    drop expression(p, c, h, s, e, p.plan.scopes[n.scope].parent, n.a);
+    drop expression(p, c, h, s, e, n.a);
     if (p.diag.code != OK) { pass NIL; }
     drop emit(c, Op.EnterSwitch, n.scope, t.lo, t.hi);
     drop open_destination(@e.destinations, n);
@@ -505,8 +501,7 @@ func:selection = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, St
     while (id >= 0i64) decreases p.statements.count - id {
         Statement:clause = p.statements[id];
         if (clause.a >= 0i64) {
-            e.cursor = clause.c;
-            drop expression(p, c, h, s, e, n.scope, clause.a);
+            drop expression(p, c, h, s, e, clause.a);
             if (p.diag.code != OK) { pass NIL; }
             drop list_push(@tests, c.instructions.count);
             drop emit(c, Op.Case, -1i64, clause.token.lo, clause.token.hi);
@@ -523,8 +518,7 @@ func:selection = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, St
         if (clause.a >= 0i64) {
             jump = tests[index];
             index += 1i64;
-            e.cursor = clause.a + 1i64;
-        } else { e.cursor = clause.c; }
+        }
         c.instructions[jump].operand = c.instructions.count;
         drop emit(c, Op.Clause, 0i64, clause.token.lo, clause.token.hi);
         drop statements(p, c, h, s, e, clause.b);

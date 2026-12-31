@@ -26,8 +26,43 @@ func:record_names = NIL(Script->:p, List<Declared>->:names, int64:first, int64:o
         p.statements[i].scope = owner;
         drop list_push(names, Declared{ id: i, origin: owner, kind: kind, lexical: lexical,
             function: fn, argument: is (kind == BindingKind.Parameter) : position : -1i64 });
+        drop collect_expression(p, names, p.statements[i].a, owner);
         i = p.statements[i].next;
         position += 1i64;
+    }
+    pass NIL;
+};
+
+// Function declarations put a name in the enclosing environment. Only
+// the function itself can see the name of a named expression, and its
+// parameters and body declarations can shadow that private binding.
+func:collect_function = NIL(Script->:p, List<Declared>->:names, int64:id, int64:owner, bool:expression) never fails {
+    Statement:n = p.statements[id];
+    if (!expression) {
+        drop record_names(p, names, n.a, owner, BindingKind.Function, id);
+    } else if (n.a >= 0i64) {
+        owner = raw add_layout(@p.plan, RecordKind.FunctionName, owner, n.strict);
+        drop record_names(p, names, n.a, owner, BindingKind.FunctionName, id);
+    }
+    int64:fn = raw add_layout(@p.plan, RecordKind.Function, owner, n.strict);
+    int64:body = raw add_layout(@p.plan, RecordKind.Declarative, fn, n.strict);
+    p.statements[id].scope = fn;
+    p.statements[n.c].scope = body;
+    drop record_names(p, names, n.b, body, BindingKind.Parameter, -1i64);
+    drop collect(p, names, p.statements[n.c].a, body);
+    pass NIL;
+};
+
+// Assign use scopes now. Binding IDs depend on declarations that may
+// occur later, including declarations outside the current function.
+func:collect_expression = NIL(Script->:p, List<Declared>->:names, int64:root, int64:owner) never fails {
+    if (root < 0i64) { pass NIL; }
+    int64:i = p.nodes[root].start;
+    while (i <= root) decreases p.nodes.count - i {
+        Node:n = p.nodes[i];
+        if (n.kind == Expr.Reference) { p.nodes[i].left = owner; }
+        if (n.kind == Expr.Function) { drop collect_function(p, names, n.left, owner, true); }
+        i = raw next_node(n, i);
     }
     pass NIL;
 };
@@ -45,14 +80,10 @@ func:collect = NIL(Script->:p, List<Declared>->:names, int64:first, int64:owner)
             if (k == Stmt.Let) { kind = BindingKind.Let; }
             if (k == Stmt.Const) { kind = BindingKind.Const; }
             drop record_names(p, names, n.a, owner, kind, -1i64);
+        } else if (k == Stmt.Expression || k == Stmt.Return || k == Stmt.Throw) {
+            drop collect_expression(p, names, n.a, owner);
         } else if (k == Stmt.Function) {
-            drop record_names(p, names, n.a, owner, BindingKind.Function, id);
-            int64:fn = raw add_layout(@p.plan, RecordKind.Function, owner, n.strict);
-            int64:body = raw add_layout(@p.plan, RecordKind.Declarative, fn, n.strict);
-            p.statements[id].scope = fn;
-            p.statements[n.c].scope = body;
-            drop record_names(p, names, n.b, body, BindingKind.Parameter, -1i64);
-            drop collect(p, names, p.statements[n.c].a, body);
+            drop collect_function(p, names, id, owner, false);
         } else if (k == Stmt.Block || k == Stmt.Catch || k == Stmt.For || k == Stmt.ForIn
             || k == Stmt.ForOf || k == Stmt.Switch || k == Stmt.With) {
             RecordKind:kind = is (k == Stmt.With) : RecordKind.With : RecordKind.Block;
@@ -64,14 +95,24 @@ func:collect = NIL(Script->:p, List<Declared>->:names, int64:first, int64:owner)
                 drop collect(p, names, p.statements[n.b].a, local);
             } else if (k == Stmt.For) {
                 p.statements[n.a].scope = local;
-                drop collect(p, names, p.statements[n.a].a, local);
+                Statement:header = p.statements[n.a];
+                drop collect(p, names, header.a, local);
+                drop collect_expression(p, names, header.b, local);
+                drop collect_expression(p, names, header.c, local);
                 drop collect(p, names, n.b, local);
             } else if (k == Stmt.ForIn || k == Stmt.ForOf) {
                 drop collect(p, names, n.a, local);
+                drop collect_expression(p, names, n.b, local);
                 drop collect(p, names, n.c, local);
             } else if (k == Stmt.Block) { drop collect(p, names, n.a, local); }
-            else { drop collect(p, names, n.b, local); }
+            else {
+                // Evaluate a switch discriminant or with object outside
+                // the new record. Case probes run inside the switch.
+                drop collect_expression(p, names, n.a, owner);
+                drop collect(p, names, n.b, local);
+            }
         } else if (k == Stmt.If || k == Stmt.While || k == Stmt.DoWhile || k == Stmt.Clause) {
+            drop collect_expression(p, names, n.a, owner);
             drop collect(p, names, n.b, owner);
             if (k == Stmt.If) { drop collect(p, names, n.c, owner); }
         } else if (k == Stmt.Label || k == Stmt.Try) {
@@ -116,7 +157,7 @@ func:declare = NIL(Script->:p, string:s, Declared:n) never fails {
         }
         if (owner == target) {
             id = raw append_binding(@p.plan, Binding{ kind: n.kind, token: t, owner: owner,
-                slot: -1i64, next: -1i64, declaration: n.id, function: n.function, argument: n.argument });
+                slot: -1i64, next: -1i64, declaration: n.id, function: n.function, argument: n.argument, cell: -1i64 });
             p.plan.index[k] = id;
             p.statements[n.id].binding = id;
             pass NIL;
@@ -131,7 +172,6 @@ pub func:check_declarations = NIL(Script->:p, string:s) never fails {
     int64:global = raw add_layout(@p.plan, RecordKind.GlobalObject, -1i64, p.strict);
     int64:root = raw add_layout(@p.plan, RecordKind.Declarative, global, p.strict);
     drop collect(p, @names, p.body, root);
-    if (names.count == 0i64) { pass NIL; }
     int64:size = 2i64 * names.count + 1i64;
     drop list_reserve(@p.plan.index, size);
     for (int64:i in 0i64...size) { drop list_push(@p.plan.index, -1i64); }
@@ -142,5 +182,16 @@ pub func:check_declarations = NIL(Script->:p, string:s) never fails {
             if (p.diag.code != OK) { pass NIL; }
         }
     }
+    for (int64:i in 0i64...p.nodes.count) {
+        Node:n = p.nodes[i];
+        if (n.kind != Expr.Reference) { continue; }
+        if (n.left < SCRIPT_SCOPE) {
+            pass raw diagnose(@p.diag, INTERNAL, n.token.lo, "missing reference scope");
+        }
+        int64:id = raw resolve_name(@p.plan, s, n.left, raw name_value(s, n.token));
+        p.nodes[i].right = id;
+        drop note_capture(@p.plan, n.left, id);
+    }
+    drop link_captures(@p.plan);
     pass NIL;
 };

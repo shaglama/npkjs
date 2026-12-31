@@ -1,0 +1,160 @@
+mod:captures;
+
+use "../../src/contracts.npk".*;
+use "../../src/syntax/tree.npk".*;
+use "../../src/syntax/parse.npk".*;
+use "../../src/resolve/layout.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/allocate.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/vm/environment.npk".*;
+
+// A name visible to recursive calls lives between the enclosing scope
+// and the parameter record. A later declaration can still be captured.
+func:private_name = int32() never fails {
+    string:s = "let f=function again(x){return x ? again(x-1) : later}; let later; typeof again";
+    Script:p = raw new_script();
+    drop parse_script(@p, s);
+    if (p.diag.code != OK || p.roots.count != 1i64) { pass 151i32; }
+    int64:init = p.statements[p.statements[p.body].a].a;
+    Node:leaf = p.nodes[init];
+    if (leaf.kind != Expr.Function || leaf.start != init || leaf.left < 0i64) { pass 152i32; }
+    Statement:fn = p.statements[leaf.left];
+    int64:private_scope = p.plan.scopes[fn.scope].parent;
+    int64:body = p.statements[fn.c].scope;
+    if (fn.kind != Stmt.Function || p.plan.scopes[private_scope].kind != RecordKind.FunctionName
+        || p.plan.scopes[private_scope].parent != SCRIPT_SCOPE || p.plan.scopes[body].parent != fn.scope
+        || p.plan.scopes[fn.scope].outer != private_scope || p.plan.scopes[private_scope].outer != SCRIPT_SCOPE) {
+        pass 153i32;
+    }
+    int64:self = raw resolve_name(@p.plan, s, body, "again");
+    int64:later = raw resolve_name(@p.plan, s, SCRIPT_SCOPE, "later");
+    int64:x = raw resolve_name(@p.plan, s, body, "x");
+    if (self < 0i64 || later < 0i64 || x < 0i64 || p.plan.bindings[self].kind != BindingKind.FunctionName
+        || p.plan.bindings[self].owner != private_scope || p.plan.bindings[self].function != leaf.left
+        || p.plan.bindings[x].cell >= 0i64 || p.plan.bindings[self].cell != 0i64
+        || p.plan.bindings[later].cell != 0i64) { pass 154i32; }
+    Node:test = p.nodes[p.statements[p.statements[fn.c].a].a];
+    Node:arms = p.nodes[test.right];
+    Node:callee = p.nodes[p.nodes[arms.left].left];
+    Node:outside = p.nodes[p.nodes[p.roots[0i64]].left];
+    if (callee.left != body || callee.right != self || p.nodes[arms.right].right != later
+        || p.nodes[test.left].right != x || outside.left != SCRIPT_SCOPE || outside.right != UNRESOLVED
+        || (raw next_node(leaf, init)) != p.nodes[p.roots[0i64]].start) { pass 155i32; }
+    pass 0i32;
+};
+
+// One parameter and one local are captured across an intervening
+// function. Repeated uses in siblings and grandchildren share one cell.
+func:forwarding = int32() never fails {
+    string:s = "function make(base){let count=base, scratch; if(false){scratch=2}"
+        + " function inc(){return ++count} return function(){return function(){return base+count+count}}}";
+    Script:p = raw new_script();
+    drop parse_script(@p, s);
+    if (p.diag.code != OK) { pass 156i32; }
+    Statement:make = p.statements[p.body];
+    Statement:body = p.statements[make.c];
+    int64:base = raw resolve_name(@p.plan, s, body.scope, "base");
+    int64:count = raw resolve_name(@p.plan, s, body.scope, "count");
+    int64:scratch = raw resolve_name(@p.plan, s, body.scope, "scratch");
+    if (base < 0i64 || count < 0i64 || scratch < 0i64
+        || p.plan.bindings[base].cell != 0i64 || p.plan.bindings[count].cell != 0i64
+        || p.plan.bindings[scratch].cell != -1i64 || p.plan.scopes[make.scope].cells != 1i64
+        || p.plan.scopes[body.scope].cells != 1i64 || p.plan.scopes[body.scope].outer != make.scope) {
+        pass 157i32;
+    }
+    Statement:inc = p.statements[p.statements[p.statements[body.a].next].next];
+    Statement:middle = p.statements[p.nodes[p.statements[inc.next].a].left];
+    Statement:inner = p.statements[p.nodes[p.statements[p.statements[middle.c].a].a].left];
+    if (middle.a >= 0i64 || inner.a >= 0i64 || p.plan.scopes[inc.scope].outer != body.scope
+        || p.plan.scopes[middle.scope].outer != body.scope || p.plan.scopes[inner.scope].outer != body.scope) {
+        pass 158i32;
+    }
+    pass 0i32;
+};
+
+func:expression_scopes = int32() never fails {
+    // A switch discriminant captures the loop slot. The case sees the
+    // later lexical declaration. The outermost i remains uncaptured.
+    string:s = "let i; for(let i=0;i<2;++i) switch(function(){return i}){case function(){return i}: let i}";
+    Script:p = raw new_script();
+    drop parse_script(@p, s);
+    if (p.diag.code != OK) { pass 159i32; }
+    Statement:iteration = p.statements[p.statements[p.body].next];
+    Statement:sw = p.statements[iteration.b];
+    int64:key = p.statements[sw.b].a;
+    int64:discriminant = p.statements[p.nodes[sw.a].left].scope;
+    int64:probe = p.statements[p.nodes[key].left].scope;
+    if (p.plan.scopes[SCRIPT_SCOPE].cells != 0i64 || p.plan.scopes[iteration.scope].cells != 1i64
+        || p.plan.scopes[sw.scope].cells != 1i64 || p.plan.scopes[discriminant].outer != iteration.scope
+        || p.plan.scopes[probe].outer != sw.scope || p.plan.scopes[sw.scope].outer != iteration.scope) {
+        pass 160i32;
+    }
+    // A flat emission walk skips both function bodies and their local
+    // references, even when the second function ends a call's argument list.
+    Script:q = raw new_script();
+    drop parse_script(@q, "0; f(function x(x){return x}, function(){return missing})");
+    if (q.diag.code != OK || q.roots.count != 2i64) { pass 161i32; }
+    int64:root = q.roots[1i64];
+    int64:i = q.nodes[root].start;
+    fixed Expr[6]:kinds = [Expr.Reference, Expr.Function, Expr.Item, Expr.Function, Expr.Item, Expr.Call];
+    for (int64:j in 0i64...kinds.len) {
+        if (i > root || q.nodes[i].kind != kinds[j]) { pass 162i32; }
+        i = raw next_node(q.nodes[i], i);
+    }
+    if (i != root + 1i64 || q.nodes[root].start != 1i64) { pass 163i32; }
+    Statement:fn = q.statements[q.nodes[2i64].left];
+    int64:use_id = q.statements[q.statements[fn.c].a].a;
+    if (q.nodes[use_id].right != q.statements[fn.b].binding
+        || q.plan.bindings[q.statements[fn.a].binding].cell >= 0i64) { pass 164i32; }
+    pass 0i32;
+};
+
+// Exercise the record API with an ordinary object as the future closure.
+// Only the nested writer is strict. Keep the identity through collection.
+func:immutable_name = int32() never fails {
+    string:s = "let f=function self(){function g(){'use strict'; self=2} self=1}";
+    Script:p = raw new_script();
+    drop parse_script(@p, s);
+    if (p.diag.code != OK) { pass 167i32; }
+    int64:init = p.statements[p.statements[p.body].a].a;
+    Statement:fn = p.statements[p.nodes[init].left];
+    Statement:body = p.statements[fn.c];
+    Statement:g = p.statements[body.a];
+    int64:inner = p.statements[g.c].scope;
+    int64:private_scope = p.plan.scopes[fn.scope].parent;
+    int64:name = p.statements[fn.a].binding;
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    h.alloc.stress = true;
+    if ((raw enter_body(@h, NO_ROOTS, @p.plan, SCRIPT_SCOPE)) != ValueStatus.Ok
+        || (raw enter_record(@h, NO_ROOTS, @p.plan, private_scope)) != ValueStatus.Ok
+        || (raw write_binding(@h, @p.plan, name, JS_NULL, true)) != ValueStatus.Invalid) { pass 168i32; }
+    HeapHandle:ref = (raw allocate_slot(@h, NO_ROOTS, ValueKind.Object, 0i64)) ??! Unreachable;
+    Value:obj = (raw reference_value(ValueKind.Object, ref)) ??! Unreachable;
+    if ((raw write_binding(@h, @p.plan, name, obj, true)) != ValueStatus.Ok
+        || (raw enter_body(@h, NO_ROOTS, @p.plan, body.scope)) != ValueStatus.Ok
+        || (raw write_binding(@h, @p.plan, name, JS_NULL, false)) != ValueStatus.Ok
+        || (raw enter_body(@h, NO_ROOTS, @p.plan, inner)) != ValueStatus.Ok
+        || (raw write_binding(@h, @p.plan, name, JS_NULL, false)) != ValueStatus.TypeError) { pass 169i32; }
+    ValueResult:read = raw read_binding(@h, @p.plan, name, false);
+    if (read.status != ValueStatus.Ok || read.value.kind != ValueKind.Object
+        || (raw slot_index(@h, ref, ValueKind.Object)) < 0i64 || !(raw verify_heap(@h))) { pass 170i32; }
+    while (h.records.count > 0i64) decreases h.records.count {
+        int64:id = h.records[h.records.count - 1i64].layout;
+        if (!(raw leave_record(@h, id))) { pass 171i32; }
+    }
+    if (!(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64 || !(raw verify_heap(@h))) { pass 172i32; }
+    pass 0i32;
+};
+
+pub func:check_captures = int32() never fails {
+    int32:r = raw private_name();
+    if (r != 0i32) { pass r; }
+    r = raw forwarding();
+    if (r != 0i32) { pass r; }
+    r = raw expression_scopes();
+    if (r != 0i32) { pass r; }
+    pass raw immutable_name();
+};

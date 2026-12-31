@@ -260,6 +260,23 @@ expressions.update(("({class:1})", "a?b=c:d=e", "a?b,c:d", "a?b:c,d", "x?.3:4", 
                     "f`${a?.b(c)}${x ? {...y} : z}`", "f`${x, y}`"))
 compare_syntax("expression", expressions)
 
+# A function expression can choose its own strictness or inherit it. Its
+# name has a separate scope, while duplicate parameters and lexical
+# conflicts still apply. The surrounding production controls the next token.
+functions = set()
+for name in ("", "f", "eval", "arguments", "yield", r"\u0066", "let", "await"):
+    for params in ("", "f", "x,x", r"x,\u0078", "arguments", "eval", "yield", "a,b,"):
+        for outer, inner in (("", ""), ("'use strict';", ""), ("", "'use strict';")):
+            for body in ("return f", "let x", "var f", "with(o){}", "return function(){return x}"):
+                functions.add(outer + "let x = function " + name + "(" + params + "){" + inner + body + "}")
+for before, after in (("void ", ""), ("(", ")()"), ("new ", "(1)"), ("let v=", " / 2"),
+                      ("fn(", ",2)"), ("`${", "}`"), ("for (let i=", ";;) break"),
+                      ("if (x) y=", "`test`"), ("x ? ", " : y"), ("switch(", "){default:break}")):
+    for body in ("return\n42", "return f(1)", "throw x", "break", "continue", "let x; var x",
+                 "return function g(){'use strict'; with(obj){}}", "return ({});"):
+        functions.add(before + "function f(x){" + body + "}" + after)
+compare_syntax("function expression", functions)
+
 # Script statements. Keep optional legacy web grammar and future productions
 # out of the reference set. Comparing parse success alone cannot distinguish
 # return-newline from a return with a value, so the core suite inspects both.

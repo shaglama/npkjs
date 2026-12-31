@@ -11,11 +11,11 @@ pub fixed int64:UNRESOLVED = -1i64;
 pub fixed int64:DYNAMIC_NAME = -2i64;
 
 #[derive(Copy)]
-pub enum:RecordKind = { GlobalObject; Function; Declarative; Block; With; };
+pub enum:RecordKind = { GlobalObject; Function; FunctionName; Declarative; Block; With; };
 
 #[derive(Copy)]
 pub enum:BindingKind = {
-    Var; Let; Const; Parameter; Function; Catch;
+    Var; Let; Const; Parameter; Function; FunctionName; Catch;
     Implicit; Undefined; NaN; Infinity;
 };
 
@@ -28,6 +28,10 @@ pub struct:Layout = {
     RecordKind:kind;
     int64:parent;
     int64:variable;
+    // A closure follows only ancestors with captured slots. Both fields
+    // are finalized after resolving references in all nested bodies.
+    int64:outer;
+    int64:cells;
     bool:strict;
     int64:first;
     int64:last;
@@ -47,6 +51,8 @@ pub struct:Binding = {
     int64:declaration;
     int64:function;
     int64:argument;
+    // Compact cell index within the owner, or -1 for an uncaptured slot.
+    int64:cell;
 };
 
 pub struct:Plan = {
@@ -65,7 +71,7 @@ pub func:add_layout = int64(Plan->:q, RecordKind:kind, int64:parent, bool:strict
     int64:variable = id;
     if (kind != RecordKind.GlobalObject && kind != RecordKind.Function) { variable = q.scopes[parent].variable; }
     drop list_push(@q.scopes, Layout{ kind: kind, parent: parent, variable: variable, strict: strict,
-        first: -1i64, last: -1i64, count: 0i64 });
+        outer: -1i64, cells: 0i64, first: -1i64, last: -1i64, count: 0i64 });
     pass id;
 };
 
@@ -113,4 +119,25 @@ pub func:resolve_name = int64(Plan->:q, string:s, int64:start, string:w) never f
         owner = q.scopes[owner].parent;
     }
     pass UNRESOLVED;
+};
+
+// Repeated uses and sibling closures share a cell. A nested block in
+// the same function uses the active record directly.
+pub func:note_capture = NIL(Plan->:q, int64:scope, int64:id) never fails {
+    if (id < 0i64 || q.bindings[id].cell >= 0i64) { pass NIL; }
+    int64:owner = q.bindings[id].owner;
+    if (q.scopes[scope].variable == q.scopes[owner].variable) { pass NIL; }
+    q.bindings[id].cell = q.scopes[owner].cells;
+    q.scopes[owner].cells += 1i64;
+    pass NIL;
+};
+
+// Parents precede children. A function that does not read an outer
+// binding can still create a child that needs it after both have escaped.
+pub func:link_captures = NIL(Plan->:q) never fails {
+    for (int64:i in 1i64...q.scopes.count) {
+        int64:parent = q.scopes[i].parent;
+        q.scopes[i].outer = is (q.scopes[parent].cells > 0i64) : parent : q.scopes[parent].outer;
+    }
+    pass NIL;
 };

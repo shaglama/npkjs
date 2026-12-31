@@ -69,7 +69,7 @@ pub func:parameters = int64(Script->:p, string:s) never fails {
 };
 
 pub func:strict_signature = NIL(Script->:p, string:s, Token:name, int64:args) never fails {
-    if (raw restricted_binding(raw name_value(s, name))) {
+    if (name.kind == Kind.Name && raw restricted_binding(raw name_value(s, name))) {
         drop diagnose(@p.diag, SYNTAX, name.lo, "invalid binding in strict mode");
         pass NIL;
     }

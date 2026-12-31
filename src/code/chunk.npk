@@ -75,6 +75,7 @@ func:valid_plan = bool(Plan->:q, int64:source_len) never fails {
     int64:total = 0i64;
     for (int64:i in 0i64...q.scopes.count) {
         Layout:l = q.scopes[i];
+        if (l.cells != 0i64 || l.outer != -1i64) { pass false; }
         if (l.variable != GLOBAL_OBJECT || l.count < 0i64 || l.count > q.bindings.count - total
             || l.strict != q.scopes[GLOBAL_OBJECT].strict) { pass false; }
         if (i == GLOBAL_OBJECT) {
@@ -87,7 +88,7 @@ func:valid_plan = bool(Plan->:q, int64:source_len) never fails {
         for (int64:j in 0i64...l.count) {
             if (id <= last || id >= q.bindings.count) { pass false; }
             Binding:b = q.bindings[id];
-            if (b.slot != j || b.owner != i || b.token.lo < 0i64 || b.token.hi <= b.token.lo
+            if (b.slot != j || b.cell != -1i64 || b.owner != i || b.token.lo < 0i64 || b.token.hi <= b.token.lo
                 || b.token.hi > source_len) { pass false; }
             if (i == GLOBAL_OBJECT) {
                 if (b.kind != BindingKind.Var && b.kind != BindingKind.Implicit
