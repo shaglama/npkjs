@@ -76,6 +76,19 @@ pub func:reserve_element_edit = bool(Heap->:h, RootViews:views, HeapHandle:ref, 
     pass false;
 };
 
+// Materialize a VM error only when execution transfers to a handler.
+// Its message is owned by the cell and counted against the guest heap.
+pub func:allocate_exception = ValueResult(Heap->:h, RootViews:views, Diagnostic->:d) never fails {
+    if (d.code != UNCAUGHT || d.guest == GuestError.Thrown || d.offset < 0i64) { pass INVALID_VALUE; }
+    HeapHandle:ref = (raw allocate_slot(h, views, ValueKind.Object, d.message.len)) ?? NO_HANDLE;
+    if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
+    int64:i = raw slot_index(h, ref, ValueKind.Object);
+    Diagnostic:info = raw no_error();
+    drop uncaught(@info, d.guest, d.offset, d.message);
+    h.cells[i].fields = Fields.Exception(move(info));
+    pass raw value_ok((raw reference_value(ValueKind.Object, ref)) ??! Unreachable);
+};
+
 pub func:allocate_closure = ValueResult(Heap->:h, RootViews:views, int64:body, Value:outer) never fails {
     if (body < 0i64 || (raw context_layout(h, outer)) < -1i64) { pass INVALID_VALUE; }
     Value[1]:parent = [outer];

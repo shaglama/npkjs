@@ -1,6 +1,7 @@
 mod:verify;
 
 use "../value/value.npk".*;
+use "../contracts.npk".*;
 use "../value/limbs.npk".*;
 use "../value/symbol.npk".*;
 use "./slots.npk".*;
@@ -80,6 +81,10 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
                 previous = item.index;
             }
             pass true;
+        },
+        (Fields.Exception(info)) {
+            pass h.cells[i].kind == ValueKind.Object && info.code == UNCAUGHT
+                && info.guest != GuestError.Thrown && info.offset >= 0i64 && info.message.len == h.cells[i].aux_bytes;
         },
         (Fields.Closure(fn)) {
             pass h.cells[i].kind == ValueKind.Object && fn.body >= 0i64 && h.cells[i].aux_bytes == 0i64

@@ -5,13 +5,13 @@
 
 **npkjs is an experimental JavaScript engine and command-line runtime written in [Nitpick](https://github.com/alternative-intelligence-cp/nitpick).** The goal is a single static executable for x86-64 Linux that can run a script, start a REPL, load modules and serve HTTP. The parser, bytecode interpreter, garbage collector and event loop will all exercise the Nitpick compiler.
 
-**Status** · The [shell](roadmap/runtime.md) runs small JavaScript programs with `var`, `let` and `const` declarations, nested blocks, assignments, `typeof`, `++` and `--`. You can calculate with Numbers and BigInts, compare values, use bitwise operators, build strings and choose a result with `?:`, `&&`, `||` or `??`. It executes `if`, `while`, `do…while`, classic `for`, `switch`, labels, `break` and `continue`. You can [call functions](tests/cli/functions.py), write [arrows](tests/cli/arrows.py), pass callbacks, recurse and return closures. The engine parses the whole script, verifies its bytecode and executes it without another JavaScript runtime.
+**Status** · The [shell](roadmap/runtime.md) runs small JavaScript programs with `var`, `let` and `const` declarations, nested blocks, assignments, `typeof`, `++` and `--`. You can calculate with Numbers and BigInts, compare values, use bitwise operators, build strings and choose a result with `?:`, `&&`, `||` or `??`. It executes `if`, `while`, `do…while`, classic `for`, `switch`, labels, `break` and `continue`. You can [throw and catch values](tests/cli/exceptions.py), [call functions](tests/cli/functions.py), write [arrows](tests/cli/arrows.py), pass callbacks, recurse and return closures. The engine parses the whole script, verifies its bytecode and executes it without another JavaScript runtime.
 
 The shell accepts a leading hashbang, comments, Unicode whitespace and escaped identifiers. For example, `\u0063onsole.l\u{6f}g(42)` prints `42`. The shell supplies a single-argument `console.log` intrinsic. Declaring a local `console` hides it.
 
 The scanner also recognizes [punctuators and regular expression boundaries](tests/unit/lexical.npk). The syntax checker handles [quoted strings and templates](tests/unit/strings.npk), including nested substitutions. It also checks [expression precedence](tests/unit/expressions.npk), assignment targets, calls, `new`, optional chains and spread in calls, arrays and data objects.
 
-`--check` parses [statements](tests/unit/statements.npk) including blocks, declarations with simple names, conditionals, loops, switches and exception handling. It accepts ordinary function declarations and [named and anonymous function expressions](tests/cli/functions.py) with [default values](tests/cli/parameters.py) and a final [rest parameter](tests/cli/rest.py). It checks labels, strict directives and conflicting bindings. `for…in`, `for…of`, exception handling and general property access are syntax-only. Destructuring, async arrows, classes, regular expression validation, modules and async I/O are ahead. See [progress](roadmap/STATUS.md) and the [implementation plan](roadmap/README.md). Both npkjs and its compiler are experimental. Use trusted inputs.
+`--check` parses [statements](tests/unit/statements.npk) including blocks, declarations with simple names, conditionals, loops, switches and exception handling. It accepts ordinary function declarations and [named and anonymous function expressions](tests/cli/functions.py) with [default values](tests/cli/parameters.py) and a final [rest parameter](tests/cli/rest.py). It checks labels, strict directives and conflicting bindings. `for…in`, `for…of`, `finally` and general property access are syntax-only. Destructuring, async arrows, classes, regular expression validation, modules and async I/O are ahead. See [progress](roadmap/STATUS.md) and the [implementation plan](roadmap/README.md). Both npkjs and its compiler are experimental. Use trusted inputs.
 
 ## Build and run
 
@@ -82,6 +82,7 @@ build/O2/npkjs examples/pipeline.js
 # 50 °C = 122 °F = 323.15 K
 # 75 °C = 167 °F = 348.15 K
 # 100 °C = 212 °F = 373.15 K
+build/O2/npkjs examples/orders.js
 build/O2/npkjs examples/operators.js
 build/O2/npkjs examples/strings.js
 build/O2/npkjs examples/numbers.js
@@ -148,6 +149,22 @@ add(3)
 
 The result is `42`. An expression body returns its value. Use `return` inside a block body. The [temperature converter](examples/pipeline.js) combines both forms to build reusable pipelines from small functions.
 
+`throw` passes a value to the nearest active `catch`, even across a function call. The [order demo](examples/orders.js) uses this to reject an order without stopping the queue. Try this smaller example with `build/O2/npkjs -p`.
+
+```js
+function reserve(quantity) {
+    if (quantity > 7) throw quantity - 7
+    return quantity
+}
+try {
+    reserve(10)
+} catch (shortfall) {
+    "Need " + shortfall + " more"
+}
+```
+
+The result is `Need 3 more`. You can also catch runtime errors such as BigInt division by zero. Use `catch { … }` to handle a failure without naming it. Error objects retain their identity when rethrown. Error properties, stack traces and `finally` are still pending. Resource limits always stop the run.
+
 The engine has [internal Symbol operations](src/value/symbol.npk). Two local Symbols with the same description are distinct. Looking up the same string in the registry returns the same Symbol across realm tables in one heap. The [tests](tests/unit/symbols.npk) also check that private names stay out of public property keys. The shell can parse calls such as `Symbol.for("x")` with `--check`. Running them still gives an unsupported-feature diagnostic. The public constructor and prototype are planned for [06.01](roadmap/steps/06-library.md).
 
 ## Limit a run
@@ -172,7 +189,7 @@ The suite checks [byte I/O](tests/seed.npk), [identifier properties for every co
 
 The [heap tests](tests/unit/heap.npk) keep 4,097 references alive while storage grows, then release and reuse alternating slots. They check that stale handles fail and that a refused allocation leaves the byte counts intact. The [string tests](tests/unit/guest_strings.npk) cover slicing, joining, interning and stale constants. A separate CLI check sends all 65,536 UTF-16 units through the output encoder.
 
-The [collector tests](tests/unit/collection.npk) check every directed graph and root set on three objects. They also build a chain 32,768 links deep and a group of 8,192 objects with cycles. These are internal heap tests. JavaScript object creation is still ahead.
+The [collector tests](tests/unit/collection.npk) check every directed graph and root set on three objects. They also build a chain 32,768 links deep and a group of 8,192 objects with cycles. These tests use internal objects. General object literals and constructors remain pending.
 
 The [closure tests](tests/unit/closures.npk) exercise the VM’s binding records directly. They keep a counter alive after its defining scope exits, share updates between sibling closures and give each loop iteration its own captured `let` bindings. The [call tests](tests/unit/calls.npk) verify bytecode after the parse tree is gone and retry after every allocation refusal in a program with escaped loop closures.
 
@@ -184,7 +201,7 @@ Run `python3 -B tests/unit/bigint_model.py` for an optional [comparison with Pyt
 
 With Node.js installed, `python3 -B tests/unit/coercion_model.py` compares 14 [conversion results](tests/unit/coerceprobe.npk) per input for 3,540 UTF-16 strings. These include every midpoint for clamping a byte, strings containing unpaired surrogates and large signed numbers.
 
-After the suite passes, `python3 tests/cli/differential.py` optionally compares both builds with a locally installed Node.js. It checks 1,101 binding cases, 1,280 expression branches, 1,255 statement cases, 1,020 call cases, 1,000 defaults, 1,000 rest cases, 384 nested assignments, 1,177 `arguments` cases, 2,088 receiver cases and 1,920 arrow cases under forced collection for matching results, output order and error classes. The suite covers primitive comparisons, shifts, BigInt operations and special powers, plus 3,000 arithmetic expressions, 94 identifier cases, 322 numeric spellings, 289 string and template cases, 1,017 expression syntax cases, 1,040 function expression syntax cases, 480 default parameter syntax cases, 512 rest signatures, 1,136 arrow syntax cases and 577 statement syntax cases. A [test-only reader](tests/unit/textprobe.npk) compares 1,200 raw and cooked UTF-16 values with Node.js. The script also compares the exact output bytes of 2,416 string expressions.
+After the suite passes, `python3 tests/cli/differential.py` optionally compares both builds with a locally installed Node.js. It checks 1,101 binding cases, 1,280 expression branches, 1,255 statement cases, 1,020 call cases, 1,000 defaults, 1,000 rest cases, 384 nested assignments, 1,177 `arguments` cases, 2,088 receiver cases, 1,920 arrow cases and 1,312 exception cases under forced collection for matching results, output order and error classes. The suite covers primitive comparisons, shifts, BigInt operations and special powers, plus 3,000 arithmetic expressions, 94 identifier cases, 322 numeric spellings, 289 string and template cases, 1,017 expression syntax cases, 1,040 function expression syntax cases, 480 default parameter syntax cases, 512 rest signatures, 1,136 arrow syntax cases and 577 statement syntax cases. A [test-only reader](tests/unit/textprobe.npk) compares 1,200 raw and cooked UTF-16 values with Node.js. The script also compares the exact output bytes of 2,416 string expressions.
 
 The same script checks decimal output on both sides of every positive, representable power of two. A [Number probe](tests/unit/numberprobe.npk) compares arithmetic, equality and decimal round trips on 2,624 pairs of binary64 values, including subnormals, infinities and NaNs. An independent rational model checks nondecimal output. The script also checks agreement between builds on 1,000 byte inputs.
 

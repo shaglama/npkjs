@@ -46,11 +46,9 @@ func:run_input = int32(Input->:input, Stats->:stats) never fails {
     if (p.diag.code == OK) { pass OK; }
     string:category = "InternalError";
     if (p.diag.code == UNCAUGHT) {
-        pick (p.diag.guest) {
-            (GuestError.Syntax) { category = "SyntaxError"; },
-            (GuestError.Type) { category = "TypeError"; },
-            (GuestError.Reference) { category = "ReferenceError"; },
-            (GuestError.Range) { category = "RangeError"; }
+        category = raw guest_category(p.diag.guest);
+        if (p.diag.guest == GuestError.Thrown) {
+            p.diag.message = raw diagnostic_text(p.diag.message);
         }
     }
     if (p.diag.code == UNSUPPORTED) { category = "Unsupported"; }

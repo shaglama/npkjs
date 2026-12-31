@@ -1,0 +1,140 @@
+mod:exceptions;
+
+use "./compile.npk".*;
+use "../../src/contracts.npk".*;
+use "../../src/work.npk".*;
+use "../../src/code/chunk.npk".*;
+use "../../src/resolve/layout.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/vm/run.npk".*;
+
+// Even a function which never runs must have well-nested ranges and
+// exactly one exception value at every catch, with no saved references.
+func:check_handlers = int32() never fails {
+    string:s = "function f(){try{try{throw 1}catch(inner){throw inner}}catch(outer){return outer}}";
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    Chunk:c = raw compile(@h, s);
+    List<StackMap>:maps = raw list_init::<StackMap>(c.instructions.count);
+    if ((raw verify_maps(@c, @h, s.len, @maps)) != 2i64 || c.handlers.count != 2i64) { pass 1i32; }
+    Handler:a = c.handlers[0i64];
+    Handler:b = c.handlers[1i64];
+    int64:site = b.start + 2i64;
+    if (c.instructions[site].op != Op.Throw || maps[site].handler != 1i64
+        || maps[b.catch_pc].handler != 0i64 || maps[a.catch_pc].handler != -1i64
+        || maps[b.catch_pc].entry != a.start || maps[a.catch_pc].entry != -1i64
+        || maps[b.catch_pc].height != 2i64 || maps[b.catch_pc].target != -1i64
+        || maps[a.catch_pc].height != 2i64 || maps[a.catch_pc].target != -1i64) { pass 2i32; }
+
+    c.handlers[1i64].start = a.start;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 3i32; }
+    c.handlers[1i64] = b;
+    c.handlers[1i64].catch_pc = c.instructions.count;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 4i32; }
+    c.handlers[1i64] = b;
+    // A well-formed outer handler cannot be borrowed by the nested try.
+    c.handlers[1i64].catch_pc = a.catch_pc;
+    c.handlers[1i64].after = a.after;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 5i32; }
+    c.handlers[1i64] = b;
+    c.instructions[b.catch_pc - 1i64].operand = b.catch_pc;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 6i32; }
+    c.instructions[b.catch_pc - 1i64].operand = b.after;
+    c.instructions[b.catch_pc].op = Op.Enter;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 7i32; }
+    c.instructions[b.catch_pc].op = Op.Catch;
+    c.instructions[site - 1i64].op = Op.Clear;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 8i32; }
+    c.instructions[site - 1i64].op = Op.Const;
+    if ((raw verify(@c, @h, s.len)) != 2i64) { pass 9i32; }
+    c.handlers[0i64].after = b.after;
+    c.instructions[a.catch_pc - 1i64].operand = b.after;
+    Diagnostic:d = raw no_error();
+    discard(raw execute(@c, @h, s.len, false, @d));
+    if (d.code != INTERNAL || h.alloc.requests != 0i64 || h.work.instructions != 0i64) { pass 10i32; }
+    pass 0i32;
+};
+
+func:reclaimed = bool(Heap->:h) never fails {
+    pass h.records.count == 0i64 && h.roots.count == 0i64 && !(raw scope_active(h))
+        && raw verify_heap(h) && raw collect_heap(h, NO_ROOTS) && h.live == 0i64 && h.aux_bytes == 0i64;
+};
+
+// A generated error contains its own message after catch has exited.
+// Releasing this last reference also releases that storage.
+func:check_error_object = int32() never fails {
+    string:s = "try{missing}catch(e){e}";
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    h.alloc.stress = true;
+    Chunk:c = raw compile(@h, s);
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute(@c, @h, s.len, false, @d);
+    if (d.code != OK || v.kind != ValueKind.Object || h.records.count != 0i64) { pass 11i32; }
+    VmRoots:vm = raw new_vm_roots(1i64);
+    drop list_push(@vm.operands, v);
+    if (!(raw collect_vm(@h, @c, @vm)) || h.live != 1i64 || !(raw verify_heap(@h))
+        || !(raw exception_info(@h, v, @d)) || d.guest != GuestError.Reference || d.offset != 4i64
+        || d.code != UNCAUGHT || !string_equals(d.message, "name is not defined")
+        || h.aux_bytes != d.message.len) { pass 12i32; }
+    discard(raw list_pop(@vm.operands));
+    if (!(raw reclaimed(@h)) || raw valid_value(@h, v)) { pass 13i32; }
+    pass 0i32;
+};
+
+// Exercise both explicit throws through a default and a VM error
+// interrupting a compound assignment. Reuse the same chunk after failure.
+func:exercise_throw = int32(bool:generated, bool:stress, int64:budget, int64:refusal) never fails {
+    string:s = "let g;function fail(x){throw ()=>++x}function run(x=fail(4)){}try{run()}catch(e){g=()=>e()}g()+g()";
+    if (generated) {
+        s = "let g;function f(x){try{x+=missing}catch(e){return ()=>e}}g=f(7);"
+            + "let v=g();try{throw v}catch(other){other===g()?7:0}";
+    }
+    int64:cost = is (generated) : 61i64 : 71i64;
+    int64:allocations = is (generated) : 17i64 : 25i64;
+    int64:instructions = is (generated) : 41i64 : 47i64;
+    flt64:expected = is (generated) : 7.0f64 : 11.0f64;
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    h.alloc.stress = stress;
+    Chunk:c = raw compile(@h, s);
+    if (h.alloc.requests != 0i64) { pass 14i32; }
+    h.work = raw new_work(budget);
+    h.alloc.fail_at = refusal;
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute(@c, @h, s.len, false, @d);
+    if (budget < cost || refusal != 0i64) {
+        if (d.code != LIMIT_ERROR || v.kind != ValueKind.Empty || !(raw reclaimed(@h))
+            || (refusal != 0i64 && h.alloc.requests != refusal)) { pass 15i32; }
+        h.work = raw new_work(cost);
+        h.alloc.fail_at = 0i64;
+        d = raw no_error();
+        v = raw execute(@c, @h, s.len, false, @d);
+    } else if (h.alloc.requests != allocations) { pass 16i32; }
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != expected || h.work.used != cost
+        || h.work.instructions != instructions || !(raw reclaimed(@h))) { pass 17i32; }
+    pass 0i32;
+};
+
+pub func:check_exceptions = int32() never fails {
+    int32:status = raw check_handlers();
+    if (status != 0i32) { pass status; }
+    status = raw check_error_object();
+    if (status != 0i32) { pass status; }
+    for (int64:mode in 0i64...2i64) {
+        for (int64:kind in 0i64...2i64) {
+            bool:generated = kind != 0i64;
+            int64:cost = is (generated) : 61i64 : 71i64;
+            int64:allocations = is (generated) : 17i64 : 25i64;
+            for (int64:j in 0i64...cost + 2i64) {
+                status = raw exercise_throw(generated, mode != 0i64, j, 0i64);
+                if (status != 0i32) { pass status; }
+            }
+            for (int64:j in 1i64...allocations + 1i64) {
+                status = raw exercise_throw(generated, mode != 0i64, cost, j);
+                if (status != 0i32) { pass status; }
+            }
+        }
+    }
+    pass 0i32;
+};

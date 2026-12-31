@@ -912,3 +912,46 @@ for script in ("", "'use strict';"):
                     arrow_calls.append(script + "function make(x){let a=arguments;" + prefix +
                                        "return (" + head + ")=>{" + body + "return ()=>" + expr + "}}make(1)()()")
 compare_effects("arrow", arrow_calls)
+
+# Observe successful exits, rethrows, empty completions and the values
+# visible to callers after unwinding expressions in progress.
+exceptions = []
+for strict in ("", "'use strict';"):
+    for value in ("undefined", "null", "false", "-0", "7", "NaN", "'caught'", "9007199254740993n"):
+        for arm in ("{}", "(e){}", "(e){e}", "(e){let x=e;x}", "(e){console.log(e);e=3;e}",
+                    "(e){console.log(typeof e);throw e}", "(e){throw ()=>e}"):
+            for action in ("x", "throw x", "fail(x)", "nested(x)", "defaults()", "(()=>{throw x})()"):
+                exceptions.append(strict + "let x=" + value + ";function fail(v){throw v}"
+                                  "function nested(v){try{fail(v)}catch(t){console.log(t);throw t}}"
+                                  "function defaults(a=fail(x)){return a}"
+                                  "99;try{try{1;" + action + "}catch" + arm +
+                                  "}catch(f){typeof f==='function'?f():f}")
+
+for strict in ("", "'use strict';"):
+    for operation in ("missing", "missing++", "x;let x", "const x=4;x=0", "1n/0n", "1n+2", "1n**-1n",
+                      "null[0]", "null[1]++", "null[1]=log(1)", "0(log(2))", "((v=w,w=1)=>v)()",
+                      "((...r)=>r.length=-1)()", "log(3);throw this"):
+        for catch in ("return typeof e", "return ()=>e", "throw e", "throw typeof e", "return e===this"):
+            exceptions.append(strict + "function log(x){console.log(x);return x}"
+                              "function f(){try{" + operation + "}catch(e){" + catch + "}}"
+                              "try{let v=f();typeof v==='function'?typeof v():v}"
+                              "catch(x){console.log(typeof x);try{throw x}catch(y){x===y}}")
+
+# Alternate catches within a suspended caller and outside it. Both the
+# receiver and a compound assignment can be pending when the callee throws.
+exception_rng = random.Random(407)
+for _ in range(500):
+    prefix = exception_rng.choice(("", "'use strict';"))
+    fail = exception_rng.choice(("throw x", "throw -x", "throw x+1", "return x", "throw ++x", "throw x*2"))
+    recover = exception_rng.choice(("return e", "return e+1", "throw e", "throw 2*e", "return -e"))
+    factory = exception_rng.choice(("function pack(...a){return a}", "function pack(){return arguments}"))
+    store = exception_rng.choice(("a[1]+=", "b[1]=", "a[1]&&=", "b[1]-=", "n+=", ""))
+    expr = exception_rng.choice(("a[1]++", "b[1]", "++n", "n=4", "f(n)"))
+    for _ in range(exception_rng.randrange(1, 9)):
+        expr = exception_rng.choice(("a[0]", "b[0]", "f", "rescue", "init")) + "(" + expr + ")"
+    exceptions.append(prefix + factory + "let n=2;function f(x){console.log(x);" + fail + "}"
+                      "function rescue(x){try{return f(x)}catch(e){console.log(e);" + recover + "}}"
+                      "function init(x,y=f(x)){return y}function plus(x){return this[1]+x}"
+                      "let a=pack(plus,3),b=pack(rescue,5);try{console.log(" + store + expr +
+                      ")}catch(e){console.log(e);n+=e}console.log(a[1]);console.log(b[1]);n")
+compare_effects("exception", exceptions)

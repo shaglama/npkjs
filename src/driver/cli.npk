@@ -31,23 +31,32 @@ func:arg_text = string(cstring:arg) never fails {
     pass string_from_bytes(arg.ptr, arg.len) + "";
 };
 
-// Keep control characters in filenames from manufacturing diagnostic lines.
-func:display_name = string(string:name) never fails {
+// Escape controls in filenames and uncaught values in one bounded pass
+// over the output. Repeated string concatenation would copy long prefixes.
+pub func:diagnostic_text = string(string:name) never fails {
+    int64:n = name.len;
+    for (int64:i in 0i64...name.len) {
+        if (name.ptr[i] < 32u8 || name.ptr[i] == 127u8) { n += 3i64; }
+    }
+    if (n == name.len) { pass name + ""; }
     string:hex = "0123456789abcdef";
-    string:out = "";
-    int64:lo = 0i64;
+    buffer:out = buffer_new(n);
+    int64:k = 0i64;
     for (int64:i in 0i64...name.len) {
         uint8:b = name.ptr[i];
         if (b < 32u8 || b == 127u8) {
-            int64:upper = (b => int64) / 16i64;
-            int64:lower = (b => int64) % 16i64;
-            out = out + (string_slice(name, lo, i) ?| "") + "\\x"
-                + (string_slice(hex, upper, upper + 1i64) ?| "")
-                + (string_slice(hex, lower, lower + 1i64) ?| "");
-            lo = i + 1i64;
+            out[k] = 92u8;
+            out[k + 1i64] = 120u8;
+            out[k + 2i64] = hex.ptr[(b => int64) / 16i64];
+            out[k + 3i64] = hex.ptr[(b => int64) % 16i64];
+            k += 4i64;
+        } else {
+            out[k] = b;
+            k += 1i64;
         }
     }
-    pass out + (string_slice(name, lo, name.len) ?| "");
+    string:view = string_from_bytes(out.ptr, out.len);
+    pass string_slice(view, 0i64, n) ?! Unreachable;
 };
 
 // Negative sentinel for an invalid argument. Check the next digit
@@ -119,7 +128,7 @@ pub func:read_args = int32(cstring[]:argv, Input->:input) never fails {
     } else if (first.len > 1i64 && first.ptr[0i64] == 45u8) {
         pass raw usage_error();
     }
-    input.label = raw display_name(raw arg_text(argv[i]));
+    input.label = raw diagnostic_text(raw arg_text(argv[i]));
     if (string_equals(input.label, "-")) {
         input.label = "<stdin>";
         pass raw load_bytes(0i32 =>! fd, @input.body);

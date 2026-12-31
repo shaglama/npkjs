@@ -12,6 +12,7 @@ use "../heap/utf16.npk".*;
 pub enum:Op = {
     Const; Undefined; This; Log; Pop; End;
     Body; Argument; IfDefined; StartBody; Closure; Call; Return; NextIteration;
+    Try; Catch; Throw;
     Jump; JumpFalse; And; Or; Coalesce; AndAssign; OrAssign; CoalesceAssign;
     Begin; Clear; Complete; Mark; Clause; Go; Unless; Transfer; Case; NoMatch;
     EnterSwitch; Enter; Leave; Init; Load; LoadType; Target; Read; Store;
@@ -48,7 +49,13 @@ pub struct:Instruction = {
 #[derive(Copy)]
 pub struct:BodyCode = { int64:pc; int64:parameters; };
 
+// One protected block per entry in instruction order. Its normal
+// exit skips the handler. Both blocks end in matching Leave instructions.
+#[derive(Copy)]
+pub struct:Handler = { int64:start; int64:catch_pc; int64:after; };
+
 pub struct:Chunk = {
+    List<Handler>:handlers;
     List<BodyCode>:bodies;
     Plan:plan;
     List<Value>:constants;
@@ -58,6 +65,7 @@ pub struct:Chunk = {
 pub func:new_chunk = Chunk() never fails {
     pass Chunk{
         plan: raw new_plan(),
+        handlers: raw list_init::<Handler>(1i64),
         bodies: raw list_init::<BodyCode>(4i64),
         constants: raw list_init::<Value>(16i64),
         instructions: raw list_init::<Instruction>(32i64)
@@ -161,6 +169,7 @@ func:valid_binding = bool(Plan->:q, Binding:b, Layout:l, int64:parameters) never
     }
     if (b.function != -1i64) { pass false; }
     if (b.kind == BindingKind.Var) { pass variable; }
+    if (b.kind == BindingKind.Catch) { pass l.kind == RecordKind.Block && b.slot == 0i64; }
     if (b.kind == BindingKind.Let || b.kind == BindingKind.Const) {
         pass l.kind == RecordKind.Block || l.kind == RecordKind.Declarative;
     }
@@ -263,7 +272,8 @@ pub func:statement_jump = bool(Op:op) never fails {
 
 func:statement_op = bool(Op:op) never fails {
     pass op == Op.Begin || op == Op.Clear || op == Op.Complete || op == Op.Mark
-        || op == Op.Clause || op == Op.EnterSwitch || raw statement_jump(op);
+        || op == Op.Clause || op == Op.EnterSwitch || op == Op.Try || op == Op.Catch
+        || op == Op.Throw || raw statement_jump(op);
 };
 
 pub func:is_jump = bool(Op:op) never fails {
@@ -280,7 +290,8 @@ pub struct:StackMap = {
     int64:target;  // -1 if empty
     int64:region;
     int64:body;
-    int64:entry;   // PC of the active Enter, or -1 at body scope
+    int64:entry;   // PC of the active block entry, or -1 at body scope
+    int64:handler; // Innermost protected range in this body, or -1
     int64:last_init;
 };
 
@@ -346,6 +357,8 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
     bool:control = c.instructions[0i64].op == Op.Begin;
     int64:region = 0i64;
     int64:entry = -1i64;
+    int64:handler = -1i64;
+    int64:next_handler = 0i64;
     int64:last_init = -1i64;
     buffer:initialized = buffer_new(c.plan.bindings.count);
     for (int64:i in 0i64...initialized.len) { initialized[i] = 0u8; }
@@ -372,7 +385,7 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             control = true;
         }
         drop list_push(maps, StackMap{ height: -1i64, target: -1i64, region: region,
-            body: body, entry: entry, last_init: last_init });
+            body: body, entry: entry, handler: handler, last_init: last_init });
         if (raw statement_op(op)) {
             if (!control || (op == Op.Begin && pc != 0i64)) { pass false; }
             if (op == Op.Clause && (entry < 0i64 || c.instructions[entry].op != Op.EnterSwitch)) { pass false; }
@@ -417,17 +430,44 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             if (arg < 0i64 || arg >= c.constants.count) { pass false; }
         } else if (op == Op.Log) {
             if (arg != 1i64) { pass false; }
-        } else if (op == Op.Enter || op == Op.EnterSwitch || op == Op.Leave) {
+        } else if (op == Op.Enter || op == Op.EnterSwitch || op == Op.Try || op == Op.Catch || op == Op.Leave) {
             if (arg < 2i64 || arg >= c.plan.scopes.count) { pass false; }
             if (op != Op.Leave) {
                 if (entered[arg] != 0u8 || c.plan.scopes[arg].kind != RecordKind.Block
                     || c.plan.scopes[arg].parent != scope) { pass false; }
+                int64:first = c.plan.scopes[arg].first;
+                bool:bound = first >= 0i64 && c.plan.bindings[first].kind == BindingKind.Catch;
+                if (op == Op.Try) {
+                    if (next_handler >= c.handlers.count) { pass false; }
+                    Handler:r = c.handlers[next_handler];
+                    if (r.start != pc || r.catch_pc < pc + 3i64 || r.catch_pc >= count
+                        || r.after < r.catch_pc + 2i64 || r.after >= count
+                        || c.instructions[r.catch_pc].op != Op.Catch || c.instructions[r.after].op != Op.Mark
+                        || c.instructions[r.catch_pc - 1i64].op != Op.Go
+                        || c.instructions[r.catch_pc - 1i64].operand != r.after) { pass false; }
+                    handler = next_handler;
+                    next_handler += 1i64;
+                }
+                if (op == Op.Catch) {
+                    // Only the exceptional edge supplies the second value.
+                    if (pc < 3i64 || c.instructions[pc - 2i64].op != Op.Leave) { pass false; }
+                    int64:opening = (<-maps)[pc - 2i64].entry;
+                    if (opening < 0i64 || c.instructions[opening].op != Op.Try) { pass false; }
+                    if (bound) { initialized[first] = 1u8; }
+                } else if (bound) { pass false; }
                 entered[arg] = 1u8;
                 entry = pc;
                 last_init = -1i64;
                 scope = arg;
             } else {
                 if (scope != arg || entry < 0i64) { pass false; }
+                // Pair each endpoint with its exact lexical opener.
+                // This also excludes overlapping ranges and sibling bodies.
+                if (c.instructions[entry].op == Op.Try) {
+                    if (handler < 0i64 || c.handlers[handler].catch_pc != pc + 2i64) { pass false; }
+                    handler = (<-maps)[entry].handler;
+                } else if (c.instructions[entry].op == Op.Catch
+                    && c.instructions[entry - 1i64].operand != pc + 1i64) { pass false; }
                 last_init = (<-maps)[entry].last_init;
                 entry = (<-maps)[entry].entry;
                 scope = c.plan.scopes[arg].parent;
@@ -464,7 +504,7 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             Op:dest = c.instructions[arg].op;
             if (op == Op.IfDefined && (!params || pc == 0i64 || c.instructions[pc - 1i64].op != Op.Argument
                 || arg <= pc || dest != Op.Init || c.instructions[arg].operand != formal)) { pass false; }
-            if (dest == Op.IfDefined || dest == Op.Read || raw is_update(dest) || raw logical_store(dest)
+            if (dest == Op.Catch || dest == Op.IfDefined || dest == Op.Read || raw is_update(dest) || raw logical_store(dest)
                 || (dest == Op.TypeOf && arg > 0i64 && c.instructions[arg - 1i64].op == Op.LoadType)) {
                 pass false;
             }
@@ -476,6 +516,7 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
         if (op == Op.End && (body != SCRIPT_SCOPE || entry >= 0i64
             || (pc + 1i64 < count && c.instructions[pc + 1i64].op != Op.Body))) { pass false; }
     }
+    if (handler >= 0i64 || next_handler != c.handlers.count) { pass false; }
     if (params || entry >= 0i64 || c.instructions[count - 1i64].op != (is (body == SCRIPT_SCOPE) : Op.End : Op.Return)) {
         pass false;
     }
@@ -484,7 +525,7 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
     }
     for (int64:i in 0i64...initialized.len) {
         BindingKind:k = c.plan.bindings[i].kind;
-        if ((k == BindingKind.Let || k == BindingKind.Const) && initialized[i] == 0u8) { pass false; }
+        if ((k == BindingKind.Let || k == BindingKind.Const || k == BindingKind.Catch) && initialized[i] == 0u8) { pass false; }
     }
     for (int64:pc in 0i64...count) {
         if (raw is_jump(c.instructions[pc].op) && !(raw legal_edge(c, maps, pc))) { pass false; }
@@ -514,7 +555,12 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
         int64:start = c.bodies[i].pc;
         if (start >= 0i64 && !(raw join_edge(maps, @queue, start, 0i64, -1i64))) { pass 0i64; }
     }
-    int64:peak = 1i64;
+    // On a throw the VM discards the whole expression, including
+    // all saved targets, and publishes the exception above completion.
+    for (int64:i in 0i64...c.handlers.count) {
+        if (!(raw join_edge(maps, @queue, c.handlers[i].catch_pc, 2i64, -1i64))) { pass 0i64; }
+    }
+    int64:peak = is (c.handlers.count > 0i64) : 2i64 : 1i64;
     // A control-flow script keeps its current result in operand zero.
     // Expressions and declaration initializers cannot consume that slot.
     bool:script_control = c.instructions[0i64].op == Op.Begin;
@@ -540,7 +586,7 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
         if (origin >= 0i64 && c.instructions[origin].op == Op.ElementTarget) {
             width = c.instructions[origin].operand;
         }
-        if (op == Op.End || op == Op.Return) {
+        if (op == Op.End || op == Op.Return || op == Op.Throw) {
             if (height != (is (op == Op.End) : 1i64 : 2i64) || target >= 0i64) { pass 0i64; }
             continue;
         }
@@ -549,7 +595,7 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
             int64:need = 1i64;
             if (op == Op.Begin || op == Op.Body) { need = 0i64; }
             else if (op == Op.Case) { need = 3i64; }
-            else if (op == Op.Unless || op == Op.Complete || op == Op.EnterSwitch || op == Op.NoMatch) {
+            else if (op == Op.Catch || op == Op.Unless || op == Op.Complete || op == Op.EnterSwitch || op == Op.NoMatch) {
                 need = 2i64;
             }
             if (height != need) { pass 0i64; }
