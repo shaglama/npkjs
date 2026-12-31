@@ -1,12 +1,31 @@
 mod:chunk;
 
 use "../value/number.npk".*;
+use "../value/bigint.npk".*;
 use "../value/value.npk".*;
 use "../heap/slots.npk".*;
 use "../heap/utf16.npk".*;
 
 #[derive(Copy)]
-pub enum:Op = { Const; Undefined; Pos; Neg; Add; Sub; Mul; Div; Rem; Log; Pop; End; };
+pub enum:Op = {
+    Const; Undefined; Log; Pop; End;
+    Pos; Neg; Not; BitNot; Void;
+    Add; Sub; Mul; Div; Rem; Power;
+    BitAnd; BitOr; BitXor; ShiftLeft; ShiftRight; UnsignedShiftRight;
+    Equal; NotEqual; StrictEqual; StrictNotEqual; Less; Greater; LessEq; GreaterEq;
+};
+
+// Shared by verification and execution. Zero denotes a non-operator.
+pub func:operator_arity = int64(Op:op) never fails {
+    if (op == Op.Pos || op == Op.Neg || op == Op.Not || op == Op.BitNot || op == Op.Void) { pass 1i64; }
+    if (op == Op.Add || op == Op.Sub || op == Op.Mul || op == Op.Div || op == Op.Rem || op == Op.Power
+        || op == Op.BitAnd || op == Op.BitOr || op == Op.BitXor || op == Op.ShiftLeft || op == Op.ShiftRight
+        || op == Op.UnsignedShiftRight || op == Op.Equal || op == Op.NotEqual || op == Op.StrictEqual
+        || op == Op.StrictNotEqual || op == Op.Less || op == Op.Greater || op == Op.LessEq || op == Op.GreaterEq) {
+        pass 2i64;
+    }
+    pass 0i64;
+};
 
 #[derive(Copy)]
 pub struct:Instruction = {
@@ -43,6 +62,11 @@ pub func:verify = int64(Chunk->:c, Heap->:h, int64:source_len) never fails {
         if (v.kind == ValueKind.Number) {
             if (!(v.number >= 0.0f64) || (raw number_class(v.number)) == NumberClass.NegativeZero
                 || !(raw absent_handle(v.handle))) { pass 0i64; }
+        } else if (v.kind == ValueKind.BigInt) {
+            BigShape?:info = raw big_shape(h, v);
+            if (info == NIL || (info ??! Unreachable).negative) { pass 0i64; }
+        } else if (v.kind == ValueKind.Null || v.kind == ValueKind.Boolean) {
+            if (!(raw absent_handle(v.handle))) { pass 0i64; }
         } else if (v.kind == ValueKind.String) {
             if ((raw unit_count(h, v.handle)) < 0i64) { pass 0i64; }
         } else { pass 0i64; }
@@ -60,12 +84,11 @@ pub func:verify = int64(Chunk->:c, Heap->:h, int64:source_len) never fails {
             if (ins.operand != 1i64 || height < 1i64) { pass 0i64; }
         } else {
             if (ins.operand != 0i64) { pass 0i64; }
+            int64:arity = raw operator_arity(op);
             if (op == Op.Undefined) { height += 1i64; }
-            else if (op == Op.Pos || op == Op.Neg) {
-                if (height < 1i64) { pass 0i64; }
-            } else if (op == Op.Add || op == Op.Sub || op == Op.Mul || op == Op.Div || op == Op.Rem) {
-                if (height < 2i64) { pass 0i64; }
-                height -= 1i64;
+            else if (arity != 0i64) {
+                if (height < arity) { pass 0i64; }
+                height = height - arity + 1i64;
             } else if (op == Op.Pop) {
                 if (height < 1i64) { pass 0i64; }
                 height -= 1i64;

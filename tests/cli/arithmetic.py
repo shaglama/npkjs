@@ -7,6 +7,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from decimal import Decimal, localcontext
 from fractions import Fraction
 from pathlib import Path
 
@@ -82,6 +83,41 @@ def decimals():
             yield f"{exact + adjustment}e-{scale + 810}", expected
 
 
+def powers():
+    # Exact integer powers of two, including the tie to zero, and
+    # nonintegral exponents on either side of the subnormal boundary.
+    for power in range(-1076, 1025):
+        yield f"2**{power}", float(Fraction(2) ** power) if power < 1024 else math.inf
+    # Include exact half-way products such as 7**19 and 6**34. Round
+    # the arbitrary-precision integer once, without using a host pow.
+    for base in range(2, 180):
+        for power in range(46):
+            yield f"{base}**{power}", float(base ** power)
+    # Decimal.from_float preserves the actual binary inputs. Keep enough
+    # digits to round the high-precision result independently of libm.
+    rng = random.Random(0x310)
+    with localcontext() as context:
+        context.prec = 100
+        for base in ("0.5", "1", "2"):
+            for power in ("0.5", "-0.5"):
+                yield f"{base}**{power}", float(Decimal(base) ** Decimal(power))
+        for i in range(1024):
+            if i % 4 == 0:
+                x = math.nextafter(1.0, rng.choice([0.0, 2.0]))
+                y = rng.uniform(-4e18, 4e18)
+            elif i % 4 == 1:
+                x = math.ldexp(rng.uniform(1, 2), rng.randint(-1074, 1023))
+                y = rng.uniform(-2.0, 2.0)
+            elif i % 4 == 2:
+                x = rng.uniform(0.5, 2.0)
+                y = rng.uniform(-64.0, 64.0)
+            else:
+                x = rng.uniform(1.5, 2.0)
+                y = rng.uniform(-1076, -1021) / math.log2(x)
+            expected = Decimal.from_float(x) ** Decimal.from_float(y)
+            yield f"{x!r}**{y!r}", float(expected)
+
+
 def check_literals(work, literals):
     program = ";".join(f"console.log({s})" for s, _ in literals).encode()
     result = subprocess.run([BINARY, "-"], cwd=work, input=program, capture_output=True, timeout=10)
@@ -109,4 +145,8 @@ with tempfile.TemporaryDirectory(dir="build") as work:
     fractions = list(decimals())
     check_literals(work, integers)
     check_literals(work, fractions)
+    exponents = list(powers())
+    for start in range(0, len(exponents), 2048):
+        check_literals(work, exponents[start:start + 2048])
 print(f"{BINARY}: {len(cases)} expressions, {len(integers)} integers and {len(fractions)} decimals passed, seed {SEED}")
+print(f"{BINARY}: {len(exponents)} Number powers passed, seed 0x310")

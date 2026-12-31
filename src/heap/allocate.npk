@@ -4,6 +4,11 @@ use "../value/value.npk".*;
 use "./slots.npk".*;
 use "./collect.npk".*;
 
+pub func:allocation_refusal = ValueResult(Heap->:h) never fails {
+    if (h.alloc.invalid) { pass INVALID_VALUE; }
+    pass VALUE_LIMIT;
+};
+
 // Attempt zero starts a logical allocation. A budget refusal leaves the
 // heap untouched, so attempt one can collect and repeat the entire slot
 // operation. Stress moves that collection before the first attempt. No

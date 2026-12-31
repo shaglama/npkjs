@@ -8,6 +8,7 @@ use "../../src/syntax/parse.npk".*;
 use "../../src/heap/slots.npk".*;
 use "../../src/code/chunk.npk".*;
 use "../../src/code/lower.npk".*;
+use "../../src/value/bigint.npk".*;
 
 func:spelling = bool(string:s, Kind:k, int64:base, bool:legacy, bool:tail) never fails {
     Token:t = raw scan_token(s, 0i64, Goal.RegExp);
@@ -57,6 +58,8 @@ pub func:check_numbers = int32() never fails {
     Heap:h = (raw new_heap(DEFAULT_HEAP_BYTES)) ??! Unreachable;
     Chunk:c = raw new_chunk();
     drop lower_script(@p, @c, @h, source);
-    if (p.diag.code != UNSUPPORTED || p.diag.offset != 4i64) { pass 82i32; }
+    if (p.diag.code != OK || (raw verify(@c, @h, source.len)) != 1i64 || c.constants.count != 2i64
+        || c.instructions[2i64].lo != 4i64
+        || ((raw big_shape(@h, c.constants[1i64])) ??! Unreachable).count != 255i64) { pass 82i32; }
     pass 0i32;
 };

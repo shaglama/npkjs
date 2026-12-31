@@ -49,9 +49,9 @@ func:read_digits = ValueResult(Heap->:h, RootViews:views, string:s, Value:v,
     RootScope:scope = raw begin_roots(h);
     defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
     Value[1]:args = [v];
-    if (!(raw root_values(h, views, args[0i64...1i64]))) { pass raw big_refusal(h); }
+    if (!(raw root_values(h, views, args[0i64...1i64]))) { pass raw allocation_refusal(h); }
     HeapHandle:ref = raw reserve_integer(h, views, n, 0i64);
-    if (ref.slot.index == 0u32) { pass raw big_refusal(h); }
+    if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
     Integer:out = raw workspace(n);
     if (radix == 10i64) {
         // Nine decimal digits fit in a single word.
@@ -185,9 +185,9 @@ pub func:big_to_string = ValueResult(Heap->:h, RootViews:views, Value:x, int64:r
     RootScope:scope = raw begin_roots(h);
     defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
     Value[1]:args = [x];
-    if (!(raw root_values(h, views, args[0i64...1i64]))) { pass raw big_refusal(h); }
+    if (!(raw root_values(h, views, args[0i64...1i64]))) { pass raw allocation_refusal(h); }
     HeapHandle:ref = (raw allocate_slot(h, views, ValueKind.String, charge)) ?? NO_HANDLE;
-    if (ref.slot.index == 0u32) { pass raw big_refusal(h); }
+    if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
     int64:i = raw slot_index(h, x.handle, ValueKind.BigInt);
     int64:j = raw slot_index(h, ref, ValueKind.String);
     buffer:text = buffer_new(0i64);

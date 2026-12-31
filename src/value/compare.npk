@@ -1,0 +1,144 @@
+mod:compare;
+
+use "./value.npk".*;
+use "./number.npk".*;
+use "./integer.npk".*;
+use "./coerce.npk".*;
+use "./bigint.npk".*;
+use "./big_text.npk".*;
+use "./limbs.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/allocate.npk".*;
+use "../heap/utf16.npk".*;
+
+#[derive(Copy)]
+pub enum:Comparison = { Strict; Loose; SameValue; SameValueZero; Less; Greater; LessEq; GreaterEq; };
+
+func:answer = ValueResult(bool:b) never fails { pass raw value_ok(raw boolean_value(b)); };
+
+// Both operands are live in this heap. A matching slot therefore implies
+// the same generation. Strings and BigInts compare by content.
+func:same_kind = bool(Heap->:h, Comparison:op, Value:x, Value:y) never fails {
+    pick (x.kind) {
+        (ValueKind.Number) {
+            if (op == Comparison.SameValue) { pass raw number_same_value(x.number, y.number); }
+            if (op == Comparison.SameValueZero) { pass raw number_same_value_zero(x.number, y.number); }
+            pass raw number_equal(x.number, y.number);
+        },
+        (ValueKind.Boolean) { pass x.boolean == y.boolean; },
+        (ValueKind.String) { pass raw equal_strings(h, x.handle, y.handle); },
+        (ValueKind.BigInt) { pass ((raw big_compare(h, x, y)) ??! Unreachable) == 0i64; },
+        (ValueKind.Undefined) { pass true; },
+        (ValueKind.Null) { pass true; },
+        (*) { pass x.handle.slot.index == y.handle.slot.index; }
+    }
+};
+
+func:ordered = ValueResult(Comparison:op, int64:diff) never fails {
+    pick (op) {
+        (Comparison.Less) { pass raw answer(diff < 0i64); },
+        (Comparison.Greater) { pass raw answer(diff > 0i64); },
+        (Comparison.LessEq) { pass raw answer(diff <= 0i64); },
+        (Comparison.GreaterEq) { pass raw answer(diff >= 0i64); },
+        (Comparison.Loose) { pass raw answer(diff == 0i64); },
+        (*) { pass INVALID_VALUE; }
+    }
+};
+
+// Compare a BigInt with a finite Number, without rounding either to the
+// other's type. Strip one exact base-2^30 digit at a time. A difference
+// at a higher position overrides the fraction and all lower digits.
+func:mixed_diff = int64(Integer:a, flt64:x) never fails {
+    if (a.negative != (x < 0.0f64)) { pass is (a.negative) : -1i64 : 1i64; }
+    if (a.negative) { x = -x; }
+    flt64:n = raw integer_or_infinity(x);
+    int64:diff = is (n == x) : 0i64 : -1i64;
+    flt64:base = BASE =>! flt64;
+    // A finite binary64 has at most 1024 integral bits.
+    if (a.used > 35i64) { pass is (a.negative) : -1i64 : 1i64; }
+    for (int64:i in 0i64...35i64) {
+        if (n == 0.0f64 && i >= a.used) { break; }
+        int64:word = (n % base) =>! int64;
+        int64:d = (raw word_at(a, i)) - word;
+        if (d != 0i64) { diff = d; }
+        n = raw integer_or_infinity(n / base);
+    }
+    pass is (a.negative) : -diff : diff;
+};
+
+func:mixed = ValueResult(Heap->:h, Comparison:op, Value:big, flt64:x, bool:reverse) never fails {
+    NumberClass:c = raw number_class(x);
+    if (c == NumberClass.NaN) { pass raw answer(false); }
+    int64:d = 0i64;
+    if (c == NumberClass.NegativeInfinity) { d = 1i64; }
+    else if (c == NumberClass.PositiveInfinity) { d = -1i64; }
+    else {
+        int64:i = raw slot_index(h, big.handle, ValueKind.BigInt);
+        pick (h.cells[i].fields) {
+            (Fields.BigInt(a)) { d = raw mixed_diff(a, x); },
+            (*) { pass INVALID_VALUE; }
+        }
+    }
+    pass raw ordered(op, is (reverse) : -d : d);
+};
+
+func:big_string = ValueResult(Heap->:h, RootViews:views, Comparison:op,
+    Value:big, Value:s, bool:reverse) never fails {
+    RootScope:scope = raw begin_roots(h);
+    defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
+    Value[2]:args = [big, s];
+    if (!(raw root_values(h, views, args[0i64...2i64]))) { pass raw allocation_refusal(h); }
+    ValueResult:r = raw big_from_string(h, views, s);
+    if (r.status != ValueStatus.Ok) { pass r; }
+    if (r.value.kind == ValueKind.Undefined) { pass raw answer(false); }
+    int64:d = (raw big_compare(h, big, r.value)) ??! Unreachable;
+    pass raw ordered(op, is (reverse) : -d : d);
+};
+
+func:nullish = bool(Value:v) never fails {
+    pass v.kind == ValueKind.Null || v.kind == ValueKind.Undefined;
+};
+
+// After identity and nullish checks, callers must supply primitives in
+// evaluation order. Reverse the comparison only after conversion. An
+// unordered pair makes every relational predicate (even <= and >=) false.
+pub func:compare_values = ValueResult(Heap->:h, RootViews:views, Comparison:op, Value:x, Value:y) never fails {
+    if (!(raw ready_value(h, x)) || !(raw ready_value(h, y))) { pass INVALID_VALUE; }
+    bool:loose = op == Comparison.Loose;
+    if (loose || op == Comparison.Strict || op == Comparison.SameValue || op == Comparison.SameValueZero) {
+        if (x.kind == y.kind) { pass raw answer(raw same_kind(h, op, x, y)); }
+        if (!loose) { pass raw answer(false); }
+        if (raw nullish(x) || raw nullish(y)) { pass raw answer(raw nullish(x) && raw nullish(y)); }
+    }
+    if (x.kind == ValueKind.Object || y.kind == ValueKind.Object) { pass INVALID_VALUE; }
+    if (loose && (x.kind == ValueKind.Symbol || y.kind == ValueKind.Symbol)) { pass raw answer(false); }
+    if (x.kind == ValueKind.String && y.kind == ValueKind.String) {
+        int64:a = raw unit_count(h, x.handle);
+        int64:b = raw unit_count(h, y.handle);
+        int64:n = is (a < b) : a : b;
+        for (int64:i in 0i64...n) {
+            int64:d = (raw unit_at(h, x.handle, i)) - (raw unit_at(h, y.handle, i));
+            if (d != 0i64) { pass raw ordered(op, d); }
+        }
+        pass raw ordered(op, a - b);
+    }
+    if (x.kind == ValueKind.BigInt && y.kind == ValueKind.String) { pass raw big_string(h, views, op, x, y, false); }
+    if (x.kind == ValueKind.String && y.kind == ValueKind.BigInt) { pass raw big_string(h, views, op, y, x, true); }
+    ValueResult:left = raw convert_primitive(h, views, Conversion.Numeric, x);
+    if (left.status != ValueStatus.Ok) { pass left; }
+    ValueResult:right = raw convert_primitive(h, views, Conversion.Numeric, y);
+    if (right.status != ValueStatus.Ok) { pass right; }
+    if (left.value.kind == ValueKind.BigInt) {
+        if (right.value.kind == ValueKind.BigInt) {
+            pass raw ordered(op, (raw big_compare(h, left.value, right.value)) ??! Unreachable);
+        }
+        pass raw mixed(h, op, left.value, right.value.number, false);
+    }
+    if (right.value.kind == ValueKind.BigInt) { pass raw mixed(h, op, right.value, left.value.number, true); }
+    flt64:a = left.value.number;
+    flt64:b = right.value.number;
+    if (a != a || b != b) { pass raw answer(false); }
+    if (a == b) { pass raw ordered(op, 0i64); }
+    pass raw ordered(op, is (a < b) : -1i64 : 1i64);
+};

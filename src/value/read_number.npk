@@ -2,24 +2,9 @@ mod:read_number;
 
 use "../syntax/digits.npk".*;
 use "./natural.npk".*;
+use "./number.npk".*;
 
 fixed int64:DECIMAL_DIGITS = 800i64;
-
-// All intermediate power-of-two scalings are exact. For subnormals the
-// caller has already rounded the integer to a multiple of 2^-1074.
-func:assemble = flt64(int64:significand, int64:power) never fails {
-    flt64:x = significand =>! flt64;
-    while (power >= 52i64) decreases power {
-        x *= 4503599627370496.0f64;
-        power -= 52i64;
-    }
-    while (power <= -52i64) decreases -power {
-        x /= 4503599627370496.0f64;
-        power += 52i64;
-    }
-    if (power < 0i64) { pass x / ((1i64 << (-power)) =>! flt64); }
-    pass x * ((1i64 << power) =>! flt64);
-};
 
 // Normalize p/q into [1,2). Extract only the bits representable at this
 // exponent. Compare twice the remainder to q for a single ties-to-even
@@ -46,7 +31,7 @@ func:rounded_ratio = flt64(Nat->:p, Nat->:q, bool:sticky) never fails {
     }
     int64:half = raw compare_nat(p, q);
     if (half > 0i64 || (half == 0i64 && (sticky || m % 2i64 != 0i64))) { m += 1i64; }
-    pass raw assemble(m, power + 1i64 - keep);
+    pass raw scale_binary(m =>! flt64, power + 1i64 - keep);
 };
 
 // The input grammar has validated the exponent. Saturate only when

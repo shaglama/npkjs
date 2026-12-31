@@ -195,12 +195,12 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     # below the accumulator on the stack. Only the pool retains the suffix.
     chain = "+".join(["'x'"] * 8700)
     check(["-p", f"('L'+1)+({chain})+'R'"], b"L1" + b"x" * 8700 + b"R\n")
-    fail("console.log(1); +('2')", 17, "numeric conversion of strings", 4, "Unsupported")
+    check(["-p", "console.log(1); +('2')"], b'1\n2\n')
     # Internal Symbol operations precede the public constructor in 06.01.
     check(["--check", "-"], data=b"Symbol.keyFor(Symbol.for('k')); Symbol.iterator")
     fail("console.log(1); Symbol('x')", 17, "unsupported token", 4, "Unsupported")
-    fail("console.log(1); ('x'+3)*2", 24, "numeric conversion of strings", 4, "Unsupported")
-    fail("'a' + 1n", 7, "unsupported numeric literal", 4, "Unsupported")
+    check(["-p", "console.log(1); ('x'+3)*2"], b'1\nNaN\n')
+    check(["-p", "'a' + 1n"], b'a1\n')
     fail("console.log('ignored'); x", 25, "unsupported token", 4, "Unsupported")
     fail("'f'`x`", 4, "unsupported template literal", 4, "Unsupported")
     # Compare every code unit at the output boundary, including isolated
@@ -225,7 +225,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check(["--check", "-"], data=b"'a\0b'")
     check(["--check", "-"], data=b"`${" * 128 + b"1" + b"}`" * 128)
     fail("`${" * 129 + "1" + "}`" * 129, 388, "expression nesting exceeds 128", 6, "LimitError")
-    for source in ("1>>>2", "1?.x", "1**2", "1&&2", "1?2:3", "1,2"):
+    for source in ("1?.x", "1&&2", "1||2", "1??2", "1?2:3", "1,2"):
         check(["--check", "-"], data=source.encode())
         fail(source, 2, "unsupported token", 4, "Unsupported")
     for source in ("1?.2:3", "1..x", "a /= b", "a in b instanceof c", "a[b,c] <<= d",
@@ -276,7 +276,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
                    "console.log?.(1)", "console['log'](1)", "x=2"):
         fail("console.log(7); " + source, 17, "unsupported token", 4, "Unsupported")
     fail("console.log(7); new console.log(2)", 21, "unsupported token", 4, "Unsupported")
-    fail("console.log(7); 1**2", 18, "unsupported token", 4, "Unsupported")
+    check(["-p", "console.log(7); 1**2"], b'7\n1\n')
     fail("console.log(7); a?.x=1", 21, "invalid assignment target")
     for start, stop in (("new ", ""), ("x**", ""), ("x=", ""), ("x?", ":y"),
                         ("f(", ")"), ("o[", "]"), ("[", "]")):
@@ -291,7 +291,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check(["--check", "-"], data=b"a" + b".x()" * 10000)
     fail("1 + /x/g", 5, "unsupported token", 4, "Unsupported")
     check(["-p", "(1)/2"], b"0.5\n")
-    fail("console.log(1)/2", 15, "arithmetic on undefined", 4, "Unsupported", b"1\n")
+    check(["-p", "console.log(1)/2"], b'1\nNaN\n')
     check(["-p", "1\n/2"], b"0.5\n")
     fail(" #!late", 2, "hashbang must start at byte zero")
     fail("\ufeff#!late", 2, "hashbang must start at byte zero")
@@ -328,6 +328,10 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     strings = example.with_name("strings.js")
     check(["--check", strings])
     check([strings], "Hello, 🌍!\n6 × 7 = 42\nDigits 23\nSum 5\nTwo lines,\none string.\n".encode())
+    operators = example.with_name("operators.js")
+    check(["--check", operators])
+    check([operators], ("9007199254740992\n9007199254740993n\ntrue\nOne above 2⁶⁴ = 18446744073709551617\n"
+                        "Top byte = 202\ntrue\nfalse\n").encode())
     numbers = example.with_name("numbers.js")
     check(["--check", numbers])
     check([numbers], b"0.30000000000000004\n0.3333333333333333\n9007199254740992\n"
@@ -340,9 +344,9 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     fail("1 + *2", 5, "expected expression")
     fail("consoleX.log(3)", 1, "unsupported token", 4, "Unsupported")
     fail("let x = 1", 1, "unsupported statement", 4, "Unsupported")
-    fail("console.log(7)*4", 15, "arithmetic on undefined", 4, "Unsupported", b"7\n")
-    fail("1+console.log(-0)", 2, "arithmetic on undefined", 4, "Unsupported", b"-0\n")
-    fail("-console.log(0)", 1, "arithmetic on undefined", 4, "Unsupported", b"0\n")
+    check(["-p", "console.log(7)*4"], b'7\nNaN\n')
+    check(["-p", "1+console.log(-0)"], b'-0\nNaN\n')
+    check(["-p", "-console.log(0)"], b'0\nNaN\n')
 
     check(["-p", "0x2a + 0b1_0 * 0o10 - 1_6"], b"42\n")
     check(["-p", "-0X0_0"], b"-0\n")
@@ -368,11 +372,71 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
         ("2147483647*2147483647", "4611686014132420600"),
     ]:
         check(["-p", source], (result + "\n").encode())
+    # Primitive conversions and comparisons exercise both operand orders.
+    for source, expected in [
+        ("true", "true"), ("false", "false"), ("null", "null"), ("void 0", "undefined"),
+        ("!''", "true"), ("!0n", "true"), ("!!'0'", "true"), ("!(0/0)", "true"),
+        ("+'010'", "10"), ("+'1_000'", "NaN"), ("+'-0'", "-0"), ("-'0'", "-0"),
+        ("'0o10' - true", "7"), ("' 2.5 ' * null", "0"), ("false + true", "1"),
+        ("true + null + 'x' + (void 0)", "1xundefined"), ("'x'+true+null+(-0)+(-7n)", "xtruenull0-7"),
+        ("-7n + '!' + 4n", "-7!4"), ("'ab' === ('a'+'b')", "true"), ("'a' < 'aa'", "true"),
+        (r"'\uD800\uDC00' < '\uE000'", "true"), (r"'\uD800' !== '\uD801'", "true"),
+        ("'10' < '2'", "true"), ("'10' < 2", "false"), ("0/0 === 0/0", "false"),
+        ("0/0 != 0/0", "true"), ("-0 === 0", "true"), ("null == void 0", "true"),
+        ("null !== void 0", "true"), ("false == null", "false"), ("null >= 0", "true"),
+        ("false == '  '", "true"), ("true === 1", "false"), ("true == 1n", "true"),
+        ("1n == '0x1'", "true"), ("'  ' == 0n", "true"), ("1n != '1.0'", "true"),
+        ("1n === 1", "false"), ("(2n+3n) === 5n", "true"), ("1n < 1.25", "true"),
+        ("-1.25 < -1n", "true"), ("-1n < -0.9999999999999999", "true"),
+        ("0n > -5e-324", "true"), ("-0 == 0n", "true"), ("1n < 1e999", "true"),
+        ("-1e999 < -1n", "true"), ("9007199254740993n == 9007199254740993", "false"),
+        ("9007199254740993n > 9007199254740993", "true"), ("9007199254740993 < 9007199254740993n", "true"),
+        ("(-9007199254740993n) < -9007199254740993", "true"),
+        ("1.7976931348623157e308 == ((1n << 1024n) - (1n << 971n))", "true"),
+        ("(1n << 1051n) > 1.7976931348623157e308", "true"),
+        ("~0", "-1"), ("~'0xffffffff'", "0"), ("0xffffffff & 0x80000000", "-2147483648"),
+        ("0x80000000 | 1", "-2147483647"), ("-1 ^ 0x80000000", "2147483647"),
+        ("1>>>2", "0"), ("-1 >>> 0", "4294967295"), ("-1 >>> -1", "1"), ("-5 >> 33", "-3"),
+        ("-1 << 31", "-2147483648"), ("1 << '32.99'", "1"), ("1e999 | (0/0)", "0"),
+        ("~0n", "-1n"), ("-7n / 3n", "-2n"), ("-7n % 3n", "-1n"), ("2n ** 64n", "18446744073709551616n"),
+        ("-5n >> 1n", "-3n"), ("1n << -2n", "0n"), ("-3n >> -5n", "-96n"),
+        ("(~3n & 15n) ^ (1n | 4n)", "9n"), ("2n * 5n - 3n", "7n"),
+        ("1**2", "1"), ("2 ** 3 ** 2", "512"), ("(-0) ** 3", "-0"), ("(-0) ** -3", "-Infinity"),
+        ("(-1e999)**-3", "-0"), ("(-1e999)**0.5", "Infinity"), ("(0/0)**0", "1"),
+        ("1 ** (0/0)", "NaN"), ("(-1) ** (1/0)", "NaN"), ("(-2) ** 0.5", "NaN"),
+        ("9**'0.5'", "3"), ("2**-1074", "5e-324"), ("2**-1075", "0"), ("2**1024", "Infinity"),
+        ("(-2)**-1075", "-0"), ("1.0000000000000002 ** 4503599627370496", "2.718281828459045"),
+    ]:
+        check(["-p", source], (expected + "\n").encode())
+    for op in ("<", "<=", ">", ">="):
+        for lhs, rhs in (("'1.2'", "1n"), ("2n", "'2n'"), ("0/0", "1"), ("0n", "void 0")):
+            check(["-p", f"{lhs} {op} {rhs}"], b"false\n")
+    check(["-p", "console.log(1n) > console.log(2n)"], b"1n\n2n\nfalse\n")
+    check(["-p", "console.log(true); void console.log(null)"], b"true\nnull\nundefined\n")
+    # A guest throw stops execution at the operator. Parse and lowering
+    # errors in a later statement still prevent every earlier effect.
+    for expr, offset, category, message in [
+        ("+1n", 1, "TypeError", "cannot convert BigInt to Number"),
+        ("1n+1", 3, "TypeError", "cannot mix BigInt and Number"),
+        ("false*2n", 6, "TypeError", "cannot mix BigInt and Number"),
+        ("1n>>>0n", 3, "TypeError", "unsigned right shift requires Numbers"),
+        ("2n/0n", 3, "RangeError", "BigInt division by zero"),
+        ("2n%0n", 3, "RangeError", "BigInt division by zero"),
+        ("2n**-1n", 3, "RangeError", "negative BigInt exponent"),
+        ("1n<<9999999999999999999999n", 3, "LimitError", "operation exceeds budget"),
+    ]:
+        prefix = "console.log(7); "
+        fail(prefix + expr + "; console.log(8)", len(prefix) + offset, message,
+             6 if category == "LimitError" else 1, category, b"7\n")
+    fail("console.log(7); +1n; 0&&1", 23, "unsupported token", 4, "Unsupported")
+    fail("console.log(7); +1n; 0+", 24, "expected expression")
+    fail("console.log(7); this", 17, "unsupported token", 4, "Unsupported")
+    fail("console.log(7); " + "9" * 73729 + "n", 17, "BigInt literal exceeds budget", 6, "LimitError")
     for source in ("0n", "1_000n", "0xAn", "0b1_0n", "0O7n", "9" * 300 + "n"):
         check(["--check", "-"], data=source.encode())
-        fail(source, 1, "unsupported numeric literal", 4, "Unsupported")
+        check(["-p", source], (str(int(source[:-1], 0)) + "n\n").encode())
     check(["--check", "-"], data=b"2147483648 + 0x8000_0000")
-    fail("console.log(7); 0n", 17, "unsupported numeric literal", 4, "Unsupported")
+    check(["-p", "console.log(7); 0n"], b'7\n0n\n')
     check(["-p", "console.log(7); 2147483648"], b"7\n2147483648\n")
     fail("2147483648 +", 13, "expected expression")
     fail("1..x", 3, "unsupported token", 4, "Unsupported")

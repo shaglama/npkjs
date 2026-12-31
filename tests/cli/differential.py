@@ -49,6 +49,77 @@ def compare_output(cases, label):
 print("Reference", subprocess.check_output(["node", "--version"], text=True).strip())
 compare_output([expr(2) for _ in range(3000)], "expressions")
 
+# Test both operand orders. Include computed values, unpaired surrogates,
+# invalid StringToBigInt inputs and values beyond the last finite Number.
+primitives = [
+    "void 0", "null", "true", "false", "0", "-0", "0/0", "1/0", "-1/0",
+    "-5e-324", "-1.5", "0.5", "9007199254740993", "0n", "-1n", "1n",
+    "9007199254740993n", "1n<<1051n", "''", "'1.0'", "' 0x01 '", "'1'+'2'",
+    r"'\uD800'", r"'\uD800\uDC00'", r"'\uE000'",
+]
+relations = "== != === !== < <= > >=".split()
+compare_output([f"({a}) {op} ({b})" for a in primitives for b in primitives for op in relations],
+               "primitive comparisons")
+
+op_rng = random.Random(0x310)
+mixed = []
+for _ in range(128):
+    n = op_rng.getrandbits(op_rng.randint(53, 1024)) * op_rng.choice([1, -1])
+    x = float(n)
+    for delta in (-1, 0, 1):
+        a, b = f"{int(x) + delta}n", repr(x)
+        mixed.extend(f"({a}) {op} ({b})" for op in ("==", "<", ">"))
+        mixed.extend(f"({b}) {op} ({a})" for op in ("==", "<=", ">="))
+compare_output(mixed, "mixed comparisons around rounded binary64 integers")
+
+shifts = []
+for _ in range(512):
+    a = op_rng.uniform(-1e16, 1e16)
+    b = op_rng.uniform(-100, 100)
+    shifts.extend(f"({a}) {op} ({b})" for op in "& | ^ << >> >>>".split())
+compare_output(shifts, "Number bitwise operations")
+
+big_ops = []
+for _ in range(128):
+    a = op_rng.getrandbits(160) * op_rng.choice([1, -1])
+    b = op_rng.choice([-65, -31, -3, 1, 2, 15, 64])
+    big_ops.extend(f"({a}n) {op} ({b}n)" for op in "+ - * / % & | ^ << >>".split())
+    big_ops.extend([f"({b}n)**{abs(b)}n", f"'n=' + ({a}n)", f"~({a}n)"])
+compare_output(big_ops, "BigInt operations and string joins")
+
+special_bases = ["0", "-0", "1", "-1", "2", "-2", "0.5", "-0.5", "1/0", "-1/0", "0/0"]
+special_exponents = special_bases + ["3", "-3", "9007199254740991", "-9007199254740992"]
+# Positive finite square roots and reciprocal roots are implementation
+# approximations. Check the nearest result separately from Node's choice.
+roots = {(a, b) for a in ("0.5", "1", "2") for b in ("0.5", "-0.5")}
+compare_output([f"({a})**({b})" for a in special_bases for b in special_exponents if (a, b) not in roots],
+               "special Number powers")
+for a, b in sorted(roots):
+    source = f"console.log(({a})**({b}))".encode()
+    nearest = math.sqrt(float(a) if b == "0.5" else 1 / float(a))
+    expected = (0, (repr(nearest).removesuffix(".0") + "\n").encode(), b"")
+    for binary in BINARIES:
+        got = run(binary, source)
+        if got != expected:
+            raise AssertionError((binary, source, expected, got))
+    reference = run("node", source)
+    if reference != expected:
+        if reference[0] or reference[2] or abs(float(reference[1]) - nearest) != math.ulp(nearest):
+            raise AssertionError((source, expected, reference))
+        print(source, "rounds to", nearest, "Node differs by one ulp:", reference[1].strip().decode())
+
+throws = ["+1n", "2n**-1n", "1n/0n", "1n%0n", "1n>>>1n", "true+1n", "2n-'2'"]
+throws += [f"1n {op} 1" for op in "+ - * / % ** & | ^ << >> >>>".split()]
+for source in throws:
+    expected = run("node", f"try {{ {source} }} catch (e) {{ console.log(e.name) }}".encode())
+    if expected not in [(0, b"RangeError\n", b""), (0, b"TypeError\n", b"")]:
+        raise AssertionError((source, expected))
+    for binary in BINARIES:
+        code, out, err = run(binary, f"console.log(1); {source}; console.log(2)".encode())
+        if code != 1 or out != b"1\n" or b": " + expected[1].strip() + b": " not in err:
+            raise AssertionError((binary, source, expected, code, out, err))
+print(len(throws), "operator exception classes agree and preserve prior output in both builds")
+
 # Powers of two change the spacing between adjacent representable values.
 # Test every exponent and the two neighbours of each power.
 boundaries = []
