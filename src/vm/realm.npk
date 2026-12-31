@@ -1,0 +1,119 @@
+mod:realm;
+
+use "../code/program.npk".*;
+use "../heap/allocate.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/utf16.npk".*;
+use "../object/descriptor.npk".*;
+use "../object/ordinary.npk".*;
+use "../value/value.npk".*;
+
+// Pass one creates all identities without following any dependency.
+// Pin each immediately so even a collection before the next allocation
+// can see the unfinished graph.
+func:protect = ValueStatus(Heap->:h, ValueResult:r, Value->:out) never fails {
+    if (r.status != ValueStatus.Ok) { pass r.status; }
+    Value[1]:group = [r.value];
+    if (!(raw root_values(h, NO_ROOTS, group[0i64...1i64]))) { pass (raw allocation_refusal(h)).status; }
+    <-out = r.value;
+    pass ValueStatus.Ok;
+};
+
+func:identities = ValueStatus(Heap->:h, Value->:receiver, Intrinsics->:b) never fails {
+    ValueStatus:s = raw protect(h, raw ordinary_object(h, NO_ROOTS, JS_NULL), receiver);
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw protect(h, raw object_prototype(h, NO_ROOTS), @b.object_prototype);
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw protect(h, raw allocate_builtin(h, NO_ROOTS, Builtin.FunctionPrototype), @b.function_prototype);
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw protect(h, raw allocate_builtin(h, NO_ROOTS, Builtin.Object), @b.object_constructor);
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw protect(h, raw allocate_builtin(h, NO_ROOTS, Builtin.Function), @b.function_constructor);
+    if (s != ValueStatus.Ok) { pass s; }
+    pass raw protect(h, raw allocate_builtin(h, NO_ROOTS, Builtin.Eval), @b.evaluator);
+};
+
+// All definitions on the fresh identities must succeed. A false result
+// would indicate a conflicting bootstrap definition.
+func:required = ValueStatus(ValueResult:r) never fails {
+    if (r.status != ValueStatus.Ok) { pass r.status; }
+    if (r.value.kind != ValueKind.Boolean || !r.value.boolean) { pass ValueStatus.Invalid; }
+    pass ValueStatus.Ok;
+};
+
+func:define = ValueStatus(Heap->:h, Value:owner, string:key, Value:value, bool:writable, bool:configurable) never fails {
+    // The name string may have no other owner yet. Once the key has
+    // been interned, define_own protects both as pending edges.
+    Value[1]:pending = [value];
+    RootViews:live = RootViews{ constants: NIL, operands: pending[0i64...1i64], realms: NIL };
+    HeapHandle?:ref = raw intern_utf8(h, live, key);
+    if (ref == NIL) { pass (raw allocation_refusal(h)).status; }
+    Value:k = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
+    Descriptor:d = EMPTY_DESCRIPTOR;
+    d.value = value;
+    d.writable = writable;
+    d.enumerable = false;
+    d.configurable = configurable;
+    pass raw required(raw define_own(h, NO_ROOTS, owner, k, d));
+};
+
+func:install_function = ValueStatus(Heap->:h, Value:fn, Value:parent, string:name, flt64:length) never fails {
+    ValueStatus:s = raw required(raw set_prototype(h, NO_ROOTS, fn, parent));
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw define(h, fn, "length", raw number_value(length), false, true);
+    if (s != ValueStatus.Ok) { pass s; }
+    HeapHandle?:ref = raw intern_utf8(h, NO_ROOTS, name);
+    if (ref == NIL) { pass (raw allocation_refusal(h)).status; }
+    Value:v = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
+    pass raw define(h, fn, "name", v, false, true);
+};
+
+func:pair = ValueStatus(Heap->:h, Value:ctor, Value:proto) never fails {
+    ValueStatus:s = raw define(h, ctor, "prototype", proto, false, false);
+    if (s != ValueStatus.Ok) { pass s; }
+    pass raw define(h, proto, "constructor", ctor, true, true);
+};
+
+// Pass two links the prototypes and installs properties in creation
+// order. Function.prototype is itself a callable with an empty name.
+func:connect = ValueStatus(Heap->:h, Value:receiver, Intrinsics:b) never fails {
+    ValueStatus:s = raw required(raw set_prototype(h, NO_ROOTS, receiver, b.object_prototype));
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw install_function(h, b.function_prototype, b.object_prototype, "", 0.0f64);
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw install_function(h, b.object_constructor, b.function_prototype, "Object", 1.0f64);
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw install_function(h, b.function_constructor, b.function_prototype, "Function", 1.0f64);
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw install_function(h, b.evaluator, b.function_prototype, "eval", 1.0f64);
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw pair(h, b.object_constructor, b.object_prototype);
+    if (s != ValueStatus.Ok) { pass s; }
+    pass raw pair(h, b.function_constructor, b.function_prototype);
+};
+
+// A session prepares its realm before first dispatch. A native host may
+// do so before executing any registered script. Never replace a receiver
+// or an intrinsic which could already have escaped to guest code.
+pub func:prepare_realm = ValueStatus(Program->:p) never fails {
+    if (!(raw program_ready(p))) { pass ValueStatus.Invalid; }
+    if (p.builtins.object_prototype.kind == ValueKind.Object) { pass ValueStatus.Ok; }
+    if (p.receiver.kind != ValueKind.Undefined || p.builtins.evaluator.kind != ValueKind.Undefined
+        || p.builtins.function_constructor.kind != ValueKind.Undefined) { pass ValueStatus.Invalid; }
+    Intrinsics:b = NO_INTRINSICS;
+    Value:receiver = UNDEFINED;
+    RootScope:scope = raw begin_roots(@p.heap);
+    ValueStatus:s = raw identities(@p.heap, @receiver, @b);
+    if (s == ValueStatus.Ok) { s = raw connect(@p.heap, receiver, b); }
+    if (s != ValueStatus.Ok) {
+        if (!(raw end_roots(@p.heap, scope))) { !!! Unreachable; }
+        pass s;
+    }
+    // Transfer just the identities. Property keys and values remain
+    // collectible when a guest deletes the last edge to them.
+    if (!(raw commit_roots(@p.heap, scope))) { !!! Unreachable; }
+    p.receiver = receiver;
+    p.builtins = b;
+    pass ValueStatus.Ok;
+};

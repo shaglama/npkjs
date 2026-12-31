@@ -142,7 +142,7 @@ build/O2/sessionprobe 'var x=40;let y=2;function sum(){return x+y}' 'sum()' 'var
 # 42
 ```
 
-Each session owns its heap and globals. The native `execute_script` entry point declines string compilation. Hosts can use `execute_script_with_compilation` to enable `eval` and `Function` for a single entry. The probe opts in for each script. Here the first script defines a function that uses a global introduced by the second.
+Each session owns its heap, globals and [core built-in objects](roadmap/engine.md#realm-initialization). Later scripts in that session share the same `eval` and `Function` identities. The native `execute_script` entry point declines string compilation. Hosts can use `execute_script_with_compilation` to enable `eval` and `Function` for a single entry. The probe opts in for each script. Here the first script defines a function that uses a global introduced by the second.
 
 ```sh
 build/O2/sessionprobe 'let x=40; function read(){return eval("x+later")} 0' 'var later=2; read()'
@@ -312,7 +312,7 @@ The [heap tests](tests/unit/heap.npk) keep 4,097 references alive while storage 
 
 The [collector tests](tests/unit/collection.npk) check every directed graph and root set on three objects. They also build a chain 32,768 links deep and a group of 8,192 objects with cycles. These tests use internal objects. General object literals and constructors remain pending.
 
-The global receiver now uses the engine's [ordinary object storage](src/object/ordinary.npk). The [native tests](tests/unit/ordinary_tests.npk) check key order, shadowing and prototype cycles. They also simulate an inherited getter that changes the prototype chain and triggers collection before returning its receiver. The shell still lacks general property access and the `Object` and `Reflect` APIs.
+The global receiver and built-in functions use [ordinary object storage](src/object/ordinary.npk). The [native tests](tests/unit/ordinary_tests.npk) check key order, shadowing and prototype cycles. They also simulate an inherited getter that changes the prototype chain and triggers collection before returning its receiver. The [realm tests](tests/unit/realms.npk) change a built-in’s properties, call it through an alias and check that another live session keeps its original properties. The shell still lacks general property access and the `Object` and `Reflect` APIs.
 
 With Node.js installed, run `python3 -B tests/unit/descriptor_model.py` to compare 66,402 transitions per build against `Reflect.defineProperty`. The probe checks the [descriptor validator](src/object/descriptor.npk) and the actual stored property after each operation, including refusals and exceptions. It forces collection before each guest reservation.
 

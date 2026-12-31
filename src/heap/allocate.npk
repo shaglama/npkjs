@@ -139,8 +139,7 @@ pub func:allocate_builtin = ValueResult(Heap->:h, RootViews:views, Builtin:fn) n
     if (fn == Builtin.None) { pass INVALID_VALUE; }
     HeapHandle:ref = (raw allocate_slot(h, views, ValueKind.Object, 0i64)) ?? NO_HANDLE;
     if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
-    int64:i = raw slot_index(h, ref, ValueKind.Object);
-    h.cells[i].fields = Fields.Builtin(fn);
+    drop init_builtin(h, ref, fn);
     pass raw value_ok((raw reference_value(ValueKind.Object, ref)) ??! Unreachable);
 };
 

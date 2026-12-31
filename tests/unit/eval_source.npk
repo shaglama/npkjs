@@ -173,14 +173,14 @@ func:constructor_policy = int32(bool:stress) never fails {
         || !string_equals(p.sources[2i64].label, "<Function:2>")
         || p.sources[2i64].id != p.code.units[1i64].chunk.plan.owner
         || !(raw collect_heap(@p.heap, NO_ROOTS))) { pass 23i32; }
-    Value:ctor = p.builtins.constructor;
+    Value:ctor = p.builtins.function_constructor;
     if ((raw builtin_of(@p.heap, ctor)) != Builtin.Function || p.builtins.evaluator.kind != ValueKind.Undefined) {
         pass 24i32;
     }
     discard(raw execute_program(@p, 0i64, "", @d));
     if (d.code != UNSUPPORTED || !string_equals(d.message, "unsupported Function source")
-        || p.sources.count != 23i64 || ctor.handle.slot.index != p.builtins.constructor.handle.slot.index
-        || !(raw clean(@p)) || p.builtins.constructor.kind != ValueKind.Undefined) { pass 25i32; }
+        || p.sources.count != 23i64 || ctor.handle.slot.index != p.builtins.function_constructor.handle.slot.index
+        || !(raw clean(@p)) || p.builtins.function_constructor.kind != ValueKind.Undefined) { pass 25i32; }
     pass 0i32;
 };
 

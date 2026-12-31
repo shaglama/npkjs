@@ -11,7 +11,7 @@ use "../heap/collect.npk".*;
 use "../heap/allocate.npk".*;
 use "../heap/utf16.npk".*;
 
-// Only ordinary objects participate here. A closure, indexed object or
+// Built-ins use ordinary storage. A closure, indexed object or
 // saved exception needs its own dispatch, even when its property is absent.
 pub func:object_header = ObjectHeader?(Heap->:h, Value:owner) never fails {
     if (owner.kind != ValueKind.Object) { pass NIL; }
@@ -31,11 +31,25 @@ func:valid_prototype = bool(Heap->:h, Value:v) never fails {
 
 pub func:ordinary_object = ValueResult(Heap->:h, RootViews:views, Value:proto) never fails {
     if (!(raw valid_prototype(h, proto))) { pass INVALID_VALUE; }
+    ObjectHeader:header = EMPTY_OBJECT;
+    header.prototype = proto.handle;
+    pass raw new_object(h, views, header);
+};
+
+// %Object.prototype% starts extensible, but its prototype stays null.
+pub func:object_prototype = ValueResult(Heap->:h, RootViews:views) never fails {
+    ObjectHeader:header = EMPTY_OBJECT;
+    header.immutable_prototype = true;
+    pass raw new_object(h, views, header);
+};
+
+func:new_object = ValueResult(Heap->:h, RootViews:views, ObjectHeader:header) never fails {
+    Value:proto = raw prototype_value(header);
     Value[1]:args = [proto];
     HeapHandle:ref = (raw reserve_object_slot(h, views, args[0i64...1i64], 0i64)) ?? NO_HANDLE;
     if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
     int64:i = raw slot_index(h, ref, ValueKind.Object);
-    h.cells[i].fields = Fields.EmptyObject(ObjectHeader{ prototype: proto.handle, extensible: true });
+    h.cells[i].fields = Fields.EmptyObject(header);
     pass raw value_ok((raw reference_value(ValueKind.Object, ref)) ??! Unreachable);
 };
 
@@ -191,7 +205,7 @@ pub func:set_prototype = ValueResult(Heap->:h, RootViews:views, Value:owner, Val
     if (!(raw valid_prototype(h, raw prototype_value(header)))) { pass INVALID_VALUE; }
     // Both handles are live in this heap, or the null sentinel.
     if (header.prototype.slot.index == proto.handle.slot.index) { pass raw value_ok(raw boolean_value(true)); }
-    if (!header.extensible) { pass raw value_ok(raw boolean_value(false)); }
+    if (!header.extensible || header.immutable_prototype) { pass raw value_ok(raw boolean_value(false)); }
     Value:cursor = proto;
     int64:left = h.live;
     while (cursor.kind != ValueKind.Null) decreases left {

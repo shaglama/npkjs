@@ -18,6 +18,7 @@ use "./environment.npk".*;
 use "./lookup.npk".*;
 use "./roots.npk".*;
 use "./session.npk".*;
+use "./realm.npk".*;
 use "./eval_vars.npk".*;
 use "./completion.npk".*;
 use "./trace.npk".*;
@@ -58,8 +59,9 @@ func:global_receiver = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm) never fail
     if (vm.realms.count != 0i64) { pass raw value_ok(vm.realms[0i64]); }
     RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
         operands: vm.operands[0i64...vm.operands.count], realms: NIL };
-    // Realm bootstrap will supply the Object prototype. The receiver
-    // already owns its property table independently of global bindings.
+    // Sessions already have a complete prototype chain. The shell and
+    // standalone bytecode cannot yet observe ordinary properties, so
+    // keep their demand-allocated receiver for small heaps.
     ValueResult:r = raw ordinary_object(h, views, JS_NULL);
     if (r.status == ValueStatus.Ok) { drop list_push(@vm.realms, r.value); }
     pass r;
@@ -97,7 +99,7 @@ func:install_globals = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics
         } else if (raw eval_binding(b)) {
             r = raw intrinsic(h, c, vm, Builtin.Eval, @builtins.evaluator);
         } else if (raw constructor_binding(b)) {
-            r = raw intrinsic(h, c, vm, Builtin.Function, @builtins.constructor);
+            r = raw intrinsic(h, c, vm, Builtin.Function, @builtins.function_constructor);
         } else { continue; }
         if (r.status != ValueStatus.Ok) { pass r.status; }
         // A global var redeclaration already owns an initialized slot.
@@ -292,15 +294,14 @@ func:replace_frame = Frame?(Heap->:h, VmRoots->:vm, List<Frame>->:frames,
     pass caller;
 };
 
-// Arguments have all run, including any stores to the eval binding.
-// Non-strings return by identity without conversion or a guest frame.
-func:return_eval = NIL(VmRoots->:vm, List<Target>->:targets, int64:slot, Instruction:ins) never fails {
-    Value:first = is (ins.operand == 0i64) : UNDEFINED : vm.operands[slot + 1i64];
+// Inline native calls leave no guest frame. Consume the saved receiver
+// and target exactly as a guest return would.
+func:return_native = NIL(VmRoots->:vm, List<Target>->:targets, int64:slot, Instruction:ins, Value:returned) never fails {
     if (ins.op == Op.CallMethod) {
         discard(raw list_pop(targets));
         slot -= 1i64;
     }
-    vm.operands[slot] = first;
+    vm.operands[slot] = returned;
     drop list_truncate(@vm.operands, slot + 1i64);
     pass NIL;
 };
@@ -869,7 +870,21 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             bool:tail = (<-view.maps)[at].tail;
             if (fn == NIL) {
                 Builtin:native = raw builtin_of(h, callee);
-                if (native == Builtin.Function) {
+                Value:first = is (ins.operand == 0i64) : UNDEFINED : vm.operands[slot + 1i64];
+                if (native == Builtin.Object) {
+                    if (first.kind == ValueKind.Undefined || first.kind == ValueKind.Null) {
+                        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                        ValueResult:r = raw ordinary_object(h, views, builtins.object_prototype);
+                        if (r.status != ValueStatus.Ok) { drop failure(h, d, ins, r.status); continue; }
+                        first = r.value;
+                    } else if (first.kind != ValueKind.Object) {
+                        drop diagnose(d, UNSUPPORTED, ins.lo, "unsupported primitive boxing");
+                        continue;
+                    }
+                    drop return_native(@vm, @targets, slot, ins, first);
+                    continue;
+                } else if (native == Builtin.Function) {
                     if (!(raw allows_compilation(code))) {
                         drop diagnose(d, UNSUPPORTED, ins.lo, "unsupported Function source");
                         continue;
@@ -878,9 +893,12 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 } else if (op == Op.Construct) {
                     drop uncaught(d, GuestError.Type, ins.lo, "value is not a constructor");
                     continue;
+                } else if (native == Builtin.FunctionPrototype) {
+                    drop return_native(@vm, @targets, slot, ins, UNDEFINED);
+                    continue;
                 } else if (native == Builtin.Eval) {
-                    if (ins.operand == 0i64 || vm.operands[slot + 1i64].kind != ValueKind.String) {
-                        drop return_eval(@vm, @targets, slot, ins);
+                    if (first.kind != ValueKind.String) {
+                        drop return_native(@vm, @targets, slot, ins, first);
                         continue;
                     }
                     int64:target = (<-view.maps)[at].target;
@@ -1197,6 +1215,13 @@ pub func:execute_script_with_compilation = Value(Session->:s, string:label, stri
 func:session_entry = Value(Session->:s, string:label, string:text, bool:allow, Diagnostic->:d) never fails {
     int64:index = raw register_script(@s.program, label, text, true, d);
     if (index < 0i64) { pass EMPTY_COMPLETION; }
+    ValueStatus:status = raw prepare_realm(@s.program);
+    if (status != ValueStatus.Ok) {
+        d.source = s.program.code.units[index].chunk.plan.owner;
+        if (status == ValueStatus.Limit) { drop diagnose_limit(@s.program.heap, d, 0i64, "realm exceeds budget"); }
+        else { drop diagnose(d, INTERNAL, 0i64, "invalid realm"); }
+        pass EMPTY_COMPLETION;
+    }
     ExecutionTrace:trace = raw branch_trace(0i64);
     pass raw run_registered(@s.program.code, @s.program.sources, @s.program.heap, index, PLAIN_ENTRY,
         @s.program.receiver, @s.program.builtins, allow, false, d, @trace, @s.globals);

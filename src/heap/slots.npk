@@ -50,7 +50,7 @@ pub struct:SavedError = {
 };
 
 #[derive(Copy)]
-pub enum:Builtin = { None; ScriptRunner; Eval; Function; };
+pub enum:Builtin = { None; ScriptRunner; Eval; Function; Object; FunctionPrototype; };
 
 // A non-strict eval can extend one invocation's variable record.
 // The name belongs to a published declaration and its cell is traced
@@ -61,7 +61,7 @@ pub struct:Extension = { int32:owner; int32:binding; int64:hash; Value:cell; };
 pub enum:Fields = {
     EmptyObject(ObjectHeader); Ordinary(PropertyTable);
     Extensions(List<Extension>);
-    Indexed(Elements); Builtin(Builtin);
+    Indexed(Elements);
     None; Strong(List<Value>); Name(Identity); BigInt(Integer);
     Closure(Closure); Context(CapturedScope); Captured(Value); Exception(SavedError);
 };
@@ -80,7 +80,9 @@ pub struct:Cell = {
     Generation:generation;
     // During a collection live slots lend this link to the gray stack.
     HeapSlot:next_free;
-    bool:marked;
+    // The native target survives property table replacement. Group the
+    // mark bit with has_text so this tag fits in the existing cell.
+    sealed Builtin:native;
     Fields:fields;
     int64:aux_bytes;
     int64:root_count;
@@ -90,6 +92,7 @@ pub struct:Cell = {
     // a payload, unlike a bare slot that is waiting to be initialized.
     buffer:text;
     bool:has_text;
+    bool:marked;
     int64:atom_hash;
     HeapSlot:prev_atom;
     HeapSlot:next_atom;
@@ -232,7 +235,7 @@ func:reserve_cell = HeapHandle?(Heap->:h, ValueKind:kind, int64:extra, int64:ind
     }
     Cell:cell = Cell{
         kind: kind, generation: gen, next_free: HeapSlot{ index: 0u32 },
-        marked: false, fields: Fields.None,
+        marked: false, native: Builtin.None, fields: Fields.None,
         aux_bytes: extra, root_count: 0i64, text: buffer_new(0i64), has_text: false,
         atom_hash: -1i64, prev_atom: HeapSlot{ index: 0u32 }, next_atom: HeapSlot{ index: 0u32 }
     };
@@ -397,7 +400,6 @@ pub func:field_count = int64(Fields:f) never fails {
         (Fields.Strong(values)) { pass values.count; },
         (Fields.Name(info)) { pass 1i64; },
         (Fields.BigInt(integer)) { pass 0i64; },
-        (Fields.Builtin(fn)) { pass 0i64; },
         (Fields.None) { pass 0i64; }
     }
 };
@@ -421,7 +423,6 @@ pub func:field_at = Value(Fields:f, int64:i) never fails {
             if (raw absent_handle(info.description)) { pass UNDEFINED; }
             pass Value{ kind: ValueKind.String, handle: info.description, boolean: false, number: 0.0f64 };
         },
-        (Fields.Builtin(fn)) { !!! Unreachable; },
         (Fields.None) { !!! Unreachable; }
     }
 };
@@ -451,16 +452,20 @@ pub func:exception_info = bool(Heap->:h, Value:v, Diagnostic->:d) never fails {
     }
 };
 
-// Builtins are ordinary object identities with a native call target.
-// They carry no guest edges and remain callable through any alias.
+// Install once, before exposing the fresh slot to a caller.
+pub func:init_builtin = NIL(Heap->:h, HeapHandle:ref, Builtin:fn) never fails {
+    int64:i = raw slot_index(h, ref, ValueKind.Object);
+    if (fn == Builtin.None || !(raw bare_slot(h, i)) || h.cells[i].aux_bytes != 0i64) { !!! Unreachable; }
+    h.cells[i].fields = Fields.EmptyObject(EMPTY_OBJECT);
+    h.cells[i].native = fn;
+    pass NIL;
+};
+
 pub func:builtin_of = Builtin(Heap->:h, Value:v) never fails {
     if (v.kind != ValueKind.Object) { pass Builtin.None; }
     int64:i = raw slot_index(h, v.handle, ValueKind.Object);
     if (i < 0i64) { pass Builtin.None; }
-    pick (h.cells[i].fields) {
-        (Fields.Builtin(fn)) { pass fn; },
-        (*) { pass Builtin.None; }
-    }
+    pass h.cells[i].native;
 };
 
 pub func:callable = bool(Heap->:h, Value:v) never fails {
@@ -582,6 +587,7 @@ pub func:try_resize_aux = bool(Heap->:h, HeapHandle:ref, int64:extra) never fail
 // before returning the charge or publishing the free slot.
 func:destroy_payload = NIL(Heap->:h, int64:i) never fails {
     if (h.cells[i].atom_hash >= 0i64) { drop unlink_atom(h, i); }
+    h.cells[i].native = Builtin.None;
     h.cells[i].fields = Fields.None;
     h.cells[i].text = buffer_new(0i64);
     h.cells[i].has_text = false;
@@ -608,9 +614,9 @@ pub func:release_slot = bool(Heap->:h, HeapHandle:ref) never fails {
     pass true;
 };
 
-// Pair begin_roots with a deferred end_roots in the same frame. Distinct
-// tokens prevent a stale or outer scope from unwinding a newer one, even
-// when their saved stack lengths coincide.
+// Pair begin_roots with end_roots or commit_roots in the same frame.
+// Distinct tokens prevent a stale or outer scope from unwinding a newer
+// one, even when their saved stack lengths coincide.
 #[derive(Copy)]
 pub struct:RootScope = {
     hidden int64:base;
@@ -660,6 +666,14 @@ pub func:try_root = bool(Heap->:h, Value:v) never fails {
 
 pub func:current_roots = bool(Heap->:h, RootScope:scope) never fails {
     pass scope.id != 0i64 && h.scope_id == scope.id && scope.base <= h.roots.count;
+};
+
+// Transfer every pin from the current scope to its parent in place.
+// The parent will release them all on exit, including any duplicates.
+pub func:commit_roots = bool(Heap->:h, RootScope:scope) never fails {
+    if (scope.parent == 0i64 || !(raw current_roots(h, scope))) { pass false; }
+    h.scope_id = scope.parent;
+    pass true;
 };
 
 pub func:end_roots = bool(Heap->:h, RootScope:scope) never fails {

@@ -330,6 +330,10 @@ Refuse insertion, replacement, deletion, a prototype change and prevention of ex
 
 In separate disposable copies run `check_ordinary` at both optimization levels. Give Symbols the same rank as non-index strings in `key_rank` and require exit 12. Replace the setter edge with `UNDEFINED` in `entry_edge` and require exit 31. Discard both copies.
 
+The [realm fixtures](../tests/unit/realms.npk) run with normal and forced collection. Check the prototype links, function names, lengths, descriptor flags and key positions. Change an intrinsic’s own properties, call it again through an alias and close that session while another is live. Check direct eval and constructed functions against the original identities. Refuse every allocation and each smaller work budget during preparation. Collect the partial graph, check that no pins or auxiliary bytes escaped and retry on the same program. The [scope tests](../tests/unit/heap.npk) check duplicate pins and reject stale, out-of-order and outermost commits.
+
+Run `check_realms` in disposable copies at both optimization levels. Make `builtin_of` return `Builtin.None` when the slot owns auxiliary bytes. Require exit 3. Separately, skip the reverse `constructor` definition in `pair`. Require exit 11. Discard each copy.
+
 ## Values and heap checkpoint
 
 Run `python3 -B tests/limits/replay.py` immediately after `scripts/test.sh` to capture the [milestone 03 results](../research/values.md). The [CLI cases](../tests/cli/limits.py) enforce exact counters, positions, exit codes and output around both boundaries. The [Nitpick checks](../tests/limits/budgets.npk) exercise each intermediate work cutoff, verify constant and result types, force reclamation during evaluation and check that a final collection removes every cell. Refusing one charge must leave the accepted total unchanged. The [allocation checks](../tests/unit/allocation.npk) ensure that a retry never repeats a work charge.

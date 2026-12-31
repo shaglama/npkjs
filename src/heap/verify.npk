@@ -75,13 +75,15 @@ func:check_prototypes = bool(Heap->:h, List<int64>->:marks) never fails {
         int64:i = start;
         int64:left = h.cells.count;
         while ((<-marks)[i] >= 0i64) decreases left {
-            HeapHandle:parent;
+            ObjectHeader:state;
             pick (h.cells[i].fields) {
-                (Fields.EmptyObject(header)) { parent = header.prototype; },
-                (Fields.Ordinary(table)) { parent = table.header.prototype; },
-                (*) { if (i != start) { pass false; } parent = NO_HANDLE; }
+                (Fields.EmptyObject(header)) { state = header; },
+                (Fields.Ordinary(table)) { state = table.header; },
+                (*) { if (i != start) { pass false; } state = EMPTY_OBJECT; }
             }
+            HeapHandle:parent = state.prototype;
             if (raw absent_handle(parent)) { break; }
+            if (state.immutable_prototype) { pass false; }
             (<-marks)[i] = -1i64 - start;
             i = raw slot_index(h, parent, ValueKind.Object);
             if (i < 0i64 || (<-marks)[i] == -1i64 - start) { pass false; }
@@ -92,6 +94,13 @@ func:check_prototypes = bool(Heap->:h, List<int64>->:marks) never fails {
 };
 
 func:check_payload = bool(Heap->:h, int64:i) never fails {
+    if (h.cells[i].native != Builtin.None) {
+        pick (h.cells[i].fields) {
+            (Fields.EmptyObject(header)) { if (header.immutable_prototype) { pass false; } },
+            (Fields.Ordinary(table)) { if (table.header.immutable_prototype) { pass false; } },
+            (*) { pass false; }
+        }
+    }
     if (h.cells[i].atom_hash == -1i64) {
         if (h.cells[i].prev_atom.index != 0u32 || h.cells[i].next_atom.index != 0u32) { pass false; }
     } else if (h.cells[i].atom_hash < 0i64 || !h.cells[i].has_text) { pass false; }
@@ -148,9 +157,6 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
                 && h.cells[i].text.len == h.cells[i].text.cap
                 && h.cells[i].text.len + n * #size_of<StackSite>() == h.cells[i].aux_bytes
                 && raw valid_trace(info.sites[0i64...n], info.truncated, info.offset, h.last_code);
-        },
-        (Fields.Builtin(fn)) {
-            pass fn != Builtin.None && h.cells[i].kind == ValueKind.Object && h.cells[i].aux_bytes == 0i64;
         },
         (Fields.Closure(fn)) {
             pass h.cells[i].kind == ValueKind.Object && fn.owner > 0i32 && fn.owner <= h.last_code
