@@ -64,7 +64,7 @@ For finite values, `-p` and `console.log` use the [shortest decimal](src/value/p
 
 `--check` accepts [BigInt literals](tests/unit/numbers.npk). Executing one produces an unsupported-feature diagnostic. Both modes support automatic semicolon insertion. For example, `1` followed by a newline and `+2` still forms a single expression. Source is limited to 1 MiB, with separate limits of 128 levels for expression and statement nesting.
 
-The [guest heap](src/heap/slots.npk) has a temporary 64 MiB budget. A [mark-and-sweep collector](src/heap/collect.npk) reclaims intermediate strings during long chains of `+`. A single large allocation can still fail before the next collection. Allocation retries and configurable limits are planned in [milestone 03](roadmap/steps/03-values.md).
+The [guest heap](src/heap/slots.npk) has a temporary 64 MiB budget. A [mark-and-sweep collector](src/heap/collect.npk) reclaims intermediate strings during long chains of `+`. If a guest allocation would exceed the budget, the engine collects and [retries once](src/heap/allocate.npk). A second refusal gives `LimitError` and exit code 6. Configurable limits are planned in [milestone 03](roadmap/steps/03-values.md).
 
 ## Test the engine
 
@@ -75,6 +75,8 @@ The suite checks [byte I/O](tests/seed.npk), [identifier properties for every co
 The [heap tests](tests/unit/heap.npk) keep 4,097 references alive while storage grows, then release and reuse alternating slots. They check that stale handles fail and that a refused allocation leaves the byte counts intact. The [string tests](tests/unit/guest_strings.npk) cover slicing, joining, interning and stale constants. A separate CLI check sends all 65,536 UTF-16 units through the output encoder.
 
 The [collector tests](tests/unit/collection.npk) check every directed graph and root set on three objects. They also build a chain 32,768 links deep and a group of 8,192 objects with cycles. These are internal heap tests. JavaScript object creation is still ahead.
+
+The [allocation tests](tests/unit/allocation.npk) force collection before every guest allocation in `'a' + 1 + ('b' + 'c')`. They check the result `a1bc`, then fail each reservation in turn and check the error location and cleanup. An [optional memory test](roadmap/verification.md#heap-teardown) repeats teardown under a process memory limit.
 
 After the suite passes, `python3 tests/cli/differential.py` optionally compares both builds with a locally installed Node.js. It checks 3,000 arithmetic expressions, 94 identifier cases, 322 numeric spellings, 289 string and template cases, 1,017 expression syntax cases and 577 statement cases. A [test-only reader](tests/unit/textprobe.npk) compares 1,200 raw and cooked UTF-16 values with Node.js. The script also compares the exact output bytes of 2,416 string expressions.
 

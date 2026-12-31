@@ -13,7 +13,7 @@ use "../../src/code/lower.npk".*;
 use "../../src/vm/run.npk".*;
 
 func:atom = Value(Heap->:h, string:s) never fails {
-    HeapHandle:ref = (raw intern_utf8(h, s)) ??! Unreachable;
+    HeapHandle:ref = (raw intern_utf8(h, NO_ROOTS, s)) ??! Unreachable;
     pass (raw reference_value(ValueKind.String, ref)) ??! Unreachable;
 };
 
@@ -37,7 +37,7 @@ func:check_code = int32() never fails {
         || h.atoms != 2i64 || (raw unit_count(@h, weak.handle)) >= 0i64
         || !(raw verify_heap(@h))) { pass 241i32; }
     Diagnostic:d = raw no_error();
-    drop execute(@c, @h, 6i64, false, @d);
+    discard(raw execute(@c, @h, 6i64, false, @d));
     if (d.code != OK || h.gc.cycles != 1i64 || h.gc.marked != 2i64
         || h.gc.freed != 1i64 || h.gc.freed_bytes != 8i64) { pass 242i32; }
 
@@ -58,13 +58,13 @@ func:check_code = int32() never fails {
 };
 
 func:object = Value(Heap->:h) never fails {
-    HeapHandle:ref = (raw allocate_slot(h, ValueKind.Object, 0i64)) ??! Unreachable;
+    HeapHandle:ref = (raw try_slot(h, ValueKind.Object, 0i64)) ??! Unreachable;
     pass (raw reference_value(ValueKind.Object, ref)) ??! Unreachable;
 };
 
 func:point_to = NIL(Heap->:h, Value:parent, Value:child) never fails {
     Value[1]:edge = [child];
-    if (!(raw set_fields(h, parent.handle, edge[0i64...1i64]))) { !!! Unreachable; }
+    if (!(raw try_fields(h, parent.handle, edge[0i64...1i64]))) { !!! Unreachable; }
     pass NIL;
 };
 
@@ -76,8 +76,8 @@ func:check_tables = int32() never fails {
     VmRoots:vm = raw new_vm_roots(2i64);
     Value:frame = raw atom(@h, "");
     uint16[2]:zeros = [0u16, 0u16];
-    HeapHandle:dead = (raw intern_string(@h, zeros[0i64...1i64])) ??! Unreachable;
-    HeapHandle:name = (raw intern_string(@h, zeros[0i64...2i64])) ??! Unreachable;
+    HeapHandle:dead = (raw intern_string(@h, NO_ROOTS, zeros[0i64...1i64])) ??! Unreachable;
+    HeapHandle:name = (raw intern_string(@h, NO_ROOTS, zeros[0i64...2i64])) ??! Unreachable;
     Value:global = raw object(@h);
     drop point_to(@h, global, (raw reference_value(ValueKind.String, name)) ??! Unreachable);
     drop list_push(@vm.operands, frame);
@@ -109,7 +109,7 @@ func:check_graph = int32() never fails {
         drop point_to(@h, leaf, hub);
         drop list_push(@children, leaf);
     }
-    if (!(raw set_fields(@h, hub.handle, children[0i64...width]))) { pass 247i32; }
+    if (!(raw try_fields(@h, hub.handle, children[0i64...width]))) { pass 247i32; }
     Value:head = hub;
     for (int64:i in 0i64...depth) {
         Value:parent = raw object(@h);
@@ -117,14 +117,14 @@ func:check_graph = int32() never fails {
         head = parent;
     }
     RootScope:scope = raw begin_roots(@h);
-    if (!(raw root_value(@h, head)) || !(raw root_value(@h, head))) { pass 247i32; }
+    if (!(raw try_root(@h, head)) || !(raw try_root(@h, head))) { pass 247i32; }
     // Only the live graph has an incoming root. An unreachable cycle
     // points back into it. A separate self-reference is also garbage.
     Value:a = raw object(@h);
     Value:b = raw object(@h);
     Value:self_edge = raw object(@h);
     Value[2]:links = [b, hub];
-    if (!(raw set_fields(@h, a.handle, links[0i64...2i64]))) { pass 247i32; }
+    if (!(raw try_fields(@h, a.handle, links[0i64...2i64]))) { pass 247i32; }
     drop point_to(@h, b, a);
     drop point_to(@h, self_edge, self_edge);
     int64:live = depth + width + 1i64;
@@ -166,7 +166,7 @@ func:check_small_graphs = int32() never fails {
                 for (int64:j in 0i64...3i64) {
                     if ((rows[i] & bit[j]) != 0i64) { links[j] = nodes[j]; }
                 }
-                if (!(raw set_fields(@h, nodes[i].handle, links[0i64...3i64]))) { pass 34i32; }
+                if (!(raw try_fields(@h, nodes[i].handle, links[0i64...3i64]))) { pass 34i32; }
             }
             int64:reached = roots;
             for (int64:step in 0i64...2i64) {
@@ -197,17 +197,17 @@ func:check_full_heap = int32() never fails {
     drop point_to(@h, a, b);
     drop list_push(@vm.operands, a);
     Value[2]:larger = [a, b];
-    if ((raw heap_bytes(@h)) != budget || raw set_fields(@h, a.handle, larger[0i64...2i64])
-        || raw resize_aux(@h, a.handle, 0i64) || !(raw collect_vm(@h, @c, @vm))
+    if ((raw heap_bytes(@h)) != budget || raw try_fields(@h, a.handle, larger[0i64...2i64])
+        || raw try_resize_aux(@h, a.handle, 0i64) || !(raw collect_vm(@h, @c, @vm))
         || h.gc.marked != 2i64 || !(raw verify_heap(@h))) { pass 251i32; }
     // Manufacture a stale transitive edge, then force same-kind reuse.
     if (!(raw release_slot(@h, b.handle))) { pass 252i32; }
     Value:next = raw object(@h);
     if (raw verify_heap(@h) || raw collect_vm(@h, @c, @vm) || h.gc.cycles != 1i64
-        || h.live != 2i64 || raw set_fields(@h, next.handle, larger[1i64...2i64])) { pass 252i32; }
+        || h.live != 2i64 || raw try_fields(@h, next.handle, larger[1i64...2i64])) { pass 252i32; }
     drop point_to(@h, a, a);
     if (!(raw verify_heap(@h)) || !(raw collect_vm(@h, @c, @vm)) || raw valid_value(@h, next)
-        || !(raw set_fields(@h, a.handle, larger[0i64...0i64])) || h.aux_bytes != 0i64
+        || !(raw try_fields(@h, a.handle, larger[0i64...0i64])) || h.aux_bytes != 0i64
         || !(raw verify_heap(@h))) { pass 252i32; }
     // The last generation retires during sweep without disturbing a
     // pre-existing free list.
@@ -222,7 +222,7 @@ func:check_verifier = int32() never fails {
     Heap:h = (raw new_heap(1048576i64)) ??! Unreachable;
     Value:v = raw atom(@h, "a");
     RootScope:scope = raw begin_roots(@h);
-    if (!(raw root_value(@h, v)) || !(raw verify_heap(@h))) { pass 253i32; }
+    if (!(raw try_root(@h, v)) || !(raw verify_heap(@h))) { pass 253i32; }
     h.cells[0i64].root_count = 2i64;
     if (raw verify_heap(@h)) { pass 253i32; }
     h.cells[0i64].root_count = 1i64;

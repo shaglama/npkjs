@@ -1,0 +1,224 @@
+mod:allocation;
+
+use "../../src/contracts.npk".*;
+use "../../src/driver/io.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/allocate.npk".*;
+use "../../src/heap/utf16.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/syntax/tree.npk".*;
+use "../../src/syntax/parse.npk".*;
+use "../../src/code/chunk.npk".*;
+use "../../src/code/lower.npk".*;
+use "../../src/vm/run.npk".*;
+
+// The first try would grow both tables. A sweep should eliminate both
+// growth charges and expose the entire payload budget for the new string.
+func:check_retry = int32() never fails {
+    for (int64:room in 5i64...7i64) {
+        Heap:h = (raw new_heap((raw minimum_heap_bytes()) + room)) ??! Unreachable;
+        HeapHandle:prior = (raw intern_utf8(@h, NO_ROOTS, "a")) ??! Unreachable;
+        HeapHandle:next = (raw intern_utf8(@h, NO_ROOTS, "xyz")) ?? NO_HANDLE;
+        if (h.gc.cycles != 1i64 || h.alloc.retries != 1i64 || h.alloc.requests != 2i64
+            || h.gc.freed_bytes != 2i64 || h.cells.cap != 1i64 || h.buckets.cap != 1i64
+            || (raw unit_count(@h, prior)) >= 0i64 || !(raw verify_heap(@h))) { pass 38i32; }
+        if (room == 5i64) {
+            if (next.slot.index != 0u32 || h.live != 0i64 || h.aux_bytes != 0i64) { pass 38i32; }
+        } else if (next.slot.index != prior.slot.index || next.generation.serial != 2u32
+            || (raw heap_bytes(@h)) != h.byte_limit || (raw unit_count(@h, next)) != 3i64) { pass 39i32; }
+    }
+    pass 0i32;
+};
+
+// Fill the table with unreachable slots just before execution. The
+// pending join must reuse one of them, and the VM must not immediately
+// run a second threshold collection after a successful retry.
+func:check_vm_retry = int32() never fails {
+    for (int64:bytes in 7i64...9i64) {
+        int64:budget = 4i64 * #size_of<Cell>() + 2i64 * #size_of<HeapSlot>()
+            + 2i64 * #size_of<HeapHandle>() + bytes;
+        Heap:h = (raw new_heap(budget)) ??! Unreachable;
+        Script:p = raw new_script();
+        Chunk:c = raw new_chunk();
+        string:s = "'a'+'b'";
+        drop parse_script(@p, s);
+        drop lower_script(@p, @c, @h, s);
+        if (p.diag.code != OK || (raw try_slot(@h, ValueKind.Object, 0i64)) == NIL
+            || (raw try_slot(@h, ValueKind.Object, 0i64)) == NIL) { pass 25i32; }
+        Value:v = raw execute(@c, @h, s.len, false, @p.diag);
+        if (h.gc.cycles != 1i64 || h.gc.freed != 2i64 || h.alloc.retries != 1i64
+            || h.roots.count != 0i64 || raw scope_active(@h) || !(raw verify_heap(@h))) { pass 26i32; }
+        if (bytes == 7i64) {
+            if (p.diag.code != LIMIT_ERROR || p.diag.offset != 3i64 || v.kind != ValueKind.Empty
+                || h.live != 2i64 || h.aux_bytes != 4i64) { pass 27i32; }
+        } else if (p.diag.code != OK || h.live != 3i64 || (raw heap_bytes(@h)) != budget
+            || !string_equals((raw to_utf8(@h, v.handle, Utf8Policy.Strict)) ?? "", "ab")) { pass 28i32; }
+    }
+    pass 0i32;
+};
+
+// Three literals, Number conversion, root-stack growth and three joins.
+// The first computed string must survive while the right subtree runs.
+// Only the join's temporary roots keep the converted "1" alive.
+func:transaction = int32(Heap->:h, int64:failure, bool:stress) never fails {
+    h.alloc.stress = stress;
+    h.alloc.fail_at = failure;
+    string:s = "'a' + 1 + ('b' + 'c')";
+    Script:p = raw new_script();
+    Chunk:c = raw new_chunk();
+    drop parse_script(@p, s);
+    if (p.diag.code != OK) { pass 1i32; }
+    drop lower_script(@p, @c, h, s);
+    Value:completion = EMPTY_COMPLETION;
+    if (p.diag.code == OK) { completion = raw execute(@c, h, s.len, false, @p.diag); }
+    if (failure == 0i64) {
+        if (p.diag.code != OK || completion.kind != ValueKind.String
+            || !string_equals((raw to_utf8(h, completion.handle, Utf8Policy.Strict)) ?? "", "a1bc")) { pass 2i32; }
+        if (h.alloc.requests != 8i64) { pass 3i32; }
+    } else {
+        fixed int64[8]:offsets = [0i64, 11i64, 17i64, 4i64, 4i64, 4i64, 15i64, 8i64];
+        if (p.diag.code != LIMIT_ERROR || p.diag.offset != offsets[failure - 1i64]
+            || completion.kind != ValueKind.Empty || h.alloc.requests != failure) { pass 4i32; }
+    }
+    int64:cycles = is (stress) : h.alloc.requests : 0i64;
+    if (h.gc.cycles != cycles || h.alloc.invalid || h.alloc.retries != 0i64 || h.roots.count != 0i64
+        || raw scope_active(h) || !(raw verify_heap(h))) { pass 5i32; }
+    pass 0i32;
+};
+
+func:check_transactions = int32() never fails {
+    for (int64:failure in 0i64...9i64) {
+        int64:retained = 0i64;
+        for (int64:mode in 0i64...2i64) {
+            Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+            int32:status = raw transaction(@h, failure, mode == 1i64);
+            if (status != 0i32) {
+                pass raw report(status, "allocation transaction mode " + int_to_string(mode)
+                    + ", injected request " + int_to_string(failure));
+            }
+            if (!(raw collect_heap(@h, NO_ROOTS)) || !(raw verify_heap(@h))
+                || h.live != 0i64 || h.atoms != 0i64 || h.aux_bytes != 0i64) { pass 6i32; }
+            if (mode == 0i64) { retained = raw heap_bytes(@h); }
+            else if (retained != (raw heap_bytes(@h))) { pass 7i32; }
+            // A refusal does not poison the next transaction.
+            if ((raw intern_utf8(@h, NO_ROOTS, "ok")) == NIL || !(raw verify_heap(@h))) { pass 8i32; }
+        }
+    }
+    pass 0i32;
+};
+
+pub error:CallbackStopped;
+
+// Stand in for a native callback. The arguments must survive root-stack
+// growth, an allocation in a nested scope and a propagated Nitpick error.
+func:callback = int32(Heap->:h, fixed Value[]:args, bool:stop) {
+    RootScope:scope = raw begin_roots(h);
+    defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
+    if (!(raw root_values(h, NO_ROOTS, args))) { pass 10i32; }
+    HeapHandle:copy = (raw slice_string(h, NO_ROOTS, args[0i64].handle, 0i64, 1i64)) ?? NO_HANDLE;
+    if ((raw unit_at(h, copy, 0i64)) != 65i64 || (raw unit_at(h, args[2i64].handle, 0i64)) != 66i64
+        || h.roots.count != 4i64 || !(raw verify_heap(h))) { pass 11i32; }
+    if (stop) { fail CallbackStopped; }
+    pass 0i32;
+};
+
+func:check_callbacks = int32() never fails {
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    HeapHandle:a = (raw intern_utf8(@h, NO_ROOTS, "A")) ??! Unreachable;
+    HeapHandle:b = (raw intern_utf8(@h, NO_ROOTS, "B")) ??! Unreachable;
+    Value:x = (raw reference_value(ValueKind.String, a)) ??! Unreachable;
+    Value:y = (raw reference_value(ValueKind.String, b)) ??! Unreachable;
+    Value[4]:args = [x, UNDEFINED, y, y];
+    RootScope:outer = raw begin_roots(@h);
+    if (!(raw root_values(@h, NO_ROOTS, args[0i64...1i64]))) { pass 12i32; }
+    h.alloc.stress = true;
+    Result<int32>:abrupt = callback(@h, args[0i64...4i64], true);
+    if (!abrupt.is_error) { pass 13i32; }
+    if (abrupt.err != CallbackStopped || h.roots.count != 1i64 || h.roots.cap != 8i64
+        || h.gc.cycles != 3i64 || !(raw verify_heap(@h))) { pass 14i32; }
+    Result<int32>:ok = callback(@h, args[0i64...4i64], false);
+    if (ok.is_error) { pass 15i32; }
+    if (ok.value != 0i32 || h.roots.count != 1i64 || !(raw collect_heap(@h, NO_ROOTS))
+        || h.live != 1i64 || !(raw valid_value(@h, x)) || raw valid_value(@h, y)
+        || !(raw end_roots(@h, outer)) || !(raw verify_heap(@h))) { pass 16i32; }
+    pass 0i32;
+};
+
+func:check_group_budget = int32() never fails {
+    // The two strings fit. A second root slot misses by one byte. Both
+    // arguments must be live during the retry even with zero pins.
+    int64:budget = (raw minimum_heap_bytes()) + #size_of<Cell>() + #size_of<HeapSlot>()
+        + 4i64 + #size_of<HeapHandle>() - 1i64;
+    Heap:h = (raw new_heap(budget)) ??! Unreachable;
+    HeapHandle:a = (raw intern_utf8(@h, NO_ROOTS, "A")) ??! Unreachable;
+    HeapHandle:b = (raw intern_utf8(@h, NO_ROOTS, "B")) ??! Unreachable;
+    Value[2]:args = [(raw reference_value(ValueKind.String, a)) ??! Unreachable,
+        (raw reference_value(ValueKind.String, b)) ??! Unreachable];
+    RootScope:scope = raw begin_roots(@h);
+    if (raw root_values(@h, NO_ROOTS, args[0i64...2i64]) || h.live != 2i64
+        || h.gc.cycles != 1i64 || h.alloc.retries != 1i64 || h.roots.count != 0i64
+        || h.roots.cap != 1i64 || !(raw verify_heap(@h)) || !(raw end_roots(@h, scope))) { pass 17i32; }
+    pass 0i32;
+};
+
+func:check_payloads = int32() never fails {
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    h.alloc.stress = true;
+    HeapHandle:obj = (raw allocate_slot(@h, NO_ROOTS, ValueKind.Object, 0i64)) ??! Unreachable;
+    Value[1]:realm = [(raw reference_value(ValueKind.Object, obj)) ??! Unreachable];
+    RootViews:views = RootViews{ constants: NIL, operands: NIL, realms: realm[0i64...1i64] };
+    HeapHandle:name = (raw intern_utf8(@h, views, "name")) ??! Unreachable;
+    Value[2]:edges = [(raw reference_value(ValueKind.String, name)) ??! Unreachable, realm[0i64]];
+    if (!(raw set_fields(@h, NO_ROOTS, obj, edges[0i64...2i64])) || h.live != 2i64
+        || h.aux_bytes != 8i64 + 2i64 * #size_of<Value>() || !(raw verify_heap(@h))) { pass 18i32; }
+    // An injected replacement refusal must leave the old owner intact.
+    h.alloc.fail_at = h.alloc.requests + 1i64;
+    if (raw set_fields(@h, NO_ROOTS, obj, edges[1i64...2i64])
+        || !(raw collect_heap(@h, views)) || h.live != 2i64 || !(raw verify_heap(@h))) { pass 19i32; }
+    if (!(raw set_fields(@h, views, obj, edges[1i64...2i64])) || !(raw collect_heap(@h, views))
+        || h.live != 1i64 || h.atoms != 0i64 || h.aux_bytes != #size_of<Value>()
+        || !(raw verify_heap(@h))) { pass 20i32; }
+    // The owning vector and text buffers must be gone before reuse.
+    HeapHandle:next = (raw allocate_slot(@h, NO_ROOTS, ValueKind.BigInt, 0i64)) ??! Unreachable;
+    if (next.slot.index != obj.slot.index || next.generation.serial == obj.generation.serial
+        || h.aux_bytes != 0i64 || !(raw verify_heap(@h))) { pass 21i32; }
+    if (!(raw resize_aux(@h, NO_ROOTS, next, 64i64)) || h.aux_bytes != 64i64
+        || !(raw resize_aux(@h, NO_ROOTS, next, 0i64)) || !(raw verify_heap(@h))) { pass 22i32; }
+    if (!(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64 || !(raw verify_heap(@h))) { pass 23i32; }
+    pass 0i32;
+};
+
+func:check_invalid_root = int32() never fails {
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    HeapHandle:ref = (raw intern_utf8(@h, NO_ROOTS, "stale")) ??! Unreachable;
+    Chunk:c = raw new_chunk();
+    drop list_push(@c.constants, (raw reference_value(ValueKind.String, ref)) ??! Unreachable);
+    if (!(raw release_slot(@h, ref))) { pass 24i32; }
+    h.alloc.stress = true;
+    Script:p = raw new_script();
+    drop parse_script(@p, "'x'");
+    drop lower_script(@p, @c, @h, "'x'");
+    if (p.diag.code != INTERNAL || !h.alloc.invalid || h.gc.cycles != 0i64
+        || h.live != 0i64 || !(raw verify_heap(@h))) { pass 24i32; }
+    pass 0i32;
+};
+
+pub func:check_allocation = int32() never fails {
+    int32:retry = raw check_retry();
+    if (retry != 0i32) { pass retry; }
+    int32:vm_retry = raw check_vm_retry();
+    if (vm_retry != 0i32) { pass raw report(vm_retry, "VM allocation retry check"); }
+    int32:transactions = raw check_transactions();
+    if (transactions != 0i32) { pass transactions; }
+    int32:callbacks = raw check_callbacks();
+    if (callbacks != 0i32) { pass raw report(callbacks, "callback root check"); }
+    int32:group = raw check_group_budget();
+    if (group != 0i32) { pass raw report(group, "root group budget check"); }
+    int32:payloads = raw check_payloads();
+    if (payloads != 0i32) { pass raw report(payloads, "payload lifetime check"); }
+    int32:bad = raw check_invalid_root();
+    if (bad != 0i32) { pass raw report(bad, "corrupt allocation root check"); }
+    pass 0i32;
+};

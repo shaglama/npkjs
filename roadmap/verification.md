@@ -18,11 +18,24 @@ The [guest string tests](../tests/unit/guest_strings.npk) separate indexing from
 
 The [collector fixtures](../tests/unit/collection.npk) compare the survivors of all 512 three-vertex directed graphs under all eight root sets with an independent two-hop calculation. They reuse the same three slots throughout. A larger graph checks depth, width, cycles, a second sweep and final root release. Separate checks drop the parser before collection, exercise all root sources, collect at a full byte budget, invalidate handles and corrupt heap metadata. The CLI joins 8,700 strings while a computed prefix remains on the stack and a suffix is reachable only through the constant pool.
 
+The [allocation tests](../tests/unit/allocation.npk) compare delayed and forced collection, both on success and with each of eight guest reservations refused. They check the completion, diagnostic offset, roots, heap invariants, post-sweep retained bytes and reuse after failure. Separate cases cover one-byte budget boundaries, a full slot table during execution, callback error unwinding, a stale pool entry and replacement of owned fields. These tests run in the existing core suite.
+
 The suite runs [scripts/unicode.sh](../scripts/unicode.sh) to check the [generated identifier tables](../src/source/identifier_data.npk). The script verifies [DerivedCoreProperties.txt](https://www.unicode.org/Public/18.0.0/ucd/DerivedCoreProperties.txt) against the [pin](../.github/ci/pins.env) on every run. Once cached in `.tools/unicode/`, the data can be used offline. Run `scripts/unicode.sh --write` to regenerate, then review the diff and [license](../src/source/UNICODE-LICENSE.txt). The [generator](../scripts/identifiers.py) merges adjacent intervals for Nitpick. It also expands the original ranges into a flat reference map with the ECMAScript additions. To replay the core checks after a build, run `build/O0/core < build/identifier-flags.bin` and repeat for O2. A mismatch reports the first decimal code point.
 
 The [workflow](../.github/workflows/ci.yml) runs on hosted Ubuntu for every PR and push to main. Checkout persists no credentials. Cache keys include the compiler and setup files. Downloads and restored tool outputs are verified. Keep hosted checks deterministic and within the 30-minute limit. Split oversized suites into explicit shards with a final required `gates` aggregate that fails on absent, failed or cancelled shards. No timing, sibling checkouts, local analysis tools or external services are assumed on PRs.
 
 For every new CI stage prove the assertion can fail. Plant one behavior-changing error on a disposable branch built on the candidate. Open a draft against that branch's clean base. Confirm the intended stage failed for the intended reason on GitHub. Record the URL, offending edit and assertion in the real PR. Close without merge and delete the proof branch. Do not accept build failures as proof of semantic checks. A new case in an existing stage can use a local mutation and a retained regression fixture.
+
+## Heap teardown
+
+The optional [drop probe](../tests/unit/dropprobe.npk) checks whether host storage is actually returned or reused. Each of 384 iterations creates a heap with a 1 MiB text buffer and a vector of 32,768 values. Rotate between leaving both owners live at scope exit, releasing them explicitly and sweeping them. Limit the process address space separately from the guest budget. A trap, timeout or nonzero exit is a failure.
+
+```sh
+for mode in O0 O2; do
+    scripts/build.sh "-$mode" tests/unit/dropprobe.npk || exit 1
+    (ulimit -v 65536 && timeout 30s "build/$mode/dropprobe") || exit 1
+done
+```
 
 ## Tests as features land
 
