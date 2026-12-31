@@ -214,7 +214,7 @@ The [VM](../src/vm/run.npk) suspends the call after argument effects. It records
 
 The [resolver](../src/syntax/declarations.npk) reserves a receiver cell for a possible direct eval inside a function, even when `this` appears only inside a string. A surrounding arrow uses its nearest ordinary owner. Generated code that uses the script receiver gets its own hidden cell. On a direct call, read the defining receiver after compilation and before pushing the new records. The caller keeps it rooted. Empty selects the global receiver, while a strict function's actual `undefined` remains `undefined`. An escaping arrow can keep the generated cell alive after both calls return.
 
-The ordinary global declaration restrictions in [lowering](../src/code/lower.npk) do not apply to eval-local bindings. Before lowering, `check_eval_scope` rejects non-strict declarations targeting the variable record until the enclosing environment can receive them. Generated functions use the same verified maps, owner IDs and pinned literal pools as ordinary code. [Verification](verification.md#eval-source) covers strictness, receiver capture, limits and stack traces.
+The ordinary global declaration restrictions in [lowering](../src/code/lower.npk) do not apply to eval-local bindings. Non-strict `var` and function declarations use the [enclosing variable record](#eval-declarations). Generated functions use the same verified maps, owner IDs and pinned literal pools as ordinary code. [Verification](verification.md#eval-source) covers strictness, receiver capture, limits and stack traces.
 
 ### Eval name lookup
 
@@ -225,6 +225,18 @@ A generated global context has a parent link when the script needs outside stora
 [Lookup](../src/vm/lookup.npk) starts with the static fallback and checks any nearer `with` records. For a free eval name, follow the parent links, checking object environments and probing the index of each captured scope. Decode identifiers from their own source, using owner IDs to find sources even after failed compilations. A saved target keeps the selected code index, cell location and use-site strictness across RHS calls. Reacquire its plan before reading or writing. This also preserves the receiver for a call through a `with` property.
 
 An absent global falls back to the generated slot. A non-strict assignment target for a new name or a write to an otherwise unmentioned `globalThis` gives that cell a root in `VmRoots.realms` after the receiver. The execution keeps the source index, spelling token and hash for each added name. Only the cell survives independently of the generating context. A failed RHS leaves an implicit slot absent. A strict assignment to an unresolved name keeps an unresolvable reference through RHS effects. See the [lookup tests](verification.md#eval-name-lookup).
+
+### Eval declarations
+
+For [EvalDeclarationInstantiation](https://262.ecma-international.org/17.0/#sec-evaldeclarationinstantiation), separate the storage chosen during declaration from the reference resolved later by an initializer. The [lowerer](../src/code/lower.npk) retains the non-strict string's global `var` and function slots for staging. A use of one of those names gets a free reference. The published spelling index skips the staging slots, and verification rejects instructions that address them directly. Strict eval continues to use private slots.
+
+[Preflight](../src/vm/eval_vars.npk) walks each declaration's captured chain up to the first variable record, passing through enclosing non-strict eval scripts. An intervening declarative binding blocks the declaration. An object environment contributes no conflict. At the entry script check the lexical record before the object record. Finish the lexical checks before throwing for a restricted global function. On either error the caller receives a guest exception with the generated location. No name has been installed and the compiled code remains registered.
+
+For a function with default expressions, [FunctionDeclarationInstantiation](https://262.ecma-international.org/17.0/#sec-functiondeclarationinstantiation) separates parameter initialization from body variables. An eval during initialization may add a name outside the parameters, but may not redeclare a parameter or the implicit `arguments` binding. In the body, a new variable can shadow a parameter. In a function without that split, reusing a parameter cell preserves the mapping to `arguments`.
+
+A variable layout with a possible non-strict direct call reserves one hidden captured cell per invocation. Normal script entry creates the hoisted functions with their lexical context. Reuse existing cells for redeclarations, preserving the value for a plain `var`. For a new local, [insert](../src/heap/allocate.npk) the staged cell into the invocation's table in hash order. Reserve both vectors during replacement. Each entry refers to a published declaration by owner and binding index. The collector traces each cell, including cycles through functions. The shell uses its existing added-name table for new globals absent from the entry plan.
+
+[Reference lookup](../src/vm/lookup.npk) searches nearer variable tables and `with` records in lexical order before using the static binding. Binary search locates the first matching hash. Compare decoded names to distinguish collisions. A closure created before the eval holds the same context link as one created later. A saved assignment target still names the cell selected before evaluating the right operand. See [verification](verification.md#eval-declarations).
 
 ### Lexical receivers
 
@@ -324,7 +336,8 @@ Each execution has a [work counter](../src/work.npk) on its heap. Check a charge
 | Guest source | One per UTF-16 unit before copying a guest String into an owned compiler input. File input keeps the existing limits. |
 | Literal conversion | One per ASCII character of a Number or BigInt token, including prefixes, separators and suffixes. One per cooked UTF-16 unit for strings, including atom hits. |
 | Environment entry | One per record, one per distinct binding slot and one extra per captured cell. A failed second entry preserves charges for the first. |
-| Eval name lookup | One per source byte or UTF-16 unit in the queried spelling, one per probed bucket or added name and one per source byte or unit in each candidate spelling decoded. |
+| Eval name lookup | One per source byte or UTF-16 unit in the queried spelling, one per probed bucket or added global and one per source byte or unit in each candidate spelling decoded. |
+| Eval declaration storage | Charge the extra captured cell at record entry. Charge one per entry copied or inserted into a local table. |
 | Object environment lookup | One per captured context visited while searching for a visible property. Saving a target pays for the search once. |
 | Rest arrays and arguments | One per entry when building or replacing the vector, including `length` for arguments. Creating a mapped object also charges one per binding in the function record. Writing through an existing alias only updates its cell. |
 | Iteration copy | One plus the number of captured cells in the header, or zero for an uncaptured header. |

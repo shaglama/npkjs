@@ -5,6 +5,7 @@ use "../../src/contracts.npk".*;
 use "../../src/work.npk".*;
 use "../../src/source/lines.npk".*;
 use "../../src/code/chunk.npk".*;
+use "../../src/resolve/layout.npk".*;
 use "../../src/code/program.npk".*;
 use "../../src/heap/slots.npk".*;
 use "../../src/heap/collect.npk".*;
@@ -81,6 +82,38 @@ func:lookup = int32(bool:stress) never fails {
     pass 0i32;
 };
 
+// Keep two independent invocation tables reachable only through
+// earlier closures. A failed parse separates code and source indices.
+func:declarations = int32(bool:stress) never fails {
+    Program:p = (raw new_program(131072i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    string:body = "var y=n;function add(){return ++y}";
+    string:s = "function make(n){let g=()=>add();eval('" + body + "');return g}"
+        + "try{eval(')')}catch{}let a=make(0),b=make(20);"
+        + "for(let i=0;i<20;i++){eval('1');if(a()!==i+1)throw 0}a()+b()";
+    if (!(raw entry(@p, s, @d))) { pass 17i32; }
+    Value:v = raw execute_shell(@p, false, @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64
+        || p.sources.count != 24i64 || p.code.units.count != 23i64) { pass 18i32; }
+    if (!(raw clean(@p))) { pass 19i32; }
+    pass 0i32;
+};
+
+// The arrow forces x into a shared cell. Flipping the code kind
+// alone now makes the direct target and load invalid.
+func:staging = int32() never fails {
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    string:s = "var x=1;()=>x";
+    Chunk:c = raw compile(@h, s);
+    if ((raw verify(@c, @h, s.len)) == 0i64) { pass 20i32; }
+    c.plan.eval_code = true;
+    int64:id = c.plan.scopes[GLOBAL_OBJECT].first;
+    if (id < 0i64 || c.plan.bindings[id].cell < 0i64 || !(raw eval_declaration(@c.plan, c.plan.bindings[id]))
+        || (raw verify(@c, @h, s.len)) != 0i64) { pass 21i32; }
+    pass 0i32;
+};
+
 struct:Cost = { int64:work; int64:requests; int64:bytes; };
 
 // Measure a successful run, then refuse each allocation, work charge
@@ -90,7 +123,7 @@ func:retry = int32(bool:stress, Cost->:cost, int64:budget, int64:refusal, int64:
     Program:p = (raw limited_program(65536i64, space)) ??! Unreachable;
     p.heap.alloc.stress = stress;
     Diagnostic:d = raw no_error();
-    string:s = "function f(...a){return a}let a=f(function(n){return eval('added=n;()=>this[1]+added',0)},40);a[0](2)()";
+    string:s = "function f(...a){return a}let a=f(function(n){return eval('var data=n,read=()=>data;added=read();()=>this[1]+added',0)},40);a[0](2)()";
     if (!(raw entry(@p, s, @d))) { pass 7i32; }
     int64:start = p.heap.alloc.requests;
     int64:before = p.code.used;
@@ -124,14 +157,18 @@ func:retry = int32(bool:stress, Cost->:cost, int64:budget, int64:refusal, int64:
 };
 
 pub func:check_eval_source = int32() never fails {
+    int32:status = raw staging();
+    if (status != 0i32) { pass status; }
     Cost:cost = Cost{ work: 0i64, requests: 0i64, bytes: 0i64 };
     for (int64:mode in 0i64...2i64) {
         bool:stress = mode != 0i64;
-        int32:status = raw policy(stress);
+        status = raw policy(stress);
         if (status != 0i32) { pass status; }
         status = raw growth(stress);
         if (status != 0i32) { pass status; }
         status = raw lookup(stress);
+        if (status != 0i32) { pass status; }
+        status = raw declarations(stress);
         if (status != 0i32) { pass status; }
         status = raw retry(stress, @cost, DEFAULT_WORK_LIMIT, 0i64, DEFAULT_CODE_BYTES);
         if (status != 0i32) { pass status; }

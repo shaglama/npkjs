@@ -2,6 +2,7 @@ mod:allocate;
 
 use "../value/value.npk".*;
 use "../contracts.npk".*;
+use "../work.npk".*;
 use "./slots.npk".*;
 use "./collect.npk".*;
 
@@ -74,6 +75,44 @@ pub func:reserve_element_edit = bool(Heap->:h, RootViews:views, HeapHandle:ref, 
     }
     h.alloc.denied = true;
     pass false;
+};
+
+pub func:extend_variables = ValueStatus(Heap->:h, RootViews:views, HeapHandle:ref, Extension:item) never fails {
+    int64:i = raw slot_index(h, ref, ValueKind.Captured);
+    if (i < 0i64 || item.cell.kind != ValueKind.Captured || !(raw valid_value(h, item.cell))) {
+        pass ValueStatus.Invalid;
+    }
+    int64:n = 0i64;
+    pick (h.cells[i].fields) {
+        (Fields.Extensions(names)) { n = names.count; },
+        (Fields.Captured(v)) { if (v.kind != ValueKind.Uninitialized) { pass ValueStatus.Invalid; } },
+        (*) { pass ValueStatus.Invalid; }
+    }
+    if (n >= 4294967295i64 || !(raw charge_work(@h.work, n + 1i64))) { pass ValueStatus.Limit; }
+    int64:bytes = (n + 1i64) * #size_of<Extension>();
+    int64:total = h.cells[i].aux_bytes + bytes;
+    Value[1]:edge = [item.cell];
+    Pending:pending = Pending{ owner: ref, values: edge[0i64...1i64] };
+    for (int64:attempt in 0i64...2i64) {
+        if (!(raw permit(h, views, pending, attempt))) { pass (raw allocation_refusal(h)).status; }
+        if (raw try_extension_bytes(h, ref, total)) { break; }
+    }
+    i = raw slot_index(h, ref, ValueKind.Captured);
+    if (h.cells[i].aux_bytes != total) { h.alloc.denied = true; pass ValueStatus.Limit; }
+    List<Extension>:next = raw list_init::<Extension>(n + 1i64);
+    pick (h.cells[i].fields) {
+        (Fields.Extensions(names)) {
+            for (int64:j in 0i64...n) {
+                if (next.count == j && names[j].hash >= item.hash) { drop list_push(@next, item); }
+                drop list_push(@next, names[j]);
+            }
+        },
+        (*) {}
+    }
+    if (next.count == n) { drop list_push(@next, item); }
+    h.cells[i].fields = Fields.Extensions(move(next));
+    if (!(raw try_extension_bytes(h, ref, bytes))) { !!! Unreachable; }
+    pass ValueStatus.Ok;
 };
 
 // Materialize a VM error only when execution transfers to a handler.

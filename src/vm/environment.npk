@@ -23,10 +23,11 @@ pub func:record_context = Value(Heap->:h, Plan->:q, int64:top) never fails {
     int64:id = h.records[top].layout;
     if (id < 0i64 || id >= q.scopes.count) { pass EMPTY_COMPLETION; }
     Layout:l = q.scopes[id];
-    if (l.cells == 0i64 && l.outer < 0i64) { pass UNDEFINED; }
+    int64:cells = raw context_cells(l);
+    if (cells == 0i64 && l.outer < 0i64) { pass UNDEFINED; }
     if (l.count < 0i64 || l.count >= h.records[top].slots.count) { pass EMPTY_COMPLETION; }
     Value:ctx = h.records[top].slots[l.count];
-    int64:expected = is (l.cells > 0i64) : id : l.outer;
+    int64:expected = is (cells > 0i64) : id : l.outer;
     if ((raw context_layout(h, ctx)) != expected) { pass EMPTY_COMPLETION; }
     pass ctx;
 };
@@ -59,16 +60,17 @@ func:open_record = ValueStatus(Heap->:h, RootViews:views, Plan->:q, int64:id, Va
     } else if (!q.eval_code || id != GLOBAL_OBJECT || l.cells == 0i64 || outer_owner >= q.owner) {
         pass ValueStatus.Invalid;
     }
-    if (!(raw charge_work(@h.work, 1i64 + l.count + l.cells))) { pass ValueStatus.Limit; }
+    int64:cells = raw context_cells(l);
+    if (!(raw charge_work(@h.work, 1i64 + l.count + cells))) { pass ValueStatus.Limit; }
     int64:top = h.records.count;
-    bool:linked = l.cells > 0i64 || l.outer >= 0i64;
+    bool:linked = cells > 0i64 || l.outer >= 0i64;
     int64:size = is (linked) : l.count + 1i64 : l.count;
     if (!(raw allocate_record(h, views, id, size))) { pass (raw allocation_refusal(h)).status; }
     bool:ready = false;
     defer { if (!ready && !(raw leave_record(h, id))) { !!! Unreachable; } }
     Value:ctx = outer;
-    if (l.cells > 0i64) {
-        ValueResult:r = raw linked_context(h, views, id, l.cells, outer, outer_owner);
+    if (cells > 0i64) {
+        ValueResult:r = raw linked_context(h, views, id, cells, outer, outer_owner);
         if (r.status != ValueStatus.Ok) { pass r.status; }
         ctx = r.value;
     }
@@ -179,10 +181,10 @@ func:storage = int64(Heap->:h, Plan->:q, Reference:r) never fails {
     if (r.binding < 0i64 || r.binding >= q.bindings.count) { pass -2i64; }
     Binding:b = q.bindings[r.binding];
     if (b.cell >= 0i64) {
-        // A dynamically added global can outlive the eval context
-        // that first supplied its cell. The realm roots it directly.
-        if (r.context.kind == ValueKind.Captured && raw free_eval_name(q, b)
-            && (b.kind == BindingKind.Implicit || b.kind == BindingKind.GlobalThis)) {
+        // A realm or a variable record can retain a promoted cell
+        // after the generating eval context has been collected.
+        if (r.context.kind == ValueKind.Captured && (raw eval_declaration(q, b)
+            || (raw free_eval_name(q, b) && (b.kind == BindingKind.Implicit || b.kind == BindingKind.GlobalThis)))) {
             int64:slot = raw slot_index(h, r.context, ValueKind.Captured);
             pass is (slot >= 0i64) : slot : -2i64;
         }
@@ -297,40 +299,6 @@ pub func:with_property = Value(Heap->:h, Value:ctx, WithKey:key, Diagnostic->:d,
             drop diagnose(d, UNSUPPORTED, at, "unsupported with property");
             pass EMPTY_COMPLETION;
         }
-    }
-    drop diagnose(d, INTERNAL, at, "invalid with environment");
-    pass EMPTY_COMPLETION;
-};
-
-// Walk the captured chain down to the lexical fallback, never the
-// dynamic call stack. The first visible property supplies the base.
-// Undefined means that resolution must continue at the fallback.
-pub func:with_base = Value(Heap->:h, Plan->:q, int64:id, Diagnostic->:d, int64:at) never fails {
-    int64:scope = h.records[h.records.count - 1i64].layout;
-    Binding:b = q.bindings[id];
-    if (b.kind == BindingKind.Receiver || !(raw crosses_with(q, scope, id))) { pass UNDEFINED; }
-    Value:ctx = raw current_context(h, q);
-    int64:layout = raw context_layout(h, ctx);
-    int64:nearest = q.scopes[scope].with_scope;
-    while (layout >= nearest) decreases layout {
-        if (layout >= q.scopes.count) { break; }
-        if (!(raw charge_work(@h.work, 1i64))) {
-            drop diagnose(d, LIMIT_ERROR, at, "work limit exceeded");
-            pass EMPTY_COMPLETION;
-        }
-        if (layout == nearest) {
-            Value:base = raw with_property(h, ctx, b.with_key, d, at);
-            if (base.kind != ValueKind.Undefined) {
-                if (d.code == OK) { drop note_resolution(@h.work); }
-                pass base;
-            }
-            nearest = q.scopes[q.scopes[layout].parent].with_scope;
-            if (nearest <= b.owner) { pass UNDEFINED; }
-        }
-        ctx = raw context_link(h, ctx, 0i64);
-        int64:next = raw context_layout(h, ctx);
-        if (next >= layout || next != q.scopes[layout].outer) { break; }
-        layout = next;
     }
     drop diagnose(d, INTERNAL, at, "invalid with environment");
     pass EMPTY_COMPLETION;

@@ -214,13 +214,34 @@ The shell accepts 524,288 UTF-16 spaces and refuses one more at the caller. On a
 
 ### Eval name lookup
 
-Run `scripts/test.sh`. The [shell checks](../tests/cli/eval_calls.py) cover decoded names, parameters and defaults, nested calls, escaped cells, mapped arguments, `with` receivers, strictness, uninitialized lexicals, read-only bindings and missing globals. The [native fixture](../tests/unit/eval_source.npk) keeps an assignment pending in a returned arrow while a direct call compiles an indirect call. A failed parse leaves a gap between source and code indices. Require 42 from 45 sources and 44 units, including the entry. The retry case uses both a parameter and a new global cell. For the pinned build, exercise allowances 0–122, all 32 allocation refusals and 10,265–10,267 retained bytes in both collection modes.
+Run `scripts/test.sh`. The [shell checks](../tests/cli/eval_calls.py) cover decoded names, parameters and defaults, nested calls, escaped cells, mapped arguments, `with` receivers, strictness, uninitialized lexicals, read-only bindings and missing globals. The [native fixture](../tests/unit/eval_source.npk) keeps an assignment pending in a returned arrow while a direct call compiles an indirect call. A failed parse leaves a gap between source and code indices. Require 42 from 45 sources and 44 units, including the entry. The [retry case](#eval-declarations) also exercises the tables that receive new declarations.
 
 In a disposable copy change the direct branch that selects `child.outer` in [dispatch](../src/vm/run.npk) to accept `SourceKind.Indirect` too. At both optimization levels `let x=3;function f(){let x=7;if(false)eval(0);return (0,eval)("x")}f()` must change from 3 to 7. The dead direct call forces the compiler to capture `x`. Without it the caller has no cell to search and the faulty VM still prints 3. To reproduce 7 on the shorter probe as well, set every layout's `eval_visible` flag in [declaration analysis](../src/syntax/declarations.npk) after `prepare_eval` when `can_eval` is true.
 
 Run `python3 -B tests/cli/differential.py`. The 1,288 additional comparisons cover 1,200 calls across two caller modes, six call forms, five scopes and twenty bodies, 48 object environment cases and 40 global writes and reads. Run each in a fresh Node.js context and in both npkjs builds under forced collection.
 
 Check `"use strict";try{x=(0,eval)("x=2")+1}catch{}x` independently. [Assignment evaluation](https://tc39.es/ecma262/multipage/ecmascript-language-expressions.html#sec-assignment-operators-runtime-semantics-evaluation) saves an unresolved reference to `x` before the indirect call creates the global with value 2. [PutValue](https://tc39.es/ecma262/multipage/ecmascript-data-types-and-values.html#sec-putvalue) throws for that strict reference. The catch leaves 2 in the global. Node.js v22.22.1 returns 3. Preserve the specified result when changing the comparison runtime.
+
+### Eval declarations
+
+Run `scripts/test.sh`. The [CLI checks](../tests/cli/eval_calls.py) cover hoisting, intervening lexicals and `with`, mapped parameters, default expressions, recursion, shadowing and strict isolation. Two different names with hash 599395108 must still select different cells. The [diagnostic test](../tests/cli/diagnostics.py) requires a rejected declaration to point to the generated name and preserve both caller frames. The catch-binding conflict follows the main specification. Optional legacy web changes are outside this profile.
+
+The [native fixture](../tests/unit/eval_source.npk) checks that closures created before eval retain two separate variable tables after their callers return, a failed parse and twenty more compilations. Require 42 with 24 sources and 23 code units. The retry case declares two locals, captures a parameter, writes a new global and returns an arrow that uses a saved receiver. On the pinned build it costs 224 work units and 42 managed allocation requests. Test allowances 0–225, every refusal and retained bytes 12,163–12,165 in both collection modes. Restore each refused work or allocation budget and run again on the same heap.
+
+The pressure case retains the first invocation's reader through 100 more calls. At 10,533 bytes the second insertion in `<eval:2>` must report the heap limit. At 10,534 bytes require result 42 and zero survivors. With `--gc-stress` require one collection per allocation request. At replacement the old and new tables both count against the limit.
+
+In disposable copies run each fault at `-O0` and `-O2`, then discard the copies.
+
+* Skip the `l.extensible` branch in `intervening` in [lookup](../src/vm/lookup.npk). Run `let x=3;function f(){let g=()=>x;eval("var x=7");return g}f()()*10+x` under forced collection. The result must change from 73 to 33. Replacing the body with `eval("var x=7");return eval("()=>x")` still gives 73 because that read walks across scripts.
+* Remove the rejection of `eval_declaration` operands from the load and target checks in the [verifier](../src/code/chunk.npk). Run the core fixture with `build/identifier-flags.bin` on stdin. It must exit 21 when a direct target could access a staging slot.
+
+Run `python3 -B tests/cli/differential.py`. The 1,608 declaration comparisons include 1,536 combinations of caller strictness, call form, outer and local bindings and declaration body. The other 72 check default parameters, arrows and ordinary functions. Compare output, completion and exception class under forced collection in fresh contexts. Check three differences from Node.js v22.22.1 independently.
+
+| Case | npkjs | Node.js | Rule |
+| --- | --- | --- | --- |
+| `let x=7;function f(){x=eval("var x=1;3");return x}f()+":"+x` | `1:3` | `3:7` | [Assignment](https://262.ecma-international.org/17.0/#sec-assignment-operators-runtime-semantics-evaluation) resolves the target before evaluating the right operand. |
+| `let x=1;try{(0,eval)("function y(){};var x")}catch{}typeof y` | `undefined` | `function` | [EvalDeclarationInstantiation](https://262.ecma-international.org/17.0/#sec-evaldeclarationinstantiation) checks all global lexical conflicts before creating functions. |
+| `function f(x=eval("var arguments=4")){return arguments}try{f()}catch{42}` | `42` | `4` | [FunctionDeclarationInstantiation](https://262.ecma-international.org/17.0/#sec-functiondeclarationinstantiation) creates `arguments` in the parameter environment before evaluating the default. It blocks the declaration. |
 
 ### Finalizer results
 

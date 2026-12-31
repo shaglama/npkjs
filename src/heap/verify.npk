@@ -118,6 +118,17 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
             }
             pass true;
         },
+        (Fields.Extensions(names)) {
+            if (h.cells[i].kind != ValueKind.Captured || names.count < 1i64 || names.count != names.cap
+                || h.cells[i].aux_bytes != names.cap * #size_of<Extension>()) { pass false; }
+            for (int64:j in 0i64...names.count) {
+                Extension:e = names[j];
+                if (e.owner <= 0i32 || e.owner > h.last_code || e.binding < 0i32 || e.hash < 0i64
+                    || e.cell.kind != ValueKind.Captured || !(raw valid_value(h, e.cell))) { pass false; }
+                if (j > 0i64 && names[j - 1i64].hash > e.hash) { pass false; }
+            }
+            pass true;
+        },
         (Fields.Captured(v)) {
             pass h.cells[i].kind == ValueKind.Captured && h.cells[i].aux_bytes == 0i64
                 && (v.kind == ValueKind.Uninitialized || raw is_guest(v)) && raw valid_value(h, v);

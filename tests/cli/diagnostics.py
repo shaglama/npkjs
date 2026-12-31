@@ -100,6 +100,10 @@ def check_diagnostics(check, fail, work):
     # Generated positions count UTF-16 units, entry positions count bytes.
     # Each frame gets its own label if any source differs from the entry.
     generated = "<eval:1>"
+    frames = [("<generated>", 4, 4, 1, 5), ("f", 25, 26, 1, 26), (script, 36, 37, 1, 37)]
+    check([option, "--gc-stress", "-p", 'function f(){let x=3;eval("var x")}f()'], code=1,
+          error=record("SyntaxError", "eval declaration conflicts with lexical binding", frames,
+                       label=generated, sources=[generated, "<eval>", "<eval>"]))
     file = work / "entry.js"
     file.write_text(r"""function f(){return eval("'🌍';\r\n)")}f()""", encoding="utf-8")
     frames = [("<generated>", 7, 7, 2, 1), ("f", 24, 25, 1, 25), (script, 42, 43, 1, 41)]

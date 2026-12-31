@@ -1,0 +1,165 @@
+mod:eval_vars;
+
+use "../contracts.npk".*;
+use "../work.npk".*;
+use "../code/chunk.npk".*;
+use "../code/program.npk".*;
+use "../resolve/layout.npk".*;
+use "../source/lines.npk".*;
+use "../source/view.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/allocate.npk".*;
+use "../heap/collect.npk".*;
+use "../value/value.npk".*;
+use "./environment.npk".*;
+use "./lookup.npk".*;
+
+// Existing bindings already own a captured cell. Otherwise the new
+// declaration is promoted into the destination table, or into the
+// shell globals if the anchor is undefined. These handles are rooted
+// by the caller's lexical context and the realm throughout entry.
+#[derive(Copy)]
+pub struct:VarTarget = { int64:id; int64:hash; Value:cell; Value:anchor; };
+
+func:destination = VarTarget?(Heap->:h, Dispatch->:code, int64:child, Value:ctx, int32:owner,
+    int64:id, string:w, int64:at, Diagnostic->:d) never fails {
+    Registry->:table = code.program ??! Unreachable;
+    List<Source>->:sources = table.sources;
+    int64:hash = raw name_hash(w);
+    VarTarget:dest = VarTarget{ id: id, hash: hash, cell: UNDEFINED, anchor: UNDEFINED };
+    // Non-strict eval's own global layout is only a staging record.
+    // Nested calls pass through it to the same variable environment.
+    while (child > 0i64) decreases child {
+        int64:index = raw find_code(code, child, owner);
+        if (index < 0i64 || index >= child) { break; }
+        child = index;
+        Chunk->:chunk = (raw view_code(code, index)).chunk;
+        Plan->:q = @chunk.plan;
+        int64:source = raw source_index(sources, owner);
+        if (source < 0i64 || q.index.count == 0i64) { break; }
+        SourceView:s = raw source_view(@(<-sources)[source]);
+        int64:layout = raw context_layout(h, ctx);
+        while (layout >= GLOBAL_OBJECT && layout < q.scopes.count) decreases layout {
+            Layout:l = q.scopes[layout];
+            int64:k = (raw probe_binding(q, @s, layout, w, hash, @h.work)) ?? -1i64;
+            if (k < 0i64) {
+                drop diagnose(d, LIMIT_ERROR, at, "work limit exceeded");
+                pass NIL;
+            }
+            int64:found = q.index[k];
+            bool:global = layout == GLOBAL_OBJECT && !q.eval_code;
+            // During defaults the parameter record sits inside the
+            // variable environment. A parameter blocks a new declaration.
+            if (found >= 0i64 && ((!global && !l.extensible) || raw separate_vars(q, layout))) {
+                drop uncaught(d, GuestError.Syntax, at, "eval declaration conflicts with lexical binding");
+                pass NIL;
+            }
+            if (l.extensible) { dest.anchor = raw context_link(h, ctx, l.cells + 1i64); }
+            if (found >= 0i64) {
+                dest.cell = raw context_link(h, ctx, q.bindings[found].cell + 1i64);
+                if (dest.cell.kind != ValueKind.Captured) { break; }
+                pass dest;
+            }
+            if (global) { pass dest; }
+            if (l.extensible) {
+                int64:slot = raw extension_slot(h, ctx, l);
+                if (slot < 0i64) { break; }
+                Located?:hit = raw extension_name(h.cells[slot].fields, @h.work, code, w, hash, false, at, d);
+                if (d.code != OK) { pass NIL; }
+                if (hit != NIL) {
+                    Located:name = hit ??! Unreachable;
+                    dest.cell = (raw reference_value(ValueKind.Captured, name.ref.context)) ?? EMPTY_COMPLETION;
+                }
+                pass dest;
+            }
+            if (layout == GLOBAL_OBJECT) {
+                owner = raw context_owner(h, ctx);
+                ctx = raw context_link(h, ctx, 0i64);
+                break;
+            }
+            ctx = raw context_link(h, ctx, 0i64);
+            int64:next = raw context_layout(h, ctx);
+            if (next >= layout || next != l.outer) { break; }
+            layout = next;
+        }
+        if (layout != GLOBAL_OBJECT) { break; }
+    }
+    drop diagnose(d, INTERNAL, at, "missing eval variable environment");
+    pass NIL;
+};
+
+// Finish every lexical check before selecting a restricted global
+// function error. Neither failure may publish even a preceding var.
+pub func:prepare_vars = NIL(Heap->:h, Dispatch->:code, int64:index, Plan->:q, Value:outer,
+    int32:owner, List<VarTarget>->:pending, List<AddedName>->:added, List<Value>->:roots,
+    Diagnostic->:d) never fails {
+    if (!q.eval_code || q.scopes[GLOBAL_OBJECT].strict) { pass NIL; }
+    Registry->:table = code.program ??! Unreachable;
+    int64:restricted = -1i64;
+    int64:next = q.scopes[GLOBAL_OBJECT].first;
+    while (next >= 0i64) decreases q.bindings.count - next {
+        int64:id = next;
+        Binding:b = q.bindings[id];
+        next = b.next;
+        if (!(raw eval_declaration(q, b))) { continue; }
+        d.source = q.owner;
+        int64:at = b.token.lo;
+        string:w = raw lookup_spelling(code, q.owner, b, @h.work, at, d);
+        if (d.code != OK) { pass NIL; }
+        VarTarget?:selection = raw destination(h, code, index, outer, owner, id, w, at, d);
+        if (selection == NIL) { pass NIL; }
+        VarTarget:dest = selection ??! Unreachable;
+        if (dest.anchor.kind == ValueKind.Undefined) {
+            if (string_equals(w, "undefined") || string_equals(w, "Infinity") || string_equals(w, "NaN")) {
+                if (b.kind == BindingKind.Function) { restricted = at; }
+                continue;
+            }
+            if (dest.cell.kind == ValueKind.Undefined) {
+                if (b.kind == BindingKind.Var && string_equals(w, "globalThis")) { continue; }
+                int64:prior = raw added_index(h, table.sources, added, w, dest.hash, at, d);
+                if (d.code != OK) { pass NIL; }
+                if (prior >= 0i64) { dest.cell = (<-roots)[prior + 1i64]; }
+            }
+        }
+        drop list_push(pending, dest);
+    }
+    if (restricted >= 0i64) { drop uncaught(d, GuestError.Type, restricted, "restricted global function"); }
+    pass NIL;
+};
+
+// Normal script entry has created all hoisted functions with the new
+// script's lexical context. Install each winner directly into the var
+// record. Initializers later use ordinary lookup, including with.
+pub func:install_vars = ValueStatus(Heap->:h, Chunk->:script, int64:source, List<VarTarget>->:pending,
+    List<AddedName>->:added, List<Value>->:roots, Value[]:operands) never fails {
+    Plan->:q = @script.plan;
+    Value:ctx = raw record_context(h, q, h.records.count - 2i64);
+    if (source < 0i64 || (raw context_layout(h, ctx)) != GLOBAL_OBJECT) { pass ValueStatus.Invalid; }
+    for (int64:i in 0i64...pending.count) {
+        VarTarget:dest = (<-pending)[i];
+        Binding:b = q.bindings[dest.id];
+        Value:cell = raw context_link(h, ctx, b.cell + 1i64);
+        if (cell.kind != ValueKind.Captured) { pass ValueStatus.Invalid; }
+        if (dest.cell.kind == ValueKind.Captured) {
+            int64:target = raw slot_index(h, dest.cell.handle, ValueKind.Captured);
+            int64:origin = raw slot_index(h, cell.handle, ValueKind.Captured);
+            if (target < 0i64 || origin < 0i64) { pass ValueStatus.Invalid; }
+            if (b.kind == BindingKind.Function || (raw field_at(h.cells[target].fields, 0i64)).kind == ValueKind.Uninitialized) {
+                Value:v = raw field_at(h.cells[origin].fields, 0i64);
+                h.cells[target].fields = Fields.Captured(v);
+            }
+        } else if (dest.cell.kind != ValueKind.Undefined) { pass ValueStatus.Invalid; }
+        else if (dest.anchor.kind == ValueKind.Captured) {
+            RootViews:views = RootViews{ constants: script.constants[0i64...script.constants.count],
+                operands: operands, realms: (<-roots)[0i64...roots.count] };
+            Extension:item = Extension{ owner: q.owner, binding: dest.id =>! int32, hash: dest.hash, cell: cell };
+            ValueStatus:status = raw extend_variables(h, views, dest.anchor.handle, item);
+            if (status != ValueStatus.Ok) { pass status; }
+        } else {
+            if (roots.count != added.count + 1i64) { pass ValueStatus.Invalid; }
+            drop list_push(roots, cell);
+            drop list_push(added, AddedName{ source: source, hash: dest.hash, token: b.token });
+        }
+    }
+    pass ValueStatus.Ok;
+};
