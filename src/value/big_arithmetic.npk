@@ -1,0 +1,132 @@
+mod:big_arithmetic;
+
+use "./limbs.npk".*;
+
+// Subtract b in place from a magnitude at least as large.
+func:difference = NIL(Integer->:out, Integer:b) never fails {
+    int64:borrow = 0i64;
+    for (int64:i in 0i64...out.used) {
+        int64:t = out.words[i] - (raw word_at(b, i)) - borrow;
+        borrow = is (t < 0i64) : 1i64 : 0i64;
+        out.words[i] = t + borrow * BASE;
+    }
+    drop normalize_integer(out);
+    pass NIL;
+};
+
+pub func:big_sum = NIL(Integer->:out, Integer:a, Integer:b, bool:subtract) never fails {
+    bool:negative = b.negative != subtract;
+    out.negative = a.negative;
+    if (a.negative != negative) {
+        if ((raw compare_magnitude(a, b)) < 0i64) {
+            out.negative = negative;
+            drop copy_magnitude(out, b);
+            pass raw difference(out, a);
+        }
+        drop copy_magnitude(out, a);
+        pass raw difference(out, b);
+    }
+    int64:carry = 0i64;
+    int64:n = is (a.used > b.used) : a.used : b.used;
+    for (int64:i in 0i64...n) {
+        int64:t = (raw word_at(a, i)) + (raw word_at(b, i)) + carry;
+        out.words[i] = t % BASE;
+        carry = t / BASE;
+    }
+    out.used = n;
+    if (carry != 0i64) {
+        out.words[n] = carry;
+        out.used += 1i64;
+    }
+    drop normalize_integer(out);
+    pass NIL;
+};
+
+// The caller may reuse the destination, but it must be distinct from both
+// inputs. The exact bit bound can be one limb below a.used + b.used.
+pub func:big_product = NIL(Integer->:out, Integer:a, Integer:b) never fails {
+    for (int64:i in 0i64...out.used) { out.words[i] = 0i64; }
+    out.used = 0i64;
+    out.negative = false;
+    if (a.used == 0i64 || b.used == 0i64) { pass NIL; }
+    for (int64:i in 0i64...a.used) {
+        int64:carry = 0i64;
+        for (int64:j in 0i64...b.used) {
+            int64:t = out.words[i + j] + a.words[i] * b.words[j] + carry;
+            out.words[i + j] = t % BASE;
+            carry = t / BASE;
+        }
+        if (carry != 0i64) { out.words[i + b.used] = carry; }
+    }
+    out.used = a.used + b.used;
+    if (out.used > out.words.count) { out.used -= 1i64; }
+    out.negative = a.negative != b.negative;
+    drop normalize_integer(out);
+    pass NIL;
+};
+
+// Long division of the magnitudes. Before bringing down a bit, r < b,
+// so each step needs at most one subtraction and one extra limb.
+pub func:big_quotient = NIL(Integer->:out, Integer:a, Integer:b, bool:remainder) never fails {
+    if ((raw compare_magnitude(a, b)) < 0i64) {
+        if (remainder) { drop copy_magnitude(out, a); out.negative = a.negative; }
+        pass NIL;
+    }
+    if (b.used == 1i64) {
+        int64:carry = 0i64;
+        int64:i = a.used;
+        while (i > 0i64) decreases i {
+            i -= 1i64;
+            int64:t = carry * BASE + a.words[i];
+            if (!remainder) { out.words[i] = t / b.words[0i64]; }
+            carry = t % b.words[0i64];
+        }
+        out.used = a.used;
+        if (remainder) { out.words[0i64] = carry; out.used = 1i64; }
+    } else {
+        Integer:r = raw workspace(b.used + 1i64);
+        int64:i = raw magnitude_bits(a);
+        while (i > 0i64) decreases i {
+            i -= 1i64;
+            int64:mask = 1i64 << (i % 30i64);
+            int64:next = (a.words[i / 30i64] / mask) % 2i64;
+            drop scale_add(@r, 2i64, next);
+            if ((raw compare_magnitude(r, b)) >= 0i64) {
+                drop difference(@r, b);
+                if (!remainder) { out.words[i / 30i64] += mask; }
+            }
+        }
+        if (remainder) { drop copy_magnitude(out, r); }
+        else { out.used = out.words.count; }
+    }
+    // Truncate toward zero. The remainder takes the dividend's sign.
+    out.negative = is (remainder) : a.negative : (a.negative != b.negative);
+    drop normalize_integer(out);
+    pass NIL;
+};
+
+// Exponentiation from the high bit down needs only one scratch magnitude
+// alongside the result. Zero and unit bases need no large count conversion.
+pub func:big_power = NIL(Integer->:out, Integer:a, int64:exponent) never fails {
+    if (exponent == 0i64) { out.words[0i64] = 1i64; out.used = 1i64; pass NIL; }
+    if (a.used == 0i64) { pass NIL; }
+    out.negative = a.negative && exponent % 2i64 != 0i64;
+    if (a.used == 1i64 && a.words[0i64] == 2i64) {
+        out.words[exponent / 30i64] = 1i64 << (exponent % 30i64);
+        out.used = exponent / 30i64 + 1i64;
+        pass NIL;
+    }
+    drop copy_magnitude(out, a);
+    if (exponent == 1i64 || (a.used == 1i64 && a.words[0i64] == 1i64)) { pass NIL; }
+    Integer:square = raw workspace(out.words.count);
+    int64:mask = 1i64;
+    while (mask <= exponent / 2i64) decreases exponent - mask { mask *= 2i64; }
+    while (mask > 1i64) decreases mask {
+        mask /= 2i64;
+        drop big_product(@square, <-out, <-out);
+        if ((exponent & mask) != 0i64) { drop big_product(out, square, a); }
+        else { drop copy_magnitude(out, square); }
+    }
+    out.negative = a.negative && exponent % 2i64 != 0i64;
+    pass NIL;
+};

@@ -84,16 +84,17 @@ pub func:is_guest = bool(Value:v) never fails {
         || k == ValueKind.BigInt || k == ValueKind.Object;
 };
 
-// Primitive operations can report a guest type error before the VM has
+// Primitive operations can report a guest TypeError or RangeError before the VM has
 // exception objects. Keep that outcome separate from exhaustion and a
 // broken internal invariant. Only Ok carries a usable value.
 #[derive(Copy)]
-pub enum:ValueStatus = { Ok; TypeError; Limit; Invalid; };
+pub enum:ValueStatus = { Ok; TypeError; RangeError; Limit; Invalid; };
 
 #[derive(Copy)]
 pub struct:ValueResult = { ValueStatus:status; Value:value; };
 
 pub fixed ValueResult:TYPE_ERROR = ValueResult{ status: ValueStatus.TypeError, value: EMPTY_COMPLETION };
+pub fixed ValueResult:RANGE_ERROR = ValueResult{ status: ValueStatus.RangeError, value: EMPTY_COMPLETION };
 pub fixed ValueResult:VALUE_LIMIT = ValueResult{ status: ValueStatus.Limit, value: EMPTY_COMPLETION };
 pub fixed ValueResult:INVALID_VALUE = ValueResult{ status: ValueStatus.Invalid, value: EMPTY_COMPLETION };
 

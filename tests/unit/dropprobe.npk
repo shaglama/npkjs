@@ -1,12 +1,14 @@
 mod:dropprobe;
 
 use "../../src/value/value.npk".*;
+use "../../src/value/limbs.npk".*;
+use "../../src/value/bigint.npk".*;
 use "../../src/heap/slots.npk".*;
 use "../../src/heap/allocate.npk".*;
 use "../../src/heap/collect.npk".*;
 
-// Each turn owns a 1 MiB UTF-16 buffer and a 32,768-element field
-// vector. Rotate between leaving both live at scope exit, releasing them
+// Each turn owns a 1 MiB UTF-16 buffer, a 1 MiB magnitude and a
+// 32,768-element field vector. Rotate between leaving all live, releasing them
 // individually and collecting them. Run under the process address-space
 // limit in roadmap/verification.md to catch missing host-side drops.
 func:exercise_drop = bool(fixed Value[]:data, int64:mode) never fails {
@@ -14,9 +16,16 @@ func:exercise_drop = bool(fixed Value[]:data, int64:mode) never fails {
     HeapHandle:object = (raw allocate_slot(@h, NO_ROOTS, ValueKind.Object, 0i64)) ??! Unreachable;
     if (!(raw set_fields(@h, NO_ROOTS, object, data))) { pass false; }
     HeapHandle:text = (raw allocate_text(@h, NO_ROOTS, 524288i64, -1i64)) ??! Unreachable;
-    if (h.aux_bytes != 1048576i64 + data.len * #size_of<Value>()) { pass false; }
+    HeapHandle:number = raw reserve_integer(@h, NO_ROOTS, 131072i64, 0i64);
+    if (number.slot.index == 0u32) { pass false; }
+    Integer:large = raw workspace(131072i64);
+    large.words[131071i64] = 1i64;
+    large.used = 131072i64;
+    if ((raw finish_integer(@h, number, move(large))).status != ValueStatus.Ok) { pass false; }
+    if (h.aux_bytes != 2097152i64 + data.len * #size_of<Value>()) { pass false; }
     if (mode == 1i64) {
-        if (!(raw release_slot(@h, object)) || !(raw release_slot(@h, text))) { pass false; }
+        if (!(raw release_slot(@h, object)) || !(raw release_slot(@h, text))
+            || !(raw release_slot(@h, number))) { pass false; }
     } else if (mode == 2i64) {
         if (!(raw collect_heap(@h, NO_ROOTS))) { pass false; }
     }

@@ -63,9 +63,7 @@ pub func:allocate_text = HeapHandle?(Heap->:h, RootViews:views, int64:units, int
 
 pub func:resize_aux = bool(Heap->:h, RootViews:views, HeapHandle:ref, int64:extra) never fails {
     int64:i = raw slot_index(h, ref, ref.kind);
-    if (i < 0i64 || extra < 0i64 || h.cells[i].has_text || (raw field_count(h.cells[i].fields)) > 0i64) {
-        pass false;
-    }
+    if (extra < 0i64 || !(raw bare_slot(h, i))) { pass false; }
     if (extra <= h.cells[i].aux_bytes) { pass raw try_resize_aux(h, ref, extra); }
     Value[1]:input = [(raw reference_value(ref.kind, ref)) ??! Unreachable];
     Pending:pending = Pending{ owner: NO_HANDLE, values: input[0i64...1i64] };

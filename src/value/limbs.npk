@@ -1,0 +1,109 @@
+mod:limbs;
+
+// Little-endian magnitude in base 2^30. A word product, a destination
+// word and a carry fit together in a signed int64. Only the first used
+// words are significant. No list ever grows after its reservation.
+pub fixed int64:BASE = 1073741824i64;
+pub fixed int64:MAX_WORDS = 4294967295i64;
+
+// Temporary guard for quadratic work until the VM supplies fuel (03.11).
+// Bound the product before multiplying two potentially large counts.
+pub func:fits_big_work = bool(int64:rows, int64:columns) never fails {
+    pass rows == 0i64 || columns <= 67108864i64 / rows;
+};
+
+pub struct:Integer = {
+    List<int64>:words;
+    int64:used;
+    bool:negative;
+};
+
+pub func:workspace = Integer(int64:capacity) never fails
+    requires capacity > 0i64 && capacity <= MAX_WORDS {
+    List<int64>:words = raw list_init::<int64>(capacity);
+    for (int64:i in 0i64...capacity) { drop list_push(@words, 0i64); }
+    pass Integer{ words: move(words), used: 0i64, negative: false };
+};
+
+pub func:valid_integer = bool(Integer:a, int64:charge) never fails {
+    if (a.words.count < 1i64 || a.words.count != a.words.cap || a.words.cap > MAX_WORDS
+        || charge != a.words.cap * #size_of<int64>() || a.used < 0i64 || a.used > a.words.count) { pass false; }
+    if (a.used == 0i64) { pass !a.negative; }
+    if (a.words[a.used - 1i64] == 0i64) { pass false; }
+    for (int64:i in 0i64...a.used) {
+        if (a.words[i] < 0i64 || a.words[i] >= BASE) { pass false; }
+    }
+    pass true;
+};
+
+pub func:normalize_integer = NIL(Integer->:a) never fails {
+    while (a.used > 0i64 && a.words[a.used - 1i64] == 0i64) decreases a.used { a.used -= 1i64; }
+    if (a.used == 0i64) { a.negative = false; }
+    pass NIL;
+};
+
+pub func:copy_magnitude = NIL(Integer->:out, Integer:a) never fails {
+    for (int64:i in 0i64...a.used) { out.words[i] = a.words[i]; }
+    out.used = a.used;
+    pass NIL;
+};
+
+pub func:word_at = int64(Integer:a, int64:i) never fails {
+    if (i >= a.used) { pass 0i64; }
+    pass a.words[i];
+};
+
+pub func:magnitude_bits = int64(Integer:a) never fails {
+    if (a.used == 0i64) { pass 0i64; }
+    int64:n = 30i64 * (a.used - 1i64);
+    int64:top = a.words[a.used - 1i64];
+    while (top != 0i64) decreases top {
+        top /= 2i64;
+        n += 1i64;
+    }
+    pass n;
+};
+
+// Preserve parity even when a count exceeds every representable bit
+// position. This is sufficient for (-1) raised to a huge exponent.
+pub func:bounded_count = int64(Integer:a) never fails {
+    if (a.used > 2i64) { pass BASE * BASE + a.words[0i64] % 2i64; }
+    pass raw word_at(a, 0i64) + BASE * (raw word_at(a, 1i64));
+};
+
+pub func:compare_magnitude = int64(Integer:a, Integer:b) never fails {
+    if (a.used != b.used) { pass a.used - b.used; }
+    int64:i = a.used;
+    while (i > 0i64) decreases i {
+        i -= 1i64;
+        if (a.words[i] != b.words[i]) { pass a.words[i] - b.words[i]; }
+    }
+    pass 0i64;
+};
+
+pub func:scale_add = NIL(Integer->:a, int64:factor, int64:carry) never fails {
+    for (int64:i in 0i64...a.used) {
+        int64:t = a.words[i] * factor + carry;
+        a.words[i] = t % BASE;
+        carry = t / BASE;
+    }
+    if (carry != 0i64) {
+        a.words[a.used] = carry;
+        a.used += 1i64;
+    }
+    pass NIL;
+};
+
+// Divide in place by one positive word. Return the remainder.
+pub func:divide_small = int64(Integer->:a, int64:d) never fails {
+    int64:carry = 0i64;
+    int64:i = a.used;
+    while (i > 0i64) decreases i {
+        i -= 1i64;
+        int64:t = carry * BASE + a.words[i];
+        a.words[i] = t / d;
+        carry = t % d;
+    }
+    drop normalize_integer(a);
+    pass carry;
+};

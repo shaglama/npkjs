@@ -62,7 +62,9 @@ The [numbers demo](examples/numbers.js) shows rounding, signed zero, underflow a
 
 For finite values, `-p` and `console.log` use the [shortest decimal](src/value/print_number.npk) that reads back to the same Number, showing `-0` for negative zero. The formatter also supports bases 2 through 36 internally. JavaScript access via `Number.prototype.toString` is planned for [06.01](roadmap/steps/06-library.md).
 
-`--check` accepts [BigInt literals](tests/unit/numbers.npk). Executing one produces an unsupported-feature diagnostic. Both modes support automatic semicolon insertion. For example, `1` followed by a newline and `+2` still forms a single expression. Source is limited to 1 MiB, with separate limits of 128 levels for expression and statement nesting.
+`--check` accepts [BigInt literals](tests/unit/numbers.npk). Executing one still produces an unsupported-feature diagnostic. The [internal BigInt operations](src/value/bigint.npk) use variable-length integers. For example, the [core tests](tests/unit/bigints.npk) check that dividing −7 by 3 gives −2 with remainder −1. [Step 03.10](roadmap/steps/03-values.md) connects these operations to bytecode.
+
+Both modes support automatic semicolon insertion. For example, `1` followed by a newline and `+2` still forms a single expression. Source is limited to 1 MiB, with separate limits of 128 levels for expression and statement nesting.
 
 The engine has [internal Symbol operations](src/value/symbol.npk). Two local Symbols with the same description are distinct. Looking up the same string in the registry returns the same Symbol across realm tables in one heap. The [tests](tests/unit/symbols.npk) also check that private names stay out of public property keys. The shell can parse calls such as `Symbol.for("x")` with `--check`. Running them still gives an unsupported-feature diagnostic. The public constructor and prototype are planned for [06.01](roadmap/steps/06-library.md).
 
@@ -79,6 +81,8 @@ The [heap tests](tests/unit/heap.npk) keep 4,097 references alive while storage 
 The [collector tests](tests/unit/collection.npk) check every directed graph and root set on three objects. They also build a chain 32,768 links deep and a group of 8,192 objects with cycles. These are internal heap tests. JavaScript object creation is still ahead.
 
 The [allocation tests](tests/unit/allocation.npk) force collection before every guest allocation in `'a' + 1 + ('b' + 'c')`. They check the result `a1bc`, then fail each reservation in turn and check the error location and cleanup. An [optional memory test](roadmap/verification.md#heap-teardown) repeats teardown under a process memory limit.
+
+Run `python3 -B tests/unit/bigint_model.py` for an optional [comparison with Python integers](tests/unit/bigint_model.py). It checks both builds on 15,667 cases, including signed division, shifts, powers, bitwise operations, width truncation and output in bases 2 through 36.
 
 After the suite passes, `python3 tests/cli/differential.py` optionally compares both builds with a locally installed Node.js. It checks 3,000 arithmetic expressions, 94 identifier cases, 322 numeric spellings, 289 string and template cases, 1,017 expression syntax cases and 577 statement cases. A [test-only reader](tests/unit/textprobe.npk) compares 1,200 raw and cooked UTF-16 values with Node.js. The script also compares the exact output bytes of 2,416 string expressions.
 

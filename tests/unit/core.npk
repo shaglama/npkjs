@@ -16,6 +16,7 @@ use "./guest_strings.npk".*;
 use "./collection.npk".*;
 use "./allocation.npk".*;
 use "./symbols.npk".*;
+use "./bigints.npk".*;
 use "../../src/syntax/tokens.npk".*;
 use "../../src/syntax/scan.npk".*;
 use "../../src/syntax/tree.npk".*;
@@ -41,6 +42,8 @@ func:main = int32(cstring[]:argv) {
     if (allocation_status != 0i32) { exit allocation_status; }
     int32:symbol_status = raw check_symbols();
     if (symbol_status != 0i32) { exit symbol_status; }
+    int32:big_status = raw check_bigints();
+    if (big_status != 0i32) { exit big_status; }
     int32:guest_text = raw check_guest_strings();
     if (guest_text != 0i32) { exit guest_text; }
     int32:collection_status = raw check_collection();
