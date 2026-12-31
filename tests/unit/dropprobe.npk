@@ -34,11 +34,25 @@ func:exercise_drop = bool(fixed Value[]:data, int64:mode) never fails {
     pass mode == 0i64 || (h.live == 0i64 && h.aux_bytes == 0i64);
 };
 
+// Each context owns a 256 KiB link vector. Drop it through the heap
+// destructor, explicit release or sweep, keeping the cell table separate
+// from the large buffers in exercise_drop.
+func:drop_context = bool(int64:mode) never fails {
+    Heap:h = (raw new_heap(4194304i64)) ??! Unreachable;
+    ValueResult:r = raw allocate_context(@h, NO_ROOTS, 1i64, 8191i64, UNDEFINED);
+    if (r.status != ValueStatus.Ok || h.live != 8192i64
+        || h.aux_bytes != 8192i64 * #size_of<Value>()) { pass false; }
+    if (mode == 0i64) { pass true; }
+    if (mode == 1i64 && !(raw release_slot(@h, r.value.handle))) { pass false; }
+    pass raw collect_heap(@h, NO_ROOTS) && h.live == 0i64 && h.aux_bytes == 0i64;
+};
+
 func:main = int32(cstring[]:argv) {
     List<Value>:data = raw list_init::<Value>(32768i64);
     for (int64:i in 0i64...32768i64) { drop list_push(@data, UNDEFINED); }
     for (int64:i in 0i64...384i64) {
         if (!(raw exercise_drop(data[0i64...data.count], i % 3i64))) { exit 1i32; }
+        if (!(raw drop_context(i % 3i64))) { exit 2i32; }
     }
     exit 0i32;
 };

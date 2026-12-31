@@ -124,6 +124,8 @@ The [heap tests](tests/unit/heap.npk) keep 4,097 references alive while storage 
 
 The [collector tests](tests/unit/collection.npk) check every directed graph and root set on three objects. They also build a chain 32,768 links deep and a group of 8,192 objects with cycles. These are internal heap tests. JavaScript object creation is still ahead.
 
+The [closure tests](tests/unit/closures.npk) exercise the VM’s binding records directly. They keep a counter alive after its defining scope exits, share updates between sibling closures and give each loop iteration its own captured `let` bindings. The shell can check function syntax. Executing JavaScript calls still needs function bytecode and call dispatch.
+
 The [resource tests](tests/limits/budgets.npk) sweep every work allowance from 0 to 121 for a program combining Unicode, BigInts, signed zero and comparison. Run `python3 -B tests/limits/replay.py` after the suite to reproduce the [milestone 03 checkpoint](roadmap/verification.md#values-and-heap-checkpoint).
 
 The [allocation tests](tests/unit/allocation.npk) force collection before every guest allocation in `'a' + 1 + ('b' + 'c')`. They check the result `a1bc`, then fail each reservation in turn and check the error location and cleanup. An [optional memory test](roadmap/verification.md#heap-teardown) repeats teardown under a process memory limit.

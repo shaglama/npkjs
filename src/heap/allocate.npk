@@ -42,15 +42,64 @@ func:permit = bool(Heap->:h, RootViews:views, Pending?:pending,
     pass h.alloc.requests != h.alloc.fail_at;
 };
 
-pub func:allocate_slot = HeapHandle?(Heap->:h, RootViews:views, ValueKind:kind, int64:extra) never fails {
+func:reserve_slot = HeapHandle?(Heap->:h, RootViews:views, ValueKind:kind, int64:extra, Pending?:pending) never fails {
     if (!(raw is_reference_kind(kind)) || extra < 0i64) { pass NIL; }
     for (int64:attempt in 0i64...2i64) {
-        if (!(raw permit(h, views, NIL, attempt))) { pass NIL; }
+        if (!(raw permit(h, views, pending, attempt))) { pass NIL; }
         HeapHandle:ref = (raw try_slot(h, kind, extra)) ?? NO_HANDLE;
         if (ref.slot.index != 0u32) { pass ref; }
     }
     h.alloc.denied = true;
     pass NIL;
+};
+
+pub func:allocate_slot = HeapHandle?(Heap->:h, RootViews:views, ValueKind:kind, int64:extra) never fails {
+    pass raw reserve_slot(h, views, kind, extra, NIL);
+};
+
+pub func:allocate_closure = ValueResult(Heap->:h, RootViews:views, int64:body, Value:outer) never fails {
+    if (body < 0i64 || (raw context_layout(h, outer)) < -1i64) { pass INVALID_VALUE; }
+    Value[1]:parent = [outer];
+    Pending:pending = Pending{ owner: NO_HANDLE, values: parent[0i64...1i64] };
+    HeapHandle:ref = (raw reserve_slot(h, views, ValueKind.Object, 0i64, pending)) ?? NO_HANDLE;
+    if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
+    int64:i = raw slot_index(h, ref, ValueKind.Object);
+    h.cells[i].fields = Fields.Closure(Closure{ body: body, outer: outer });
+    pass raw value_ok((raw reference_value(ValueKind.Object, ref)) ??! Unreachable);
+};
+
+// The private vector is charged to the context slot before construction.
+// At every safe point expose the entire prefix, including the parent.
+// No partially built context can escape, even on a terminal refusal.
+pub func:allocate_context = ValueResult(Heap->:h, RootViews:views, int64:layout, int64:cells, Value:outer) never fails {
+    int64:parent = raw context_layout(h, outer);
+    if (parent < -1i64 || parent >= layout || cells <= 0i64 || cells > 4294967294i64) { pass INVALID_VALUE; }
+    Value[1]:input = [outer];
+    Pending:initial = Pending{ owner: NO_HANDLE, values: input[0i64...1i64] };
+    int64:bytes = (cells + 1i64) * #size_of<Value>();
+    HeapHandle:ref = (raw reserve_slot(h, views, ValueKind.Context, bytes, initial)) ?? NO_HANDLE;
+    if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
+    List<Value>:links = raw list_init::<Value>(cells + 1i64);
+    drop list_push(@links, outer);
+    for (int64:i in 0i64...cells) {
+        HeapHandle:cell;
+        {
+            Pending:pending = Pending{ owner: ref, values: links[0i64...links.count] };
+            cell = (raw reserve_slot(h, views, ValueKind.Captured, 0i64, pending)) ?? NO_HANDLE;
+        }
+        if (cell.slot.index == 0u32) {
+            for (int64:j in 1i64...links.count) {
+                if (!(raw release_slot(h, links[j].handle))) { !!! Unreachable; }
+            }
+            if (!(raw release_slot(h, ref))) { !!! Unreachable; }
+            pass raw allocation_refusal(h);
+        }
+        h.cells[raw slot_index(h, cell, ValueKind.Captured)].fields = Fields.Captured(UNINITIALIZED);
+        drop list_push(@links, (raw reference_value(ValueKind.Captured, cell)) ??! Unreachable);
+    }
+    int64:index = raw slot_index(h, ref, ValueKind.Context);
+    h.cells[index].fields = Fields.Context(CapturedScope{ layout: layout, links: move(links) });
+    pass raw value_ok((raw reference_value(ValueKind.Context, ref)) ??! Unreachable);
 };
 
 pub func:allocate_identity = HeapHandle?(Heap->:h, RootViews:views, Identity:info, int64:known_id) never fails {
@@ -94,7 +143,7 @@ pub func:resize_aux = bool(Heap->:h, RootViews:views, HeapHandle:ref, int64:extr
 };
 
 pub func:set_fields = bool(Heap->:h, RootViews:views, HeapHandle:ref, fixed Value[]:values) never fails {
-    if ((raw slot_index(h, ref, ValueKind.Object)) < 0i64 || values.len > 4294967295i64) { pass false; }
+    if (!(raw can_set_fields(h, ref)) || values.len > 4294967295i64) { pass false; }
     if (values.len == 0i64) { pass raw try_fields(h, ref, values); }
     for (int64:i in 0i64...values.len) {
         if (!(raw valid_value(h, values[i]))) { pass false; }
