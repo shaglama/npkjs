@@ -1,0 +1,38 @@
+mod:tokens;
+
+// The parser selects a lexical goal at each token boundary. At the same
+// offset '/' may open a pattern and '}' may resume a template.
+#[derive(Copy)]
+pub enum:Goal = { Div; RegExp; TemplateTail; RegExpOrTemplateTail; HashbangOrRegExp; };
+
+#[derive(Copy)]
+pub enum:Kind = {
+    Eof; Number; Name; PrivateName; RegExp;
+    NoSubTemplate; TemplateHead; TemplateMiddle; TemplateTail;
+    LBrace; RBrace; LParen; RParen; LBracket; RBracket; Dot; Ellipsis; Semi; Comma;
+    Less; Greater; LessEq; GreaterEq; Equal; NotEqual; StrictEqual; StrictNotEqual;
+    Plus; Minus; Star; Slash; Percent; Power; Increment; Decrement;
+    ShiftLeft; ShiftRight; UnsignedShiftRight; BitAnd; BitOr; BitXor; Not; BitNot;
+    And; Or; Coalesce; Question; Colon; OptionalChain; Arrow;
+    Assign; PlusAssign; MinusAssign; StarAssign; SlashAssign; PercentAssign; PowerAssign;
+    ShiftLeftAssign; ShiftRightAssign; UnsignedShiftRightAssign;
+    BitAndAssign; BitOrAssign; BitXorAssign; AndAssign; OrAssign; CoalesceAssign;
+    Invalid; Unsupported; TooBig; OpenComment; LateHashbang; BadStart; BadEscape;
+    OpenRegExp; OpenTemplate;
+};
+
+#[derive(Copy)]
+pub struct:Token = {
+    Kind:kind;
+    int64:lo;
+    int64:hi;
+    int64:number;
+    bool:line_before;
+    bool:escaped;
+};
+
+pub func:token = Token(Kind:k, int64:lo, int64:hi) never fails {
+    pass Token{ kind: k, lo: lo, hi: hi, number: 0i64, line_before: false, escaped: false };
+};
+
+pub func:digit = bool(uint8:b) never fails { pass b >= 48u8 && b <= 57u8; };

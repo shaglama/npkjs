@@ -2,29 +2,10 @@ mod:scan;
 
 use "../source/decode.npk".*;
 use "./identifier.npk".*;
+use "./tokens.npk".*;
+use "./punctuator.npk".*;
+use "./literal.npk".*;
 use "../contracts.npk".*;
-
-#[derive(Copy)]
-pub enum:Kind = {
-    Eof; Number; Plus; Minus; Star; Left; Right; Semi; Dot; Name; PrivateName;
-    Invalid; Unsupported; TooBig; OpenComment; LateHashbang; BadStart; BadEscape;
-};
-
-#[derive(Copy)]
-pub struct:Token = {
-    Kind:kind;
-    int64:lo;
-    int64:hi;
-    int64:number;
-    bool:line_before;
-    bool:escaped;
-};
-
-func:token = Token(Kind:k, int64:lo, int64:hi) never fails {
-    pass Token{ kind: k, lo: lo, hi: hi, number: 0i64, line_before: false, escaped: false };
-};
-
-func:digit = bool(uint8:b) never fails { pass b >= 48u8 && b <= 57u8; };
 
 func:scan_name = Token(string:s, int64:lo) never fails {
     Token:t = raw token(Kind.Name, lo, lo);
@@ -66,7 +47,7 @@ pub func:is_word = bool(string:s, Token:t, string:word) never fails {
     pass true;
 };
 
-func:scan_body = Token(string:s, int64:from) never fails {
+func:scan_body = Token(string:s, int64:from, Goal:goal) never fails {
     int64:i = from;
     if (i == s.len) { pass raw token(Kind.Eof, i, i); }
     int64:lo = i;
@@ -94,26 +75,19 @@ func:scan_body = Token(string:s, int64:from) never fails {
     if (b >= 128u8 || b == 35u8 || b == 92u8 || raw id_start(b => int64)) {
         pass raw scan_name(s, lo);
     }
-    if (b == 43u8 || b == 45u8 || b == 42u8) {
-        if (i < s.len && (s.ptr[i] == b || s.ptr[i] == 61u8)) {
-            pass raw token(Kind.Unsupported, lo, i + 1i64);
-        }
-        if (b == 43u8) { pass raw token(Kind.Plus, lo, i); }
-        if (b == 45u8) { pass raw token(Kind.Minus, lo, i); }
-        pass raw token(Kind.Star, lo, i);
+    if (b == 47u8 && (goal == Goal.RegExp || goal == Goal.RegExpOrTemplateTail
+        || goal == Goal.HashbangOrRegExp)) {
+        pass raw regexp_literal(s, lo);
     }
-    if (b == 40u8) { pass raw token(Kind.Left, lo, i); }
-    if (b == 41u8) { pass raw token(Kind.Right, lo, i); }
-    if (b == 59u8) { pass raw token(Kind.Semi, lo, i); }
-    if (b == 46u8) { pass raw token(Kind.Dot, lo, i); }
-    if (b == 0u8) { pass raw token(Kind.Invalid, lo, i); }
-    pass raw token(Kind.Unsupported, lo, i);
+    if (b == 96u8 || (b == 125u8 && (goal == Goal.TemplateTail || goal == Goal.RegExpOrTemplateTail))) {
+        pass raw template_chunk(s, lo);
+    }
+    pass raw punctuator(s, lo);
 };
-
 
 // Consume comments only at token boundaries. A block comment containing
 // a line break has the same effect as a line break before the next token.
-pub func:scan_token = Token(string:s, int64:from) never fails {
+pub func:scan_token = Token(string:s, int64:from, Goal:goal) never fails {
     int64:i = from;
     bool:line = false;
     while (i < s.len) decreases s.len - i {
@@ -124,6 +98,7 @@ pub func:scan_token = Token(string:s, int64:from) never fails {
         uint8:b = s.ptr[i];
         uint8:c = s.ptr[i + 1i64];
         bool:hashbang = b == 35u8 && c == 33u8;
+        if (hashbang && i == 0i64 && goal != Goal.HashbangOrRegExp) { break; }
         if (hashbang && i != 0i64) { pass raw token(Kind.LateHashbang, i, i + 2i64); }
         bool:block = b == 47u8 && c == 42u8;
         if (!hashbang && !block && !(b == 47u8 && c == 47u8)) { break; }
@@ -146,7 +121,7 @@ pub func:scan_token = Token(string:s, int64:from) never fails {
         }
         if (block && !closed) { pass raw token(Kind.OpenComment, begin, s.len); }
     }
-    Token:t = raw scan_body(s, i);
+    Token:t = raw scan_body(s, i, goal);
     t.line_before = line;
     pass t;
 };

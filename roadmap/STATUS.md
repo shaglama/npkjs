@@ -4,7 +4,7 @@ The [CI bootstrap](https://github.com/shaglama/npkjs/pull/1) and [plan](https://
 
 ## In progress
 
-Next is **02.05** in [Source and conformance tools](steps/02-source.md). Extend `src/syntax/scan.npk` with parser-selected lexical goals and longest punctuator matching. Test the same slash and right brace under different goals, then the decimal lookahead for `?.`. Preserve `line_before` through comments. Keep newly recognized but unevaluated forms on the unsupported path. The scanner already handles whitespace, comments and the initial hashbang. Use `is_word` for literal keywords and `name_value` for decoded names. Defer strict, Await and Yield context rules to 02.09.
+Next is **02.06** in [Source and conformance tools](steps/02-source.md). Replace the small decimal reader in `src/syntax/scan.npk` with a numeric scanner, including the dot followed by a digit in `a?.3:0`. Preserve raw spans and strict-only legacy markers in `src/syntax/tokens.npk`. Keep the current integer execution bounds until 03.02. The parser explicitly selects lexical goals and admits only the current subset. `src/syntax/literal.npk` scans template boundaries for 02.07 and leaves pattern grammar for 07. See [verification](verification.md) for replaying the core binary with its Unicode input.
 
 [Milestone 01](https://github.com/shaglama/npkjs/pull/6) passed its hosted gates and three negative controls. [Test262 discovery](https://github.com/shaglama/npkjs/pull/10) counts 54,112 test paths, including one without a .js suffix, and 314 fixtures. All 103,972 variants remain pending. Only synthetic outcomes exercise the runner so far.
 
@@ -25,3 +25,4 @@ The VM began using `flt64` ahead of 03.01 after the [optional differential test]
 | 02.02 | `tests/test262/check.py` | `scripts/test262.sh` runs synthetic variant, realm, negative phase, timeout, crash and harness checks. |
 | 02.03 | `tests/unit/core.npk` | `scripts/test.sh` checks strict UTF-8, sliced surrogate pairs, UTF-16 columns, hashbangs and line endings in comments. Counting bytes instead failed with exit 11. |
 | 02.04 | `tests/unit/identifiers.npk` | `scripts/test.sh` regenerates Unicode 18.0.0 tables and compares all 1,114,112 code points in both builds. Allowing a continuation at the start failed with exit 58. `python3 tests/cli/differential.py` checked 94 syntax cases with Node v22.22.1 and exposed an invalid character masked by an unsupported reference. |
+| 02.05 | `tests/unit/lexical.npk` | `scripts/test.sh` checks all 57 punctuators, comment line breaks, regex and template boundaries, and repeated offsets under different goals. An offset-only cache failed with exit 60 for a slash and 61 for a brace. Removing the optional chain digit guard failed with 68. |

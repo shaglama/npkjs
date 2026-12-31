@@ -4,6 +4,8 @@ use "../../src/contracts.npk".*;
 use "../../src/source/lines.npk".*;
 use "../../src/source/decode.npk".*;
 use "./identifiers.npk".*;
+use "./lexical.npk".*;
+use "../../src/syntax/tokens.npk".*;
 use "../../src/syntax/scan.npk".*;
 use "../../src/syntax/parse.npk".*;
 use "../../src/code/chunk.npk".*;
@@ -13,6 +15,8 @@ use "../../src/vm/run.npk".*;
 func:main = int32(cstring[]:_~argv) {
     int32:names = raw check_identifiers();
     if (names != 0i32) { exit names; }
+    int32:lex = raw check_lexical();
+    if (lex != 0i32) { exit lex; }
     // Neither a CRLF nor an astral character advances the column by its byte length.
     string:s = "a\r\n🌍\r1";
     List<int64>:starts = raw list_init::<int64>(1i64);
@@ -48,16 +52,16 @@ func:main = int32(cstring[]:_~argv) {
     List<int64>:unit_starts = raw list_init::<int64>(1i64);
     drop index_units(@units, @unit_starts);
     if (unit_starts.count != 4i64 || unit_starts[1i64] != 4i64 || unit_starts[2i64] != 6i64 || unit_starts[3i64] != 8i64) { exit 47i32; }
-    Token:after = raw scan_token("/*\r\n*/1", 0i64);
+    Token:after = raw scan_token("/*\r\n*/1", 0i64, Goal.Div);
     if (!after.line_before || after.lo != 6i64 || after.kind != Kind.Number) { exit 48i32; }
-    if ((raw scan_token("/* */1", 0i64)).line_before) { exit 49i32; }
+    if ((raw scan_token("/* */1", 0i64, Goal.Div)).line_before) { exit 49i32; }
 
     string:input = "\r\n12+3";
-    Token:t = raw scan_token(input, 0i64);
+    Token:t = raw scan_token(input, 0i64, Goal.Div);
     if (t.kind != Kind.Number || t.lo != 2i64 || t.hi != 4i64 || t.number != 12i64) { exit 12i32; }
-    Token:plus = raw scan_token(input, t.hi);
+    Token:plus = raw scan_token(input, t.hi, Goal.Div);
     if (plus.kind != Kind.Plus || plus.lo != 4i64 || plus.hi != 5i64) { exit 13i32; }
-    Token:eof = raw scan_token(input, input.len);
+    Token:eof = raw scan_token(input, input.len, Goal.Div);
     if (eof.kind != Kind.Eof || eof.lo != 6i64 || eof.hi != 6i64) { exit 14i32; }
 
     Script:tree = raw new_script();

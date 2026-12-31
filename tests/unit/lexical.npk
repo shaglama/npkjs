@@ -1,0 +1,97 @@
+mod:lexical;
+
+use "../../src/syntax/tokens.npk".*;
+use "../../src/syntax/scan.npk".*;
+
+func:matches = bool(string:s, int64:from, Goal:goal, Kind:k, int64:lo, int64:hi, bool:line) never fails {
+    Token:t = raw scan_token(s, from, goal);
+    pass t.kind == k && t.lo == lo && t.hi == hi && t.line_before == line;
+};
+
+// Check both EOF and the boundary before an adjacent identifier.
+func:punct = bool(string:s, Kind:k) never fails {
+    pass raw matches(s, 0i64, Goal.Div, k, 0i64, s.len, false)
+        && raw matches(s + "x", 0i64, Goal.Div, k, 0i64, s.len, false);
+};
+
+pub func:check_lexical = int32() never fails {
+    // Scan each ambiguous offset again under a different goal.
+    string:slash = "/=foo/g";
+    if (!(raw matches(slash, 0i64, Goal.Div, Kind.SlashAssign, 0i64, 2i64, false))
+        || !(raw matches(slash, 0i64, Goal.RegExp, Kind.RegExp, 0i64, 7i64, false))
+        || !(raw matches(slash, 0i64, Goal.TemplateTail, Kind.SlashAssign, 0i64, 2i64, false))
+        || !(raw matches(slash, 0i64, Goal.RegExpOrTemplateTail, Kind.RegExp, 0i64, 7i64, false))) { pass 60i32; }
+    string:brace = "}tail`";
+    if (!(raw matches(brace, 0i64, Goal.RegExp, Kind.RBrace, 0i64, 1i64, false))
+        || !(raw matches(brace, 0i64, Goal.RegExpOrTemplateTail, Kind.TemplateTail, 0i64, 6i64, false))
+        || !(raw matches(brace, 0i64, Goal.Div, Kind.RBrace, 0i64, 1i64, false))
+        || !(raw matches(brace, 0i64, Goal.TemplateTail, Kind.TemplateTail, 0i64, 6i64, false))) { pass 61i32; }
+
+    string:chain = "a / b / c";
+    if (!(raw matches(chain, 0i64, Goal.RegExp, Kind.Name, 0i64, 1i64, false))
+        || !(raw matches(chain, 1i64, Goal.Div, Kind.Slash, 2i64, 3i64, false))
+        || !(raw matches(chain, 3i64, Goal.RegExp, Kind.Name, 4i64, 5i64, false))
+        || !(raw matches(chain, 5i64, Goal.Div, Kind.Slash, 6i64, 7i64, false))
+        || !(raw matches(chain, 7i64, Goal.RegExp, Kind.Name, 8i64, 9i64, false))) { pass 62i32; }
+    string:ret = "return /a[\\]/]+\\/b/giu;";
+    Token:word = raw scan_token(ret, 0i64, Goal.HashbangOrRegExp);
+    if (!(raw is_word(ret, word, "return"))
+        || !(raw matches(ret, word.hi, Goal.RegExp, Kind.RegExp, 7i64, 22i64, false))
+        || !(raw matches(ret, 22i64, Goal.Div, Kind.Semi, 22i64, 23i64, false))) { pass 63i32; }
+    if (!(raw matches("/a/π42$", 0i64, Goal.RegExp, Kind.RegExp, 0i64, 8i64, false))
+        || !(raw matches("/x/\\u0067", 0i64, Goal.RegExp, Kind.RegExp, 0i64, 3i64, false))
+        || !(raw matches("/x\\\n/", 0i64, Goal.RegExp, Kind.OpenRegExp, 0i64, 3i64, false))
+        || !(raw matches("/[/", 0i64, Goal.RegExp, Kind.OpenRegExp, 0i64, 3i64, false))) { pass 64i32; }
+    if (!(raw matches("/*x*/ /[/]/g", 0i64, Goal.RegExp, Kind.RegExp, 6i64, 12i64, false))
+        || !(raw matches("a/*\r\n*/++b", 1i64, Goal.Div, Kind.Increment, 7i64, 9i64, true))
+        || !(raw matches("a//x\n / b", 1i64, Goal.Div, Kind.Slash, 6i64, 7i64, true))
+        || !(raw matches("#!ok\n/x/", 0i64, Goal.HashbangOrRegExp, Kind.RegExp, 5i64, 8i64, true))
+        || !(raw matches("#!ok\n/x/", 0i64, Goal.RegExp, Kind.BadStart, 0i64, 1i64, false))) { pass 65i32; }
+
+    string:tmpl = "`a${x}b${y}c`";
+    if (!(raw matches(tmpl, 0i64, Goal.RegExp, Kind.TemplateHead, 0i64, 4i64, false))
+        || !(raw matches(tmpl, 4i64, Goal.RegExp, Kind.Name, 4i64, 5i64, false))
+        || !(raw matches(tmpl, 5i64, Goal.TemplateTail, Kind.TemplateMiddle, 5i64, 9i64, false))
+        || !(raw matches(tmpl, 9i64, Goal.RegExp, Kind.Name, 9i64, 10i64, false))
+        || !(raw matches(tmpl, 10i64, Goal.TemplateTail, Kind.TemplateTail, 10i64, 13i64, false))) { pass 66i32; }
+    if (!(raw matches("`\\`\\${x}`", 0i64, Goal.Div, Kind.NoSubTemplate, 0i64, 9i64, false))
+        || !(raw matches("`\r\n`", 0i64, Goal.RegExp, Kind.NoSubTemplate, 0i64, 4i64, false))
+        || !(raw matches("}abc\\", 0i64, Goal.TemplateTail, Kind.OpenTemplate, 0i64, 5i64, false))) { pass 67i32; }
+    if (!(raw matches("a?.0:1", 1i64, Goal.Div, Kind.Question, 1i64, 2i64, false))
+        || !(raw matches("a?.b", 1i64, Goal.Div, Kind.OptionalChain, 1i64, 3i64, false))
+        || !(raw matches("..", 0i64, Goal.Div, Kind.Dot, 0i64, 1i64, false))
+        || !(raw matches(">>>>=", 0i64, Goal.Div, Kind.UnsignedShiftRight, 0i64, 3i64, false))
+        || !(raw matches("++=", 0i64, Goal.Div, Kind.Increment, 0i64, 2i64, false))) { pass 68i32; }
+
+    // ECMA-262 §12.8, including the two division operators and right brace.
+    if (!(raw punct("{", Kind.LBrace)) || !(raw punct("}", Kind.RBrace))
+        || !(raw punct("(", Kind.LParen)) || !(raw punct(")", Kind.RParen))
+        || !(raw punct("[", Kind.LBracket)) || !(raw punct("]", Kind.RBracket))
+        || !(raw punct(".", Kind.Dot)) || !(raw punct("...", Kind.Ellipsis))
+        || !(raw punct(";", Kind.Semi)) || !(raw punct(",", Kind.Comma))) { pass 69i32; }
+    if (!(raw punct("<", Kind.Less)) || !(raw punct(">", Kind.Greater))
+        || !(raw punct("<=", Kind.LessEq)) || !(raw punct(">=", Kind.GreaterEq))
+        || !(raw punct("==", Kind.Equal)) || !(raw punct("!=", Kind.NotEqual))
+        || !(raw punct("===", Kind.StrictEqual)) || !(raw punct("!==", Kind.StrictNotEqual))) { pass 70i32; }
+    if (!(raw punct("+", Kind.Plus)) || !(raw punct("-", Kind.Minus))
+        || !(raw punct("*", Kind.Star)) || !(raw punct("/", Kind.Slash))
+        || !(raw punct("%", Kind.Percent)) || !(raw punct("**", Kind.Power))
+        || !(raw punct("++", Kind.Increment)) || !(raw punct("--", Kind.Decrement))) { pass 71i32; }
+    if (!(raw punct("<<", Kind.ShiftLeft)) || !(raw punct(">>", Kind.ShiftRight))
+        || !(raw punct(">>>", Kind.UnsignedShiftRight)) || !(raw punct("&", Kind.BitAnd))
+        || !(raw punct("|", Kind.BitOr)) || !(raw punct("^", Kind.BitXor))
+        || !(raw punct("!", Kind.Not)) || !(raw punct("~", Kind.BitNot))) { pass 72i32; }
+    if (!(raw punct("&&", Kind.And)) || !(raw punct("||", Kind.Or))
+        || !(raw punct("??", Kind.Coalesce)) || !(raw punct("?", Kind.Question))
+        || !(raw punct(":", Kind.Colon)) || !(raw punct("?.", Kind.OptionalChain))
+        || !(raw punct("=>", Kind.Arrow)) || !(raw punct("=", Kind.Assign))) { pass 73i32; }
+    if (!(raw punct("+=", Kind.PlusAssign)) || !(raw punct("-=", Kind.MinusAssign))
+        || !(raw punct("*=", Kind.StarAssign)) || !(raw punct("/=", Kind.SlashAssign))
+        || !(raw punct("%=", Kind.PercentAssign)) || !(raw punct("**=", Kind.PowerAssign))
+        || !(raw punct("<<=", Kind.ShiftLeftAssign)) || !(raw punct(">>=", Kind.ShiftRightAssign))
+        || !(raw punct(">>>=", Kind.UnsignedShiftRightAssign))) { pass 74i32; }
+    if (!(raw punct("&=", Kind.BitAndAssign)) || !(raw punct("|=", Kind.BitOrAssign))
+        || !(raw punct("^=", Kind.BitXorAssign)) || !(raw punct("&&=", Kind.AndAssign))
+        || !(raw punct("||=", Kind.OrAssign)) || !(raw punct("??=", Kind.CoalesceAssign))) { pass 75i32; }
+    pass 0i32;
+};
