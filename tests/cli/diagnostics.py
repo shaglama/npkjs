@@ -97,6 +97,19 @@ def check_diagnostics(check, fail, work):
     uncaught(source, "ReferenceError", ref, [("f", 33, 40, 1, 34)] + [("f", 27, 28, 1, 28)] * 15,
              truncated=True)
 
+    # Validation and argument failures precede replacement. Only the
+    # surviving callers contribute to the stack once entry succeeds.
+    uncaught("'use strict';function f(){return 1()}f()", "TypeError", "value is not callable",
+             [("f", 34, 35, 1, 35), (script, 38, 39, 1, 39)])
+    uncaught("'use strict';function f(){return g(missing)}function g(){}f()", "ReferenceError", ref,
+             [("f", 35, 42, 1, 36), (script, 59, 60, 1, 60)])
+    uncaught("'use strict';function f(n){return n?f(n-1):bad()}function bad(){missing}f(500)",
+             "ReferenceError", ref, [("bad", 64, 71, 1, 65), (script, 73, 74, 1, 74)])
+    uncaught("'use strict';function g(){missing}function f(){try{return g()}finally{}}f()",
+             "ReferenceError", ref, [("g", 26, 33, 1, 27), ("f", 59, 60, 1, 60), (script, 73, 74, 1, 74)])
+    uncaught("'use strict';function g(){missing}function f(){try{throw 9}finally{return g()}}f()",
+             "ReferenceError", ref, [("g", 26, 33, 1, 27), (script, 80, 81, 1, 81)])
+
     # Generated positions count UTF-16 units, entry positions count bytes.
     # Each frame gets its own label if any source differs from the entry.
     dynamic = "<Function:1>"
@@ -115,6 +128,20 @@ def check_diagnostics(check, fail, work):
           error=record("ReferenceError", ref, frames, label="<eval:2>", sources=["<eval:2>", dynamic, "<eval>"]))
 
     generated = "<eval:1>"
+    # A direct eval keeps f. Indirect eval drops it before entering
+    # the new script, even when the compiler reports a syntax error.
+    for call, rest in (
+        ('eval("missing")', [("f", 37, 38, 1, 38), (script, 50, 51, 1, 51)]),
+        ('(0,eval)("missing")', [(script, 54, 55, 1, 55)]),
+    ):
+        frames = [("<generated>", 0, 7, 1, 1), *rest]
+        check([option, "--gc-stress", "-p", "'use strict';function f(){return " + call + "}f()"], code=1,
+              error=record("ReferenceError", ref, frames, label=generated, sources=[generated] + ["<eval>"] * len(rest)))
+    source = """'use strict';function f(){return g()}let g=Function("'use strict';return (0,eval)(')')");f()"""
+    frames = [("<generated>", 0, 0, 1, 1), (script, 90, 91, 1, 91)]
+    check([option, "--gc-stress", "-p", source], code=1,
+          error=record("SyntaxError", "expected expression", frames, label="<eval:2>", sources=["<eval:2>", "<eval>"]))
+
     frames = [("<generated>", 4, 4, 1, 5), ("f", 25, 26, 1, 26), (script, 36, 37, 1, 37)]
     check([option, "--gc-stress", "-p", 'function f(){let x=3;eval("var x")}f()'], code=1,
           error=record("SyntaxError", "eval declaration conflicts with lexical binding", frames,

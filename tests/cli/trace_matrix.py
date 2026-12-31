@@ -19,18 +19,19 @@ ERRORS = (
 CLEANUPS = ("", "finally{try{other}catch{}}", "finally{try{throw 2}catch{}}")
 
 
-def chain(depth, error, cleanup):
+def chain(depth, error, cleanup, period):
     """Generate innermost first so each caller occupies the next line."""
     failure, token, category, message = error
     lines = []
     frames = []
     start = 0
 
-    def append(name, prefix, marker, suffix):
+    def append(name, prefix, marker, suffix, *, retained=True):
         nonlocal start
         offset = start + len(prefix.encode())
         column = len(prefix.encode("utf-16le")) // 2 + 1
-        frames.append((name, offset, offset + len(marker), len(lines) + 1, column))
+        if retained:
+            frames.append((name, offset, offset + len(marker), len(lines) + 1, column))
         lines.append(prefix + marker + suffix)
         start += len(lines[-1].encode()) + 2  # CRLF
 
@@ -41,15 +42,21 @@ def chain(depth, error, cleanup):
             before, after = failure.split(token, 1)
             append("f0", head + before, token, after + tail)
         else:
-            append(f"f{i}", head + f"f{i - 1}", "(", ")" + tail)
+            # In mixed chains every other caller forwards the result
+            # strictly. Dropped frames never count toward truncation.
+            replace = period > 0 and i % period == 0
+            if replace:
+                head += '"use strict";return '
+            append(f"f{i}", head + f"f{i - 1}", "(", ")" + tail, retained=not replace)
     append("<script>", f"f{depth - 1}", "(", ")")
     return "\r\n".join(lines), record(category, message, frames[:16], truncated=len(frames) > 16)
 
 
 def compare():
     count = 0
-    for depth, error, cleanup in product(DEPTHS, ERRORS, CLEANUPS):
-        source, expected = chain(depth, error, cleanup)
+    variants = [(cleanup, 0) for cleanup in CLEANUPS] + [("", 1), ("", 2)]
+    for depth, error, (cleanup, period) in product(DEPTHS, ERRORS, variants):
+        source, expected = chain(depth, error, cleanup, period)
         for mode, flags in product(("O0", "O2"), ([], ["--gc-stress"])):
             binary = Path("build") / mode / "npkjs"
             command = [binary, "--diagnostic-json", "--stats", *flags, "-p", source]
@@ -57,7 +64,7 @@ def compare():
             diagnostic, _, stats = result.stderr.partition(b"\n")
             if (result.returncode != 1 or result.stdout or diagnostic + b"\n" != expected
                     or json.loads(stats)["liveAfterGC"] != 0):
-                raise AssertionError((mode, flags, depth, error, cleanup, expected, result.stderr))
+                raise AssertionError((mode, flags, depth, error, cleanup, period, expected, result.stderr))
         count += 1
     print(count, "stack traces matched at both optimization levels and collection modes")
 

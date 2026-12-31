@@ -21,6 +21,7 @@ from parameters import check_parameters
 from receivers import check_receivers
 from references import check_references
 from rest import check_rest
+from tail_calls import check_tail_calls
 from with_scope import check_with
 
 binary = Path(sys.argv[1]).resolve()
@@ -60,6 +61,7 @@ def fail(source, col, reason, code=1, category="SyntaxError", output=b""):
 with tempfile.TemporaryDirectory(dir="build") as directory:
     work = Path(directory).resolve()
     check_with(check, fail)
+    check_tail_calls(check, fail)
     check_diagnostics(check, fail, work)
     check_finalizers(check, fail)
     check_exceptions(check, fail)

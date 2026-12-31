@@ -157,6 +157,14 @@ The function captures the global environment. In `let x=2;function make(x){retur
 
 Object-to-string conversion, ordinary guest construction and generated `console.log` remain unsupported. Using `new` on an arrow or non-constructor throws `TypeError` after evaluating the arguments. The [native entry](../tests/unit/eval_source.npk) keeps string compilation disabled even after a successful shell execution in the same program.
 
+### Strict tail calls
+
+In a strict function or arrow, `return f(x)` or `x => f(x)` can pass control directly to `f`. The caller's strictness decides eligibility. The callee still uses its own rules for `this` and `arguments`. Parentheses preserve a tail position, as do both result arms of `?:`, the right operand of `&&`, `||` and `??`, and the final operand of a comma expression. Calls made with `new`, calls in parameter initializers and direct `eval` retain their caller.
+
+A protected call needs its frame for a possible `catch` or `finally`. A return inside a catch with no remaining cleanup can replace that frame. So can a return from the finalizer itself, overriding the saved result or throw. An enclosing handler can still prevent replacement. See the [tests](../tests/cli/tail_calls.py).
+
+The [VM](engine.md#strict-tail-calls) permits 256 active calls. Replaced frames occupy no further depth and disappear from `--diagnostic-json` traces. Errors while evaluating arguments or checking callability still show the caller. In `"use strict";function f(){return f()}f()` the work limit stops the run with exit 6.
+
 ### Exceptions and cleanup
 
 [Throw and catch](../tests/cli/exceptions.py) work across nested blocks, calls and parameter defaults. On success the `try` block supplies the result and the catch block is skipped. A thrown value goes to the nearest active catch. An empty arm gives `undefined` even if an earlier statement produced a value. The optional catch name is mutable and local to that arm. A closure can keep it alive. Throwing again from the arm looks for an enclosing handler.

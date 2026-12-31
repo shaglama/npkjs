@@ -72,6 +72,37 @@ func:invalid_calls = int32() never fails {
     pass 0i32;
 };
 
+// The two true arms lead through a chain of jumps. The call used as
+// an argument and the protected arm must both return to this frame.
+func:tail_maps = int32() never fails {
+    string:s = "'use strict';function f(n,g){if(n)return n?(n?g():g[0]()):g(g());"
+        + "try{return g()}catch{return g()}}f(1,()=>42)";
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    Chunk:c = raw compile(@h, s);
+    List<StackMap>:maps = raw list_init::<StackMap>(1i64);
+    if ((raw verify_maps(@c, @h, s.len, @maps)) == 0i64) { pass 199i32; }
+    bool[7]:expected = [false, true, true, false, true, false, true];
+    int64:count = 0i64;
+    for (int64:i in 0i64...c.instructions.count) {
+        Op:op = c.instructions[i].op;
+        if (op != Op.Call && op != Op.CallMethod) { continue; }
+        if (count >= 7i64 || maps[i].tail != expected[count]) { pass 200i32; }
+        count += 1i64;
+    }
+    if (count != 7i64) { pass 201i32; }
+    // Neither an incomplete method pair nor a jump into a different
+    // arm with extra arguments can borrow the old verified tail path.
+    int64:method = raw find_pc(@c, Op.CallMethod, 0i64);
+    c.instructions[method].op = Op.Call;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 202i32; }
+    c.instructions[method].op = Op.CallMethod;
+    int64:jump = raw find_pc(@c, Op.Jump, 0i64);
+    int64:argument = raw find_pc(@c, Op.Call, method);
+    c.instructions[jump].operand = argument;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 203i32; }
+    pass 0i32;
+};
+
 // Recursive compound assignments suspend both an operand and a target.
 // A branch trace, like the verifier, describes only the current frame.
 func:trace_calls = int32() never fails {
@@ -128,6 +159,8 @@ func:retry = int32(bool:stress, int64:refusal, int64:budget) never fails {
 
 pub func:check_calls = int32() never fails {
     int32:status = raw invalid_calls();
+    if (status != 0i32) { pass status; }
+    status = raw tail_maps();
     if (status != 0i32) { pass status; }
     status = raw trace_calls();
     if (status != 0i32) { pass status; }

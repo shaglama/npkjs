@@ -298,6 +298,36 @@ func:call_frame = Frame(int64:active, int64:pc, int64:slot, int64:base, List<Tar
         targets: targets.count, records: records };
 };
 
+// Save the caller before allowing a compilation to move the registry.
+#[derive(Copy)]
+struct:Request = { Instruction:call; Frame:caller; };
+
+// A verified tail site has only its completion and this call's operands
+// above the suspended caller. A return from inside a running finally
+// supersedes that arm's saved completion, even if the callee throws.
+// Every such arm has advanced base by one slot since body entry.
+func:replace_frame = Frame?(Heap->:h, VmRoots->:vm, List<Frame>->:frames,
+    List<SavedCompletion>->:pending, Frame:call) never fails {
+    if (frames.count == 0i64 || call.destination != call.base + 1i64) { pass NIL; }
+    Frame:caller = raw list_pop(frames);
+    int64:discarded = call.base - caller.callee;
+    if (call.targets != caller.targets || discarded < 0i64 || discarded > pending.count) { pass NIL; }
+    for (int64:i in 0i64...discarded) { discard(raw list_pop(pending)); }
+    drop unwind(h, caller.records);
+
+    // Move left in increasing order. A new method call can add a
+    // receiver where the old call had none, or remove an old receiver.
+    // Keep the original result destination in either case. No guest
+    // allocation can intervene before the new roots are visible.
+    int64:count = vm.operands.count - call.destination;
+    for (int64:i in 0i64...count) {
+        vm.operands[caller.destination + i] = vm.operands[call.destination + i];
+    }
+    drop list_truncate(@vm.operands, caller.destination + count);
+    caller.callee = caller.destination + (call.callee - call.destination);
+    pass caller;
+};
+
 // Arguments have all run, including any stores to the eval binding.
 // Non-strings return by identity without conversion or a guest frame.
 func:return_eval = NIL(VmRoots->:vm, List<Target>->:targets, int64:slot, Instruction:ins) never fails {
@@ -357,10 +387,6 @@ func:generated_script = int64(Dispatch->:code, Heap->:h, VmRoots->:vm, Instructi
     if (goal.kind == SourceKind.Dynamic) {
         drop function_arguments(h, vm, slot + 1i64, ins.lo, d);
         if (d.code != OK) { pass -1i64; }
-    } else if (ins.operand == 0i64 || (goal.kind == SourceKind.Runner && ins.operand != 1i64)
-        || vm.operands[slot + 1i64].kind != ValueKind.String) {
-        drop uncaught(d, GuestError.Type, ins.lo, "script runner requires one string");
-        pass -1i64;
     }
     RootViews:live = RootViews{ constants: NIL, operands: vm.operands[0i64...vm.operands.count],
         realms: vm.realms[0i64...vm.realms.count] };
@@ -562,15 +588,16 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
     int64:pc = 0i64;
     List<SavedCompletion>:pending = raw list_init::<SavedCompletion>(1i64);
     Completion:flow = NORMAL;
-    Instruction?:request = NIL;
+    Request?:request = NIL;
     Compilation:goal = RUNNER_INPUT;
     while (true) decreases h.work.budget - h.work.used {
         // Handle a paid call after the previous instruction's code view
         // expires. On failure route the diagnostic at that same call.
         if (request != NIL) {
-            Instruction:call = request ??! Unreachable;
+            Request:job = request ??! Unreachable;
             request = NIL;
-            int64:slot = vm.operands.count - call.operand - 1i64;
+            Instruction:call = job.call;
+            int64:slot = job.caller.callee;
             int64:index = raw generated_script(code, h, @vm, call, slot, goal, d);
             if (index >= 0i64) {
                 Entry:child = PLAIN_ENTRY;
@@ -597,8 +624,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 drop prepare_vars(h, code, index, @script.plan, child.outer, child.outer_owner,
                     @declarations, @added, @vm.realms, d);
                 if (d.code == OK) {
-                    Frame:caller = raw call_frame(active, pc, slot, base, @targets, h.records.count, call.op);
-                    drop list_push(@frames, caller);
+                    drop list_push(@frames, job.caller);
                     drop list_truncate(@vm.operands, slot);
                     base = slot;
                     active = index;
@@ -858,6 +884,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             int64:slot = vm.operands.count - ins.operand - 1i64;
             Value:callee = vm.operands[slot];
             Closure?:fn = raw closure_of(h, callee);
+            bool:tail = (<-view.maps)[at].tail;
             if (fn == NIL) {
                 Builtin:native = raw builtin_of(h, callee);
                 if (native == Builtin.Function) {
@@ -885,10 +912,17 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                         drop diagnose(d, UNSUPPORTED, ins.lo, message);
                         continue;
                     }
+                    // Direct eval evaluates in the current context. A
+                    // replacement callable named eval is an ordinary call.
+                    if (direct) { tail = false; }
                     int64:scope = h.records[h.records.count - 1i64].layout;
                     goal = Compilation{ kind: is (direct) : SourceKind.Direct : SourceKind.Indirect,
                         strict: direct && c.plan.scopes[scope].strict };
                 } else if (native == Builtin.ScriptRunner) {
+                    if (ins.operand != 1i64 || vm.operands[slot + 1i64].kind != ValueKind.String) {
+                        drop uncaught(d, GuestError.Type, ins.lo, "script runner requires one string");
+                        continue;
+                    }
                     goal = RUNNER_INPUT;
                 } else {
                     ValueStatus:why = is (raw ready_value(h, callee)) : ValueStatus.TypeError : ValueStatus.Invalid;
@@ -896,11 +930,33 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     continue;
                 }
             }
-            if (frames.count >= MAX_CALLS) {
+            if (!tail && frames.count >= MAX_CALLS) {
                 drop diagnose(d, LIMIT_ERROR, ins.lo, "call depth limit exceeded");
                 pass EMPTY_COMPLETION;
             }
-            if (fn == NIL) { request = ins; continue; }
+            Frame:frame = raw call_frame(active, pc, slot, base, @targets, h.records.count, op);
+            if (tail) {
+                if (!(raw charge_work(@h.work, vm.operands.count - frame.destination))) {
+                    drop diagnose(d, LIMIT_ERROR, ins.lo, "work limit exceeded");
+                    pass EMPTY_COMPLETION;
+                }
+                Frame?:prior = raw replace_frame(h, @vm, @frames, @pending, frame);
+                if (prior == NIL) {
+                    drop diagnose(d, INTERNAL, ins.lo, "invalid tail call state");
+                    pass EMPTY_COMPLETION;
+                }
+                frame = prior ??! Unreachable;
+                slot = frame.callee;
+            }
+            if (fn == NIL) {
+                // Compilation can throw before the script gets an
+                // entry. Route that throw at the surviving call site.
+                active = frame.code_index;
+                pc = frame.resume;
+                base = frame.base;
+                request = Request{ call: ins, caller: frame };
+                continue;
+            }
             Closure:target = fn ??! Unreachable;
             int64:code_index = raw find_code(code, active, target.owner);
             if (code_index < 0i64) {
@@ -909,8 +965,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             }
             Chunk->:dest = (raw view_code(code, code_index)).chunk;
             int64:body = target.body => int64;
-            int64:records = h.records.count;
-            Frame:frame = raw call_frame(active, pc, slot, base, @targets, records, op);
+            int64:records = frame.records;
             int64:entry = raw closure_entry(@dest.plan, body);
             if (entry < 0i64) {
                 drop failure(h, d, ins, ValueStatus.Invalid);

@@ -110,7 +110,7 @@ The [native fixture](../tests/unit/diagnostic_tests.npk) rejects out-of-range na
 
 The [CLI cases](../tests/cli/diagnostics.py) compare exact JSON bytes at both optimization levels, including CRLF, U+2028, astral columns, escaped identifiers, invalid filename bytes, normal and overriding finalizers, earlier stdout, and stats order. A script plus 15 calls fits. One more call sets `truncated`. Check the deepest permitted recursion too. A host refusal during thrown-value display must leave no guest frames. The [driver tests](../tests/cli/check.py) send diagnostics to `/dev/full` and require exit 3.
 
-Run `python3 -B tests/cli/trace_matrix.py` after `scripts/test.sh` for an optional [cross-build comparison](../tests/cli/trace_matrix.py). It generates 180 call chains with distinct names, CRLF separators and an astral character on each function line. The generator computes offsets and columns while assembling each source. It checks the entire diagnostic against those locations and requires zero live cells after collection for every build and collection mode.
+Run `python3 -B tests/cli/trace_matrix.py` after `scripts/test.sh` for an optional [cross-build comparison](../tests/cli/trace_matrix.py). It generates 300 call chains with distinct names, CRLF separators and an astral character on each function line. The generator computes offsets and columns while assembling each source. In 120 chains, all or alternating callers use strict tail calls. Omit replaced frames before applying the 16-frame limit. It checks the entire diagnostic against those locations and requires zero live cells after collection for every build and collection mode.
 
 The native conversion test exercises an abrupt `Conversion.String` request. While named properties are pending, a guest array holds a method called `toString` at index zero. Calling it explicitly must print 91 and throw 92. Throwing the array must produce `[Array]` with no stdout. For the 04.08 fault in a disposable copy, change [dispatch](../src/vm/run.npk) immediately before the `Throw` case to replace a thrown array with its first element and execute `Call` with zero arguments. Require the unexpected 91 and the changed exception on both builds. Add a named method and a throwing getter when general property access lands.
 
@@ -259,6 +259,23 @@ In disposable copies at both optimization levels, test the following faults and 
 
 * Apply the [indirect scope fault](#eval-name-lookup) to both `SourceKind.Indirect` and `SourceKind.Dynamic`. For `let x=3;function f(){let x=7;if(false)eval(0);return Function("return x")()}f()` the result must change from 3 to 7. Require the same change for indirect eval.
 * In [parse_dynamic](../src/syntax/parse.npk) extend the parameter view to the whole source, stop the parameter list at `RParen`, require that token in place of EOF and omit the advance from EOF to the closing parenthesis. Now `try{new Function("/*","*/ ) { return 42")()}catch{1}` changes from 1 to 42. The comment crossed from the parameters to the body.
+
+### Strict tail calls
+
+Run `scripts/test.sh`. The [map tests](../tests/unit/calls.npk) check nested forward jumps, a method pair, an argument call and a protected range. Corrupting the pair or redirecting a jump into a different stack state must fail verification. The [shell tests](../tests/cli/tail_calls.py) distinguish tail positions from pending operations, compare the 256-frame boundary with direct and indirect eval, and keep older references, defaults and receivers live under forced collection. The [circle demo](../examples/circle.js) counts 78,539,847 squares. Check that count independently with `sum((math.isqrt(20000**2 - i*i) + 1)//2 for i in range(1, 20000, 2))`. Node.js v22.22.1 hit its default stack limit at the full radius. With radii 1, 2, 7, 128 and 900 both npkjs builds matched its output under forced collection.
+
+Run the following at both optimization levels. Expect 500000500000 with a peak guest footprint of 976 bytes, 15,000,017 instructions and 22,000,057 work units. A strict non-tail sum that adds each term after the call still reaches the depth limit at 257 active calls.
+
+```sh
+for mode in O0 O2; do
+    (ulimit -s 512 && "build/$mode/npkjs" --stats --heap-bytes 1024 -p \
+        '"use strict";function sum(n,a){if(n===0)return a;return sum(n-1,a+n)}sum(1000000,0)')
+done
+```
+
+The [retry fixture](../tests/unit/eval_source.npk) discards a saved throw, calls `Function`, then replaces a plain call with an indexed method whose default runs a closure. Check every work allowance from 0 through 134, all 29 allocation refusals and either side of 14,299 retained bytes in both collection modes. Successful execution costs 133 units and returns 42. Check the [diagnostic matrix](#diagnostic-stacks) separately. Run `python3 -B tests/cli/differential.py` to compare 16 expression and handler contexts, four call forms, eight outcomes and three shallow depths with Node.js. The deep cases have independent expected results. To check overlapping moves, pass the integers 0 through 16,383 as separate arguments. Compare the first and last arguments and length for a plain call, an indexed method and a default followed by rest. Both builds matched Node.js under forced collection.
+
+In a disposable copy, remove the `m.handler >= 0` guard from `mark_tail_calls` and rebuild. Both builds must fail the cleanup test. In `"use strict";let c=0;function f(){try{return g()}finally{c++}}function g(){return 41}f()+c` the missing increment changes 42 to 41. The adjacent catch test sends the throw to the outer catch and changes 42 to 0. Discard both faulty binaries.
 
 ### Finalizer results
 
