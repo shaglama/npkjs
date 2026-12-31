@@ -1,6 +1,7 @@
 mod:lower;
 
 use "../work.npk".*;
+use "../resolve/layout.npk".*;
 use "../contracts.npk".*;
 use "../value/read_number.npk".*;
 use "../value/value.npk".*;
@@ -35,22 +36,35 @@ func:operator_code = Op?(string:s, Node:n) never fails {
         if (k == Kind.Minus) { pass Op.Neg; }
         if (k == Kind.Not) { pass Op.Not; }
         if (k == Kind.BitNot) { pass Op.BitNot; }
+        if (raw is_word(s, n.token, "typeof")) { pass Op.TypeOf; }
         if (raw is_word(s, n.token, "void")) { pass Op.Void; }
         pass NIL;
     }
     pick (k) {
         (Kind.Plus) { pass Op.Add; },
+        (Kind.PlusAssign) { pass Op.Add; },
         (Kind.Minus) { pass Op.Sub; },
+        (Kind.MinusAssign) { pass Op.Sub; },
         (Kind.Star) { pass Op.Mul; },
+        (Kind.StarAssign) { pass Op.Mul; },
         (Kind.Slash) { pass Op.Div; },
+        (Kind.SlashAssign) { pass Op.Div; },
         (Kind.Percent) { pass Op.Rem; },
+        (Kind.PercentAssign) { pass Op.Rem; },
         (Kind.Power) { pass Op.Power; },
+        (Kind.PowerAssign) { pass Op.Power; },
         (Kind.BitAnd) { pass Op.BitAnd; },
+        (Kind.BitAndAssign) { pass Op.BitAnd; },
         (Kind.BitOr) { pass Op.BitOr; },
+        (Kind.BitOrAssign) { pass Op.BitOr; },
         (Kind.BitXor) { pass Op.BitXor; },
+        (Kind.BitXorAssign) { pass Op.BitXor; },
         (Kind.ShiftLeft) { pass Op.ShiftLeft; },
+        (Kind.ShiftLeftAssign) { pass Op.ShiftLeft; },
         (Kind.ShiftRight) { pass Op.ShiftRight; },
+        (Kind.ShiftRightAssign) { pass Op.ShiftRight; },
         (Kind.UnsignedShiftRight) { pass Op.UnsignedShiftRight; },
+        (Kind.UnsignedShiftRightAssign) { pass Op.UnsignedShiftRight; },
         (Kind.Equal) { pass Op.Equal; },
         (Kind.NotEqual) { pass Op.NotEqual; },
         (Kind.StrictEqual) { pass Op.StrictEqual; },
@@ -63,37 +77,121 @@ func:operator_code = Op?(string:s, Node:n) never fails {
     }
 };
 
-// Node IDs increase in postorder, including for long left-associated
-// expressions. Root IDs delimit statements and hence the Pop instructions.
-pub func:lower_script = NIL(Script->:p, Chunk->:c, Heap->:h, string:s) never fails {
-    // Child expressions inside a statement must never run as a flat script.
-    int64:id = p.body;
-    while (id >= 0i64) decreases p.statements.count - id {
-        Statement:stmt = p.statements[id];
-        if (stmt.kind != Stmt.Expression && stmt.kind != Stmt.Empty) {
-            drop diagnose(@p.diag, UNSUPPORTED, stmt.token.lo, "unsupported statement");
-            pass NIL;
-        }
-        id = stmt.next;
-    }
-    buffer:intrinsic = buffer_new(p.nodes.count);
-    for (int64:i in 0i64...p.nodes.count) {
-        intrinsic[i] = 0u8;
-        Node:n = p.nodes[i];
-        if (raw console_call(p, s, n)) {
-            Node:member = p.nodes[n.left];
-            intrinsic[member.left] = 1u8;
-            intrinsic[n.left] = 1u8;
-            intrinsic[i] = 1u8;
-        }
-    }
-    int64:statement = 0i64;
+#[derive(Copy)]
+enum:Role = { Value; Assign; Modify; Query; Console; Hidden; Log; Unsupported; };
+
+struct:Emission = {
+    List<Role>:roles;
+    buffer:pop;
+    int64:cursor;
+    int64:completion;
+};
+
+// Parent nodes determine whether an identifier yields a value or a
+// reference. Classify first to keep emission iterative on long spines.
+func:classify = Emission(Script->:p, string:s) never fails {
+    Emission:e = Emission{ roles: raw list_init::<Role>(p.nodes.count),
+        pop: buffer_new(p.nodes.count), cursor: 0i64, completion: -1i64 };
     for (int64:i in 0i64...p.nodes.count) {
         Node:n = p.nodes[i];
-        if (n.kind == Expr.Property || n.kind == Expr.Branches || n.kind == Expr.Item) { continue; }
+        drop list_push(@e.roles, Role.Value);
+        e.pop[i] = 0u8;
+        if (n.kind == Expr.Sequence) {
+            e.pop[n.left] = 1u8;
+        } else if (raw console_call(p, s, n)) {
+            e.roles[p.nodes[n.left].left] = Role.Console;
+            e.roles[n.left] = Role.Hidden;
+            e.roles[i] = Role.Log;
+        } else if (n.kind == Expr.Member || n.kind == Expr.Index || n.kind == Expr.Call
+            || n.kind == Expr.New || n.kind == Expr.Construct) {
+            if (p.nodes[n.left].kind == Expr.Reference) { e.roles[n.left] = Role.Unsupported; }
+        } else if (n.kind == Expr.Assignment || n.kind == Expr.Prefix || n.kind == Expr.Postfix
+            || (n.kind == Expr.Unary && raw is_word(s, n.token, "typeof"))) {
+            int64:id = n.left;
+            while (p.nodes[id].kind == Expr.Group) decreases id { id = p.nodes[id].left; }
+            if (p.nodes[id].kind != Expr.Reference) { continue; }
+            if (n.kind == Expr.Unary) { e.roles[id] = Role.Query; }
+            else { e.roles[id] = is (n.token.kind == Kind.Assign) : Role.Assign : Role.Modify; }
+        }
+    }
+    pass move(e);
+};
+
+func:global_kind = BindingKind(string:w) never fails {
+    if (string_equals(w, "undefined")) { pass BindingKind.Undefined; }
+    if (string_equals(w, "NaN")) { pass BindingKind.NaN; }
+    if (string_equals(w, "Infinity")) { pass BindingKind.Infinity; }
+    pass BindingKind.Implicit;
+};
+
+// The chunk owns its executable layouts. Source spans remain useful
+// after the syntax tree and the compiler's name index have been dropped.
+func:copy_layouts = NIL(Script->:p, Chunk->:c, string:s) never fails {
+    for (int64:i in 0i64...p.plan.scopes.count) { drop list_push(@c.plan.scopes, p.plan.scopes[i]); }
+    for (int64:i in 0i64...p.plan.bindings.count) {
+        Binding:b = p.plan.bindings[i];
+        if (b.owner == GLOBAL_OBJECT || b.owner == SCRIPT_SCOPE) {
+            BindingKind:k = raw global_kind(raw name_value(s, b.token));
+            if (raw fixed_global(k)) {
+                if (b.owner == SCRIPT_SCOPE) {
+                    pass raw diagnose(@p.diag, SYNTAX, b.token.lo, "restricted global binding");
+                }
+                b.kind = k;
+            }
+        }
+        drop list_push(@c.plan.bindings, b);
+    }
+    pass NIL;
+};
+
+// Reserve one absent global slot per unresolved spelling. Do not publish
+// a value until a sloppy assignment actually completes.
+func:global_slot = int64(Plan->:q, string:s, Token:t, string:w, int64:nodes) never fails {
+    if (q.index.count == 0i64) {
+        int64:size = 2i64 * nodes + 1i64;
+        drop list_reserve(@q.index, size);
+        for (int64:i in 0i64...size) { drop list_push(@q.index, -1i64); }
+    }
+    int64:k = raw binding_bucket(q, s, GLOBAL_OBJECT, w, raw name_hash(w));
+    if (q.index[k] >= 0i64) { pass q.index[k]; }
+    int64:id = raw append_binding(q, Binding{ kind: raw global_kind(w), token: t,
+        owner: GLOBAL_OBJECT, slot: -1i64, next: -1i64, declaration: -1i64, function: -1i64, argument: -1i64 });
+    q.index[k] = id;
+    pass id;
+};
+
+func:emit_name = NIL(Script->:p, Chunk->:c, string:s, Token:t, int64:scope, Role:role) never fails {
+    string:w = raw name_value(s, t);
+    int64:id = raw resolve_name(@p.plan, s, scope, w);
+    if (role == Role.Console && id == UNRESOLVED) { pass NIL; }
+    if (role == Role.Console || role == Role.Unsupported || id == DYNAMIC_NAME
+        || (id == UNRESOLVED && string_equals(w, "console"))) {
+        pass raw diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token");
+    }
+    if (id == UNRESOLVED) { id = raw global_slot(@c.plan, s, t, w, p.nodes.count); }
+    if (role == Role.Assign || role == Role.Modify) {
+        drop emit(c, Op.Target, id, t.lo, t.hi);
+        if (role == Role.Modify) { drop emit(c, Op.Read, 0i64, t.lo, t.hi); }
+    } else {
+        drop emit(c, is (role == Role.Query) : Op.LoadType : Op.Load, id, t.lo, t.hi);
+    }
+    pass NIL;
+};
+
+// Expressions occupy consecutive postorder ranges even across multiple
+// declarators. A comma discards the left value before the RHS runs.
+func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e,
+    int64:scope, int64:root) never fails {
+    for (int64:i in e.cursor...root + 1i64) {
+        Node:n = p.nodes[i];
+        Role:role = e.roles[i];
+        if (n.kind == Expr.Property || n.kind == Expr.Branches || n.kind == Expr.Item || role == Role.Hidden) {
+            continue;
+        }
         Token:t = n.token;
         Op:op = Op.Const;
         int64:arg = 0i64;
+        bool:output = true;
         if (n.kind == Expr.Keyword && raw is_word(s, t, "null")) {
             arg = c.constants.count;
             drop list_push(@c.constants, JS_NULL);
@@ -141,28 +239,97 @@ pub func:lower_script = NIL(Script->:p, Chunk->:c, Heap->:h, string:s) never fai
             }
             arg = c.constants.count;
             drop list_push(@c.constants, (raw reference_value(ValueKind.String, ref)) ??! Unreachable);
+        } else if (n.kind == Expr.Reference) {
+            drop emit_name(p, c, s, t, scope, role);
+            if (p.diag.code != OK) { pass NIL; }
+            output = false;
+        } else if (n.kind == Expr.Assignment) {
+            if (t.kind != Kind.Assign) {
+                Op?:code = raw operator_code(s, n);
+                if (code == NIL) { pass raw diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token"); }
+                drop emit(c, code ??! Unreachable, 0i64, t.lo, t.hi);
+            }
+            op = Op.Store;
+        } else if (n.kind == Expr.Prefix) {
+            op = is (t.kind == Kind.Increment) : Op.PreInc : Op.PreDec;
+        } else if (n.kind == Expr.Postfix) {
+            op = is (t.kind == Kind.Increment) : Op.PostInc : Op.PostDec;
         } else if (n.kind == Expr.Unary || n.kind == Expr.Binary) {
             Op?:code = raw operator_code(s, n);
-            if (code == NIL) {
-                drop diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token");
-                pass NIL;
-            }
+            if (code == NIL) { pass raw diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token"); }
             op = code ??! Unreachable;
-        } else if (intrinsic[i] != 0u8) {
-            if (n.kind != Expr.Call) { continue; }
+        } else if (role == Role.Log) {
             op = Op.Log;
             arg = 1i64;
-        } else if (n.kind != Expr.Group) {
-            drop diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token");
-            pass NIL;
-        }
-        if (n.kind != Expr.Group) { drop emit(c, op, arg, t.lo, t.hi); }
-        if (i == p.roots[statement]) {
-            statement += 1i64;
-            if (statement < p.roots.count) { drop emit(c, Op.Pop, 0i64, t.lo, t.hi); }
-        }
+        } else if (n.kind == Expr.Group || n.kind == Expr.Sequence) {
+            output = false;
+        } else { pass raw diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token"); }
+        if (output) { drop emit(c, op, arg, t.lo, t.hi); }
+        if (e.pop[i] != 0u8) { drop emit(c, Op.Pop, 0i64, t.lo, t.hi); }
     }
-    if (p.roots.count == 0i64) { drop emit(c, Op.Undefined, 0i64, s.len, s.len); }
+    e.cursor = root + 1i64;
+    pass NIL;
+};
+
+func:declarators = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, Statement:n) never fails {
+    int64:id = n.a;
+    while (id >= 0i64) decreases p.statements.count - id {
+        Statement:b = p.statements[id];
+        Token:t = b.token;
+        id = b.next;
+        if (n.kind == Stmt.Var) {
+            if (b.a < 0i64) { continue; }
+            drop emit(c, Op.Target, b.binding, t.lo, t.hi);
+        }
+        if (b.a >= 0i64) {
+            drop expression(p, c, h, s, e, n.scope, b.a);
+            if (p.diag.code != OK) { pass NIL; }
+        } else { drop emit(c, Op.Undefined, 0i64, t.lo, t.hi); }
+        if (n.kind == Stmt.Var) {
+            drop emit(c, Op.Store, 0i64, t.lo, t.hi);
+            drop emit(c, Op.Pop, 0i64, t.lo, t.hi);
+        } else { drop emit(c, Op.Init, b.binding, t.lo, t.hi); }
+    }
+    pass NIL;
+};
+
+// Declarations and empty statements preserve the most recent nonempty
+// completion. Only another expression statement displaces that value.
+func:statements = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, int64:first) never fails {
+    int64:id = first;
+    while (id >= 0i64) decreases p.statements.count - id {
+        Statement:n = p.statements[id];
+        if (n.kind == Stmt.Expression) {
+            if (e.completion >= 0i64) {
+                Token:prev = p.nodes[e.completion].token;
+                drop emit(c, Op.Pop, 0i64, prev.lo, prev.hi);
+            }
+            drop expression(p, c, h, s, e, n.scope, n.a);
+            e.completion = n.a;
+        } else if (n.kind == Stmt.Var || n.kind == Stmt.Let || n.kind == Stmt.Const) {
+            drop declarators(p, c, h, s, e, n);
+        } else if (n.kind == Stmt.Block) {
+            drop emit(c, Op.Enter, n.scope, n.token.lo, n.token.hi);
+            drop statements(p, c, h, s, e, n.a);
+            drop emit(c, Op.Leave, n.scope, n.token.lo, n.token.hi);
+        } else if (n.kind != Stmt.Empty) {
+            pass raw diagnose(@p.diag, UNSUPPORTED, n.token.lo, "unsupported statement");
+        }
+        if (p.diag.code != OK) { pass NIL; }
+        id = n.next;
+    }
+    pass NIL;
+};
+
+pub func:lower_script = NIL(Script->:p, Chunk->:c, Heap->:h, string:s) never fails {
+    drop copy_layouts(p, c, s);
+    if (p.diag.code != OK) { pass NIL; }
+    Emission:e = raw classify(p, s);
+    drop statements(p, c, h, s, @e, p.body);
+    if (p.diag.code != OK) { pass NIL; }
+    // Only lowering needs the spelling index for implicit globals.
+    if (c.plan.index.count > 0i64) { c.plan.index = raw list_init::<int64>(1i64); }
+    if (e.completion < 0i64) { drop emit(c, Op.Undefined, 0i64, s.len, s.len); }
     drop emit(c, Op.End, 0i64, s.len, s.len);
     pass NIL;
 };

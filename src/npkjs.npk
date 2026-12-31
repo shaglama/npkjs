@@ -49,6 +49,7 @@ func:run_input = int32(Input->:input, Stats->:stats) never fails {
         pick (p.diag.guest) {
             (GuestError.Syntax) { category = "SyntaxError"; },
             (GuestError.Type) { category = "TypeError"; },
+            (GuestError.Reference) { category = "ReferenceError"; },
             (GuestError.Range) { category = "RangeError"; }
         }
     }

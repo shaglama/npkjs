@@ -75,7 +75,7 @@ pub struct:Script = {
     Token:look;
     bool:strict;
     List<Node>:nodes;
-    // Top-level expression roots for the provisional arithmetic emitter.
+    // Top-level expression roots for syntax inspection. Lowering walks body.
     List<int64>:roots;
     List<Statement>:statements;
     Plan:plan;

@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 from limits import check_demo, check_limits
+from references import check_references
 
 binary = Path(sys.argv[1]).resolve()
 example = Path("examples/first.js").resolve()
@@ -44,6 +45,7 @@ def fail(source, col, reason, code=1, category="SyntaxError", output=b""):
 
 with tempfile.TemporaryDirectory(dir="build") as directory:
     work = Path(directory).resolve()
+    check_references(check, fail)
     check_limits(check)
     (work / "--stats").write_bytes(b"console.log(42)")
     check(["--", "--stats"], b"42\n")
@@ -149,8 +151,10 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     fail("x = async function(){}", 5, "unsupported async function", 4, "Unsupported")
     fail("for (let.x of xs);", 6, "invalid for-of target")
     check(["--check", "-"], data=b"if(x) let\ny=1")
-    for stmt in ("{console.log(9)}", "if(false) console.log(9)", "function f(){return 1}",
-                 "debugger", "let x=3", "throw 0", "for(;;){}", "a:;"):
+    check(["-p", "console.log(7); {console.log(9)}"], b"7\n9\nundefined\n")
+    check(["-p", "console.log(7); let x=3"], b"7\nundefined\n")
+    for stmt in ("if(false) console.log(9)", "function f(){return 1}",
+                 "debugger", "throw 0", "for(;;){}", "a:;"):
         fail("console.log(7); " + stmt, 17, "unsupported statement", 4, "Unsupported")
     for start, stop in (("{", "}"), ("if(x)", ""), ("function f(){", "}"), ("while(1)", "")):
         check(["--check", "-"], data=(start * 128 + ";" + stop * 128).encode())
@@ -170,7 +174,9 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check(["-e", r"\u0063onsole.l\u{6F}g(42)"], b"42\n")
     check(["-e", r"con\u{000000000073}ole.\u006cog(7)"], b"7\n")
     for name in ("π", "𐐀", "a\u0301", "A\u200c\u200d", "$_", "async", "await", "yield",
-                 r"\u{10400}", r"_\u200D", r"consol\u0065X", r"#\u0069f", "#π", r"\u0061wait"):
+                 r"\u{10400}", r"_\u200D", r"consol\u0065X", r"\u0061wait"):
+        fail(name, 1, "name is not defined", 1, "ReferenceError")
+    for name in (r"#\u0069f", "#π"):
         fail(name, 1, "unsupported token", 4, "Unsupported")
     for name in ("\u200c", "\u200d", "\u0301", "🌍", "#", "#0", "#\u200c"):
         fail(name, 1, "invalid identifier start")
@@ -240,7 +246,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     fail("console.log(1); Symbol('x')", 17, "unsupported token", 4, "Unsupported")
     check(["-p", "console.log(1); ('x'+3)*2"], b'1\nNaN\n')
     check(["-p", "'a' + 1n"], b'a1\n')
-    fail("console.log('ignored'); x", 25, "unsupported token", 4, "Unsupported")
+    fail("console.log('ignored'); x", 25, "name is not defined", 1, "ReferenceError", b"ignored\n")
     fail("'f'`x`", 4, "unsupported template literal", 4, "Unsupported")
     # Compare every code unit at the output boundary, including isolated
     # surrogates, U+0000 and the adjacent pair across DBFF/DC00.
@@ -264,7 +270,9 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check(["--check", "-"], data=b"'a\0b'")
     check(["--check", "-"], data=b"`${" * 128 + b"1" + b"}`" * 128)
     fail("`${" * 129 + "1" + "}`" * 129, 388, "expression nesting exceeds 128", 6, "LimitError")
-    for source in ("1?.x", "1&&2", "1||2", "1??2", "1?2:3", "1,2"):
+    check(["-p", "1,2"], b"2\n")
+    check(["--check", "-"], data=b"1,2")
+    for source in ("1?.x", "1&&2", "1||2", "1??2", "1?2:3"):
         check(["--check", "-"], data=source.encode())
         fail(source, 2, "unsupported token", 4, "Unsupported")
     for source in ("1?.2:3", "1..x", "a /= b", "a in b instanceof c", "a[b,c] <<= d",
@@ -312,7 +320,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check(["-p", "(x/*\n*/++)"], code=1, error=b"<eval>:2:3: SyntaxError: expected ')'\n")
     check(["-p", "(1);(console.log((2),));((3))"], b"2\n3\n")
     for source in ("console.log()", "console.log(...xs)", "console.log(1,2)", "console?.log(1)",
-                   "console.log?.(1)", "console['log'](1)", "x=2"):
+                   "console.log?.(1)", "console['log'](1)"):
         fail("console.log(7); " + source, 17, "unsupported token", 4, "Unsupported")
     fail("console.log(7); new console.log(2)", 21, "unsupported token", 4, "Unsupported")
     check(["-p", "console.log(7); 1**2"], b'7\n1\n')
@@ -384,7 +392,8 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     fail("1)", 2, "expected ';' between statements")
     fail("1 + *2", 5, "expected expression")
     fail("consoleX.log(3)", 1, "unsupported token", 4, "Unsupported")
-    fail("let x = 1", 1, "unsupported statement", 4, "Unsupported")
+    check(["-p", "let x = 1"], b"undefined\n")
+    check(["-p", "console.log(7); x=2"], b"7\n2\n")
     check(["-p", "console.log(7)*4"], b'7\nNaN\n')
     check(["-p", "1+console.log(-0)"], b'-0\nNaN\n')
     check(["-p", "-console.log(0)"], b'0\nNaN\n')

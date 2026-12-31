@@ -115,14 +115,8 @@ func:declare = NIL(Script->:p, string:s, Declared:n) never fails {
             pass NIL;
         }
         if (owner == target) {
-            Layout:l = p.plan.scopes[owner];
-            id = p.plan.bindings.count;
-            drop list_push(@p.plan.bindings, Binding{ kind: n.kind, token: t, owner: owner,
-                slot: l.count, next: -1i64, declaration: n.id, function: n.function, argument: n.argument });
-            if (l.last < 0i64) { p.plan.scopes[owner].first = id; }
-            else { p.plan.bindings[l.last].next = id; }
-            p.plan.scopes[owner].last = id;
-            p.plan.scopes[owner].count += 1i64;
+            id = raw append_binding(@p.plan, Binding{ kind: n.kind, token: t, owner: owner,
+                slot: -1i64, next: -1i64, declaration: n.id, function: n.function, argument: n.argument });
             p.plan.index[k] = id;
             p.statements[n.id].binding = id;
             pass NIL;
