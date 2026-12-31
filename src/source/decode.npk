@@ -1,0 +1,57 @@
+mod:decode;
+
+// Width follows the source storage (bytes for external input, UTF-16 code
+// units for guest input). Width zero marks EOF. A negative width is invalid.
+#[derive(Copy)]
+pub struct:Point = { int64:value; int64:width; };
+
+fixed Point:BAD_UTF8 = Point{ value: -1i64, width: -1i64 };
+fixed Point:END_SOURCE = Point{ value: -1i64, width: 0i64 };
+
+pub func:from_utf8 = Point(string:s, int64:pos) never fails
+    requires pos >= 0i64 {
+    if (pos >= s.len) { pass END_SOURCE; }
+    uint8:b = s.ptr[pos];
+    if (b < 128u8) { pass Point{ value: b => int64, width: 1i64 }; }
+    if (b < 194u8 || b > 244u8) { pass BAD_UTF8; }
+    int64:n = is (b < 224u8) : 2i64 : is (b < 240u8) : 3i64 : 4i64;
+    if (s.len - pos < n) { pass BAD_UTF8; }
+    uint8:mask = is (n == 2i64) : 31u8 : is (n == 3i64) : 15u8 : 7u8;
+    int64:cp = (b & mask) => int64;
+    for (int64:j in 1i64...n) {
+        uint8:c = s.ptr[pos + j];
+        if ((c & 192u8) != 128u8) { pass BAD_UTF8; }
+        cp = cp * 64i64 + ((c & 63u8) => int64);
+    }
+    if ((n == 3i64 && cp < 2048i64) || (n == 4i64 && cp < 65536i64)
+        || (cp >= 55296i64 && cp <= 57343i64) || cp > 1114111i64) { pass BAD_UTF8; }
+    pass Point{ value: cp, width: n };
+};
+
+// Guest strings can contain unpaired surrogates. Observe the slice boundary
+// even if a matching low surrogate exists just past the end of the slice.
+pub func:from_utf16 = Point(List<uint16>->:s, int64:pos, int64:stop) never fails
+    requires pos >= 0i64
+    requires stop <= s.count {
+    if (pos >= stop) { pass END_SOURCE; }
+    int64:hi = (<-s)[pos] => int64;
+    if (hi >= 55296i64 && hi <= 56319i64 && pos + 1i64 < stop) {
+        int64:lo = (<-s)[pos + 1i64] => int64;
+        if (lo >= 56320i64 && lo <= 57343i64) {
+            int64:value = 65536i64 + (hi - 55296i64) * 1024i64 + lo - 56320i64;
+            pass Point{ value: value, width: 2i64 };
+        }
+    }
+    pass Point{ value: hi, width: 1i64 };
+};
+
+pub func:line_break = bool(int64:cp) never fails {
+    pass cp == 10i64 || cp == 13i64 || cp == 8232i64 || cp == 8233i64;
+};
+
+// ECMA-262 WhiteSpace, including the Unicode Space_Separator category.
+pub func:js_space = bool(int64:cp) never fails {
+    pass cp == 9i64 || cp == 11i64 || cp == 12i64 || cp == 32i64 || cp == 160i64
+        || cp == 5760i64 || (cp >= 8192i64 && cp <= 8202i64) || cp == 8239i64
+        || cp == 8287i64 || cp == 12288i64 || cp == 65279i64;
+};

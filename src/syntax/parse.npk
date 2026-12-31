@@ -23,7 +23,7 @@ pub struct:Script = {
 
 pub func:new_script = Script() never fails {
     pass Script{
-        look: Token{ kind: Kind.Eof, lo: 0i64, hi: 0i64, number: 0i64 },
+        look: Token{ kind: Kind.Eof, lo: 0i64, hi: 0i64, number: 0i64, line_before: false },
         nodes: raw list_init::<Node>(32i64), roots: raw list_init::<int64>(8i64),
         diag: raw no_error()
     };
@@ -34,6 +34,8 @@ func:advance = NIL(Script->:p, string:s) never fails {
     p.look = t;
     if (t.kind == Kind.TooBig) { drop diagnose(@p.diag, LIMIT_ERROR, t.lo, "integer literal out of range"); }
     if (t.kind == Kind.Unsupported) { drop diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token"); }
+    if (t.kind == Kind.OpenComment) { drop diagnose(@p.diag, SYNTAX, t.lo, "unterminated block comment"); }
+    if (t.kind == Kind.LateHashbang) { drop diagnose(@p.diag, SYNTAX, t.lo, "hashbang must start at byte zero"); }
     if (t.kind == Kind.Invalid) { drop diagnose(@p.diag, SYNTAX, t.lo, "unexpected NUL"); }
     pass NIL;
 };

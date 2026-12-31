@@ -49,6 +49,23 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check(["--check", "-"], data=b"console.log(2147483647 + 1)")
     check(["--check", "-"], code=1, data=b"1+", error=b"<stdin>:1:3: SyntaxError: expected expression\n")
     check(["-e", ""])
+    check(["-p", "\ufeff1\ufeff+\u00a02"], b"3\n")
+    check(["-p", "#! /usr/bin/env npkjs\r\n1+2"], b"3\n")
+    check(["-p", "#! empty"], b"undefined\n")
+    check(["-p", "1 + /* x /* */ 2 // trailing"], b"3\n")
+    check(["-p", "console/*comment*/.log(3)"], b"3\nundefined\n")
+    fail("1 + /* unterminated", 5, "unterminated block comment")
+    fail(" #!late", 2, "hashbang must start at byte zero")
+    fail("\ufeff#!late", 2, "hashbang must start at byte zero")
+    fail("/*🌍*/)", 7, "expected expression")
+    for line in ("\r", "\n", "\r\n", "\u2028", "\u2029"):
+        check(["-p", f"#!x{line}1+2"], b"3\n")
+        check(["-p", f"1// trailing{line}+2"], b"3\n")
+        check(["-p", f"/* one{line}two */)"], code=1,
+              error=b"<eval>:2:7: SyntaxError: expected expression\n")
+    for space in ("\t", "\v", "\f", " ", "\u00a0", "\u1680", "\u2000", "\u200a",
+                  "\u202f", "\u205f", "\u3000", "\ufeff"):
+        check(["-p", f"1{space}+2"], b"3\n")
     check(["-p", ""], b"undefined\n")
     check(["-p", "; ;\t;"], b"undefined\n")
     check(["-p", "1;2;;;"], b"2\n")
