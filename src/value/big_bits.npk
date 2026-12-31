@@ -1,0 +1,107 @@
+mod:big_bits;
+
+use "./limbs.npk".*;
+
+#[derive(Copy)]
+pub enum:BitOp = { And; Or; Xor; Not; };
+
+// Convert one word to or from two's complement, starting with carry 1
+// at the low end. word_at supplies zeros above the magnitude.
+func:complement = int64(int64:word, int64->:carry) never fails {
+    int64:t = BASE - 1i64 - word + (<-carry);
+    <-carry = t / BASE;
+    pass t % BASE;
+};
+
+func:extended = int64(Integer:a, int64:i, int64->:carry) never fails {
+    int64:word = raw word_at(a, i);
+    if (a.negative) { pass raw complement(word, carry); }
+    pass word;
+};
+
+func:decode_words = NIL(Integer->:out, bool:negative) never fails {
+    if (negative) {
+        int64:carry = 1i64;
+        for (int64:i in 0i64...out.used) {
+            out.words[i] = raw complement(out.words[i], @carry);
+        }
+    }
+    out.negative = negative;
+    drop normalize_integer(out);
+    pass NIL;
+};
+
+// The final extra word holds the infinite sign extension.
+pub func:big_logic = NIL(Integer->:out, BitOp:op, Integer:a, Integer:b) never fails {
+    int64:left = 1i64;
+    int64:right = 1i64;
+    out.used = out.words.count;
+    for (int64:i in 0i64...out.used) {
+        int64:x = raw extended(a, i, @left);
+        int64:y = raw extended(b, i, @right);
+        pick (op) {
+            (BitOp.And) { out.words[i] = x & y; },
+            (BitOp.Or) { out.words[i] = x | y; },
+            (BitOp.Xor) { out.words[i] = x ^ y; },
+            (BitOp.Not) { out.words[i] = BASE - 1i64 - x; }
+        }
+    }
+    pass raw decode_words(out, out.words[out.used - 1i64] != 0i64);
+};
+
+// Truncate to width bits. Fill unused bits in the high word with the
+// truncated sign bit before converting back to sign and magnitude.
+pub func:big_truncate = NIL(Integer->:out, Integer:a, int64:width, bool:signed) never fails {
+    if (width == 0i64) { pass NIL; }
+    int64:carry = 1i64;
+    out.used = out.words.count;
+    for (int64:i in 0i64...out.used) { out.words[i] = raw extended(a, i, @carry); }
+    int64:last = out.used - 1i64;
+    int64:modulus = 1i64 << (width - last * 30i64);
+    out.words[last] %= modulus;
+    bool:negative = signed && out.words[last] >= modulus / 2i64;
+    if (negative) { out.words[last] += BASE - modulus; }
+    pass raw decode_words(out, negative);
+};
+
+pub func:big_shift = NIL(Integer->:out, Integer:a, int64:count, bool:left) never fails {
+    if (a.used == 0i64) { pass NIL; }
+    int64:whole = count / 30i64;
+    int64:scale = 1i64 << (count % 30i64);
+    out.negative = a.negative;
+    if (left) {
+        int64:carry = 0i64;
+        for (int64:i in 0i64...a.used) {
+            int64:t = a.words[i] * scale + carry;
+            out.words[whole + i] = t % BASE;
+            carry = t / BASE;
+        }
+        out.used = whole + a.used;
+        if (carry != 0i64) {
+            out.words[out.used] = carry;
+            out.used += 1i64;
+        }
+        pass NIL;
+    }
+    // Arithmetic right shift floors the signed value. For negatives add
+    // one to the retained magnitude if any discarded bit was set.
+    if (whole >= a.used) {
+        if (a.negative) { out.words[0i64] = 1i64; out.used = 1i64; }
+        pass NIL;
+    }
+    bool:lost = a.words[whole] % scale != 0i64;
+    for (int64:i in 0i64...whole) {
+        if (a.words[i] != 0i64) { lost = true; break; }
+    }
+    out.used = a.used - whole;
+    int64:carry = is (a.negative && lost) : 1i64 : 0i64;
+    for (int64:i in 0i64...out.used) {
+        int64:high = (raw word_at(a, whole + i + 1i64)) % scale;
+        int64:t = a.words[whole + i] / scale + high * (BASE / scale) + carry;
+        out.words[i] = t % BASE;
+        carry = t / BASE;
+    }
+    if (carry != 0i64) { out.words[out.used] = carry; out.used += 1i64; }
+    drop normalize_integer(out);
+    pass NIL;
+};

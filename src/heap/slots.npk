@@ -1,6 +1,7 @@
 mod:slots;
 
 use "../value/value.npk".*;
+use "../value/limbs.npk".*;
 
 // Symbol and private name descriptions are single strong edges. Store
 // the handle inline, including NO_HANDLE for an absent description.
@@ -14,7 +15,7 @@ pub struct:Identity = {
     int64:hash;
 };
 
-pub enum:Fields = { None; Strong(List<Value>); Name(Identity); };
+pub enum:Fields = { None; Strong(List<Value>); Name(Identity); BigInt(Integer); };
 
 pub func:identity_of = Identity(Fields:f) never fails {
     pick (f) {
@@ -314,6 +315,7 @@ pub func:field_count = int64(Fields:f) never fails {
     pick (f) {
         (Fields.Strong(values)) { pass values.count; },
         (Fields.Name(info)) { pass 1i64; },
+        (Fields.BigInt(integer)) { pass 0i64; },
         (Fields.None) { pass 0i64; }
     }
 };
@@ -321,6 +323,7 @@ pub func:field_count = int64(Fields:f) never fails {
 pub func:field_at = Value(Fields:f, int64:i) never fails {
     pick (f) {
         (Fields.Strong(values)) { pass values[i]; },
+        (Fields.BigInt(integer)) { !!! Unreachable; },
         (Fields.Name(info)) {
             if (raw absent_handle(info.description)) { pass UNDEFINED; }
             pass Value{ kind: ValueKind.String, handle: info.description, boolean: false, number: 0.0f64 };
@@ -350,13 +353,18 @@ pub func:try_fields = bool(Heap->:h, HeapHandle:ref, fixed Value[]:values) never
     pass true;
 };
 
-// Bare slots can reserve storage before installing a payload. Installed
-// vectors and text have exact charges controlled by their constructors.
+// A BigInt owns storage even though it has no outgoing heap edges.
+pub func:bare_slot = bool(Heap->:h, int64:i) never fails {
+    if (i < 0i64 || i >= h.cells.count || h.cells[i].has_text) { pass false; }
+    pick (h.cells[i].fields) {
+        (Fields.None) { pass true; },
+        (*) { pass false; }
+    }
+};
+
 pub func:try_resize_aux = bool(Heap->:h, HeapHandle:ref, int64:extra) never fails {
     int64:i = raw slot_index(h, ref, ref.kind);
-    if (i < 0i64 || extra < 0i64 || h.cells[i].has_text || (raw field_count(h.cells[i].fields)) > 0i64) {
-        pass false;
-    }
+    if (extra < 0i64 || !(raw bare_slot(h, i))) { pass false; }
     pass raw reserve_aux(h, i, extra);
 };
 

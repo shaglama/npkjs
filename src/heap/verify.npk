@@ -1,6 +1,7 @@
 mod:verify;
 
 use "../value/value.npk".*;
+use "../value/limbs.npk".*;
 use "../value/symbol.npk".*;
 use "./slots.npk".*;
 use "./utf16.npk".*;
@@ -53,7 +54,13 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
     } else if (h.cells[i].text.cap != 0i64 || h.cells[i].text.len != 0i64
         || h.cells[i].kind == ValueKind.String) { pass false; }
     pick (h.cells[i].fields) {
-        (Fields.None) { pass h.cells[i].kind != ValueKind.Symbol && h.cells[i].kind != ValueKind.PrivateName; },
+        (Fields.None) {
+            pass h.cells[i].kind != ValueKind.Symbol && h.cells[i].kind != ValueKind.PrivateName
+                && h.cells[i].kind != ValueKind.BigInt;
+        },
+        (Fields.BigInt(a)) {
+            pass h.cells[i].kind == ValueKind.BigInt && raw valid_integer(a, h.cells[i].aux_bytes);
+        },
         (Fields.Name(info)) {
             if (info.role == NameRole.None || h.cells[i].aux_bytes != 0i64) { pass false; }
             ValueKind:expected = is (info.role == NameRole.Private) : ValueKind.PrivateName : ValueKind.Symbol;

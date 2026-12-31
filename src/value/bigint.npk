@@ -1,0 +1,210 @@
+mod:bigint;
+
+use "./value.npk".*;
+use "./limbs.npk".*;
+use "./big_arithmetic.npk".*;
+use "./big_bits.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/allocate.npk".*;
+use "../heap/collect.npk".*;
+
+#[derive(Copy)]
+pub enum:BigOp = {
+    Add; Subtract; Multiply; Divide; Remainder; Power;
+    And; Or; Xor; LeftShift; RightShift; UnsignedRightShift;
+};
+
+#[derive(Copy)]
+pub enum:BigUnary = { Negate; Not; };
+
+// Carry only non-owning metadata across allocation. count is the bounded
+// magnitude from limbs.npk, suitable for shifts and exponents only.
+#[derive(Copy)]
+pub struct:BigShape = { int64:bits; int64:used; int64:count; bool:negative; };
+
+pub func:big_shape = BigShape?(Heap->:h, Value:v) never fails {
+    if (v.kind != ValueKind.BigInt) { pass NIL; }
+    int64:i = raw slot_index(h, v.handle, ValueKind.BigInt);
+    if (i < 0i64) { pass NIL; }
+    pick (h.cells[i].fields) {
+        (Fields.BigInt(a)) {
+            pass BigShape{ bits: raw magnitude_bits(a), used: a.used,
+                count: raw bounded_count(a), negative: a.negative };
+        },
+        (*) { pass NIL; }
+    }
+};
+
+pub func:big_compare = int64?(Heap->:h, Value:x, Value:y) never fails {
+    if (x.kind != ValueKind.BigInt || y.kind != ValueKind.BigInt) { pass NIL; }
+    int64:i = raw slot_index(h, x.handle, ValueKind.BigInt);
+    int64:j = raw slot_index(h, y.handle, ValueKind.BigInt);
+    if (i < 0i64 || j < 0i64) { pass NIL; }
+    pick (h.cells[i].fields) {
+        (Fields.BigInt(a)) {
+            pick (h.cells[j].fields) {
+                (Fields.BigInt(b)) {
+                    if (a.negative != b.negative) { pass is (a.negative) : -1i64 : 1i64; }
+                    int64:diff = raw compare_magnitude(a, b);
+                    if (diff == 0i64) { pass 0i64; }
+                    pass is ((diff < 0i64) != a.negative) : -1i64 : 1i64;
+                },
+                (*) { pass NIL; }
+            }
+        },
+        (*) { pass NIL; }
+    }
+};
+
+pub func:big_refusal = ValueResult(Heap->:h) never fails {
+    if (h.alloc.invalid) { pass INVALID_VALUE; }
+    pass VALUE_LIMIT;
+};
+
+// Reserve the result and all temporary limbs before any list allocation.
+// From here to publication no guest allocation or callback is permitted.
+pub func:reserve_integer = HeapHandle(Heap->:h, RootViews:views, int64:n, int64:scratch) never fails {
+    if (n < 1i64 || n > MAX_WORDS || scratch < 0i64 || scratch > MAX_WORDS) { pass NO_HANDLE; }
+    pass (raw allocate_slot(h, views, ValueKind.BigInt, (n + scratch) * #size_of<int64>())) ?? NO_HANDLE;
+};
+
+pub func:finish_integer = ValueResult(Heap->:h, HeapHandle:ref, move Integer:integer) never fails {
+    int64:i = raw slot_index(h, ref, ValueKind.BigInt);
+    if (!(raw try_resize_aux(h, ref, integer.words.cap * #size_of<int64>()))) { !!! Unreachable; }
+    h.cells[i].fields = Fields.BigInt(move(integer));
+    pass raw value_ok((raw reference_value(ValueKind.BigInt, ref)) ??! Unreachable);
+};
+
+func:compute = NIL(Integer->:out, BigOp:op, Integer:a, Integer:b) never fails {
+    pick (op) {
+        (BigOp.Add) { pass raw big_sum(out, a, b, false); },
+        (BigOp.Subtract) { pass raw big_sum(out, a, b, true); },
+        (BigOp.Multiply) { pass raw big_product(out, a, b); },
+        (BigOp.Divide) { pass raw big_quotient(out, a, b, false); },
+        (BigOp.Remainder) { pass raw big_quotient(out, a, b, true); },
+        (BigOp.Power) { pass raw big_power(out, a, raw bounded_count(b)); },
+        (BigOp.LeftShift) { pass raw big_shift(out, a, raw bounded_count(b), !b.negative); },
+        (BigOp.RightShift) { pass raw big_shift(out, a, raw bounded_count(b), b.negative); },
+        (BigOp.And) { pass raw big_logic(out, BitOp.And, a, b); },
+        (BigOp.Or) { pass raw big_logic(out, BitOp.Or, a, b); },
+        (BigOp.Xor) { pass raw big_logic(out, BitOp.Xor, a, b); },
+        (BigOp.UnsignedRightShift) { !!! Unreachable; }
+    }
+};
+
+pub func:big_binary = ValueResult(Heap->:h, RootViews:views, BigOp:op, Value:x, Value:y) never fails {
+    if (!(raw valid_value(h, x)) || !(raw valid_value(h, y))
+        || !(raw is_guest(x)) || !(raw is_guest(y))) { pass INVALID_VALUE; }
+    if (x.kind != ValueKind.BigInt || y.kind != ValueKind.BigInt) { pass TYPE_ERROR; }
+    BigShape?:xs = raw big_shape(h, x);
+    BigShape?:ys = raw big_shape(h, y);
+    if (xs == NIL || ys == NIL) { pass INVALID_VALUE; }
+    BigShape:a = xs ??! Unreachable;
+    BigShape:b = ys ??! Unreachable;
+    int64:n = is (a.used > b.used) : a.used + 1i64 : b.used + 1i64;
+    int64:scratch = 0i64;
+    if (op == BigOp.UnsignedRightShift) { pass TYPE_ERROR; }
+    if (op == BigOp.Divide || op == BigOp.Remainder) {
+        if (b.used == 0i64) { pass RANGE_ERROR; }
+        if (a.bits < b.bits) {
+            if (op == BigOp.Remainder) { pass raw value_ok(x); }
+            n = 1i64;
+        } else {
+            n = is (op == BigOp.Divide) : a.used - b.used + 1i64 : b.used;
+            if (b.used > 1i64) {
+                scratch = b.used + 1i64;
+                if (!(raw fits_big_work(a.bits, scratch))) { pass VALUE_LIMIT; }
+            }
+        }
+    } else if (op == BigOp.Multiply) {
+        if (a.used == 0i64) { pass raw value_ok(x); }
+        if (b.used == 0i64) { pass raw value_ok(y); }
+        if (!(raw fits_big_work(a.used, b.used))) { pass VALUE_LIMIT; }
+        n = (a.bits + b.bits + 29i64) / 30i64;
+    } else if (op == BigOp.Power) {
+        if (b.negative) { pass RANGE_ERROR; }
+        n = 1i64;
+        if (a.count == 2i64) {
+            n = b.count / 30i64 + 1i64;
+        } else if (a.bits > 1i64 && b.count != 0i64) {
+            if (b.count > MAX_WORDS * 30i64 / a.bits) { pass VALUE_LIMIT; }
+            n = (a.bits * b.count + 29i64) / 30i64;
+            if (b.count > 1i64) {
+                if (!(raw fits_big_work(n, n))) { pass VALUE_LIMIT; }
+                scratch = n;
+            }
+        }
+    } else if (op == BigOp.LeftShift || op == BigOp.RightShift) {
+        if (a.used == 0i64 || b.used == 0i64) { pass raw value_ok(x); }
+        if ((op == BigOp.LeftShift) != b.negative) {
+            n = (a.bits + b.count + 29i64) / 30i64;
+        } else {
+            n = is (b.count >= a.bits) : 1i64 : a.used - b.count / 30i64 + 1i64;
+        }
+    }
+    RootScope:scope = raw begin_roots(h);
+    defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
+    Value[2]:args = [x, y];
+    if (!(raw root_values(h, views, args[0i64...2i64]))) { pass raw big_refusal(h); }
+    HeapHandle:ref = raw reserve_integer(h, views, n, scratch);
+    if (ref.slot.index == 0u32) { pass raw big_refusal(h); }
+    int64:i = raw slot_index(h, x.handle, ValueKind.BigInt);
+    int64:j = raw slot_index(h, y.handle, ValueKind.BigInt);
+    Integer:out = raw workspace(n);
+    pick (h.cells[i].fields) {
+        (Fields.BigInt(lhs)) {
+            pick (h.cells[j].fields) {
+                (Fields.BigInt(rhs)) { drop compute(@out, op, lhs, rhs); },
+                (*) { !!! Unreachable; }
+            }
+        },
+        (*) { !!! Unreachable; }
+    }
+    pass raw finish_integer(h, ref, move(out));
+};
+
+// A missing unary op selects a width conversion. Width has already gone
+// through ToIndex. Avoid allocating for a value already in range.
+func:transform = ValueResult(Heap->:h, RootViews:views, Value:x,
+    BigUnary?:op, int64:width, bool:signed) never fails {
+    if (!(raw valid_value(h, x)) || !(raw is_guest(x))) { pass INVALID_VALUE; }
+    if (x.kind != ValueKind.BigInt) { pass TYPE_ERROR; }
+    BigShape?:xs = raw big_shape(h, x);
+    if (xs == NIL) { pass INVALID_VALUE; }
+    BigShape:a = xs ??! Unreachable;
+    int64:n = a.used + 1i64;
+    if (op == NIL) {
+        if (width < 0i64 || width > 9007199254740991i64) { pass RANGE_ERROR; }
+        if (a.used == 0i64 || (signed && width > a.bits)
+            || (!signed && !a.negative && width >= a.bits)) { pass raw value_ok(x); }
+        n = is (width == 0i64) : 1i64 : (width + 29i64) / 30i64;
+    } else if ((op ??! Unreachable) == BigUnary.Negate) {
+        if (a.used == 0i64) { pass raw value_ok(x); }
+        n = a.used;
+    }
+    RootScope:scope = raw begin_roots(h);
+    defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
+    Value[1]:args = [x];
+    if (!(raw root_values(h, views, args[0i64...1i64]))) { pass raw big_refusal(h); }
+    HeapHandle:ref = raw reserve_integer(h, views, n, 0i64);
+    if (ref.slot.index == 0u32) { pass raw big_refusal(h); }
+    int64:i = raw slot_index(h, x.handle, ValueKind.BigInt);
+    Integer:out = raw workspace(n);
+    pick (h.cells[i].fields) {
+        (Fields.BigInt(input)) {
+            if (op == NIL) { drop big_truncate(@out, input, width, signed); }
+            else if ((op ??! Unreachable) == BigUnary.Not) { drop big_logic(@out, BitOp.Not, input, input); }
+            else { drop copy_magnitude(@out, input); out.negative = !input.negative; }
+        },
+        (*) { !!! Unreachable; }
+    }
+    pass raw finish_integer(h, ref, move(out));
+};
+
+pub func:big_unary = ValueResult(Heap->:h, RootViews:views, BigUnary:op, Value:x) never fails {
+    pass raw transform(h, views, x, op, 0i64, false);
+};
+
+pub func:big_width = ValueResult(Heap->:h, RootViews:views, Value:x, int64:width, bool:signed) never fails {
+    pass raw transform(h, views, x, NIL, width, signed);
+};

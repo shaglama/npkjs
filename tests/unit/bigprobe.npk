@@ -1,0 +1,114 @@
+// Independent integer model driver. Each input line is one opcode byte,
+// two ASCII operands separated by a space, then LF.
+mod:bigprobe;
+
+use "../../.tools/npk/lib/nio.npk".*;
+use "../../src/driver/io.npk".*;
+use "../../src/contracts.npk".*;
+use "../../src/syntax/numeric.npk".*;
+use "../../src/syntax/tokens.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/value/bigint.npk".*;
+use "../../src/value/big_text.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/heap/utf16.npk".*;
+
+func:operand = Value(Heap->:h, string:s) never fails {
+    if (s.len == 0i64) { pass UNDEFINED; }
+    if (s.ptr[s.len - 1i64] == 110u8) {
+        Token:t = raw numeric_literal(s, 0i64);
+        if (t.kind != Kind.BigInt || t.hi != s.len) { pass UNDEFINED; }
+        pass (raw big_from_literal(h, NO_ROOTS, s, t)).value;
+    }
+    HeapHandle:ref = (raw intern_utf8(h, NO_ROOTS, s)) ??! Unreachable;
+    Value:text = (raw reference_value(ValueKind.String, ref)) ??! Unreachable;
+    pass (raw big_from_string(h, NO_ROOTS, text)).value;
+};
+
+func:apply = ValueResult(Heap->:h, RootViews:views, uint8:op, Value:x, Value:y) never fails {
+    if (op == 43u8) { pass raw big_binary(h, views, BigOp.Add, x, y); }
+    if (op == 45u8) { pass raw big_binary(h, views, BigOp.Subtract, x, y); }
+    if (op == 42u8) { pass raw big_binary(h, views, BigOp.Multiply, x, y); }
+    if (op == 47u8) { pass raw big_binary(h, views, BigOp.Divide, x, y); }
+    if (op == 37u8) { pass raw big_binary(h, views, BigOp.Remainder, x, y); }
+    if (op == 112u8) { pass raw big_binary(h, views, BigOp.Power, x, y); }
+    if (op == 60u8) { pass raw big_binary(h, views, BigOp.LeftShift, x, y); }
+    if (op == 62u8) { pass raw big_binary(h, views, BigOp.RightShift, x, y); }
+    if (op == 38u8) { pass raw big_binary(h, views, BigOp.And, x, y); }
+    if (op == 124u8) { pass raw big_binary(h, views, BigOp.Or, x, y); }
+    if (op == 94u8) { pass raw big_binary(h, views, BigOp.Xor, x, y); }
+    if (op == 126u8) { pass raw big_unary(h, views, BigUnary.Not, x); }
+    if (op == 110u8) { pass raw big_unary(h, views, BigUnary.Negate, x); }
+    if (op == 115u8 || op == 117u8) {
+        BigShape:a = (raw big_shape(h, y)) ??! Unreachable;
+        pass raw big_width(h, views, x, a.count, op == 115u8);
+    }
+    if (op == 116u8) { pass raw value_ok(x); }
+    pass INVALID_VALUE;
+};
+
+func:observe = string(Heap->:h, uint8:op, string:left, string:right) never fails {
+    Value:x = raw operand(h, left);
+    Value:y = raw operand(h, right);
+    if (x.kind != ValueKind.BigInt || y.kind != ValueKind.BigInt) { pass ""; }
+    if (op == 61u8) { pass int_to_string((raw big_compare(h, x, y)) ??! Unreachable); }
+    int64:radix = 10i64;
+    if (op == 116u8) { radix = ((raw big_shape(h, y)) ??! Unreachable).count; }
+    Value[2]:pair = [x, y];
+    RootViews:views = RootViews{ operands: pair[0i64...2i64], constants: NIL, realms: NIL };
+    h.alloc.stress = true;
+    ValueResult:r = raw apply(h, views, op, x, y);
+    if (r.status == ValueStatus.RangeError) { pass "RangeError"; }
+    if (r.status == ValueStatus.Limit) { pass "Limit"; }
+    if (r.status != ValueStatus.Ok || !(raw verify_heap(h))) { pass ""; }
+    ValueResult:out = raw big_to_string(h, views, r.value, radix);
+    if (out.status != ValueStatus.Ok) { pass ""; }
+    pass (raw to_utf8(h, out.value.handle, Utf8Policy.Strict)) ?? "";
+};
+
+func:main = int32(cstring[]:_~argv) {
+    string:s = "";
+    int32:status = raw load_bytes(0i32 =>! fd, @s);
+    if (status != OK) { exit status; }
+    int64:lo = 0i64;
+    while (lo < s.len) decreases s.len - lo {
+        int64:sep = lo + 1i64;
+        while (sep < s.len && s.ptr[sep] != 32u8) decreases s.len - sep { sep += 1i64; }
+        if (sep >= s.len) { exit 2i32; }
+        int64:hi = sep + 1i64;
+        while (hi < s.len && s.ptr[hi] != 10u8) decreases s.len - hi { hi += 1i64; }
+        if (hi >= s.len) { exit 2i32; }
+        Heap:h = (raw new_heap(1048576i64)) ??! Unreachable;
+        string:line = raw observe(@h, s.ptr[lo], string_slice(s, lo + 1i64, sep) ?| "",
+            string_slice(s, sep + 1i64, hi) ?| "");
+        if (line.len == 0i64 || !(raw verify_heap(@h)) || !(raw collect_heap(@h, NO_ROOTS))
+            || h.live != 0i64 || h.aux_bytes != 0i64) { exit 2i32; }
+        if (!(raw send_text(raw nio_stdout_fd(), line + "\n"))) { exit IO_ERROR; }
+        lo = hi + 1i64;
+    }
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (RequiresViolated)  { exit 83i32; },
+        (IntOverflow)       { exit 84i32; },
+        (CastRange)         { exit 91i32; },
+        (LimitViolated)     { exit 90i32; },
+        (OutOfBounds)       { exit 85i32; },
+        (DecreasesViolated) { exit 86i32; },
+        (ShiftRange)        { exit 87i32; },
+        (DivByZero)         { exit 88i32; },
+        (DivOverflow)       { exit 89i32; },
+        (HeapOom)           { exit 92i32; },
+        (HeapBadRequest)    { exit 93i32; },
+        (Unreachable)       { exit 94i32; },
+        (WildLeak)          { exit 95i32; },
+        (StackExhausted)    { exit 96i32; },
+        (MachineFault)      { exit 97i32; },
+        (*)                 { exit 99i32; }
+    }
+    exit 99i32;
+};

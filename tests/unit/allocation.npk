@@ -181,7 +181,7 @@ func:check_payloads = int32() never fails {
         || h.live != 1i64 || h.atoms != 0i64 || h.aux_bytes != #size_of<Value>()
         || !(raw verify_heap(@h))) { pass 20i32; }
     // The owning vector and text buffers must be gone before reuse.
-    HeapHandle:next = (raw allocate_slot(@h, NO_ROOTS, ValueKind.BigInt, 0i64)) ??! Unreachable;
+    HeapHandle:next = (raw allocate_slot(@h, NO_ROOTS, ValueKind.Object, 0i64)) ??! Unreachable;
     if (next.slot.index != obj.slot.index || next.generation.serial == obj.generation.serial
         || h.aux_bytes != 0i64 || !(raw verify_heap(@h))) { pass 21i32; }
     if (!(raw resize_aux(@h, NO_ROOTS, next, 64i64)) || h.aux_bytes != 64i64

@@ -1,0 +1,276 @@
+mod:bigints;
+
+use "../../src/driver/io.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/syntax/numeric.npk".*;
+use "../../src/syntax/tokens.npk".*;
+use "../../src/value/limbs.npk".*;
+use "../../src/value/bigint.npk".*;
+use "../../src/value/big_text.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/allocate.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/heap/utf16.npk".*;
+
+func:integer = Value(Heap->:h, string:s) never fails {
+    HeapHandle:ref = (raw intern_utf8(h, NO_ROOTS, s)) ??! Unreachable;
+    Value:v = (raw reference_value(ValueKind.String, ref)) ??! Unreachable;
+    ValueResult:r = raw big_from_string(h, NO_ROOTS, v);
+    if (r.status != ValueStatus.Ok || r.value.kind != ValueKind.BigInt) { !!! Unreachable; }
+    pass r.value;
+};
+
+func:decimal_is = bool(Heap->:h, ValueResult:r, string:expected) never fails {
+    if (r.status != ValueStatus.Ok) { pass false; }
+    ValueResult:text = raw big_to_string(h, NO_ROOTS, r.value, 10i64);
+    if (text.status != ValueStatus.Ok) { pass false; }
+    pass string_equals((raw to_utf8(h, text.value.handle, Utf8Policy.Strict)) ?? "?", expected);
+};
+
+func:check_division = int32() never fails {
+    Heap:h = (raw new_heap(65536i64)) ??! Unreachable;
+    Value:x = raw integer(@h, "-7");
+    Value:y = raw integer(@h, "3");
+    Value:zero = raw integer(@h, "0");
+    if (!(raw decimal_is(@h, raw big_binary(@h, NO_ROOTS, BigOp.Divide, x, y), "-2"))) { pass 1i32; }
+    if (!(raw decimal_is(@h, raw big_binary(@h, NO_ROOTS, BigOp.Remainder, x, y), "-1"))) { pass 2i32; }
+    if ((raw big_binary(@h, NO_ROOTS, BigOp.Divide, x, zero)).status != ValueStatus.RangeError
+        || (raw big_binary(@h, NO_ROOTS, BigOp.Remainder, x, zero)).status != ValueStatus.RangeError) { pass 3i32; }
+    if (!(raw verify_heap(@h))) { pass 4i32; }
+    pass 0i32;
+};
+
+func:literal = ValueResult(Heap->:h, string:s) never fails {
+    Token:t = raw numeric_literal(s, 0i64);
+    if (t.hi != s.len) { pass INVALID_VALUE; }
+    pass raw big_from_literal(h, NO_ROOTS, s, t);
+};
+
+func:check_text = int32() never fails {
+    Heap:h = (raw new_heap(65536i64)) ??! Unreachable;
+    h.alloc.stress = true;
+    string:source = "x=0x10000000_00000000_fedcba98_76543210n;";
+    Token:t = raw numeric_literal(source, 2i64);
+    if (!(raw decimal_is(@h, raw big_from_literal(@h, NO_ROOTS, source, t),
+        "21267647932558653984825671508978577936"))
+        || !(raw decimal_is(@h, raw literal(@h, "0b1_000000000000000_000000000000001n"), "1073741825"))
+        || !(raw decimal_is(@h, raw literal(@h, "0o77_777_777_777n"), "8589934591"))
+        || !(raw decimal_is(@h, raw literal(@h, "9_007_199_254_740_993n"), "9007199254740993"))
+        || !(raw decimal_is(@h, raw literal(@h, "0n"), "0"))) { pass 5i32; }
+    fixed string[7]:valid = ["", "  \n", "-0000", "\t+00042\r", "0XFaCe", "0b11", "0O11"];
+    fixed string[7]:outputs = ["0", "0", "0", "42", "64206", "3", "9"];
+    for (int64:i in 0i64...valid.len) {
+        Value:v = raw integer(@h, valid[i]);
+        if (!(raw decimal_is(@h, raw value_ok(v), outputs[i]))) { pass 6i32; }
+    }
+    fixed string[16]:bad = ["+", "-", "1n", "1_2", "-0x1", "+0b1", ".", "1e0",
+        "0x", "0B2", "0o8", "1 2", "1.0", "Infinity", "０", "NaN"];
+    for (int64:i in 0i64...bad.len) {
+        HeapHandle:ref = (raw intern_utf8(@h, NO_ROOTS, bad[i])) ??! Unreachable;
+        Value:text = (raw reference_value(ValueKind.String, ref)) ??! Unreachable;
+        int64:before = h.alloc.requests;
+        ValueResult:r = raw big_from_string(@h, NO_ROOTS, text);
+        if (r.status != ValueStatus.Ok || r.value.kind != ValueKind.Undefined
+            || h.alloc.requests != before) { pass 7i32; }
+    }
+    uint16[3]:padded = [65279u16, 49u16, 12288u16];
+    HeapHandle:spaces = (raw intern_string(@h, NO_ROOTS, padded[0i64...3i64])) ??! Unreachable;
+    Value:p = (raw reference_value(ValueKind.String, spaces)) ??! Unreachable;
+    if (!(raw decimal_is(@h, raw big_from_string(@h, NO_ROOTS, p), "1"))) { pass 8i32; }
+    uint16[2]:units = [49u16, 55296u16];
+    HeapHandle:raw_text = (raw intern_string(@h, NO_ROOTS, units[0i64...2i64])) ??! Unreachable;
+    Value:s = (raw reference_value(ValueKind.String, raw_text)) ??! Unreachable;
+    if ((raw big_from_string(@h, NO_ROOTS, s)).value.kind != ValueKind.Undefined) { pass 8i32; }
+    Value:negative = raw integer(@h, "-1295");
+    if ((raw big_to_string(@h, NO_ROOTS, negative, 1i64)).status != ValueStatus.RangeError
+        || (raw big_to_string(@h, NO_ROOTS, negative, 37i64)).status != ValueStatus.RangeError) { pass 9i32; }
+    ValueResult:base36 = raw big_to_string(@h, NO_ROOTS, negative, 36i64);
+    if (!string_equals((raw to_utf8(@h, base36.value.handle, Utf8Policy.Strict)) ?? "", "-zz")
+        || !(raw verify_heap(@h))) { pass 10i32; }
+    pass 0i32;
+};
+
+// Exact model vectors straddling multiple 30-bit word boundaries.
+func:check_operators = int32() never fails {
+    Heap:h = (raw new_heap(65536i64)) ??! Unreachable;
+    Value:x = raw integer(@h, "21267647932558653984825671508978577936");
+    Value:y = raw integer(@h, "-36893488147419115577");
+    Value:minus = raw integer(@h, "-1");
+    Value:zero = raw integer(@h, "0");
+    Value:z = (raw literal(@h, "0x1000000000000000fedcba9876543210n")).value;
+    if (((raw big_compare(@h, x, y)) ?? 0i64) != 1i64 || ((raw big_compare(@h, x, z)) ?? 1i64) != 0i64
+        || ((raw big_compare(@h, y, minus)) ?? 0i64) != -1i64
+        || (raw big_compare(@h, x, UNDEFINED)) != NIL) { pass 11i32; }
+    fixed BigOp[8]:ops = [BigOp.Add, BigOp.Subtract, BigOp.Multiply, BigOp.Divide,
+        BigOp.Remainder, BigOp.And, BigOp.Or, BigOp.Xor];
+    fixed string[8]:expected = ["21267647932558653947932183361559462359",
+        "21267647932558654021719159656397693513",
+        "-784637716923335358706127407029010329717629741964286109072",
+        "-576460752303423295", "22399983810619411721", "21267647932558653984825671508978565632",
+        "-36893488147419103273", "-21267647932558654021719159656397668905"];
+    for (int64:i in 0i64...ops.len) {
+        if (!(raw decimal_is(@h, raw big_binary(@h, NO_ROOTS, ops[i], x, y), expected[i]))) { pass 12i32; }
+        if ((raw big_binary(@h, NO_ROOTS, ops[i], x, raw number_value(2.0f64))).status != ValueStatus.TypeError
+            || (raw big_binary(@h, NO_ROOTS, ops[i], raw number_value(2.0f64), y)).status != ValueStatus.TypeError) {
+            pass 13i32;
+        }
+    }
+    if (!(raw decimal_is(@h, raw big_unary(@h, NO_ROOTS, BigUnary.Not, x),
+        "-21267647932558653984825671508978577937"))
+        || !(raw decimal_is(@h, raw big_unary(@h, NO_ROOTS, BigUnary.Negate, y), "36893488147419115577"))
+        || !(raw decimal_is(@h, raw big_binary(@h, NO_ROOTS, BigOp.Subtract, y, y), "0"))
+        || !(raw decimal_is(@h, raw big_binary(@h, NO_ROOTS, BigOp.Power, zero, zero), "1"))
+        || (raw big_binary(@h, NO_ROOTS, BigOp.Power, zero, minus)).status != ValueStatus.RangeError
+        || (raw big_binary(@h, NO_ROOTS, BigOp.UnsignedRightShift, x, zero)).status != ValueStatus.TypeError) {
+        pass 14i32;
+    }
+    // Exercise partial words, complete words, and an empty bit range.
+    if (!(raw decimal_is(@h, raw big_width(@h, NO_ROOTS, y, 73i64, false), "9407839477591871311815"))
+        || !(raw decimal_is(@h, raw big_width(@h, NO_ROOTS, minus, 64i64, false), "18446744073709551615"))
+        || !(raw decimal_is(@h, raw big_width(@h, NO_ROOTS, x, 64i64, true), "-81985529216486896"))
+        || !(raw decimal_is(@h, raw big_width(@h, NO_ROOTS, x, 0i64, true), "0"))
+        || !(raw decimal_is(@h, raw big_width(@h, NO_ROOTS, x, 30i64, true), "-162254320"))
+        || (raw big_width(@h, NO_ROOTS, x, -1i64, true)).status != ValueStatus.RangeError
+        || (raw big_width(@h, NO_ROOTS, x, 9007199254740992i64, false)).status != ValueStatus.RangeError) {
+        pass 15i32;
+    }
+    Value:thirty = raw integer(@h, "30");
+    Value:negative = raw integer(@h, "-60");
+    if (!(raw decimal_is(@h, raw big_binary(@h, NO_ROOTS, BigOp.RightShift, y, thirty), "-34359738369"))
+        || !(raw decimal_is(@h, raw big_binary(@h, NO_ROOTS, BigOp.RightShift, y, negative),
+            "-42535295865117322165737800300496945152"))
+        || !(raw verify_heap(@h))) { pass 16i32; }
+    pass 0i32;
+};
+
+func:check_large = int32() never fails {
+    Heap:h = (raw new_heap(8388608i64)) ??! Unreachable;
+    Value:two = raw integer(@h, "2");
+    Value:three = raw integer(@h, "3");
+    Value:minus = raw integer(@h, "-1");
+    Value:zero = raw integer(@h, "0");
+    Value:count = raw integer(@h, "4097");
+    Value:huge = (raw big_binary(@h, NO_ROOTS, BigOp.Power, two, count)).value;
+    Value:odd = (raw big_binary(@h, NO_ROOTS, BigOp.Subtract, huge, minus)).value;
+    Value:negative = (raw big_unary(@h, NO_ROOTS, BigUnary.Negate, huge)).value;
+    ValueResult:digits = raw big_to_string(@h, NO_ROOTS, odd, 10i64);
+    Value:again = (raw big_from_string(@h, NO_ROOTS, digits.value)).value;
+    if (((raw big_compare(@h, again, odd)) ?? 1i64) != 0i64
+        || (raw unit_count(@h, digits.value.handle)) != 1234i64
+        || ((raw big_shape(@h, odd)) ??! Unreachable).bits != 4098i64) { pass 17i32; }
+    if (!(raw decimal_is(@h, raw big_binary(@h, NO_ROOTS, BigOp.Power, minus, odd), "-1"))
+        || !(raw decimal_is(@h, raw big_binary(@h, NO_ROOTS, BigOp.Power, minus, huge), "1"))
+        || !(raw decimal_is(@h, raw big_binary(@h, NO_ROOTS, BigOp.LeftShift, three, negative), "0"))
+        || !(raw decimal_is(@h, raw big_binary(@h, NO_ROOTS, BigOp.RightShift, minus, huge), "-1"))
+        || !(raw decimal_is(@h, raw big_binary(@h, NO_ROOTS, BigOp.LeftShift, zero, huge), "0"))) { pass 18i32; }
+    if ((raw big_binary(@h, NO_ROOTS, BigOp.Power, three, huge)).status != ValueStatus.Limit
+        || (raw big_binary(@h, NO_ROOTS, BigOp.RightShift, three, negative)).status != ValueStatus.Limit
+        || (raw big_binary(@h, NO_ROOTS, BigOp.LeftShift, three, huge)).status != ValueStatus.Limit
+        || (raw big_width(@h, NO_ROOTS, minus, 9007199254740991i64, false)).status != ValueStatus.Limit
+        || !(raw decimal_is(@h, raw big_width(@h, NO_ROOTS, minus, 9007199254740991i64, true), "-1"))) {
+        pass 19i32;
+    }
+    // A million-bit power of two is linear. Reject expensive dense work
+    // before allocating, even though there is room for the result.
+    Value:million = raw integer(@h, "1000000");
+    Value:large = (raw big_binary(@h, NO_ROOTS, BigOp.Power, two, million)).value;
+    Value:hex = (raw big_to_string(@h, NO_ROOTS, large, 16i64)).value;
+    int64:before = h.alloc.requests;
+    if ((raw unit_count(@h, hex.handle)) != 250001i64 || (raw unit_at(@h, hex.handle, 0i64)) != 49i64
+        || (raw unit_at(@h, hex.handle, 250000i64)) != 48i64
+        || (raw big_binary(@h, NO_ROOTS, BigOp.Power, three, million)).status != ValueStatus.Limit
+        || (raw big_binary(@h, NO_ROOTS, BigOp.Multiply, large, large)).status != ValueStatus.Limit
+        || (raw big_binary(@h, NO_ROOTS, BigOp.Divide, large, huge)).status != ValueStatus.Limit
+        || (raw big_to_string(@h, NO_ROOTS, large, 10i64)).status != ValueStatus.Limit
+        || h.alloc.requests != before || !(raw verify_heap(@h))) { pass 20i32; }
+    pass 0i32;
+};
+
+func:check_budget = int32() never fails {
+    // 3 ** 45 reserves three output limbs plus three scratch limbs.
+    // Two operands, two additional cell slots, and root stack growth.
+    int64:exact = (raw minimum_heap_bytes()) + 3i64 * #size_of<Cell>()
+        + #size_of<HeapHandle>() + 8i64 * #size_of<int64>();
+    for (int64:delta in 0i64...2i64) {
+        Heap:h = (raw new_heap(exact - delta)) ??! Unreachable;
+        Value:x = (raw literal(@h, "3n")).value;
+        Value:y = (raw literal(@h, "45n")).value;
+        ValueResult:r = raw big_binary(@h, NO_ROOTS, BigOp.Power, x, y);
+        if (!(raw valid_value(@h, x)) || !(raw valid_value(@h, y)) || h.roots.count != 0i64
+            || raw scope_active(@h) || !(raw verify_heap(@h))) { pass 21i32; }
+        if (delta == 0i64) {
+            if (r.status != ValueStatus.Ok || h.peak_bytes != exact
+                || (raw heap_bytes(@h)) != exact - 3i64 * #size_of<int64>()
+                || raw resize_aux(@h, NO_ROOTS, r.value.handle, 0i64)) { pass 22i32; }
+        } else if (r.status != ValueStatus.Limit || h.alloc.retries != 1i64
+            || h.aux_bytes != 2i64 * #size_of<int64>() || h.live != 2i64) { pass 23i32; }
+        if (!(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64 || h.aux_bytes != 0i64
+            || !(raw verify_heap(@h))) { pass 24i32; }
+    }
+    for (int64:failure in 1i64...3i64) {
+        Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+        Value:x = (raw literal(@h, "3n")).value;
+        Value:y = (raw literal(@h, "45n")).value;
+        h.alloc.stress = true;
+        h.alloc.fail_at = h.alloc.requests + failure;
+        if ((raw big_binary(@h, NO_ROOTS, BigOp.Power, x, y)).status != ValueStatus.Limit
+            || h.roots.count != 0i64 || raw scope_active(@h) || h.live != 2i64
+            || !(raw verify_heap(@h))) { pass 25i32; }
+        ValueResult:r = raw big_binary(@h, NO_ROOTS, BigOp.Power, x, y);
+        if (r.status != ValueStatus.Ok) { pass 26i32; }
+        h.alloc.fail_at = h.alloc.requests + 1i64;
+        if ((raw big_to_string(@h, NO_ROOTS, r.value, 10i64)).status != ValueStatus.Limit
+            || !(raw valid_value(@h, r.value)) || h.live != 1i64 || h.roots.count != 0i64
+            || !(raw decimal_is(@h, r, "2954312706550833698643"))
+            || !(raw verify_heap(@h))) { pass 27i32; }
+    }
+    pass 0i32;
+};
+
+func:check_storage = int32() never fails {
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    Value:stale = (raw literal(@h, "1024n")).value;
+    if (!(raw collect_heap(@h, NO_ROOTS)) || h.aux_bytes != 0i64) { pass 28i32; }
+    Value:v = (raw literal(@h, "0n")).value;
+    if (stale.handle.slot.index != v.handle.slot.index || raw valid_value(@h, stale)
+        || (raw big_compare(@h, v, stale)) != NIL || (raw big_shape(@h, stale)) != NIL
+        || (raw big_binary(@h, NO_ROOTS, BigOp.Add, stale, v)).status != ValueStatus.Invalid
+        || !(raw verify_heap(@h))) { pass 29i32; }
+    int64:i = raw slot_index(@h, v.handle, ValueKind.BigInt);
+    for (int64:k in 0i64...3i64) {
+        Integer:bad = raw workspace(1i64);
+        if (k == 0i64) { bad.negative = true; }
+        else { bad.used = 1i64; }
+        if (k == 2i64) { bad.words[0i64] = BASE; }
+        h.cells[i].fields = Fields.BigInt(move(bad));
+        if (raw verify_heap(@h)) { pass 30i32; }
+    }
+    if (!(raw release_slot(@h, v.handle)) || !(raw verify_heap(@h))) { pass 31i32; }
+    HeapHandle:owner = (raw allocate_slot(@h, NO_ROOTS, ValueKind.Object, 0i64)) ??! Unreachable;
+    Value[1]:realm = [(raw reference_value(ValueKind.Object, owner)) ??! Unreachable];
+    RootViews:views = RootViews{ constants: NIL, operands: NIL, realms: realm[0i64...1i64] };
+    string:s = "0xfedcba9876543210n";
+    Value[1]:edge = [(raw big_from_literal(@h, views, s, raw numeric_literal(s, 0i64))).value];
+    if (owner.slot.index != v.handle.slot.index || !(raw set_fields(@h, views, owner, edge[0i64...1i64]))
+        || !(raw collect_heap(@h, views)) || h.live != 2i64 || !(raw valid_value(@h, edge[0i64]))
+        || !(raw verify_heap(@h)) || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64
+        || h.aux_bytes != 0i64 || !(raw verify_heap(@h))) { pass 32i32; }
+    pass 0i32;
+};
+
+pub func:check_bigints = int32() never fails {
+    int32:division = raw check_division();
+    if (division != 0i32) { pass raw report(division, "BigInt division check"); }
+    int32:text = raw check_text();
+    if (text != 0i32) { pass raw report(text, "BigInt conversion check"); }
+    int32:ops = raw check_operators();
+    if (ops != 0i32) { pass raw report(ops, "BigInt operator check"); }
+    int32:large = raw check_large();
+    if (large != 0i32) { pass raw report(large, "BigInt large operand check"); }
+    int32:budget = raw check_budget();
+    if (budget != 0i32) { pass raw report(budget, "BigInt budget check"); }
+    int32:storage = raw check_storage();
+    if (storage != 0i32) { pass raw report(storage, "BigInt storage check"); }
+    pass 0i32;
+};

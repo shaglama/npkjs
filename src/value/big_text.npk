@@ -1,0 +1,226 @@
+mod:big_text;
+
+use "./value.npk".*;
+use "./limbs.npk".*;
+use "./bigint.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/allocate.npk".*;
+use "../heap/utf16.npk".*;
+use "../source/decode.npk".*;
+use "../syntax/digits.npk".*;
+use "../syntax/tokens.npk".*;
+
+// Source spans are validated ASCII tokens. StringIntegerLiteral instead
+// works directly on guest UTF-16 with no suffix or numeric separators.
+func:digit_at = int64(Heap->:h, string:s, Value:v, int64:i) never fails {
+    if (v.kind == ValueKind.Undefined) {
+        if (s.ptr[i] == 95u8) { pass -2i64; }
+        pass raw digit_value(s.ptr[i]);
+    }
+    int64:c = raw unit_at(h, v.handle, i);
+    if (c < 0i64 || c > 127i64) { pass -1i64; }
+    pass raw digit_value(c =>! uint8);
+};
+
+func:read_digits = ValueResult(Heap->:h, RootViews:views, string:s, Value:v,
+    int64:lo, int64:hi, int64:radix, bool:negative) never fails {
+    int64:digits = 0i64;
+    int64:first = hi;
+    for (int64:i in lo...hi) {
+        int64:d = raw digit_at(h, s, v, i);
+        if (d == -2i64) { continue; }
+        if (d < 0i64 || d >= radix) { pass raw value_ok(UNDEFINED); }
+        if (digits == 0i64) {
+            if (d == 0i64) { continue; }
+            first = i;
+        }
+        digits += 1i64;
+    }
+    int64:bits = 1i64;
+    if (radix == 8i64) { bits = 3i64; }
+    if (radix == 16i64) { bits = 4i64; }
+    int64:n = (digits * bits + 29i64) / 30i64;
+    if (radix == 10i64) {
+        n = (digits + 8i64) / 9i64;
+        if (!(raw fits_big_work(n, n))) { pass VALUE_LIMIT; }
+    }
+    if (n == 0i64) { n = 1i64; }
+    RootScope:scope = raw begin_roots(h);
+    defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
+    Value[1]:args = [v];
+    if (!(raw root_values(h, views, args[0i64...1i64]))) { pass raw big_refusal(h); }
+    HeapHandle:ref = raw reserve_integer(h, views, n, 0i64);
+    if (ref.slot.index == 0u32) { pass raw big_refusal(h); }
+    Integer:out = raw workspace(n);
+    if (radix == 10i64) {
+        // Nine decimal digits fit in a single word.
+        int64:factor = 1i64;
+        int64:part = 0i64;
+        for (int64:i in first...hi) {
+            int64:d = raw digit_at(h, s, v, i);
+            if (d == -2i64) { continue; }
+            part = part * 10i64 + d;
+            factor *= 10i64;
+            if (factor == 1000000000i64) {
+                drop scale_add(@out, factor, part);
+                factor = 1i64;
+                part = 0i64;
+            }
+        }
+        if (factor != 1i64) { drop scale_add(@out, factor, part); }
+    } else {
+        // Pack binary, octal and hex from the low end in linear time.
+        int64:pending = 0i64;
+        int64:count = 0i64;
+        int64:i = hi;
+        while (i > first) decreases i - first {
+            i -= 1i64;
+            int64:d = raw digit_at(h, s, v, i);
+            if (d == -2i64) { continue; }
+            pending += d << count;
+            count += bits;
+            if (count >= 30i64) {
+                out.words[out.used] = pending % BASE;
+                out.used += 1i64;
+                pending /= BASE;
+                count -= 30i64;
+            }
+        }
+        if (pending > 0i64) { out.words[out.used] = pending; out.used += 1i64; }
+    }
+    out.negative = negative && out.used != 0i64;
+    pass raw finish_integer(h, ref, move(out));
+};
+
+pub func:big_from_literal = ValueResult(Heap->:h, RootViews:views, string:s, Token:t) never fails {
+    if (t.kind != Kind.BigInt || t.lo < 0i64 || t.lo >= s.len || t.hi > s.len || t.hi <= t.lo + 1i64
+        || s.ptr[t.hi - 1i64] != 110u8 || (t.radix != 2i64 && t.radix != 8i64
+        && t.radix != 10i64 && t.radix != 16i64)) { pass INVALID_VALUE; }
+    int64:lo = t.lo;
+    if (t.radix != 10i64) { lo += 2i64; }
+    if (lo >= t.hi - 1i64) { pass INVALID_VALUE; }
+    pass raw read_digits(h, views, s, UNDEFINED, lo, t.hi - 1i64, t.radix, false);
+};
+
+func:blank = bool(int64:cp) never fails {
+    pass raw js_space(cp) || raw line_break(cp);
+};
+
+// StringToBigInt returns undefined on invalid syntax. Its callers decide
+// whether that means false, an unordered comparison or a SyntaxError.
+pub func:big_from_string = ValueResult(Heap->:h, RootViews:views, Value:v) never fails {
+    int64:hi = raw unit_count(h, v.handle);
+    if (v.kind != ValueKind.String || hi < 0i64) { pass INVALID_VALUE; }
+    int64:lo = 0i64;
+    while (lo < hi && raw blank(raw unit_at(h, v.handle, lo))) decreases hi - lo { lo += 1i64; }
+    while (hi > lo && raw blank(raw unit_at(h, v.handle, hi - 1i64))) decreases hi - lo { hi -= 1i64; }
+    bool:negative = false;
+    int64:radix = 10i64;
+    if (lo < hi) {
+        int64:first = raw unit_at(h, v.handle, lo);
+        if (first == 43i64 || first == 45i64) {
+            negative = first == 45i64;
+            lo += 1i64;
+        } else if (first == 48i64 && lo + 1i64 < hi) {
+            int64:p = raw unit_at(h, v.handle, lo + 1i64);
+            if (p == 66i64 || p == 98i64) { radix = 2i64; }
+            if (p == 79i64 || p == 111i64) { radix = 8i64; }
+            if (p == 88i64 || p == 120i64) { radix = 16i64; }
+            if (radix != 10i64) { lo += 2i64; }
+        }
+        if (lo == hi) { pass raw value_ok(UNDEFINED); }
+    }
+    pass raw read_digits(h, views, "", v, lo, hi, radix, negative);
+};
+
+fixed string:DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz";
+
+// For power-of-two radices each digit spans at most two adjacent words.
+// Write the final buffer directly, including any leading minus sign.
+func:format_bits = buffer(Integer:a, int64:bits, int64:digits) never fails {
+    int64:n = digits;
+    if (a.negative) { n += 1i64; }
+    buffer:text = buffer_new(2i64 * n);
+    if (a.negative) { text[0i64] = 45u8; text[1i64] = 0u8; }
+    for (int64:i in 0i64...digits) {
+        int64:j = (i * bits) / 30i64;
+        int64:offset = (i * bits) % 30i64;
+        int64:pair = raw word_at(a, j) + BASE * (raw word_at(a, j + 1i64));
+        int64:digit = (pair >> offset) % (1i64 << bits);
+        int64:pos = 2i64 * (n - 1i64 - i);
+        text[pos] = DIGITS.ptr[digit];
+        text[pos + 1i64] = 0u8;
+    }
+    pass move(text);
+};
+
+// Repeatedly divide by the largest power of the radix that fits in
+// one limb. Preserve leading zeros in all but the most significant group.
+func:format_integer = buffer(Integer:a, int64:radix, int64:capacity) never fails {
+    int64:factor = radix;
+    int64:step = 1i64;
+    while (factor * radix <= BASE) decreases 31i64 - step {
+        factor *= radix;
+        step += 1i64;
+    }
+    Integer:work = raw workspace(a.used + 1i64);
+    drop copy_magnitude(@work, a);
+    buffer:chars = buffer_new(capacity);
+    int64:n = 0i64;
+    if (work.used == 0i64) { chars[n] = 48u8; n += 1i64; }
+    while (work.used != 0i64) decreases capacity - n {
+        int64:part = raw divide_small(@work, factor);
+        for (int64:i in 0i64...step) {
+            chars[n] = DIGITS.ptr[part % radix];
+            n += 1i64;
+            part /= radix;
+            if (work.used == 0i64 && part == 0i64) { break; }
+        }
+    }
+    if (a.negative) { chars[n] = 45u8; n += 1i64; }
+    buffer:text = buffer_new(2i64 * n);
+    for (int64:i in 0i64...n) {
+        text[2i64 * i] = chars[n - 1i64 - i];
+        text[2i64 * i + 1i64] = 0u8;
+    }
+    pass move(text);
+};
+
+pub func:big_to_string = ValueResult(Heap->:h, RootViews:views, Value:x, int64:radix) never fails {
+    if (radix < 2i64 || radix > 36i64) { pass RANGE_ERROR; }
+    BigShape?:xs = raw big_shape(h, x);
+    if (xs == NIL) { pass INVALID_VALUE; }
+    BigShape:a = xs ??! Unreachable;
+    int64:bits = 1i64;
+    while ((1i64 << (bits + 1i64)) <= radix) decreases 6i64 - bits { bits += 1i64; }
+    int64:digits = (a.bits + bits - 1i64) / bits;
+    if (digits == 0i64) { digits = 1i64; }
+    bool:direct = (1i64 << bits) == radix;
+    int64:charge = 2i64 * digits;
+    if (a.negative) { charge += 2i64; }
+    if (!direct) {
+        if (a.used >= MAX_WORDS || !(raw fits_big_work(a.used, a.used * 2i64))) { pass VALUE_LIMIT; }
+        charge = (a.used + 1i64) * #size_of<int64>() + 3i64 * (digits + 1i64);
+    }
+    RootScope:scope = raw begin_roots(h);
+    defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
+    Value[1]:args = [x];
+    if (!(raw root_values(h, views, args[0i64...1i64]))) { pass raw big_refusal(h); }
+    HeapHandle:ref = (raw allocate_slot(h, views, ValueKind.String, charge)) ?? NO_HANDLE;
+    if (ref.slot.index == 0u32) { pass raw big_refusal(h); }
+    int64:i = raw slot_index(h, x.handle, ValueKind.BigInt);
+    int64:j = raw slot_index(h, ref, ValueKind.String);
+    buffer:text = buffer_new(0i64);
+    pick (h.cells[i].fields) {
+        (Fields.BigInt(input)) {
+            if (direct) { text = raw format_bits(input, bits, digits); }
+            else { text = raw format_integer(input, radix, digits + 1i64); }
+        },
+        (*) { !!! Unreachable; }
+    }
+    h.cells[j].text = move(text);
+    if (!(raw try_resize_aux(h, ref, h.cells[j].text.len))) { !!! Unreachable; }
+    h.cells[j].has_text = true;
+    pass raw value_ok((raw reference_value(ValueKind.String, ref)) ??! Unreachable);
+};
