@@ -1,0 +1,134 @@
+mod:read_number;
+
+use "../syntax/digits.npk".*;
+use "./natural.npk".*;
+
+fixed int64:DECIMAL_DIGITS = 800i64;
+
+// All intermediate power-of-two scalings are exact. For subnormals the
+// caller has already rounded the integer to a multiple of 2^-1074.
+func:assemble = flt64(int64:significand, int64:power) never fails {
+    flt64:x = significand =>! flt64;
+    while (power >= 52i64) decreases power {
+        x *= 4503599627370496.0f64;
+        power -= 52i64;
+    }
+    while (power <= -52i64) decreases -power {
+        x /= 4503599627370496.0f64;
+        power += 52i64;
+    }
+    if (power < 0i64) { pass x / ((1i64 << (-power)) =>! flt64); }
+    pass x * ((1i64 << power) =>! flt64);
+};
+
+// Normalize p/q into [1,2). Extract only the bits representable at this
+// exponent. Compare twice the remainder to q for a single ties-to-even
+// rounding, including the half-minimum and overflow boundaries.
+func:rounded_ratio = flt64(Nat->:p, Nat->:q, bool:sticky) never fails {
+    int64:power = (raw bit_length(p)) - (raw bit_length(q));
+    if (power < 0i64) { drop scale_nat(p, 2i64, -power); }
+    else { drop scale_nat(q, 2i64, power); }
+    if ((raw compare_nat(p, q)) < 0i64) {
+        drop mul_add(p, 2i64, 0i64);
+        power -= 1i64;
+    }
+    if (power > 1023i64) { pass 1.0f64 / 0.0f64; }
+    if (power < -1075i64) { pass 0.0f64; }
+    int64:keep = is (power >= -1022i64) : 53i64 : power + 1075i64;
+    int64:m = 0i64;
+    for (int64:i in 0i64...keep) {
+        m *= 2i64;
+        if ((raw compare_nat(p, q)) >= 0i64) {
+            drop subtract_nat(p, q);
+            m += 1i64;
+        }
+        drop mul_add(p, 2i64, 0i64);
+    }
+    int64:half = raw compare_nat(p, q);
+    if (half > 0i64 || (half == 0i64 && (sticky || m % 2i64 != 0i64))) { m += 1i64; }
+    pass raw assemble(m, power + 1i64 - keep);
+};
+
+// The scanner has validated the exponent and its separators. Saturate
+// only when no shift of the decimal point in this source can cancel it.
+func:explicit_power = int64(string:s, int64:start, int64:hi) never fails {
+    bool:negative = s.ptr[start] == 45u8;
+    int64:e = 0i64;
+    for (int64:i in start...hi) {
+        uint8:b = s.ptr[i];
+        if (b == 95u8 || b == 43u8 || b == 45u8) { continue; }
+        e = e * 10i64 + (b => int64) - 48i64;
+        if (e > s.len + 1000i64) { break; }
+    }
+    pass is (negative) : -e : e;
+};
+
+// Validated unsigned token span, with any 0x/0o/0b prefix already removed.
+// Decimal midpoints are m * 2^k, m < 2^54 and k >= -1075. Their terminating
+// decimal expansions have at most 768 significant digits (54 bits times
+// 5^1075). Beyond 800 digits only a nonzero tail at a tie can change rounding.
+pub func:number_from_digits = flt64(string:s, int64:lo, int64:hi, int64:base) never fails
+    requires lo >= 0i64 && lo < hi && hi <= s.len
+    requires base == 10i64 || base == 2i64 || base == 8i64 || base == 16i64 {
+    int64:count = 0i64;
+    int64:first = lo;
+    int64:stop = hi;
+    int64:small = 0i64;
+    int64:power = 0i64;
+    bool:point = false;
+    bool:sticky = false;
+    for (int64:i in lo...hi) {
+        uint8:b = s.ptr[i];
+        if (b == 95u8) { continue; }
+        if (b == 46u8) { point = true; continue; }
+        if (base == 10i64 && (b == 69u8 || b == 101u8)) {
+            power += raw explicit_power(s, i + 1i64, hi);
+            stop = i;
+            break;
+        }
+        if (point) { power -= 1i64; }
+        if (count == 0i64) {
+            if (b == 48u8) { continue; }
+            first = i;
+        }
+        count += 1i64;
+        if (count <= 15i64) { small = small * base + (raw digit_value(b)); }
+        if (base == 10i64 && count > DECIMAL_DIGITS && b != 48u8) { sticky = true; }
+    }
+    if (count == 0i64) { pass 0.0f64; }
+    // Both the integer and powers through 10^22 are exactly representable.
+    // The single multiply or divide therefore rounds only once.
+    if (count <= 15i64 && small <= 9007199254740991i64 && power >= -22i64 && power <= 22i64) {
+        flt64:x = small =>! flt64;
+        if (power == 0i64) { pass x; }
+        int64:n = is (power < 0i64) : -power : power;
+        flt64:factor = 1.0f64;
+        for (int64:j in 0i64...n) { factor *= 10.0f64; }
+        if (power < 0i64) { pass x / factor; }
+        pass x * factor;
+    }
+    if (base == 10i64) {
+        int64:order = count - 1i64 + power;
+        if (order > 308i64) { pass 1.0f64 / 0.0f64; }
+        if (order < -324i64) { pass 0.0f64; }
+        if (count > DECIMAL_DIGITS) {
+            power += count - DECIMAL_DIGITS;
+            count = DECIMAL_DIGITS;
+        }
+    } else {
+        int64:width = is (base == 16i64) : 4i64 : is (base == 8i64) : 3i64 : 1i64;
+        if ((count - 1i64) * width >= 1024i64) { pass 1.0f64 / 0.0f64; }
+    }
+    Nat:p = raw natural(0i64);
+    Nat:q = raw natural(1i64);
+    for (int64:i in first...stop) {
+        uint8:b = s.ptr[i];
+        if (b == 95u8 || b == 46u8) { continue; }
+        drop mul_add(@p, base, raw digit_value(b));
+        count -= 1i64;
+        if (count == 0i64) { break; }
+    }
+    if (power > 0i64) { drop scale_nat(@p, 10i64, power); }
+    if (power < 0i64) { drop scale_nat(@q, 10i64, -power); }
+    pass raw rounded_ratio(@p, @q, sticky);
+};

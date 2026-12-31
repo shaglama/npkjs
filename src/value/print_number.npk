@@ -1,0 +1,179 @@
+mod:print_number;
+
+use "./number.npk".*;
+use "./natural.npk".*;
+
+fixed string:ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz";
+fixed flt64:HIDDEN_BIT = 4503599627370496.0f64;
+
+// Split a finite positive value into m * 2^e. Scaling by powers of two
+// preserves every bit, including when the significand is subnormal.
+#[derive(Copy)]
+struct:Binary = { int64:m; int64:e; };
+
+func:split_number = Binary(flt64:x) never fails {
+    int64:e = 0i64;
+    while (x >= HIDDEN_BIT * 2.0f64) decreases 1024i64 - e {
+        if (x >= HIDDEN_BIT * HIDDEN_BIT) {
+            x /= HIDDEN_BIT;
+            e += 52i64;
+        } else {
+            x /= 2.0f64;
+            e += 1i64;
+        }
+    }
+    while (x < HIDDEN_BIT && e > -1074i64) decreases e + 1074i64 {
+        if (x < 1.0f64 && e >= -1022i64) {
+            x *= HIDDEN_BIT;
+            e -= 52i64;
+        } else {
+            x *= 2.0f64;
+            e -= 1i64;
+        }
+    }
+    pass Binary{ m: x =>! int64, e: e };
+};
+
+func:advance = NIL(Nat->:r, Nat->:low, Nat->:high, int64:factor) never fails {
+    drop mul_add(r, factor, 0i64);
+    drop mul_add(low, factor, 0i64);
+    drop mul_add(high, factor, 0i64);
+    pass NIL;
+};
+
+// Scale the ratio into [1, base). The result counts positions before
+// the radix point. A gap of two limbs allows a full chunk in one step.
+func:normalize = int64(Nat->:r, Nat->:s, Nat->:low, Nat->:high, int64:base) never fails {
+    int64:chunk = base;
+    int64:step = 1i64;
+    while (chunk * base <= LIMB_BASE) decreases 31i64 - step {
+        chunk *= base;
+        step += 1i64;
+    }
+    if ((raw compare_nat(r, s)) >= 0i64) {
+        int64:n = 0i64;
+        while ((raw compare_nat(r, s)) >= 0i64) decreases 1025i64 - n {
+            if (r.used >= s.used + 2i64) {
+                drop mul_add(s, chunk, 0i64);
+                n += step;
+            } else {
+                drop mul_add(s, base, 0i64);
+                n += 1i64;
+            }
+        }
+        drop advance(r, low, high, base);
+        pass n;
+    }
+    int64:n = 1i64;
+    while ((raw compare_nat(r, s)) < 0i64) decreases n + 1075i64 {
+        if (s.used >= r.used + 2i64) {
+            drop advance(r, low, high, chunk);
+            n -= step;
+        } else {
+            drop advance(r, low, high, base);
+            n -= 1i64;
+        }
+    }
+    pass n;
+};
+
+// ECMA-262 §6.1.6.1.20. Only base 10 can use an exponent. Nondecimal
+// output may include up to 1073 zeroes before the first significant digit.
+func:layout = string(fixed uint8[]:digits, int64:n, int64:base) never fails {
+    bool:scientific = base == 10i64 && (n < -5i64 || n > 21i64);
+    int64:point = is (scientific) : 1i64 : n;
+    int64:start = is (point <= 0i64) : point - 1i64 : 0i64;
+    int64:stop = is (point > digits.len) : point : digits.len;
+    buffer:out = buffer_new(stop - start + 1i64);
+    int64:used = 0i64;
+    for (int64:i in start...stop) {
+        if (i == point) {
+            out[used] = 46u8;
+            used += 1i64;
+        }
+        uint8:d = 0u8;
+        if (i >= 0i64 && i < digits.len) { d = digits[i]; }
+        out[used] = ALPHABET.ptr[d => int64];
+        used += 1i64;
+    }
+    string:view = string_from_bytes(out.ptr, out.len);
+    string:body = string_slice(view, 0i64, used) ?| "";
+    if (!scientific) { pass body; }
+    string:marker = is (n > 0i64) : "e+" : "e";
+    pass body + marker + int_to_string(n - 1i64);
+};
+
+// Track the exact distances to both rounding midpoints in the same
+// units as the remainder. Stop at the first precision where either
+// candidate reads back as x. An even significand includes its endpoints.
+func:shortest = string(flt64:x, int64:base) never fails {
+    Binary:b = raw split_number(x);
+    bool:inclusive = b.m % 2i64 == 0i64;
+    bool:asymmetric = b.m == 4503599627370496i64 && b.e > -1074i64;
+    Nat:r = raw natural(4i64 * b.m);
+    Nat:s = raw natural(4i64);
+    Nat:low = raw natural(is (asymmetric) : 1i64 : 2i64);
+    Nat:high = raw natural(2i64);
+    if (b.e > 0i64) {
+        drop scale_nat(@r, 2i64, b.e);
+        drop scale_nat(@low, 2i64, b.e);
+        drop scale_nat(@high, 2i64, b.e);
+    } else {
+        drop scale_nat(@s, 2i64, -b.e);
+    }
+    int64:n = raw normalize(@r, @s, @low, @high, base);
+    // 55 significant digits in base 2 already give a step below half
+    // an ulp. Higher bases reach that precision at least as quickly.
+    buffer:digits = buffer_new(55i64);
+    int64:k = 0i64;
+    int64:parity = 0i64;
+    while (true) decreases digits.len - k {
+        int64:d = 0i64;
+        while ((raw compare_nat(@r, @s)) >= 0i64) decreases base - d {
+            drop subtract_nat(@r, @s);
+            d += 1i64;
+        }
+        digits[k] = d =>! uint8;
+        k += 1i64;
+        parity = (parity * base + d) % 2i64;
+        Nat:gap = s;
+        drop subtract_nat(@gap, @r);
+        int64:down = raw compare_nat(@r, @low);
+        int64:up = raw compare_nat(@gap, @high);
+        bool:floor_ok = down < 0i64 || (inclusive && down == 0i64);
+        bool:ceil_ok = up < 0i64 || (inclusive && up == 0i64);
+        if (floor_ok || ceil_ok) {
+            int64:near = raw compare_nat(@r, @gap);
+            if (ceil_ok && (!floor_ok || near > 0i64 || (near == 0i64 && parity != 0i64))) {
+                while (k > 0i64 && (digits[k - 1i64] => int64) == base - 1i64) decreases k {
+                    k -= 1i64;
+                }
+                if (k == 0i64) {
+                    digits[0i64] = 1u8;
+                    n += 1i64;
+                    k = 1i64;
+                } else {
+                    digits[k - 1i64] = digits[k - 1i64] + 1u8;
+                }
+            }
+            break;
+        }
+        drop advance(@r, @low, @high, base);
+    }
+    pass raw layout(digits[0i64...k], n, base);
+};
+
+pub func:number_text = string(flt64:x, int64:base) never fails
+    requires base >= 2i64 && base <= 36i64 {
+    NumberClass:c = raw number_class(x);
+    if (c == NumberClass.NaN) { pass "NaN"; }
+    if (x == 0.0f64) { pass "0"; }
+    if (c == NumberClass.PositiveInfinity) { pass "Infinity"; }
+    if (c == NumberClass.NegativeInfinity) { pass "-Infinity"; }
+    if (base == 10i64 && x >= -9007199254740991.0f64 && x <= 9007199254740991.0f64) {
+        int64:n = x =>! int64;
+        if ((n =>! flt64) == x) { pass int_to_string(n); }
+    }
+    if (x < 0.0f64) { pass "-" + (raw shortest(-x, base)); }
+    pass raw shortest(x, base);
+};

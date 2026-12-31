@@ -188,7 +188,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check(["--check", "-"], data=b"'a\0b'")
     check(["--check", "-"], data=b"`${" * 128 + b"1" + b"}`" * 128)
     fail("`${" * 129 + "1" + "}`" * 129, 388, "expression nesting exceeds 128", 6, "LimitError")
-    for source in ("1/2", "1>>>2", "1?.x", "1**2", "1%2", "1&&2", "1?2:3", "1,2"):
+    for source in ("1>>>2", "1?.x", "1**2", "1&&2", "1?2:3", "1,2"):
         check(["--check", "-"], data=source.encode())
         fail(source, 2, "unsupported token", 4, "Unsupported")
     for source in ("1?.2:3", "1..x", "a /= b", "a in b instanceof c", "a[b,c] <<= d",
@@ -253,9 +253,9 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     fail("({x:" * 65 + "1" + "})" * 65, 258, "expression nesting exceeds 128", 6, "LimitError")
     check(["--check", "-"], data=b"a" + b".x()" * 10000)
     fail("1 + /x/g", 5, "unsupported token", 4, "Unsupported")
-    fail("(1)/2", 4, "unsupported token", 4, "Unsupported")
-    fail("console.log(1)/2", 15, "unsupported token", 4, "Unsupported")
-    check(["-p", "1\n/2"], code=4, error=b"<eval>:2:1: Unsupported: unsupported token\n")
+    check(["-p", "(1)/2"], b"0.5\n")
+    fail("console.log(1)/2", 15, "arithmetic on undefined", 4, "Unsupported", b"1\n")
+    check(["-p", "1\n/2"], b"0.5\n")
     fail(" #!late", 2, "hashbang must start at byte zero")
     fail("\ufeff#!late", 2, "hashbang must start at byte zero")
     fail("/*🌍*/)", 7, "expected expression")
@@ -288,6 +288,10 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check(["-"], sample, data=example.read_bytes())
     check(["-e", example.read_text()], sample)
     check(["--check", example])
+    numbers = example.with_name("numbers.js")
+    check(["--check", numbers])
+    check([numbers], b"0.30000000000000004\n0.3333333333333333\n9007199254740992\n"
+                     b"9007199254740994\n-0\n-Infinity\n5e-324\n0\nInfinity\nNaN\n")
 
     fail("console.log(1); 2 + ", 21, "expected expression")
     fail("1 2", 3, "expected ';' between statements")
@@ -305,19 +309,47 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check(["-p", "0B1010 * 0O11"], b"90\n")
     for source in ("2_147_483_647", "0x7fff_FfFf", "0o17_777_777_777", "0b" + "1" * 31):
         check(["-p", source], b"2147483647\n")
-    for source in ("01", "08", "00078.1", "1.2", ".1_0", "1.", ".3E+5", "1.e-3",
-                   "1_0.0_1e1_2", "0n", "1_000n", "0xAn", "0b1_0n", "0O7n", "9" * 300 + "n"):
+    for source, result in [
+        ("01", "1"), ("010", "8"), ("08", "8"), ("00078.1", "78.1"), ("1.2", "1.2"),
+        (".1_0", "0.1"), ("1.", "1"), (".3E+5", "30000"), ("1.e-3", "0.001"),
+        ("1_0.0_1e1_2", "10010000000000"), ("1e-6", "0.000001"), ("1e-7", "1e-7"),
+        ("1e20", "100000000000000000000"), ("1e21", "1e+21"), ("0.1+0.2", "0.30000000000000004"),
+        ("1/3", "0.3333333333333333"), ("1/2+3%2*4", "4.5"), ("-5.5%2", "-1.5"),
+        ("18/3/2", "3"), ("11%4*2", "6"), ("2.5e-7*4", "0.000001"),
+        ("-4%2", "-0"), ("1/-0", "-Infinity"), ("0/0", "NaN"), ("-0/3", "-0"),
+        ("1%0", "NaN"), ("1e999%2", "NaN"), ("1e999-1e999", "NaN"), ("-1e-999", "-0"),
+        ("1e999", "Infinity"), ("-1e308*2", "-Infinity"), ("1e-323/2", "5e-324"),
+        ("1.7976931348623157e308", "1.7976931348623157e+308"),
+        ("2.225073858507201e-308", "2.225073858507201e-308"),
+        ("1000000000000000128", "1000000000000000100"),
+        ("9007199254740993", "9007199254740992"), ("0x20_0000_0000_0003", "9007199254740996"),
+        ("0x8000_0000", "2147483648"), ("2147483648", "2147483648"),
+        ("2147483647+1-1", "2147483647"), ("-2147483647-1", "-2147483648"),
+        ("2147483647*2147483647", "4611686014132420600"),
+    ]:
+        check(["-p", source], (result + "\n").encode())
+    for source in ("0n", "1_000n", "0xAn", "0b1_0n", "0O7n", "9" * 300 + "n"):
         check(["--check", "-"], data=source.encode())
         fail(source, 1, "unsupported numeric literal", 4, "Unsupported")
     check(["--check", "-"], data=b"2147483648 + 0x8000_0000")
     fail("console.log(7); 0n", 17, "unsupported numeric literal", 4, "Unsupported")
-    fail("console.log(7); 2147483648", 26, "integer literal out of range", 6, "LimitError")
+    check(["-p", "console.log(7); 2147483648"], b"7\n2147483648\n")
     fail("2147483648 +", 13, "expected expression")
-    fail("1..x", 1, "unsupported numeric literal", 4, "Unsupported")
+    fail("1..x", 3, "unsupported token", 4, "Unsupported")
     fail("1..", 4, "expected property name")
     fail("0xA.1", 4, "expected ';' between statements")
     fail("1n.2", 3, "expected ';' between statements")
     check(["--check", "-"], data=b"9" * 1048575 + b"n")
+    # At the source budget, neither exponent accumulation nor the number of
+    # digits should exhaust conversion storage. One large shift cancels.
+    for prefix, digit, suffix, expected in [
+        (b"1.", b"0", b"1", b"1"), (b"1e", b"9", b"", b"Infinity"),
+        (b"0x", b"0", b"f", b"15"), (b"0b", b"1", b"", b"Infinity"),
+        (b"1", b"0", b"e-1048553", b"1"),
+    ]:
+        room = 1048576 - len(b"console.log()" + prefix + suffix)
+        literal = prefix + digit * room + suffix
+        check(["-"], expected + b"\n", data=b"console.log(" + literal + b")")
     check(["-"], data=b"9" * 1048575 + b"_", code=1,
           error=b"<stdin>:1:1048576: SyntaxError: invalid numeric separator\n")
     for source, col in (("0x_FF", 3), ("0b_1", 3), ("0O_7", 3), ("0_0", 2), ("01_2", 3),
@@ -334,13 +366,8 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
                         ("0xABg", 5), ("0b12", 4), ("0o78", 4), ("1nn", 3), ("1e-1e", 5),
                         ("9" * 40 + "x", 41)):
         fail(source, col, "invalid character after numeric literal")
-    fail("0x8000_0000", 11, "integer literal out of range", 6, "LimitError")
     for code in ("2147483647", "-2147483647"):
         check(["-p", code], (code + "\n").encode())
-    fail("2147483648", 10, "integer literal out of range", 6, "LimitError")
-    fail("2147483647+1-1", 11, "integer result out of range", 6, "LimitError")
-    fail("-2147483647-1", 12, "integer result out of range", 6, "LimitError")
-    fail("2147483647*2147483647", 11, "integer result out of range", 6, "LimitError")
     check(["-p", "(" * 128 + "1" + ")" * 128], b"1\n")
     fail("(" * 129 + "1" + ")" * 129, 130, "expression nesting exceeds 128", 6, "LimitError")
     fail("- " * 129 + "1", 259, "expression nesting exceeds 128", 6, "LimitError")

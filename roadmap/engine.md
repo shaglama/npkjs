@@ -18,9 +18,9 @@ Start with a typed instruction record containing opcode, two signed indices and 
 
 | First instructions | Stack effect, bottom to top | Contract |
 | --- | --- | --- |
-| `Const k` | empty → value | Constant pool index in range. |
+| `Const k` | empty → value | Constant pool index in range. Number literals can include +Infinity on overflow. Reject negative values, −0 and NaN in this unsigned pool. |
 | `Pos`, `Neg` | a → result | Preserve signed zero. |
-| `Add`, `Sub`, `Mul` | a b → result | Pop right then left. Later use JS conversions in spec order. |
+| `Add`, `Sub`, `Mul`, `Div`, `Rem` | a b → result | Pop right then left. Later use JS conversions in spec order. |
 | `Log n` | n values → undefined | Temporary first-program intrinsic, replaced by normal property lookup and call in 05.02. |
 | `Pop` | a → empty | Discard a completed non-final statement. |
 | `End` | a → empty | Terminal instruction, returns script completion. Empty input supplies undefined. |
@@ -31,11 +31,21 @@ Frames store realm, function, PC, stack base, environment, receiver, new target 
 
 ## Values, references and the heap
 
-Begin with a discriminated value and separate payload fields. Use `flt64` for Number, including the small exact-integer subset. Keep undefined, null, boolean, string, symbol, BigInt and object distinct. Private names, missing properties, holes, uninitialized bindings and absent descriptor fields are internal states. Never encode them as user-visible undefined. Keep SameValue, SameValueZero, strict and abstract equality separate. Representation changes require differential evidence for all four.
+Begin with a discriminated value and separate payload fields. Use `flt64` for Number. Keep undefined, null, boolean, string, symbol, BigInt and object distinct. Private names, missing properties, holes, uninitialized bindings and absent descriptor fields are internal states. Never encode them as user-visible undefined. Keep SameValue, SameValueZero, strict and abstract equality separate. Representation changes require differential evidence for all four.
 
 The [current representation](../src/value/value.npk) stores the tag, boolean, binary64 value and a non-owning heap handle separately. `HeapSlot` and `Generation` are distinct types. A reference requires both fields to be nonzero and a tag for String, Symbol, BigInt, Object or an internal private name. This checks the shape of a reference. The slot table and liveness checks come in [03.03](steps/03-values.md). Empty completions have their own internal tag.
 
 [Number operations](../src/value/number.npk) cover negation, the five binary operations `+`, `-`, `*`, `/` and `%`, and Number comparisons from [ECMA-262 §6.1.6.1](https://262.ecma-international.org/17.0/#sec-ecmascript-language-types-number-type). For two Number operands, strict and abstract equality share the same comparison. SameValue distinguishes the signs of zero. SameValueZero merges them. Both consider two NaNs equal. Cross-kind comparison and conversions remain in 03.09 and 03.10.
+
+### Number conversion
+
+The [reader](../src/value/read_number.npk) takes an unsigned span already validated by the scanner. Lowering skips explicit base prefixes. Unary negation is a separate instruction, so even a literal that rounds to zero can produce −0. For up to 15 significant digits with an exactly representable integer coefficient and a decimal scale between −22 and 22, each operand is exact and one multiply or divide suffices.
+
+For longer inputs, form an exact ratio of [bounded integers](../src/value/natural.npk). Extract the representable significand bits and compare twice the remainder with the denominator. Round exact ties to an even significand, including at the subnormal and overflow boundaries. The largest required negative power of two at a rounding midpoint is −1075 and the multiplier has at most 54 bits. Multiplication by 5^1075 thus needs at most 768 significant decimal digits. Keeping 800 digits and recording whether any discarded digit was nonzero resolves every tie. After discarding magnitudes outside the binary64 range, the largest denominator is 10^1123. The 128 limbs of 30 bits leave room for normalization and doubling. Storage stays fixed even for a 1 MiB literal.
+
+The [formatter](../src/value/print_number.npk) follows [Number::toString](https://262.ecma-international.org/17.0/#sec-numeric-types-number-tostring). Track both rounding midpoints while generating digits. Above the smallest normal, a power of two has a closer neighbour below than above. Include a midpoint only if the significand is even. Stop at the first precision that can round back, choosing the nearer candidate and then the even one on ties. Base 10 uses scientific notation below 1e−6 and from 1e21 upwards. The other bases use a radix point as needed and lowercase digits. Both signs of zero convert to `"0"`. Only the shell display preserves `-0`.
+
+### Heap contracts
 
 1. Use nominal index types. Slot zero means absent. Heap references carry slot and generation with a checked lookup. Reuse increments the generation and retires the slot on overflow. Handles contain no owning Nitpick strings or lists. Heap entries own their variable storage exactly once. Reacquire any entry after possible allocation, callback or list growth.
 2. Start with non-moving mark and sweep and an explicit gray worklist. At a safe point trace realm intrinsics, active stacks, locals, captures, pending completions, constants, handles held by native code, jobs, registered I/O, live modules and suspended continuations. A scoped root stack must unwind to its saved length on every exit, including exceptions. Push temporaries before an operation that can allocate. Mark before following edges. Avoid guest calls while collecting.
