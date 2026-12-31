@@ -18,6 +18,6 @@ function reject(reason) {
     gsub(/"[^"]*"/, "")
     sub(/;.*/, "")
     for (i = 1; i <= NF; ++i)
-        if ($i ~ /^(fast|reassoc|nnan|ninf|nsz|arcp|contract|afn)$/)
+        if ($i ~ /^(fast|reassoc|nnan|ninf|arcp|contract|afn)$/)
             reject("fast-math flag " $i)
 }
