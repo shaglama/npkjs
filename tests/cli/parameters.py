@@ -70,7 +70,7 @@ def check_parameters(check, fail):
         fail(prefix + suffix, len(prefix) + 1, "cannot access binding before initialization", 1, "ReferenceError")
     fail("function f(a=x){var x}f()", 14, "name is not defined", 1, "ReferenceError")
     check(["--gc-stress", "-p", "function f(a=arguments){return a===arguments} f()"], b"true\n")
-    fail("console.log(7); function f(a=this){} f(1)", 30, "unsupported token", 4, "Unsupported")
+    check(["-p", "function f(a=this){return a} f()===this"], b"true\n")
     for prefix, suffix in (
         ("function f(a,", "a,b=1){}"),
         ("function f(a=1,", r"\u0061){}"),

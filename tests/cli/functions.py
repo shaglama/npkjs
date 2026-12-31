@@ -144,9 +144,9 @@ def check_functions(check, fail):
     fail("console.log(3); f(...x)", 19, "unsupported token", 4, "Unsupported")
     for op in ("+1", "++", "==1", "<1"):
         fail("function f(){} f" + op, 17, "unsupported object conversion", 4, "Unsupported")
-    for token in ("this", "eval('1')", "Function('')", "f?.()"):
+    for token in ("eval('1')", "Function('')", "f?.()"):
         fail("console.log(1);function f(){return " + token + "}", 36, "unsupported token", 4, "Unsupported")
-    fail("function f(){this}function f(){}f()", 14, "unsupported token", 4, "Unsupported")
+    check(["--stats", "-p", "function f(){this}function f(){}f()"], b"undefined\n", stats={})
     depth = "function f(n){if(!n)return 42; return f(n-1)}"
     check(["--stats", "--gc-stress", "-p", depth + "f(255)"], b"42\n", stats={})
     check(["--stats", "--gc-stress", "-p", depth + "f(256)"], code=6, stats={},

@@ -812,3 +812,58 @@ for _ in range(400):
                           + "".join(f"console.log({step});" for step in steps)
                           + "console.log(inc());console.log(a[0]);console.log(a[1]);a[2]")
 compare_effects("arguments", argument_cases)
+
+# Grouping preserves a member reference. Other expressions can detach
+# the function, even when they were evaluated through the same property.
+receivers = []
+for script in ("", "'use strict';"):
+    for directive in ("", "'use strict';"):
+        for collect in ("function pack(...a){return a}", "function pack(){return arguments}"):
+            for target in ("a[0]", "(((a[0])))", "base()[key()]", "a[0n]", "(0,a[0])",
+                           "(true?a[0]:f)", "(a[0]&&f)", "(a[0]||0)", "(a[0]??f)",
+                           "(g=a[0])", "(a[0]=f)", "(a[0]||=g)"):
+                for args in ("", "2", "a=null", "a[0]=0", "a[1]=7", "a[0](1)", "g(2)", "console.log(4)"):
+                    receivers.append(script + collect + "let a=pack(f,3),b=a,g=f;"
+                                     "function base(){console.log(1);return a}"
+                                     "function key(){console.log(2);return 0}"
+                                     "function f(x){" + directive + "console.log(this===b);"
+                                     "console.log(this===globalThis);console.log(this===undefined);"
+                                     "return this===b?this[1]:typeof this}"
+                                     + target + "(" + args + ")")
+
+# An argument can drop the last reference in the caller. A default can
+# call a second method before the body observes its own receiver again.
+for script in ("", "'use strict';"):
+    for collect in ("function pack(...a){return a}", "function pack(){return arguments}"):
+        for first in ("this", "this[1]()", "other()", "this[2]++", "this.length", "this[2]=7"):
+            for target in ("a[0]", "(a[0])", "(0,a[0])", "a[1]", "a[2]"):
+                for args in ("", "undefined", "a=undefined", "3", "console.log(11)", "a[1]()"):
+                    # Property access on the global object belongs to 05.
+                    # Exercise its identity here and the strict undefined
+                    # receiver's TypeError on the other path.
+                    default = "this===globalThis?other():" + first
+                    receivers.append(script + collect + "function other(){console.log(5);return this}"
+                                     "function f(x=" + default + ",y=this,...r){console.log(x===this);"
+                                     "console.log(y===this);return this===undefined||this===globalThis?0:this[2]}"
+                                     "let a=pack(f,other,4);let v=" + target + "(" + args + ");"
+                                     "typeof v==='object'?v===a:v")
+# The global receiver survives changes to the writable name.
+for script in ("", "'use strict';"):
+    for decl in ("", "var globalThis;", "let globalThis=2;", "function globalThis(){return 3}"):
+        for change in ("", "globalThis=0;", "globalThis=undefined;", "globalThis=this;", "globalThis=fn;"):
+            for end in ("this===globalThis", "fn()===this", "typeof globalThis", "fn()===globalThis", "typeof fn()"):
+                receivers.append(script + decl + "function fn(){return this}" + change + end)
+
+# Alternate receivers across nested calls while an outer store is pending.
+receiver_rng = random.Random(4064)
+for _ in range(400):
+    data = receiver_rng.choice(("return arguments", "return r"))
+    store = receiver_rng.choice(("a[1]+=", "b[1]??=", "b[1]&&=", "a[1]=", ""))
+    script = receiver_rng.choice(("", "'use strict';"))
+    calls = receiver_rng.choices(("a[0]", "b[0]", "(a[0])", "(b['0'])", "(a)[0n]"), k=receiver_rng.randrange(1, 10))
+    arg = receiver_rng.choice(("1", "2", "false", "3n", "null", "a[1]++", "--b[1]", "(a[1]=b[1])", "(b[1]&&=a[1])"))
+    nested = "".join(call + "(" for call in calls) + arg + ")" * len(calls)
+    receivers.append(script + "function pack(...r){" + data + "}"
+                     "function run(n){console.log(this[1]);this[1]+=n;return this[1]}"
+                     "let a=pack(run,3),b=pack(run,5);console.log(" + store + nested + ");a[1]+b[1]")
+compare_effects("receiver", receivers)

@@ -29,6 +29,9 @@ enum:Target = { Name(Reference); Element(ElementRef); };
 struct:Frame = {
     int64:resume;
     int64:callee;
+    // A method leaves its receiver immediately below the callee.
+    // Both plain and method calls replace their first slot on return.
+    int64:destination;
     int64:base;
     int64:targets;
     int64:records;
@@ -42,7 +45,7 @@ func:unwind = NIL(Heap->:h, int64:depth) never fails {
     pass NIL;
 };
 
-// The realm table is empty until the host installs globals and intrinsics.
+// Realm entry zero holds the script's global receiver once needed.
 pub struct:VmRoots = {
     List<Value>:operands;
     List<Value>:realms;
@@ -58,12 +61,40 @@ pub func:collect_vm = bool(Heap->:h, Chunk->:c, VmRoots->:vm) never fails {
     pass raw collect_heap(h, views);
 };
 
+// The writable globalThis binding can be replaced. The global receiver
+// stays alive for the entire execution, even without a guest reference.
+func:global_receiver = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm) never fails {
+    if (vm.realms.count != 0i64) { pass raw value_ok(vm.realms[0i64]); }
+    RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+        operands: vm.operands[0i64...vm.operands.count], realms: NIL };
+    HeapHandle:ref = (raw allocate_slot(h, views, ValueKind.Object, 0i64)) ?? NO_HANDLE;
+    if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
+    Value:v = (raw reference_value(ValueKind.Object, ref)) ??! Unreachable;
+    drop list_push(@vm.realms, v);
+    pass raw value_ok(v);
+};
+
+func:install_global_this = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm) never fails {
+    int64:id = c.plan.scopes[GLOBAL_OBJECT].first;
+    while (id >= 0i64) decreases c.plan.bindings.count - id {
+        Binding:b = c.plan.bindings[id];
+        if (b.kind == BindingKind.GlobalThis) {
+            ValueResult:r = raw global_receiver(h, c, vm);
+            if (r.status != ValueStatus.Ok) { pass r.status; }
+            pass raw write_binding(h, @c.plan, id, r.value, true);
+        }
+        id = b.next;
+    }
+    pass ValueStatus.Ok;
+};
+
 func:failure = NIL(Heap->:h, Diagnostic->:d, Instruction:ins, ValueStatus:status) never fails {
     if (status == ValueStatus.Limit) {
         drop diagnose_limit(h, d, ins.lo, "operation exceeds budget");
     } else if (status == ValueStatus.TypeError) {
-        if (ins.op == Op.Call) { drop uncaught(d, GuestError.Type, ins.lo, "value is not callable"); }
-        else if (ins.op == Op.Pos) { drop uncaught(d, GuestError.Type, ins.lo, "cannot convert BigInt to Number"); }
+        if (ins.op == Op.Call || ins.op == Op.CallMethod) {
+            drop uncaught(d, GuestError.Type, ins.lo, "value is not callable");
+        } else if (ins.op == Op.Pos) { drop uncaught(d, GuestError.Type, ins.lo, "cannot convert BigInt to Number"); }
         else if (ins.op == Op.UnsignedShiftRight) {
             drop uncaught(d, GuestError.Type, ins.lo, "unsigned right shift requires Numbers");
         } else { drop uncaught(d, GuestError.Type, ins.lo, "cannot mix BigInt and Number"); }
@@ -104,8 +135,13 @@ func:show = NIL(Heap->:h, RootViews:views, Value:v, Instruction:ins, Diagnostic-
         else if ((raw closure_of(h, v)) != NIL) { line = "[Function]"; }
         else if (v.kind == ValueKind.Object) {
             IndexedKind:kind = raw indexed_kind(h, v);
-            if (kind == IndexedKind.None) { pass raw diagnose(d, INTERNAL, ins.lo, "unexpected object for display"); }
-            line = is (kind == IndexedKind.Array) : "[Array]" : "[Arguments]";
+            if (kind == IndexedKind.None) {
+                fixed Value[]:realms = views.realms ??! Unreachable;
+                if (realms.len == 0i64 || realms[0i64].handle.slot.index != v.handle.slot.index) {
+                    pass raw diagnose(d, INTERNAL, ins.lo, "unexpected object for display");
+                }
+                line = "[globalThis]";
+            } else { line = is (kind == IndexedKind.Array) : "[Array]" : "[Arguments]"; }
         } else if (v.kind != ValueKind.Undefined) {
             pass raw diagnose(d, INTERNAL, ins.lo, "unexpected completion value");
         }
@@ -174,17 +210,18 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
     }
     int64:depth = h.records.count;
     defer { drop unwind(h, depth); }
+    VmRoots:vm = raw new_vm_roots(peak);
     if (raw needs_records(@c.plan)) {
         RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count], operands: NIL, realms: NIL };
         ValueStatus:status = raw enter_body(h, views, @c.plan, SCRIPT_SCOPE);
         if (status == ValueStatus.Ok) { status = raw instantiate(h, views, @c.plan, GLOBAL_OBJECT, 0i64); }
+        if (status == ValueStatus.Ok) { status = raw install_global_this(h, c, @vm); }
         if (status != ValueStatus.Ok) {
             if (status == ValueStatus.Limit) { drop diagnose_limit(h, d, 0i64, "script bindings exceed budget"); }
             else { drop diagnose(d, INTERNAL, 0i64, "invalid script environment"); }
             pass EMPTY_COMPLETION;
         }
     }
-    VmRoots:vm = raw new_vm_roots(peak);
     List<Target>:targets = raw list_init::<Target>(4i64);
     List<Frame>:frames = raw list_init::<Frame>(4i64);
     int64:base = 0i64;
@@ -286,9 +323,10 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
                 drop diagnose(d, INTERNAL, ins.lo, "invalid return state");
                 pass EMPTY_COMPLETION;
             }
-            // Replace the callee's completion slot before dropping any
-            // records. The return value may be the last root of this context.
-            vm.operands[base] = returned;
+            // Publish the result over the receiver or completion slot
+            // before releasing any roots held by this invocation.
+            vm.operands[caller.destination] = returned;
+            drop list_truncate(@vm.operands, caller.destination + 1i64);
             drop unwind(h, caller.records);
             base = caller.base;
             pc = caller.resume;
@@ -327,7 +365,8 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
                     drop list_push(@vm.operands, r.value);
                 },
                 (Target.Element(ref)) {
-                    Value:v = raw read_element(h, vm.operands[ref.slot], ref.key);
+                    Value:v = raw read_element(h, vm.operands[ref.slot], ref, d);
+                    if (d.code != OK) { pass EMPTY_COMPLETION; }
                     drop list_push(@vm.operands, v);
                 }
             }
@@ -344,7 +383,27 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
         }
         int64:before = h.gc.cycles;
         int64:requests = h.alloc.requests;
-        if (op == Op.Argument) {
+        if (op == Op.This) {
+            if (frames.count > 0i64) {
+                Frame:frame = frames[frames.count - 1i64];
+                if (frame.destination < frame.callee) {
+                    Value:receiver = vm.operands[frame.destination];
+                    drop list_push(@vm.operands, receiver);
+                    continue;
+                }
+                if (c.plan.scopes[maps[at].body].strict) {
+                    drop list_push(@vm.operands, UNDEFINED);
+                    continue;
+                }
+            }
+            // Script code uses the global receiver even in strict mode.
+            ValueResult:r = raw global_receiver(h, c, @vm);
+            if (r.status != ValueStatus.Ok) {
+                drop failure(h, d, ins, r.status);
+                pass EMPTY_COMPLETION;
+            }
+            drop list_push(@vm.operands, r.value);
+        } else if (op == Op.Argument) {
             int64:first = frames[frames.count - 1i64].callee + 1i64;
             ValueResult:r;
             {
@@ -357,7 +416,7 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
                 pass EMPTY_COMPLETION;
             }
             drop list_push(@vm.operands, r.value);
-        } else if (op == Op.GetElement || op == Op.ElementTarget) {
+        } else if (op == Op.GetElement || op == Op.ElementTarget || op == Op.GetMethod) {
             ElementRef:ref;
             {
                 RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
@@ -365,12 +424,18 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
                 ref = raw resolve_element(h, views, ins.operand, d, ins.lo);
             }
             if (d.code != OK) { pass EMPTY_COMPLETION; }
-            if (op == Op.ElementTarget) { drop list_push(@targets, Target.Element(ref)); }
-            else {
-                vm.operands[ref.slot] = raw read_element(h, vm.operands[ref.slot], ref.key);
-                drop list_truncate(@vm.operands, ref.slot + 1i64);
+            // Keep each pending member reference on the same stack as
+            // assignments, so trace depths agree with the verifier.
+            if (op != Op.GetElement) { drop list_push(@targets, Target.Element(ref)); }
+            if (op != Op.ElementTarget) {
+                // Load before evaluating arguments, even when they will
+                // replace the property or reassign the original base.
+                Value:v = raw read_element(h, vm.operands[ref.slot], ref, d);
+                if (d.code != OK) { pass EMPTY_COMPLETION; }
+                drop list_truncate(@vm.operands, ref.slot + (is (op == Op.GetMethod) : 1i64 : 0i64));
+                drop list_push(@vm.operands, v);
             }
-        } else if (op == Op.Call) {
+        } else if (op == Op.Call || op == Op.CallMethod) {
             int64:slot = vm.operands.count - ins.operand - 1i64;
             Value:callee = vm.operands[slot];
             Closure?:fn = raw closure_of(h, callee);
@@ -404,7 +469,16 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
                 drop failure(h, d, ins, status);
                 pass EMPTY_COMPLETION;
             }
-            drop list_push(@frames, Frame{ resume: pc, callee: slot, base: base, targets: targets.count, records: records });
+            int64:destination = slot;
+            if (op == Op.CallMethod) {
+                Target:method = raw list_pop(@targets);
+                pick (method) {
+                    (Target.Element(ref)) { destination = ref.slot; },
+                    (*) { !!! Unreachable; }
+                }
+            }
+            drop list_push(@frames, Frame{ resume: pc, callee: slot, destination: destination, base: base,
+                targets: targets.count, records: records });
             if (!split) { drop list_truncate(@vm.operands, slot); }
             base = vm.operands.count;
             pc = c.bodies[body].pc;
