@@ -490,7 +490,19 @@ Both variants carry the prototype handle, extensibility flag and immutable-proto
 
 [Prototype changes](https://262.ecma-international.org/17.0/#sec-ordinarysetprototypeof) accept an unchanged link before checking extensibility or immutability. The prototype of [Object.prototype](https://262.ecma-international.org/17.0/#sec-properties-of-the-object-prototype-object) stays null even while it accepts new properties. Refuse a chain that reaches the owner. Bound walks by the number of live cells. The [verifier](../src/heap/verify.npk) checks keys, descriptors and charges, then reuses the pin counters to detect prototype cycles in linear time. Cycles through data values are legal.
 
-[OrdinaryGet](https://262.ecma-international.org/17.0/#sec-ordinaryget) walks the chain iteratively. A present undefined value or an accessor with no getter ends the search. A [getter request](../src/object/property_read.npk) roots the selected function and original receiver together. Complete it exactly once with `finish_getter`, including on abrupt return. The native tests simulate the call. Connecting the request to VM dispatch belongs to 05.02.
+### Property lookup and assignment
+
+[OrdinaryHasProperty](https://262.ecma-international.org/17.0/#sec-ordinaryhasproperty), [OrdinaryGet](https://262.ecma-international.org/17.0/#sec-ordinaryget) and [OrdinarySet](https://262.ecma-international.org/17.0/#sec-ordinaryset) share a [bounded search](../src/object/ordinary.npk). Stop at the first descriptor, including an explicit `undefined` or an accessor with neither endpoint. A presence check never requests a call. An absent property or missing getter reads as `undefined`. The snapshot has no table index. Never edit the receiver using a position found on its prototype.
+
+The [write operation](../src/object/property_write.npk) implements [OrdinarySetWithOwnDescriptor](https://262.ecma-international.org/17.0/#sec-ordinarysetwithowndescriptor). The lookup starts at the target and keeps the original receiver throughout. The two can differ for `Reflect.set` and `super`.
+
+* A missing descriptor permits a data write. A read-only property blocks it even if the assigned value equals the current one.
+* A data write requires an object receiver. Check only its own descriptor. An accessor or read-only data blocks the write. For writable data propose just the new value. For an absent property request a writable, enumerable, configurable own property. Use the same validation and atomic publication as `define_own`.
+* An accessor with no setter refuses the write. Otherwise call the setter on the receiver with the assigned value, even for a primitive receiver. A normal return gives `true` regardless of its value. Propagate throws.
+
+A [getter request](../src/object/property_read.npk) pins the selected function and receiver. A setter request also pins its argument. Finish each request exactly once with `finish_getter` or `finish_setter`, including on abrupt return. The holder, key and old descriptor can disappear during the call. The native tests model these calls. VM frames will execute them in 05.02.
+
+Keep an ordinary `false` result separate from an abrupt completion. [PutValue](https://262.ecma-international.org/17.0/#sec-putvalue) handles strict-mode rejection. The assignment expression needs its own right-hand side independently of the Boolean result. For [computed access](https://262.ecma-international.org/17.0/#sec-evaluate-property-access-with-expression-key), preserve the key expression’s value in the reference. In `a[b] = c` evaluate `b` before `c` and defer key conversion until the write. A compound assignment first reads the property, so [GetValue](https://262.ecma-international.org/17.0/#sec-getvalue) converts and saves the key before the right-hand side.
 
 ### Further heap work
 

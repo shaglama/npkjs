@@ -1,0 +1,251 @@
+mod:property_sets;
+
+use "../../src/heap/allocate.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/utf16.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/object/descriptor.npk".*;
+use "../../src/object/ordinary.npk".*;
+use "../../src/object/property.npk".*;
+use "../../src/object/property_read.npk".*;
+use "../../src/object/property_write.npk".*;
+use "../../src/value/symbol.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/work.npk".*;
+
+func:key = Value(Heap->:h, string:name) never fails {
+    HeapHandle:ref = (raw intern_utf8(h, NO_ROOTS, name)) ??! Unreachable;
+    pass (raw reference_value(ValueKind.String, ref)) ??! Unreachable;
+};
+
+func:answer = bool(ValueResult:r, bool:expected) never fails {
+    pass r.status == ValueStatus.Ok && r.value.kind == ValueKind.Boolean && r.value.boolean == expected;
+};
+
+func:done = ValueResult(WriteStep:step) never fails {
+    pick (step) {
+        (WriteStep.Done(r)) { pass r; },
+        (WriteStep.Call(call)) { !!! Unreachable; }
+    }
+};
+
+func:data = bool(Heap->:h, Value:owner, Value:k, flt64:n, bool:writable, bool:enumerable, bool:configurable) never fails {
+    OwnResult:r = raw get_own(h, owner, k);
+    if (r.status != ValueStatus.Ok || r.property == NIL) { pass false; }
+    Descriptor:d = raw describe_property(r.property ??! Unreachable);
+    pass d.value.kind == ValueKind.Number && d.value.number == n && (d.writable ??! Unreachable) == writable
+        && (d.enumerable ??! Unreachable) == enumerable && (d.configurable ??! Unreachable) == configurable;
+};
+
+// A writable inherited property supplies permission, not attributes.
+// A frozen inherited property blocks even an assignment of its own value.
+func:shadow = int32() never fails {
+    Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
+    Value:base = (raw ordinary_object(@h, NO_ROOTS, JS_NULL)).value;
+    Value:middle = (raw ordinary_object(@h, NO_ROOTS, base)).value;
+    Value:child = (raw ordinary_object(@h, NO_ROOTS, middle)).value;
+    Value:k = raw key(@h, "x");
+    Value:frozen = (raw new_symbol(@h, NO_ROOTS, UNDEFINED)).value;
+    Descriptor:d = EMPTY_DESCRIPTOR;
+    d.value = raw number_value(17.0f64);
+    if (!(raw answer(raw define_own(@h, NO_ROOTS, base, frozen, d), true))) { pass 1i32; }
+    d.writable = true;
+    if (!(raw answer(raw define_own(@h, NO_ROOTS, base, k, d), true))
+        || !(raw answer(raw prevent_extensions(@h, NO_ROOTS, base), true))
+        || !(raw answer(raw ordinary_has(@h, child, k), true))
+        || !(raw answer(raw ordinary_has(@h, child, frozen), true))) { pass 2i32; }
+    h.alloc.stress = true;
+    Value:v = raw number_value(42.0f64);
+    if (!(raw answer(raw done(raw ordinary_set(@h, NO_ROOTS, child, k, v, child)), true))
+        || !(raw data(@h, child, k, 42.0f64, true, true, true))
+        || !(raw data(@h, base, k, 17.0f64, true, false, false))
+        || (raw own_count(@h, middle)) != 0i64) { pass 3i32; }
+    int64:before = h.alloc.requests;
+    if (!(raw answer(raw done(raw ordinary_set(@h, NO_ROOTS, child, frozen, d.value, child)), false))
+        || (raw own_count(@h, child)) != 1i64 || h.alloc.requests != before
+        || !(raw data(@h, base, frozen, 17.0f64, false, false, false))) { pass 4i32; }
+    if (!(raw answer(raw delete_own(@h, NO_ROOTS, child, k), true))
+        || !(raw answer(raw ordinary_has(@h, child, k), true))
+        || !(raw answer(raw prevent_extensions(@h, NO_ROOTS, child), true))
+        || !(raw answer(raw done(raw ordinary_set(@h, NO_ROOTS, child, k, v, child)), false))
+        || !(raw verify_heap(@h))) { pass 5i32; }
+    pass 0i32;
+};
+
+// Reflect.set and super can supply a receiver distinct from the lookup
+// start. Only the receiver's own descriptor controls the final data edit.
+func:distinct = int32() never fails {
+    Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
+    Value:target = (raw ordinary_object(@h, NO_ROOTS, JS_NULL)).value;
+    Value:obj = (raw allocate_builtin(@h, NO_ROOTS, Builtin.Eval)).value;
+    Value:k = raw key(@h, "own");
+    Value:v = raw number_value(42.0f64);
+    Descriptor:d = EMPTY_DESCRIPTOR;
+    d.value = raw number_value(5.0f64);
+    d.writable = true;
+    if (!(raw answer(raw define_own(@h, NO_ROOTS, obj, k, d), true))
+        || !(raw answer(raw ordinary_has(@h, target, k), false))) { pass 11i32; }
+    Value:blocked = raw key(@h, "blocked");
+    d.writable = false;
+    d.configurable = true;
+    if (!(raw answer(raw define_own(@h, NO_ROOTS, obj, blocked, d), true))) { pass 12i32; }
+    Value:access = raw key(@h, "access");
+    d = EMPTY_DESCRIPTOR;
+    d.setter = obj;
+    d.configurable = true;
+    if (!(raw answer(raw define_own(@h, NO_ROOTS, obj, access, d), true))
+        || !(raw answer(raw prevent_extensions(@h, NO_ROOTS, obj), true))) { pass 13i32; }
+    int64:before = h.alloc.requests;
+    if (!(raw answer(raw done(raw ordinary_set(@h, NO_ROOTS, target, blocked, v, obj)), false))
+        || !(raw answer(raw done(raw ordinary_set(@h, NO_ROOTS, target, access, v, obj)), false))
+        || !(raw answer(raw done(raw ordinary_set(@h, NO_ROOTS, target, k, v, JS_NULL)), false))
+        || h.alloc.requests != before || h.roots.count != 0i64
+        || !(raw data(@h, obj, blocked, 5.0f64, false, false, true))) { pass 14i32; }
+    if (!(raw answer(raw done(raw ordinary_set(@h, NO_ROOTS, target, k, v, obj)), true))
+        || !(raw data(@h, obj, k, 42.0f64, true, false, false))
+        || (raw builtin_of(@h, obj)) != Builtin.Eval || (raw own_count(@h, target)) != 0i64) { pass 15i32; }
+    // An accessor on the lookup path takes precedence even when the
+    // receiver has a writable data property. No setter means false.
+    d = EMPTY_DESCRIPTOR;
+    d.getter = obj;
+    if (!(raw answer(raw define_own(@h, NO_ROOTS, target, k, d), true))
+        || !(raw answer(raw ordinary_has(@h, target, k), true))
+        || !(raw answer(raw done(raw ordinary_set(@h, NO_ROOTS, target, k, JS_NULL, obj)), false))
+        || !(raw data(@h, obj, k, 42.0f64, true, false, false))
+        || raw scope_active(@h) || !(raw verify_heap(@h))) { pass 16i32; }
+    pass 0i32;
+};
+
+// Start the call, detach the holder and collect. The setter's root
+// scope must keep just the selected function, receiver and argument.
+func:inherited = int32(bool:stress) never fails {
+    Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
+    Value:base = (raw ordinary_object(@h, NO_ROOTS, JS_NULL)).value;
+    Value:child = (raw ordinary_object(@h, NO_ROOTS, base)).value;
+    Value:k = (raw new_symbol(@h, NO_ROOTS, UNDEFINED)).value;
+    Value:arg = (raw ordinary_object(@h, NO_ROOTS, JS_NULL)).value;
+    int32:id = raw issue_code(@h);
+    Value:fn = (raw allocate_closure(@h, NO_ROOTS, id, 0i64, UNDEFINED)).value;
+    Descriptor:d = EMPTY_DESCRIPTOR;
+    d.setter = fn;
+    if (!(raw answer(raw define_own(@h, NO_ROOTS, base, k, d), true))) { pass 21i32; }
+    h.alloc.stress = stress;
+    int64:before = h.alloc.requests;
+    h.alloc.fail_at = before + 1i64;
+    if (!(raw answer(raw ordinary_has(@h, child, k), true)) || h.alloc.requests != before
+        || (raw done(raw ordinary_set(@h, NO_ROOTS, child, k, arg, child))).status != ValueStatus.Limit
+        || raw scope_active(@h) || h.roots.count != 0i64 || h.live != 5i64 || !(raw verify_heap(@h))) { pass 22i32; }
+    h.alloc.fail_at = 0i64;
+    pick (raw ordinary_set(@h, NO_ROOTS, child, k, arg, child)) {
+        (WriteStep.Call(call)) {
+            if (call.receiver.handle.slot.index != child.handle.slot.index
+                || call.callee.handle.slot.index != fn.handle.slot.index
+                || call.argument.handle.slot.index != arg.handle.slot.index || h.roots.count != 3i64) { pass 23i32; }
+            if (!(raw answer(raw set_prototype(@h, NO_ROOTS, child, JS_NULL), true))
+                || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 3i64
+                || !(raw valid_value(@h, fn)) || !(raw valid_value(@h, arg)) || !(raw valid_value(@h, child))
+                || !(raw verify_heap(@h))) { pass 24i32; }
+            RootScope:inner = raw begin_roots(@h);
+            if ((raw finish_setter(@h, call, TYPE_ERROR)).status != ValueStatus.Invalid
+                || !(raw end_roots(@h, inner)) || h.roots.count != 3i64) { pass 25i32; }
+            ValueResult:r = raw finish_setter(@h, call, raw value_ok(raw boolean_value(false)));
+            if (!(raw answer(r, true)) || (raw finish_setter(@h, call, TYPE_ERROR)).status != ValueStatus.Invalid) {
+                pass 26i32;
+            }
+        },
+        (*) { pass 27i32; }
+    }
+    if (raw scope_active(@h) || h.roots.count != 0i64 || !(raw collect_heap(@h, NO_ROOTS))
+        || h.live != 0i64 || h.aux_bytes != 0i64 || !(raw verify_heap(@h))) { pass 28i32; }
+    pass 0i32;
+};
+
+// Setter calls accept primitive receivers. A throw is never an ordinary
+// refusal, and an invalid normal return must still close the call scope.
+func:abrupt = int32() never fails {
+    Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
+    Value:target = (raw ordinary_object(@h, NO_ROOTS, JS_NULL)).value;
+    Value:k = raw key(@h, "k");
+    Value:fn = (raw allocate_builtin(@h, NO_ROOTS, Builtin.Eval)).value;
+    Descriptor:d = EMPTY_DESCRIPTOR;
+    d.setter = fn;
+    if (!(raw answer(raw define_own(@h, NO_ROOTS, target, k, d), true))) { pass 31i32; }
+    ValueResult[3]:returns = [TYPE_ERROR, VALUE_LIMIT, raw value_ok(MISSING)];
+    for (int64:i in 0i64...3i64) {
+        pick (raw ordinary_set(@h, NO_ROOTS, target, k, UNDEFINED, JS_NULL)) {
+            (WriteStep.Call(call)) {
+                if (call.receiver.kind != ValueKind.Null || call.argument.kind != ValueKind.Undefined) { pass 32i32; }
+                ValueResult:r = raw finish_setter(@h, call, returns[i]);
+                ValueStatus:expected = is (i == 2i64) : ValueStatus.Invalid : returns[i].status;
+                if (r.status != expected || raw scope_active(@h) || h.roots.count != 0i64) { pass 33i32; }
+            },
+            (*) { pass 34i32; }
+        }
+    }
+    if ((raw ordinary_has(@h, JS_NULL, k)).status != ValueStatus.Invalid
+        || (raw ordinary_has(@h, target, MISSING)).status != ValueStatus.Invalid
+        || (raw done(raw ordinary_set(@h, NO_ROOTS, target, k, ABSENT_FIELD, target))).status != ValueStatus.Invalid
+        || (raw done(raw ordinary_set(@h, NO_ROOTS, target, k, fn, MISSING))).status != ValueStatus.Invalid
+        || !(raw verify_heap(@h))) { pass 35i32; }
+    pass 0i32;
+};
+
+// Charge one lookup on the child, two units for the base and its
+// entry, five for matching the string, one for the receiver lookup
+// and one to publish. No shorter budget can create the own property.
+func:pressure = int32() never fails {
+    Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
+    Value:base = (raw ordinary_object(@h, NO_ROOTS, JS_NULL)).value;
+    Value:child = (raw ordinary_object(@h, NO_ROOTS, base)).value;
+    Value:k = raw key(@h, "field");
+    HeapHandle:copy = (raw slice_string(@h, NO_ROOTS, k.handle, 0i64, 5i64)) ??! Unreachable;
+    Value:alias = (raw reference_value(ValueKind.String, copy)) ??! Unreachable;
+    Value:arg = (raw ordinary_object(@h, NO_ROOTS, JS_NULL)).value;
+    Descriptor:d = EMPTY_DESCRIPTOR;
+    d.value = raw number_value(3.0f64);
+    d.writable = true;
+    if (!(raw answer(raw define_own(@h, NO_ROOTS, base, k, d), true))) { pass 41i32; }
+    int64:before = h.alloc.requests;
+    int64:bytes = raw heap_bytes(@h);
+    h.alloc.stress = true;
+    for (int64:i in 0i64...10i64) {
+        h.work = raw new_work(i);
+        ValueResult:r = raw done(raw ordinary_set(@h, NO_ROOTS, child, alias, arg, child));
+        if (r.status != ValueStatus.Limit || !h.work.denied || h.alloc.requests != before
+            || (raw own_count(@h, child)) != 0i64 || (raw heap_bytes(@h)) != bytes) { pass 42i32; }
+    }
+    h.work = raw new_work(10i64);
+    h.alloc.fail_at = before + 1i64;
+    if ((raw done(raw ordinary_set(@h, NO_ROOTS, child, alias, arg, child))).status != ValueStatus.Limit
+        || h.work.used != 10i64 || h.alloc.requests != before + 1i64 || (raw heap_bytes(@h)) != bytes
+        || h.live != 5i64 || (raw own_count(@h, child)) != 0i64 || !(raw verify_heap(@h))) { pass 43i32; }
+    h.work = raw new_work(10i64);
+    h.alloc.fail_at = 0i64;
+    if (!(raw answer(raw done(raw ordinary_set(@h, NO_ROOTS, child, alias, arg, child)), true))
+        || h.work.used != 10i64 || h.alloc.requests != before + 2i64) { pass 44i32; }
+    Value[1]:root = [child];
+    RootViews:live = RootViews{ operands: root[0i64...1i64], constants: NIL, realms: NIL };
+    h.work = raw new_work(DEFAULT_WORK_LIMIT);
+    if (!(raw collect_heap(@h, live)) || h.live != 5i64 || !(raw verify_heap(@h))
+        || !(raw data(@h, base, k, 3.0f64, true, false, false))) { pass 45i32; }
+    OwnResult:found = raw get_own(@h, child, k);
+    if (found.status != ValueStatus.Ok || found.property == NIL
+        || (raw describe_property(found.property ??! Unreachable)).value.handle.slot.index != arg.handle.slot.index
+        || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64 || h.aux_bytes != 0i64) { pass 46i32; }
+    pass 0i32;
+};
+
+pub func:check_property_sets = int32() never fails {
+    int32:r = raw shadow();
+    if (r != 0i32) { pass r; }
+    r = raw distinct();
+    if (r != 0i32) { pass r; }
+    r = raw inherited(false);
+    if (r != 0i32) { pass r; }
+    r = raw inherited(true);
+    if (r != 0i32) { pass r; }
+    r = raw abrupt();
+    if (r != 0i32) { pass r; }
+    pass raw pressure();
+};

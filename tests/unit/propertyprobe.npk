@@ -1,0 +1,199 @@
+// Optional Reflect comparison. See property_model.py for the six digits.
+mod:propertyprobe;
+
+use "../../.tools/npk/lib/nio.npk".*;
+use "../../src/contracts.npk".*;
+use "../../src/driver/io.npk".*;
+use "../../src/heap/allocate.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/utf16.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/object/descriptor.npk".*;
+use "../../src/object/ordinary.npk".*;
+use "../../src/object/property_read.npk".*;
+use "../../src/object/property_write.npk".*;
+use "../../src/value/compare.npk".*;
+use "../../src/value/symbol.npk".*;
+use "../../src/value/value.npk".*;
+
+#[derive(Copy)]
+struct:Endpoints = { Value:getter; Value:setter; Value:throwing; };
+
+func:flag = string(bool:b) never fails { pass is (b) : "1" : "0"; };
+
+func:bit = string(ValueResult:r) never fails {
+    if (r.status != ValueStatus.Ok || r.value.kind != ValueKind.Boolean) { !!! Unreachable; }
+    pass raw flag(r.value.boolean);
+};
+
+func:same = bool(Heap->:h, Value:x, Value:y) never fails {
+    ValueResult:r = raw compare_values(h, NO_ROOTS, Comparison.SameValue, x, y);
+    pass r.status == ValueStatus.Ok && r.value.boolean;
+};
+
+func:setup = NIL(Heap->:h, Value:o, Value:key, int64:id, Endpoints:f) never fails {
+    if (id == 0i64) { pass NIL; }
+    Descriptor:d = EMPTY_DESCRIPTOR;
+    d.enumerable = id == 3i64 || id == 5i64 || id == 7i64;
+    d.configurable = id == 1i64 || id == 3i64 || id == 6i64 || id == 7i64;
+    if (id <= 3i64) {
+        d.value = is (id == 3i64) : UNDEFINED : raw number_value(id =>! flt64);
+        d.writable = id != 1i64;
+    } else if (id == 8i64) {
+        d.getter = f.throwing;
+        d.setter = f.throwing;
+    } else {
+        d.getter = is (id == 5i64 || id == 7i64) : f.getter : UNDEFINED;
+        d.setter = is (id == 6i64 || id == 7i64) : f.setter : UNDEFINED;
+    }
+    ValueResult:r = raw define_own(h, NO_ROOTS, o, key, d);
+    if (r.status != ValueStatus.Ok || !r.value.boolean) { !!! Unreachable; }
+    pass NIL;
+};
+
+func:shown = string(Value:v) never fails {
+    if (v.kind == ValueKind.Undefined) { pass "U"; }
+    if (v.kind != ValueKind.Number) { !!! Unreachable; }
+    pass int_to_string(v.number =>! int64);
+};
+
+func:tag = string(Heap->:h, Value:v, Value:normal, Value:throwing) never fails {
+    if (v.kind == ValueKind.Undefined) { pass "N"; }
+    if (raw same(h, v, normal)) { pass "Y"; }
+    if (raw same(h, v, throwing)) { pass "X"; }
+    !!! Unreachable;
+};
+
+func:state = string(Heap->:h, Value:o, Value:key, Endpoints:f) never fails {
+    OwnResult:r = raw get_own(h, o, key);
+    if (r.status != ValueStatus.Ok) { !!! Unreachable; }
+    if (r.property == NIL) { pass "-"; }
+    Descriptor:d = raw describe_property(r.property ??! Unreachable);
+    string:flags = (raw flag(d.enumerable ??! Unreachable)) + (raw flag(d.configurable ??! Unreachable));
+    if (d.writable != NIL) { pass flags + (raw flag(d.writable ??! Unreachable)) + (raw shown(d.value)); }
+    pass flags + (raw tag(h, d.getter, f.getter, f.throwing)) + (raw tag(h, d.setter, f.setter, f.throwing));
+};
+
+// Model only the selected endpoint's return. Verify its actual arguments
+// before providing the same normal or abrupt completion as the JS test.
+func:read_case = string(Heap->:h, Value:target, Value:key, Value:receiver, Endpoints:f) never fails {
+    pick (raw ordinary_get(h, NO_ROOTS, target, key, receiver)) {
+        (ReadStep.Done(r)) {
+            if (r.status != ValueStatus.Ok) { !!! Unreachable; }
+            pass raw shown(r.value);
+        },
+        (ReadStep.Call(call)) {
+            if (!(raw same(h, receiver, call.receiver))) { !!! Unreachable; }
+            if (raw same(h, f.throwing, call.callee)) {
+                if ((raw finish_getter(h, call, TYPE_ERROR)).status != ValueStatus.TypeError) { !!! Unreachable; }
+                pass "X";
+            }
+            if (!(raw same(h, f.getter, call.callee))) { !!! Unreachable; }
+            ValueResult:r = raw finish_getter(h, call, raw value_ok(UNDEFINED));
+            if (r.status != ValueStatus.Ok) { !!! Unreachable; }
+            pass "G" + (raw shown(r.value));
+        }
+    }
+};
+
+func:write_case = string(Heap->:h, Value:target, Value:key, Value:receiver, Endpoints:f) never fails {
+    Value:v = raw number_value(9.0f64);
+    pick (raw ordinary_set(h, NO_ROOTS, target, key, v, receiver)) {
+        (WriteStep.Done(r)) { pass raw bit(r); },
+        (WriteStep.Call(call)) {
+            if (!(raw same(h, receiver, call.receiver)) || !(raw same(h, v, call.argument))) { !!! Unreachable; }
+            if (raw same(h, f.throwing, call.callee)) {
+                if ((raw finish_setter(h, call, TYPE_ERROR)).status != ValueStatus.TypeError) { !!! Unreachable; }
+                pass "X";
+            }
+            if (!(raw same(h, f.setter, call.callee))) { !!! Unreachable; }
+            pass "S" + (raw bit(raw finish_setter(h, call, raw value_ok(raw boolean_value(false)))));
+        }
+    }
+};
+
+func:pinned_object = Value(Heap->:h, Value:parent) never fails {
+    ValueResult:r = raw ordinary_object(h, NO_ROOTS, parent);
+    Value[1]:group = [r.value];
+    if (r.status != ValueStatus.Ok || !(raw root_values(h, NO_ROOTS, group[0i64...1i64]))) { !!! Unreachable; }
+    pass r.value;
+};
+
+func:observe = string(Heap->:h, fixed int64[]:digits, fixed Value[]:keys, Endpoints:f) never fails {
+    RootScope:scope = raw begin_roots(h);
+    Value:base = raw pinned_object(h, JS_NULL);
+    Value:target = raw pinned_object(h, base);
+    Value:sibling = raw pinned_object(h, base);
+    Value[6]:choices = [base, target, sibling, JS_NULL, UNDEFINED, raw number_value(7.0f64)];
+    Value:receiver = choices[digits[3i64]];
+    Value:key = keys[digits[5i64]];
+    for (int64:i in 0i64...3i64) { drop setup(h, choices[i], key, digits[i], f); }
+    if (digits[4i64] == 0i64 && !(raw prevent_extensions(h, NO_ROOTS, receiver)).value.boolean) { !!! Unreachable; }
+    string:line = raw bit(raw ordinary_has(h, target, key));
+    line = line + " " + (raw read_case(h, target, key, receiver, f));
+    line = line + " " + (raw write_case(h, target, key, receiver, f));
+    for (int64:i in 0i64...3i64) { line = line + " " + (raw state(h, choices[i], key, f)); }
+    line = line + " " + (raw bit(raw delete_own(h, NO_ROOTS, target, key)));
+    line = line + " " + (raw bit(raw ordinary_has(h, target, key)));
+    if (!(raw verify_heap(h)) || !(raw end_roots(h, scope))) { !!! Unreachable; }
+    pass line;
+};
+
+func:text_key = Value(Heap->:h, string:name) never fails {
+    HeapHandle:ref = (raw intern_utf8(h, NO_ROOTS, name)) ??! Unreachable;
+    pass (raw reference_value(ValueKind.String, ref)) ??! Unreachable;
+};
+
+func:main = int32(cstring[]:_~argv) {
+    string:s = "";
+    int32:status = raw load_bytes(0i32 =>! fd, @s);
+    if (status != OK) { exit status; }
+    if (s.len % 6i64 != 0i64) { exit 2i32; }
+    Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
+    RootScope:scope = raw begin_roots(@h);
+    Endpoints:f = Endpoints{
+        getter: (raw allocate_builtin(@h, NO_ROOTS, Builtin.Eval)).value,
+        setter: (raw allocate_builtin(@h, NO_ROOTS, Builtin.Function)).value,
+        throwing: (raw allocate_builtin(@h, NO_ROOTS, Builtin.FunctionPrototype)).value
+    };
+    Value[6]:inputs = [raw text_key(@h, "p"), raw text_key(@h, "4294967294"),
+        (raw new_symbol(@h, NO_ROOTS, UNDEFINED)).value, f.getter, f.setter, f.throwing];
+    if (!(raw root_values(@h, NO_ROOTS, inputs[0i64...6i64]))) { exit INTERNAL; }
+    h.alloc.stress = true;
+    fixed int64[6]:limits = [8i64, 8i64, 8i64, 5i64, 1i64, 2i64];
+    for (int64:i in 0i64...(s.len / 6i64)) {
+        int64[6]:digits = [0i64, 0i64, 0i64, 0i64, 0i64, 0i64];
+        for (int64:j in 0i64...6i64) {
+            digits[j] = (s.ptr[i * 6i64 + j] => int64) - 48i64;
+            if (digits[j] < 0i64 || digits[j] > limits[j]) { exit 2i32; }
+        }
+        if (digits[3i64] >= 3i64 && digits[4i64] == 0i64) { exit 2i32; }
+        string:line = raw observe(@h, digits[0i64...6i64], inputs[0i64...3i64], f);
+        if (!(raw send_text(raw nio_stdout_fd(), line + "\n"))) { exit IO_ERROR; }
+    }
+    if (!(raw end_roots(@h, scope)) || !(raw collect_heap(@h, NO_ROOTS))
+        || h.live != 0i64 || h.aux_bytes != 0i64 || !(raw verify_heap(@h))) { exit INTERNAL; }
+    exit OK;
+};
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (RequiresViolated)  { exit 83i32; },
+        (IntOverflow)       { exit 84i32; },
+        (CastRange)         { exit 91i32; },
+        (LimitViolated)     { exit 90i32; },
+        (OutOfBounds)       { exit 85i32; },
+        (DecreasesViolated) { exit 86i32; },
+        (ShiftRange)        { exit 87i32; },
+        (DivByZero)         { exit 88i32; },
+        (DivOverflow)       { exit 89i32; },
+        (HeapOom)           { exit 92i32; },
+        (HeapBadRequest)    { exit 93i32; },
+        (Unreachable)       { exit 94i32; },
+        (WildLeak)          { exit 95i32; },
+        (StackExhausted)    { exit 96i32; },
+        (MachineFault)      { exit 97i32; },
+        (*)                 { exit 99i32; }
+    }
+    exit 99i32;
+};

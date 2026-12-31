@@ -44,6 +44,7 @@ use "./coercions.npk".*;
 use "./operators.npk".*;
 use "./descriptors.npk".*;
 use "./ordinary_tests.npk".*;
+use "./property_sets.npk".*;
 use "./realms.npk".*;
 use "../limits/budgets.npk".*;
 use "../../src/syntax/tokens.npk".*;
@@ -129,6 +130,8 @@ func:main = int32(cstring[]:argv) {
     if (realm_status != 0i32) { exit (raw report(realm_status, "realm fixture failed")); }
     int32:ordinary_status = raw check_ordinary();
     if (ordinary_status != 0i32) { exit (raw report(ordinary_status, "ordinary object fixture failed")); }
+    int32:set_status = raw check_property_sets();
+    if (set_status != 0i32) { exit (raw report(set_status, "ordinary set fixture failed")); }
     int32:guest_text = raw check_guest_strings();
     if (guest_text != 0i32) { exit guest_text; }
     int32:collection_status = raw check_collection();
