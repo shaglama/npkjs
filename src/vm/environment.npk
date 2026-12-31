@@ -1,0 +1,89 @@
+mod:environment;
+
+use "../resolve/layout.npk".*;
+use "../work.npk".*;
+use "../value/value.npk".*;
+use "../value/coerce.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/allocate.npk".*;
+
+// An active chain follows the layout parents. Function calls with
+// captured parents will supply their own chain when closures land.
+pub func:enter_record = ValueStatus(Heap->:h, RootViews:views, Plan->:q, int64:id) never fails {
+    if (id < 0i64 || id >= q.scopes.count) { pass ValueStatus.Invalid; }
+    Layout:l = q.scopes[id];
+    int64:top = h.records.count;
+    int64:parent = is (top == 0i64) : -1i64 : h.records[top - 1i64].layout;
+    if (l.parent != parent || l.kind == RecordKind.With) { pass ValueStatus.Invalid; }
+    if (!(raw charge_work(@h.work, 1i64 + l.count))) { pass ValueStatus.Limit; }
+    if (!(raw allocate_record(h, views, id, l.count))) { pass (raw allocation_refusal(h)).status; }
+    // The declaration plan initializes vars exactly once. Lexicals,
+    // parameters and functions wait for their respective initializers.
+    int64:i = l.first;
+    while (i >= 0i64) decreases q.bindings.count - i {
+        Binding:b = q.bindings[i];
+        if (b.kind == BindingKind.Var) { drop set_binding_slot(h, top, b.slot, UNDEFINED); }
+        i = b.next;
+    }
+    pass ValueStatus.Ok;
+};
+
+// Failure to create either half of a body leaves the caller's entire
+// environment intact. Successful work charges and peak bytes stand.
+pub func:enter_body = ValueStatus(Heap->:h, RootViews:views, Plan->:q, int64:body) never fails {
+    if (body < 0i64 || body >= q.scopes.count || q.scopes[body].kind != RecordKind.Declarative) {
+        pass ValueStatus.Invalid;
+    }
+    int64:variable = q.scopes[body].variable;
+    ValueStatus:r = raw enter_record(h, views, q, variable);
+    if (r != ValueStatus.Ok) { pass r; }
+    r = raw enter_record(h, views, q, body);
+    if (r != ValueStatus.Ok && !(raw leave_record(h, variable))) { !!! Unreachable; }
+    pass r;
+};
+
+func:active_record = int64(Heap->:h, Binding:b) never fails {
+    int64:i = h.records.count;
+    while (i > 0i64) decreases i {
+        i -= 1i64;
+        if (h.records[i].layout == b.owner) {
+            if (b.slot < 0i64 || b.slot >= h.records[i].slots.count) { pass -1i64; }
+            pass i;
+        }
+    }
+    pass -1i64;
+};
+
+// Resolve at compile time, then access the selected slot at runtime.
+// For typeof only, a missing base supplies undefined to the operator.
+pub func:read_binding = ValueResult(Heap->:h, Plan->:q, int64:id, bool:for_typeof) never fails {
+    if (id == UNRESOLVED) {
+        if (for_typeof) { pass raw value_ok(UNDEFINED); }
+        pass REFERENCE_ERROR;
+    }
+    if (id < 0i64 || id >= q.bindings.count) { pass INVALID_VALUE; }
+    Binding:b = q.bindings[id];
+    int64:i = raw active_record(h, b);
+    if (i < 0i64) { pass INVALID_VALUE; }
+    Value:v = h.records[i].slots[b.slot];
+    if (v.kind == ValueKind.Uninitialized) { pass REFERENCE_ERROR; }
+    if (!(raw ready_value(h, v))) { pass INVALID_VALUE; }
+    pass raw value_ok(v);
+};
+
+pub func:write_binding = ValueStatus(Heap->:h, Plan->:q, int64:id, Value:v, bool:initialize) never fails {
+    if (id < 0i64 || id >= q.bindings.count || !(raw ready_value(h, v))) { pass ValueStatus.Invalid; }
+    Binding:b = q.bindings[id];
+    int64:i = raw active_record(h, b);
+    if (i < 0i64) { pass ValueStatus.Invalid; }
+    bool:pending = h.records[i].slots[b.slot].kind == ValueKind.Uninitialized;
+    if (initialize) {
+        if (!pending || (b.kind == BindingKind.Function && v.kind != ValueKind.Object)) { pass ValueStatus.Invalid; }
+    } else {
+        if (pending) { pass ValueStatus.ReferenceError; }
+        if (b.kind == BindingKind.Const) { pass ValueStatus.TypeError; }
+    }
+    drop set_binding_slot(h, i, b.slot, v);
+    pass ValueStatus.Ok;
+};

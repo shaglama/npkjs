@@ -73,6 +73,8 @@ The shell runs `==`, `!=`, `===`, `!==`, `<`, `<=`, `>`, `>=`, `!`, `void`, `~`,
 
 Both modes support automatic semicolon insertion. For example, `1` followed by a newline and `+2` still forms a single expression. Source is limited to 1 MiB, with separate limits of 128 levels for expression and statement nesting.
 
+The [resolver](src/resolve/layout.npk) plans bindings for the whole script, including unreachable declarations. For example, `if (false) { let x; let x; }` is a syntax error. The [environment tests](tests/unit/environments.npk) exercise shadowing and the temporal dead zone directly. In `var x = 7; { typeof x; let x = 2; }` the inner `x` already exists at `typeof x`, so reading it must raise `ReferenceError`. Variable execution in the shell is the next [step](roadmap/steps/04-execution.md).
+
 The engine has [internal Symbol operations](src/value/symbol.npk). Two local Symbols with the same description are distinct. Looking up the same string in the registry returns the same Symbol across realm tables in one heap. The [tests](tests/unit/symbols.npk) also check that private names stay out of public property keys. The shell can parse calls such as `Symbol.for("x")` with `--check`. Running them still gives an unsupported-feature diagnostic. The public constructor and prototype are planned for [06.01](roadmap/steps/06-library.md).
 
 ## Limit a run

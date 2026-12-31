@@ -1,0 +1,220 @@
+mod:environments;
+
+use "../../src/contracts.npk".*;
+use "../../src/work.npk".*;
+use "../../src/syntax/tree.npk".*;
+use "../../src/syntax/parse.npk".*;
+use "../../src/resolve/layout.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/heap/utf16.npk".*;
+use "../../src/vm/environment.npk".*;
+
+func:shadowing = int32() never fails {
+    string:s = "var x = 7; { typeof x; let x = 2; }";
+    Script:p = raw new_script();
+    drop parse_script(@p, s);
+    if (p.diag.code != OK) { pass 101i32; }
+    int64:block = p.statements[p.statements[p.body].next].scope;
+    int64:outer = raw resolve_name(@p.plan, s, SCRIPT_SCOPE, "x");
+    int64:inner = raw resolve_name(@p.plan, s, block, "x");
+    if (outer < 0i64 || inner < 0i64 || inner == outer
+        || p.plan.bindings[outer].owner != GLOBAL_OBJECT || p.plan.bindings[inner].owner != block) {
+        pass 102i32;
+    }
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    if ((raw enter_body(@h, NO_ROOTS, @p.plan, SCRIPT_SCOPE)) != ValueStatus.Ok
+        || (raw read_binding(@h, @p.plan, outer, false)).value.kind != ValueKind.Undefined
+        || (raw write_binding(@h, @p.plan, outer, raw number_value(7.0f64), false)) != ValueStatus.Ok
+        || (raw enter_record(@h, NO_ROOTS, @p.plan, block)) != ValueStatus.Ok) { pass 103i32; }
+    // typeof skips an unresolved name, never a present uninitialized one.
+    for (int64:i in 0i64...2i64) {
+        ValueResult:r = raw read_binding(@h, @p.plan, inner, i == 1i64);
+        if (r.status != ValueStatus.ReferenceError || r.value.kind != ValueKind.Empty) { pass 104i32; }
+    }
+    if ((raw write_binding(@h, @p.plan, inner, UNDEFINED, false)) != ValueStatus.ReferenceError
+        || (raw write_binding(@h, @p.plan, inner, raw number_value(2.0f64), true)) != ValueStatus.Ok
+        || (raw read_binding(@h, @p.plan, inner, false)).value.number != 2.0f64
+        || !(raw leave_record(@h, block))
+        || (raw read_binding(@h, @p.plan, inner, false)).status != ValueStatus.Invalid
+        || (raw read_binding(@h, @p.plan, outer, false)).value.number != 7.0f64) { pass 105i32; }
+    if (!(raw leave_record(@h, SCRIPT_SCOPE)) || !(raw leave_record(@h, GLOBAL_OBJECT))
+        || !(raw verify_heap(@h))) { pass 106i32; }
+    pass 0i32;
+};
+
+func:function_layout = int32() never fails {
+    string:s = "let g; var f; function f(){} function f(a,\\u0061){ var a; if(false){ var g; }"
+        + " const c=1; { function f(){} } } var f;";
+    Script:p = raw new_script();
+    drop parse_script(@p, s);
+    if (p.diag.code != OK || p.plan.scopes.count != 10i64 || p.plan.bindings.count != 6i64) { pass 107i32; }
+    int64:g = raw resolve_name(@p.plan, s, SCRIPT_SCOPE, "g");
+    int64:f = raw resolve_name(@p.plan, s, SCRIPT_SCOPE, "f");
+    if (g < 0i64 || f < 0i64 || p.plan.bindings[g].owner != SCRIPT_SCOPE
+        || p.plan.bindings[f].owner != GLOBAL_OBJECT || p.plan.bindings[f].kind != BindingKind.Function) {
+        pass 108i32;
+    }
+    int64:initial = p.statements[p.body].next;
+    int64:last = p.statements[p.statements[initial].next].next;
+    Statement:fn = p.statements[last];
+    if (p.plan.bindings[f].function != last || p.statements[p.statements[initial].a].binding != f
+        || p.statements[p.statements[fn.next].a].binding != f
+        || p.plan.scopes[fn.scope].kind != RecordKind.Function) { pass 109i32; }
+    int64:body = p.statements[fn.c].scope;
+    int64:param = raw resolve_name(@p.plan, s, body, "a");
+    int64:local = raw resolve_name(@p.plan, s, body, "g");
+    int64:constant = raw resolve_name(@p.plan, s, body, "c");
+    if (param < 0i64 || local < 0i64 || constant < 0i64 || local == g
+        || p.plan.bindings[param].argument != 1i64 || p.plan.bindings[param].kind != BindingKind.Parameter
+        || p.statements[fn.b].binding != param || p.statements[p.statements[fn.b].next].binding != param
+        || p.plan.bindings[local].owner != fn.scope || p.plan.bindings[local].kind != BindingKind.Var
+        || p.plan.bindings[constant].owner != body || p.plan.bindings[constant].kind != BindingKind.Const
+        || (raw resolve_name(@p.plan, s, body, "f")) != f) { pass 110i32; }
+    int64:body_var = p.statements[fn.c].a;
+    int64:conditional = p.statements[body_var].next;
+    int64:decl = p.statements[conditional].next;
+    int64:block = p.statements[p.statements[decl].next].scope;
+    int64:nested = raw resolve_name(@p.plan, s, block, "f");
+    if (nested < 0i64 || p.plan.bindings[nested].owner != block
+        || p.plan.bindings[nested].kind != BindingKind.Function) { pass 111i32; }
+
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    h.alloc.stress = true;
+    if ((raw enter_body(@h, NO_ROOTS, @p.plan, body)) != ValueStatus.Invalid
+        || (raw enter_body(@h, NO_ROOTS, @p.plan, SCRIPT_SCOPE)) != ValueStatus.Ok
+        || (raw write_binding(@h, @p.plan, g, raw boolean_value(true), true)) != ValueStatus.Ok) { pass 129i32; }
+    // Reject the second half of a nested body after growing the stack.
+    // The caller remains usable and entry can be retried immediately.
+    int64:before = h.aux_bytes;
+    h.alloc.fail_at = h.alloc.requests + 2i64;
+    if ((raw enter_body(@h, NO_ROOTS, @p.plan, body)) != ValueStatus.Limit
+        || h.records.count != 2i64 || h.aux_bytes != before || !(raw verify_heap(@h))
+        || !(raw read_binding(@h, @p.plan, g, false)).value.boolean) { pass 130i32; }
+    h.alloc.fail_at = 0i64;
+    if ((raw enter_body(@h, NO_ROOTS, @p.plan, body)) != ValueStatus.Ok
+        || (raw read_binding(@h, @p.plan, local, false)).value.kind != ValueKind.Undefined
+        || (raw write_binding(@h, @p.plan, param, raw number_value(9.0f64), true)) != ValueStatus.Ok
+        || (raw read_binding(@h, @p.plan, param, false)).value.number != 9.0f64
+        || (raw write_binding(@h, @p.plan, constant, JS_NULL, true)) != ValueStatus.Ok
+        || (raw write_binding(@h, @p.plan, constant, JS_NULL, true)) != ValueStatus.Invalid
+        || (raw write_binding(@h, @p.plan, constant, UNDEFINED, false)) != ValueStatus.TypeError
+        || (raw read_binding(@h, @p.plan, constant, false)).value.kind != ValueKind.Null) { pass 112i32; }
+    int64:missing = raw resolve_name(@p.plan, s, body, "missing");
+    ValueResult:r = raw read_binding(@h, @p.plan, missing, true);
+    if (missing != UNRESOLVED || r.status != ValueStatus.Ok || r.value.kind != ValueKind.Undefined
+        || (raw read_binding(@h, @p.plan, missing, false)).status != ValueStatus.ReferenceError
+        || (raw write_binding(@h, @p.plan, param, HOLE, false)) != ValueStatus.Invalid
+        || raw leave_record(@h, fn.scope) || !(raw leave_record(@h, body)) || !(raw leave_record(@h, fn.scope))
+        || !(raw read_binding(@h, @p.plan, g, false)).value.boolean || !(raw verify_heap(@h))) { pass 113i32; }
+    pass 0i32;
+};
+
+func:control_layout = int32() never fails {
+    string:s = "for(const key of xs){var result} switch(x){case 1:let a;default:const b=1}"
+        + "try{}catch(e){let x;} with(obj){let local;}";
+    Script:p = raw new_script();
+    drop parse_script(@p, s);
+    if (p.diag.code != OK) { pass 114i32; }
+    Statement:iteration = p.statements[p.body];
+    Statement:selection = p.statements[iteration.next];
+    Statement:handler = p.statements[selection.next];
+    Statement:scope = p.statements[handler.next];
+    int64:arm = p.statements[handler.b].scope;
+    int64:inside = p.statements[scope.b].scope;
+    if ((raw resolve_name(@p.plan, s, iteration.scope, "key")) < 0i64
+        || (raw resolve_name(@p.plan, s, SCRIPT_SCOPE, "key")) != UNRESOLVED
+        || (raw resolve_name(@p.plan, s, SCRIPT_SCOPE, "result")) < 0i64
+        || p.plan.scopes[selection.scope].count != 2i64
+        || (raw resolve_name(@p.plan, s, arm, "e")) < 0i64 || (raw resolve_name(@p.plan, s, arm, "x")) < 0i64
+        || (raw resolve_name(@p.plan, s, SCRIPT_SCOPE, "e")) != UNRESOLVED
+        || (raw resolve_name(@p.plan, s, inside, "local")) < 0i64
+        || (raw resolve_name(@p.plan, s, inside, "result")) != DYNAMIC_NAME) { pass 115i32; }
+    pass 0i32;
+};
+
+func:live_slots = int32(bool:stress) never fails {
+    string:s = "let keep; { let other; { let again; } }";
+    Script:p = raw new_script();
+    drop parse_script(@p, s);
+    if (p.diag.code != OK) { pass 116i32; }
+    Statement:outer = p.statements[p.statements[p.body].next];
+    int64:block = p.statements[p.statements[outer.a].next].scope;
+    int64:keep = raw resolve_name(@p.plan, s, SCRIPT_SCOPE, "keep");
+    int64:other = raw resolve_name(@p.plan, s, outer.scope, "other");
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    h.alloc.stress = stress;
+    if ((raw enter_body(@h, NO_ROOTS, @p.plan, SCRIPT_SCOPE)) != ValueStatus.Ok) { pass 117i32; }
+    HeapHandle:a = (raw intern_utf8(@h, NO_ROOTS, "keep")) ??! Unreachable;
+    Value:first = (raw reference_value(ValueKind.String, a)) ??! Unreachable;
+    if ((raw write_binding(@h, @p.plan, keep, first, true)) != ValueStatus.Ok
+        || (raw enter_record(@h, NO_ROOTS, @p.plan, outer.scope)) != ValueStatus.Ok) { pass 118i32; }
+    HeapHandle:b = (raw intern_utf8(@h, NO_ROOTS, "other")) ??! Unreachable;
+    Value:second = (raw reference_value(ValueKind.String, b)) ??! Unreachable;
+    if ((raw write_binding(@h, @p.plan, other, second, true)) != ValueStatus.Ok
+        || (raw enter_record(@h, NO_ROOTS, @p.plan, block)) != ValueStatus.Ok
+        || h.gc.cycles != (is (stress) : 6i64 : 0i64)
+        || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 2i64 || !(raw verify_heap(@h))) { pass 119i32; }
+    if (!(raw leave_record(@h, block)) || !(raw leave_record(@h, outer.scope))
+        || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 1i64 || raw valid_value(@h, second)
+        || !(raw valid_value(@h, first)) || !(raw verify_heap(@h))) { pass 120i32; }
+    if ((raw write_binding(@h, @p.plan, keep, second, false)) != ValueStatus.Invalid
+        || (raw write_binding(@h, @p.plan, keep, UNDEFINED, false)) != ValueStatus.Ok
+        || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64
+        || !(raw leave_record(@h, SCRIPT_SCOPE)) || !(raw leave_record(@h, GLOBAL_OBJECT))
+        || h.aux_bytes != 0i64 || !(raw verify_heap(@h))) { pass 121i32; }
+    pass 0i32;
+};
+
+func:record_limits = int32(bool:stress) never fails {
+    string:s = "var a,b; let x,y,z;";
+    Script:p = raw new_script();
+    drop parse_script(@p, s);
+    if (p.diag.code != OK) { pass 122i32; }
+    int64:exact = (raw minimum_heap_bytes()) + #size_of<Environment>() + 5i64 * #size_of<Value>();
+    for (int64:i in 0i64...3i64) {
+        Heap:h = (raw new_heap(exact + i - 1i64)) ??! Unreachable;
+        h.alloc.stress = stress;
+        ValueStatus:r = raw enter_body(@h, NO_ROOTS, @p.plan, SCRIPT_SCOPE);
+        if (h.work.used != 7i64 || h.alloc.requests != 2i64) { pass 123i32; }
+        if (i == 0i64) {
+            if (r != ValueStatus.Limit || !h.alloc.denied || h.alloc.retries != (is (stress) : 0i64 : 1i64)) {
+                pass 124i32;
+            }
+        } else if (r != ValueStatus.Ok || h.peak_bytes != exact || !(raw verify_heap(@h))
+            || !(raw leave_record(@h, SCRIPT_SCOPE)) || !(raw leave_record(@h, GLOBAL_OBJECT))) { pass 125i32; }
+        if (h.records.count != 0i64 || h.aux_bytes != 0i64 || !(raw verify_heap(@h))) { pass 126i32; }
+    }
+    for (int64:i in 0i64...4i64) {
+        Heap:h = (raw new_heap(exact)) ??! Unreachable;
+        h.alloc.stress = stress;
+        if (i < 2i64) { h.alloc.fail_at = i + 1i64; }
+        else { h.work = raw new_work(is (i == 2i64) : 2i64 : 6i64); }
+        if ((raw enter_body(@h, NO_ROOTS, @p.plan, SCRIPT_SCOPE)) != ValueStatus.Limit
+            || h.records.count != 0i64 || h.aux_bytes != 0i64 || !(raw verify_heap(@h))
+            || h.work.denied != (i >= 2i64)) { pass 127i32; }
+        h.alloc.fail_at = 0i64;
+        h.work = raw new_work(7i64);
+        if ((raw enter_body(@h, NO_ROOTS, @p.plan, SCRIPT_SCOPE)) != ValueStatus.Ok
+            || !(raw verify_heap(@h))) { pass 128i32; }
+    }
+    pass 0i32;
+};
+
+pub func:check_environments = int32() never fails {
+    int32:status = raw shadowing();
+    if (status != 0i32) { pass status; }
+    status = raw function_layout();
+    if (status != 0i32) { pass status; }
+    status = raw control_layout();
+    if (status != 0i32) { pass status; }
+    for (int64:i in 0i64...2i64) {
+        status = raw live_slots(i == 1i64);
+        if (status != 0i32) { pass status; }
+        status = raw record_limits(i == 1i64);
+        if (status != 0i32) { pass status; }
+    }
+    pass 0i32;
+};

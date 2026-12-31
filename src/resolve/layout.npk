@@ -1,0 +1,97 @@
+mod:layout;
+
+use "../syntax/tokens.npk".*;
+use "../syntax/scan.npk".*;
+
+// A script and each function get a variable record and a declarative
+// child for the body. Only variable records stop var hoisting.
+pub fixed int64:GLOBAL_OBJECT = 0i64;
+pub fixed int64:SCRIPT_SCOPE = 1i64;
+pub fixed int64:UNRESOLVED = -1i64;
+pub fixed int64:DYNAMIC_NAME = -2i64;
+
+#[derive(Copy)]
+pub enum:RecordKind = { GlobalObject; Function; Declarative; Block; With; };
+
+#[derive(Copy)]
+pub enum:BindingKind = { Var; Let; Const; Parameter; Function; Catch; };
+
+#[derive(Copy)]
+pub struct:Layout = {
+    RecordKind:kind;
+    int64:parent;
+    int64:variable;
+    bool:strict;
+    int64:first;
+    int64:last;
+    int64:count;
+};
+
+// These are syntax and layout IDs, never interior pointers. The last
+// function of a given name wins. A repeated sloppy formal uses its last
+// argument position. A plain var never overwrites either initializer.
+#[derive(Copy)]
+pub struct:Binding = {
+    BindingKind:kind;
+    Token:token;
+    int64:owner;
+    int64:slot;
+    int64:next;
+    int64:declaration;
+    int64:function;
+    int64:argument;
+};
+
+pub struct:Plan = {
+    List<Layout>:scopes;
+    List<Binding>:bindings;
+    List<int64>:index;
+};
+
+pub func:new_plan = Plan() never fails {
+    pass Plan{ scopes: raw list_init::<Layout>(4i64), bindings: raw list_init::<Binding>(4i64),
+        index: raw list_init::<int64>(1i64) };
+};
+
+pub func:add_layout = int64(Plan->:q, RecordKind:kind, int64:parent, bool:strict) never fails {
+    int64:id = q.scopes.count;
+    int64:variable = id;
+    if (kind != RecordKind.GlobalObject && kind != RecordKind.Function) { variable = q.scopes[parent].variable; }
+    drop list_push(@q.scopes, Layout{ kind: kind, parent: parent, variable: variable, strict: strict,
+        first: -1i64, last: -1i64, count: 0i64 });
+    pass id;
+};
+
+pub func:name_hash = int64(string:w) never fails {
+    int64:h = 0i64;
+    for (int64:i in 0i64...w.len) { h = (h * 257i64 + (w.ptr[i] => int64)) % 2147483647i64; }
+    pass h;
+};
+
+// Return the matching bucket or the first free bucket. Inputs are the
+// original source and a decoded identifier. A hash hit is never identity.
+pub func:binding_bucket = int64(Plan->:q, string:s, int64:owner, string:w, int64:h) never fails {
+    int64:start = (h + 1000000007i64 * owner) % 2147483647i64;
+    for (int64:j in 0i64...q.index.count) {
+        int64:k = (start + j) % q.index.count;
+        int64:id = q.index[k];
+        if (id < 0i64) { pass k; }
+        Binding:b = q.bindings[id];
+        if (b.owner == owner && string_equals(w, raw name_value(s, b.token))) { pass k; }
+    }
+    !!! Unreachable;
+};
+
+pub func:resolve_name = int64(Plan->:q, string:s, int64:start, string:w) never fails {
+    int64:h = raw name_hash(w);
+    int64:owner = start;
+    while (owner >= 0i64) decreases owner {
+        if (q.scopes[owner].kind == RecordKind.With) { pass DYNAMIC_NAME; }
+        if (q.index.count > 0i64) {
+            int64:id = q.index[raw binding_bucket(q, s, owner, w, h)];
+            if (id >= 0i64) { pass id; }
+        }
+        owner = q.scopes[owner].parent;
+    }
+    pass UNRESOLVED;
+};

@@ -306,6 +306,19 @@ statements.update(("do{}while(x) y()", "do x()\nwhile(y)", "do{}while(0)if(x);",
                    "function f(){'use strict'; function g(){with(x){}}}", "throw;", "({x=1})"))
 compare_syntax("statement", statements)
 
+# Strict code keeps Annex B block functions out of the reference. Cross
+# both declaration orders with the different var and lexical boundaries.
+declarations = set()
+for first in ("var x;", "let x;", "const x=1;", "function x(){}"):
+    for second in (r"var \u0078;", "let x;", "const x=1;", "function x(){}", "var z;"):
+        for start, end in (("", ""), ("{", "}"), ("if(false){{", "}}"), ("function nested(){", "}"),
+                           ("switch(n){default:", "}"), ("for(;;){", "}")):
+            pair = first + start + second + end
+            declarations.add("'use strict';" + pair)
+            declarations.add("'use strict';function f(a){" + pair + "}")
+            declarations.add("'use strict';function f(x){" + pair + "}")
+compare_syntax("declaration", declarations)
+
 # Inspect actual code units, including the difference between empty text and
 # an absent cooked value. The reference runs only these generated literals.
 text_rng = random.Random(207)

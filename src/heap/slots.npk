@@ -64,7 +64,15 @@ pub struct:AllocationState = {
     bool:denied;
 };
 
+// Active environments are strong roots. A record owns one fixed-size
+// slot vector. Only the stack of record headers grows on nested entry.
+pub struct:Environment = {
+    int64:layout;
+    List<Value>:slots;
+};
+
 pub struct:Heap = {
+    sealed List<Environment>:records;
     Work:work;
     AllocationState:alloc;
     List<Cell>:cells;
@@ -89,7 +97,7 @@ pub struct:Heap = {
 // Nitpick's list_init allocates at least one element. Charge retained
 // capacity, including unused and retired cells, until the heap drops.
 pub func:minimum_heap_bytes = int64() never fails {
-    pass #size_of<Cell>() + 2i64 * #size_of<HeapHandle>() + #size_of<HeapSlot>();
+    pass #size_of<Cell>() + #size_of<Environment>() + 2i64 * #size_of<HeapHandle>() + #size_of<HeapSlot>();
 };
 
 pub func:new_heap = Heap?(int64:budget) never fails {
@@ -101,6 +109,7 @@ pub func:new_heap = Heap?(int64:budget) never fails {
     HeapHandle[13]:known = [];
     for (int64:i in 0i64...known.len) { known[i] = NO_HANDLE; }
     pass Heap{
+        records: raw list_init::<Environment>(1i64),
         work: raw new_work(DEFAULT_WORK_LIMIT),
         registry: move(registry), registered: 0i64, known: known,
         alloc: AllocationState{ requests: 0i64, retries: 0i64, stress: false, fail_at: 0i64, invalid: false, denied: false },
@@ -114,7 +123,8 @@ pub func:new_heap = Heap?(int64:budget) never fails {
 };
 
 pub func:heap_bytes = int64(Heap->:h) never fails {
-    pass h.cells.cap * #size_of<Cell>() + (h.roots.cap + h.registry.cap) * #size_of<HeapHandle>()
+    pass h.cells.cap * #size_of<Cell>() + h.records.cap * #size_of<Environment>()
+        + (h.roots.cap + h.registry.cap) * #size_of<HeapHandle>()
         + h.buckets.cap * #size_of<HeapSlot>() + h.aux_bytes;
 };
 
@@ -463,4 +473,34 @@ pub func:end_roots = bool(Heap->:h, RootScope:scope) never fails {
     }
     h.scope_id = scope.parent;
     pass true;
+};
+
+// Reserve the record header and all of its slots before publishing any
+// of them. Even an empty list owns one element of capacity.
+pub func:try_record = bool(Heap->:h, int64:layout, int64:count) never fails {
+    if (layout < 0i64 || count < 0i64 || count > 4294967295i64 || h.records.count >= 4294967295i64) {
+        pass false;
+    }
+    int64:bytes = (is (count == 0i64) : 1i64 : count) * #size_of<Value>();
+    int64:headers = raw push_cost(h.records.count, h.records.cap, #size_of<Environment>());
+    if (headers + bytes > h.byte_limit - (raw heap_bytes(h))) { pass false; }
+    List<Value>:slots = raw list_init::<Value>(count);
+    for (int64:i in 0i64...count) { drop list_push(@slots, UNINITIALIZED); }
+    drop list_push(@h.records, Environment{ layout: layout, slots: move(slots) });
+    h.aux_bytes += bytes;
+    drop record_peak(h);
+    pass true;
+};
+
+pub func:leave_record = bool(Heap->:h, int64:layout) never fails {
+    int64:i = h.records.count - 1i64;
+    if (i < 0i64 || h.records[i].layout != layout) { pass false; }
+    h.aux_bytes -= h.records[i].slots.cap * #size_of<Value>();
+    discard(raw list_pop(@h.records));
+    pass true;
+};
+
+pub func:set_binding_slot = NIL(Heap->:h, int64:record, int64:slot, Value:v) never fails {
+    h.records[record].slots[slot] = v;
+    pass NIL;
 };
