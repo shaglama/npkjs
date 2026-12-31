@@ -1,0 +1,183 @@
+mod:session;
+
+use "../contracts.npk".*;
+use "../work.npk".*;
+use "../code/program.npk".*;
+use "../code/chunk.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/collect.npk".*;
+use "../resolve/layout.npk".*;
+use "../source/lines.npk".*;
+use "../source/view.npk".*;
+use "../syntax/scan.npk".*;
+use "../syntax/tokens.npk".*;
+use "../value/value.npk".*;
+use "./environment.npk".*;
+
+// A slot identifies both the cell and the plan that supplies its
+// semantics (in particular const, the TDZ and absent sloppy globals).
+// Source, code and name indices survive growth of all three tables.
+#[derive(Copy)]
+pub struct:GlobalSlot = {
+    int64:code_index; int64:binding; Value:cell;
+    bool:declared; bool:lexical;
+    int64:source; Token:token; int64:hash; int64:next;
+};
+
+pub struct:GlobalTable = {
+    sealed List<GlobalSlot>:slots;
+    hidden List<int64>:heads;
+    hidden List<int64>:bases;
+    hidden List<int64>:links;
+};
+
+pub struct:Session = { Program:program; GlobalTable:globals; };
+
+pub func:new_session = Session?(int64:budget) never fails {
+    Program?:p = raw new_program(budget);
+    if (p == NIL) { pass NIL; }
+    GlobalTable:g = GlobalTable{ slots: raw list_init::<GlobalSlot>(4i64),
+        heads: raw list_init::<int64>(8i64), bases: raw list_init::<int64>(4i64),
+        links: raw list_init::<int64>(4i64) };
+    pass Session{ program: move(p) ??! Unreachable, globals: move(g) };
+};
+
+pub func:close_session = bool(Session->:s) never fails {
+    if (!(raw close_program(@s.program))) { pass false; }
+    drop list_clear(@s.globals.slots);
+    drop list_clear(@s.globals.heads);
+    drop list_clear(@s.globals.bases);
+    drop list_clear(@s.globals.links);
+    pass true;
+};
+
+// Each entry links its own object record slots once. A closure from
+// an earlier script follows the same index even when a later lexical
+// declaration has shadowed a configurable property.
+pub func:session_slot = GlobalSlot?(GlobalTable->:g, int64:code_index, int64:slot) never fails {
+    if (code_index < 0i64 || code_index >= g.bases.count || slot < 0i64) { pass NIL; }
+    int64:base = g.bases[code_index];
+    if (base < 0i64 || slot >= g.links.count - base || slot >= g.links[base]) { pass NIL; }
+    int64:i = g.links[base + 1i64 + slot];
+    if (i < 0i64 || i >= g.slots.count) { pass NIL; }
+    pass g.slots[i];
+};
+
+func:find_global = int64(GlobalTable->:g, List<Source>->:sources, string:w, int64:hash, Work->:meter) never fails {
+    if (g.heads.count == 0i64) { pass -1i64; }
+    int64:i = g.heads[hash % g.heads.count];
+    while (i >= 0i64) decreases i {
+        GlobalSlot:entry = g.slots[i];
+        if (!(raw charge_work(meter, 1i64))) { pass -1i64; }
+        if (entry.hash == hash) {
+            if (!(raw charge_work(meter, entry.token.hi - entry.token.lo))) { pass -1i64; }
+            SourceView:s = raw source_view(@(<-sources)[entry.source]);
+            if (string_equals(w, raw name_value(@s, entry.token))) { pass i; }
+        }
+        i = entry.next;
+    }
+    pass -1i64;
+};
+
+func:insert = NIL(GlobalTable->:g, GlobalSlot:entry) never fails {
+    if (g.slots.count >= g.heads.count) {
+        int64:n = is (g.heads.count == 0i64) : 8i64 : g.heads.count * 2i64;
+        drop list_clear(@g.heads);
+        for (int64:i in 0i64...n) { drop list_push(@g.heads, -1i64); }
+        for (int64:i in 0i64...g.slots.count) {
+            int64:k = g.slots[i].hash % n;
+            g.slots[i].next = g.heads[k];
+            g.heads[k] = i;
+        }
+    }
+    int64:k = entry.hash % g.heads.count;
+    entry.next = g.heads[k];
+    g.heads[k] = g.slots.count;
+    drop list_push(@g.slots, entry);
+    pass NIL;
+};
+
+#[derive(Copy)]
+struct:Change = { GlobalSlot:entry; int64:prior; };
+
+// The compiler has already combined duplicate declarations within
+// this script. Check both global records against the same old table.
+// Neither conflicting declarations nor a refused group of roots may
+// install an earlier function or leave a partially published script.
+pub func:link_script = NIL(Heap->:h, Dispatch->:code, int64:code_index, GlobalTable->:g, Diagnostic->:d) never fails {
+    Registry->:registry = code.program ??! Unreachable;
+    List<Source>->:sources = registry.sources;
+    Chunk->:c = (raw view_code(code, code_index)).chunk;
+    Plan->:q = @c.plan;
+    int64:source = raw source_index(sources, q.owner);
+    if (!q.session || source < 0i64 || code_index < g.bases.count) {
+        pass raw diagnose(d, INTERNAL, 0i64, "invalid session script");
+    }
+    List<Change>:changes = raw list_init::<Change>(1i64);
+    List<Value>:pins = raw list_init::<Value>(1i64);
+    for (int64:record in 0i64...2i64) {
+        int64:id = q.scopes[record].first;
+        Value:ctx = raw record_context(h, q, record);
+        while (id >= 0i64) decreases q.bindings.count - id {
+            int64:binding = id;
+            Binding:b = q.bindings[id];
+            id = b.next;
+            if (b.kind == BindingKind.Receiver || raw fixed_global(b.kind)) { continue; }
+            if (!(raw charge_work(@h.work, b.token.hi - b.token.lo))) {
+                pass raw diagnose(d, LIMIT_ERROR, b.token.lo, "work limit exceeded");
+            }
+            SourceView:s = raw source_view(@(<-sources)[source]);
+            string:w = raw binding_name(@s, b);
+            int64:hash = raw name_hash(w);
+            int64:prior = raw find_global(g, sources, w, hash, @h.work);
+            if (h.work.denied) { pass raw diagnose(d, LIMIT_ERROR, b.token.lo, "work limit exceeded"); }
+            bool:lexical = record == SCRIPT_SCOPE;
+            if (prior >= 0i64 && b.declared && (g.slots[prior].lexical || (lexical && g.slots[prior].declared))) {
+                pass raw uncaught(d, GuestError.Syntax, b.token.lo, "conflicting global declaration");
+            }
+            Value:cell = raw context_link(h, ctx, b.cell + 1i64);
+            if (cell.kind != ValueKind.Captured) { pass raw diagnose(d, INTERNAL, b.token.lo, "invalid global cell"); }
+            if (prior < 0i64 || lexical) { drop list_push(@pins, cell); }
+            GlobalSlot:entry = GlobalSlot{ code_index: code_index, binding: binding, cell: cell, declared: b.declared,
+                lexical: lexical, source: source, token: b.token, hash: hash, next: -1i64 };
+            drop list_push(@changes, Change{ entry: entry, prior: prior });
+        }
+    }
+    // The active records, receiver, intrinsics and literal pools are
+    // already roots. No operands exist before the first instruction.
+    if (!(raw pin_values(h, NO_ROOTS, pins[0i64...pins.count], d))) { pass NIL; }
+    while (g.bases.count < code_index) decreases code_index - g.bases.count { drop list_push(@g.bases, -1i64); }
+    int64:base = g.links.count;
+    drop list_push(@g.bases, base);
+    // Keep a length at each base. Rejected scripts have no links.
+    drop list_push(@g.links, q.scopes[GLOBAL_OBJECT].count);
+    for (int64:i in 0i64...q.scopes[GLOBAL_OBJECT].count) { drop list_push(@g.links, -1i64); }
+    for (int64:i in 0i64...changes.count) {
+        GlobalSlot:entry = changes[i].entry;
+        Binding:b = q.bindings[entry.binding];
+        int64:index = changes[i].prior;
+        if (index < 0i64) {
+            index = g.slots.count;
+            drop insert(g, entry);
+        } else if (entry.declared) {
+            GlobalSlot:prior = g.slots[index];
+            // A lexical has a fresh cell for Init and shadows the
+            // existing property without writing to that property.
+            if (!entry.lexical) {
+                int64:dest = raw slot_index(h, prior.cell.handle, ValueKind.Captured);
+                // Plain var preserves an existing value. A hoisted
+                // function replaces it before any initializer runs.
+                if (b.kind == BindingKind.Function || (raw field_at(h.cells[dest].fields, 0i64)).kind == ValueKind.Uninitialized) {
+                    int64:from = raw slot_index(h, entry.cell.handle, ValueKind.Captured);
+                    Value:v = raw field_at(h.cells[from].fields, 0i64);
+                    h.cells[dest].fields = Fields.Captured(v);
+                }
+                entry.cell = prior.cell;
+            }
+            entry.next = prior.next;
+            g.slots[index] = entry;
+        }
+        if (!entry.lexical) { g.links[base + 1i64 + b.slot] = index; }
+    }
+    pass NIL;
+};

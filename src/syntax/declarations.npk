@@ -103,7 +103,7 @@ func:collect = NIL(Script->:p, List<Declared>->:names, int64:first, int64:owner)
                 // the statement whenever a closure keeps its context.
                 int64:base = raw append_binding(@p.plan, Binding{ kind: BindingKind.WithBase,
                     with_key: WithKey.Absent, token: n.token, owner: local, slot: -1i64, next: -1i64,
-                    eval_name: false, function: -1i64, argument: -1i64, copy_from: -1i64, cell: -1i64 });
+                    eval_name: false, declared: false, function: -1i64, argument: -1i64, copy_from: -1i64, cell: -1i64 });
                 drop share_binding(@p.plan, base);
             }
             if (k == Stmt.Catch) {
@@ -196,7 +196,7 @@ func:declare = NIL(Script->:p, SourceView->:s, Declared:n) never fails {
                 source = p.plan.index[key];
             }
             id = raw append_binding(@p.plan, Binding{ with_key: WithKey.Absent, kind: n.kind, token: t, owner: owner,
-                slot: -1i64, next: -1i64, eval_name: string_equals(w, "eval"), function: n.function, argument: n.argument,
+                slot: -1i64, next: -1i64, eval_name: string_equals(w, "eval"), declared: true, function: n.function, argument: n.argument,
                 copy_from: source, cell: -1i64 });
             p.plan.index[k] = id;
             p.statements[n.id].binding = id;
@@ -235,7 +235,7 @@ func:resolve_arguments = int64(Plan->:q, SourceView->:s, Node:n, int64:id) never
     if (args < 0i64) {
         int64:key = raw binding_bucket(q, s, fn, "arguments", raw name_hash("arguments"));
         args = raw append_binding(q, Binding{ with_key: WithKey.Absent, kind: BindingKind.Arguments, token: n.token, owner: fn,
-            slot: -1i64, next: -1i64, eval_name: false, function: -1i64, argument: -1i64,
+            slot: -1i64, next: -1i64, eval_name: false, declared: false, function: -1i64, argument: -1i64,
             copy_from: -1i64, cell: -1i64 });
         q.index[key] = args;
         q.scopes[fn].arguments = args;
@@ -282,7 +282,7 @@ func:receiver_cell = int64(Plan->:q, int64:owner, Token:t) never fails {
     int64:id = q.scopes[owner].receiver;
     if (id >= 0i64) { pass id; }
     id = raw append_binding(q, Binding{ with_key: WithKey.Absent, kind: BindingKind.Receiver, token: t, owner: owner,
-        slot: -1i64, next: -1i64, eval_name: false, function: -1i64, argument: -1i64,
+        slot: -1i64, next: -1i64, eval_name: false, declared: false, function: -1i64, argument: -1i64,
         copy_from: -1i64, cell: -1i64 });
     q.scopes[owner].receiver = id;
     drop share_binding(q, id);
@@ -335,7 +335,10 @@ pub func:check_declarations = NIL(Script->:p, SourceView->:s) never fails {
             if (p.diag.code != OK) { pass NIL; }
         }
     }
-    bool:can_eval = p.plan.eval_code;
+    // A subsequent script can refer to either global record even when
+    // there is no direct eval or closure in the declaring script.
+    if (p.plan.session) { p.plan.scopes[SCRIPT_SCOPE].eval_visible = true; }
+    bool:can_eval = p.plan.eval_code || p.plan.session;
     for (int64:i in 0i64...p.nodes.count) {
         Node:n = p.nodes[i];
         if (n.kind != Expr.Reference) { continue; }

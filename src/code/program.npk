@@ -86,7 +86,7 @@ pub func:needs_compiler = bool(Plan->:q) never fails {
 };
 
 #[derive(Copy)]
-pub enum:SourceKind = { Script; Runner; Direct; Indirect; Dynamic; };
+pub enum:SourceKind = { Script; SessionScript; Runner; Direct; Indirect; Dynamic; };
 
 #[derive(Copy)]
 pub struct:Compilation = { SourceKind:kind; bool:strict; };
@@ -133,6 +133,10 @@ func:begin_script = bool(Program->:p, Diagnostic->:d) never fails {
 // Register only a completely verified script. On failure its literals
 // are collectible and the previously published code remains runnable.
 pub func:add_script = int64(Program->:p, string:label, string:s, Diagnostic->:d) never fails {
+    pass raw register_script(p, label, s, false, d);
+};
+
+pub func:register_script = int64(Program->:p, string:label, string:s, bool:session, Diagnostic->:d) never fails {
     if (!(raw begin_script(p, d))) { pass -1i64; }
     if (s.len > MAX_SOURCE) { drop diagnose(d, LIMIT_ERROR, 0i64, "source exceeds 1048576 bytes"); pass -1i64; }
     List<int64>:starts = raw list_init::<int64>(32i64);
@@ -140,7 +144,9 @@ pub func:add_script = int64(Program->:p, string:label, string:s, Diagnostic->:d)
     if (d.code != OK) { pass -1i64; }
     Source:src = Source{ id: 0i32, label: label + "", text: s + "", units: raw list_init::<uint16>(1i64),
         guest: false, starts: move(starts) };
-    pass raw publish_script(@p.code, @p.sources, @p.heap, NO_ROOTS, move(src), SCRIPT_INPUT, -1i64, d);
+    Compilation:goal = SCRIPT_INPUT;
+    if (session) { goal.kind = SourceKind.SessionScript; }
+    pass raw publish_script(@p.code, @p.sources, @p.heap, NO_ROOTS, move(src), goal, -1i64, d);
 };
 
 // Copy before the first guest allocation. The source may be the only
@@ -207,6 +213,7 @@ func:publish_script = int64(CodeTable->:table, List<Source>->:sources, Heap->:h,
         Script:tree = raw new_script();
         tree.plan.eval_code = goal.kind == SourceKind.Direct || goal.kind == SourceKind.Indirect
             || goal.kind == SourceKind.Dynamic;
+        tree.plan.session = goal.kind == SourceKind.SessionScript;
         tree.strict = goal.strict;
         if (goal.kind == SourceKind.Dynamic) { drop parse_dynamic(@tree, @src.units, cut); }
         else { drop parse_source(@tree, @s); }
@@ -216,7 +223,7 @@ func:publish_script = int64(CodeTable->:table, List<Source>->:sources, Heap->:h,
     if (problem.code != OK) {
         // A guest error during compilation can be rethrown after any
         // number of registrations. Keep the source without publishing code.
-        if (goal.kind != SourceKind.Script && problem.code == UNCAUGHT) {
+        if (goal.kind != SourceKind.Script && goal.kind != SourceKind.SessionScript && problem.code == UNCAUGHT) {
             src.id = raw issue_code(h);
             if (src.id == 0i32) { drop diagnose(d, LIMIT_ERROR, 0i64, "code identity limit exceeded"); pass -1i64; }
             problem.source = src.id;
@@ -329,7 +336,7 @@ pub func:compile_active = int64(Dispatch->:code, Heap->:h, RootViews:live, Value
     Registry->:r = code.program ??! Unreachable;
     string:label = "<generated>";
     if (goal.kind != SourceKind.Runner) {
-        if (!r.allow_compilation || goal.kind == SourceKind.Script || goal.kind == SourceKind.Dynamic) {
+        if (!r.allow_compilation || (goal.kind != SourceKind.Direct && goal.kind != SourceKind.Indirect)) {
             drop diagnose(d, INTERNAL, 0i64, "invalid compilation request");
             pass -1i64;
         }

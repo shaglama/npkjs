@@ -27,6 +27,7 @@ use "./finalizers.npk".*;
 use "./diagnostic_tests.npk".*;
 use "./with_tests.npk".*;
 use "./ownership.npk".*;
+use "./sessions.npk".*;
 use "./guest_source.npk".*;
 use "./active_compile.npk".*;
 use "./eval_tests.npk".*;
@@ -61,6 +62,8 @@ func:main = int32(cstring[]:argv) {
     if (active_status != 0i32) { exit (raw report(active_status, "active compilation fixture failed")); }
     int32:guest_status = raw check_guest_source();
     if (guest_status != 0i32) { exit (raw report(guest_status, "guest source fixture failed")); }
+    int32:sessions = raw check_sessions();
+    if (sessions != 0i32) { exit (raw report(sessions, "script session fixture failed")); }
     int32:owners = raw check_ownership();
     if (owners != 0i32) { exit (raw report(owners, "code ownership fixture failed")); }
     int32:dynamic = raw check_with_scopes();

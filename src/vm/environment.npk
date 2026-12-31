@@ -183,7 +183,7 @@ func:storage = int64(Heap->:h, Plan->:q, Reference:r) never fails {
     if (b.cell >= 0i64) {
         // A realm or a variable record can retain a promoted cell
         // after the generating eval context has been collected.
-        if (r.context.kind == ValueKind.Captured && (raw eval_declaration(q, b)
+        if (r.context.kind == ValueKind.Captured && ((q.session && b.owner <= SCRIPT_SCOPE) || raw eval_declaration(q, b)
             || (raw free_eval_name(q, b) && raw writable_global(b.kind)))) {
             int64:slot = raw slot_index(h, r.context, ValueKind.Captured);
             pass is (slot >= 0i64) : slot : -2i64;

@@ -75,6 +75,8 @@ pub struct:Binding = {
     // Retain the decoded name test even for a shadowing declaration.
     // The caller's source and syntax tree may be gone at call time.
     bool:eval_name;
+    // Preserve the distinction between a var and a fallback such as globalThis.
+    bool:declared;
     int64:function;
     int64:argument;
     // A body var can take its initial value from a separate parameter.
@@ -96,13 +98,14 @@ pub struct:Plan = {
     // Issued once by the owning heap. Zero denotes an unbound plan.
     int32:owner;
     bool:eval_code;
+    bool:session;
     List<Layout>:scopes;
     List<Binding>:bindings;
     List<int64>:index;
 };
 
 pub func:new_plan = Plan() never fails {
-    pass Plan{ owner: 0i32, eval_code: false, scopes: raw list_init::<Layout>(4i64), bindings: raw list_init::<Binding>(4i64),
+    pass Plan{ owner: 0i32, eval_code: false, session: false, scopes: raw list_init::<Layout>(4i64), bindings: raw list_init::<Binding>(4i64),
         index: raw list_init::<int64>(1i64) };
 };
 
