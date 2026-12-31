@@ -1,0 +1,34 @@
+mod:lower;
+
+use "../syntax/scan.npk".*;
+use "../syntax/parse.npk".*;
+use "./chunk.npk".*;
+
+// Node IDs increase in postorder, including for long left-associated
+// expressions. Root IDs delimit statements and hence the Pop instructions.
+pub func:lower_script = NIL(Script->:p, Chunk->:c, int64:eof) never fails {
+    int64:statement = 0i64;
+    for (int64:i in 0i64...p.nodes.count) {
+        Node:n = p.nodes[i];
+        Token:t = n.token;
+        Op:op = Op.Const;
+        int64:arg = 0i64;
+        if (n.kind == Expr.Integer) {
+            arg = c.constants.count;
+            drop list_push(@c.constants, t.number);
+        } else if (n.kind == Expr.Positive) { op = Op.Pos; }
+        else if (n.kind == Expr.Negative) { op = Op.Neg; }
+        else if (n.kind == Expr.Mul) { op = Op.Mul; }
+        else if (n.kind == Expr.Add) { op = Op.Add; }
+        else if (n.kind == Expr.Sub) { op = Op.Sub; }
+        else if (n.kind == Expr.Log) { op = Op.Log; arg = 1i64; }
+        drop emit(c, op, arg, t.lo, t.hi);
+        if (i == p.roots[statement]) {
+            statement += 1i64;
+            if (statement < p.roots.count) { drop emit(c, Op.Pop, 0i64, t.lo, t.hi); }
+        }
+    }
+    if (p.roots.count == 0i64) { drop emit(c, Op.Undefined, 0i64, eof, eof); }
+    drop emit(c, Op.End, 0i64, eof, eof);
+    pass NIL;
+};

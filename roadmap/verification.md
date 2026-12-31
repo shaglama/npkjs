@@ -2,7 +2,7 @@
 
 ## Today's gates
 
-Run `scripts/test.sh` from a clean checkout. It checks the roadmap and runs the source-byte seed at both optimization levels. To exercise all downloads locally without installing packages, use `NPKJS_CI_SKIP_APT=1 .github/ci/setup-tools.sh` first. The default local toolchain script only bootstraps Nitpick. Local LLVM must already be present. Delete only the affected ignored cache under `.tools/` after diagnosing a mismatch. Changing a pin requires rebuilding cold, confirming provenance and comparing results with the old pin.
+Run `scripts/test.sh` from a clean checkout. It checks the roadmap and runs the byte seed, Nitpick core tests, generated arithmetic and CLI fixtures at both optimization levels. The optional `python3 tests/cli/differential.py` uses a local Node.js as a second opinion. To exercise all downloads locally without installing packages, use `NPKJS_CI_SKIP_APT=1 .github/ci/setup-tools.sh` first. The default local toolchain script only bootstraps Nitpick. Local LLVM must already be present. Delete only the affected ignored cache under `.tools/` after diagnosing a mismatch. Changing a pin requires rebuilding cold, confirming provenance and comparing results with the old pin.
 
 The [workflow](../.github/workflows/ci.yml) runs on hosted Ubuntu for every PR and push to main. Checkout persists no credentials. Cache keys include the compiler and setup files. Downloads and restored tool outputs are verified. Keep hosted checks deterministic and within the 30-minute limit. Split oversized suites into explicit shards with a final required `gates` aggregate that fails on absent, failed or cancelled shards. No timing, sibling checkouts, local analysis tools or external services are assumed on PRs.
 

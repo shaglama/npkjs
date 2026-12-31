@@ -1,0 +1,69 @@
+mod:run;
+
+use "../../.tools/npk/lib/nio.npk".*;
+use "../contracts.npk".*;
+use "../driver/io.npk".*;
+use "../code/chunk.npk".*;
+
+#[derive(Copy)]
+pub struct:Value = { bool:defined; flt64:number; };
+
+fixed Value:UNDEFINED = Value{ defined: false, number: 0.0f64 };
+
+func:show = bool(Value:v) never fails {
+    string:line = "undefined\n";
+    if (v.defined) {
+        if (v.number == 0.0f64 && (1.0f64 / v.number) < 0.0f64) { line = "-0\n"; }
+        else { line = (int_to_string(v.number =>! int64)) + "\n"; }
+    }
+    pass raw send_text(raw nio_stdout_fd(), line);
+};
+
+pub func:execute = NIL(Chunk->:c, int64:source_len, bool:print_result, Diagnostic->:d) never fails {
+    int64:peak = raw verify(c, source_len);
+    if (peak == 0i64) {
+        drop diagnose(d, INTERNAL, 0i64, "invalid bytecode");
+        pass NIL;
+    }
+    List<Value>:values = raw list_init::<Value>(peak);
+    for (int64:pc in 0i64...c.instructions.count) {
+        Instruction:ins = c.instructions[pc];
+        Op:op = ins.op;
+        if (op == Op.Const) {
+            drop list_push(@values, Value{ defined: true, number: c.constants[ins.operand] =>! flt64 });
+            continue;
+        }
+        if (op == Op.Undefined) { drop list_push(@values, UNDEFINED); continue; }
+        Value:b = raw list_pop(@values);
+        if (op == Op.Pop) { continue; }
+        if (op == Op.Log || op == Op.End) {
+            if ((op == Op.Log || print_result) && !(raw show(b))) {
+                drop diagnose(d, IO_ERROR, ins.lo, "cannot write standard output");
+                pass NIL;
+            }
+            if (op == Op.End) { pass NIL; }
+            drop list_push(@values, UNDEFINED);
+            continue;
+        }
+        Value:a = b;
+        if (op != Op.Pos && op != Op.Neg) { a = raw list_pop(@values); }
+        if (!a.defined || !b.defined) {
+            drop diagnose(d, UNSUPPORTED, ins.lo, "arithmetic on undefined");
+            pass NIL;
+        }
+        // Binary64 preserves the sign of zero. The current subset admits
+        // only exact integer results, so printing can still use int_to_string.
+        flt64:v = b.number;
+        if (op == Op.Neg) { v = -b.number; }
+        else if (op == Op.Add) { v = a.number + b.number; }
+        else if (op == Op.Sub) { v = a.number - b.number; }
+        else if (op == Op.Mul) { v = a.number * b.number; }
+        if (v < -(MAX_INTEGER =>! flt64) || v > (MAX_INTEGER =>! flt64)) {
+            drop diagnose(d, LIMIT_ERROR, ins.lo, "integer result out of range");
+            pass NIL;
+        }
+        drop list_push(@values, Value{ defined: true, number: v });
+    }
+    drop diagnose(d, INTERNAL, 0i64, "missing completion");
+    pass NIL;
+};

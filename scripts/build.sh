@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/common.sh
+if [[ $# == 0 ]]; then set -- -O2 src/npkjs.npk; fi
 [[ $# == 2 && $1 =~ ^-O[02]$ && $2 == *.npk ]] || die "usage: scripts/build.sh -O0|-O2 program.npk"
 scripts/toolchain.sh
 out="build/${1#-}/$(basename "$2" .npk)"

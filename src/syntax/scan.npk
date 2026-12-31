@@ -1,0 +1,78 @@
+mod:scan;
+
+use "../contracts.npk".*;
+
+#[derive(Copy)]
+pub enum:Kind = {
+    Eof; Number; Plus; Minus; Star; Left; Right; Semi; Dot; Console; Log;
+    Invalid; Unsupported; TooBig;
+};
+
+#[derive(Copy)]
+pub struct:Token = {
+    Kind:kind;
+    int64:lo;
+    int64:hi;
+    int64:number;
+};
+
+func:token = Token(Kind:k, int64:lo, int64:hi) never fails {
+    pass Token{ kind: k, lo: lo, hi: hi, number: 0i64 };
+};
+
+func:digit = bool(uint8:b) never fails { pass b >= 48u8 && b <= 57u8; };
+
+func:name_byte = bool(uint8:b) never fails {
+    pass (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+        || b == 36u8 || b == 95u8 || b >= 128u8;
+};
+
+pub func:scan_token = Token(string:s, int64:from) never fails {
+    int64:i = from;
+    while (i < s.len) decreases s.len - i {
+        uint8:w = s.ptr[i];
+        if (w != 32u8 && w != 9u8 && w != 10u8 && w != 13u8) { break; }
+        i += 1i64;
+    }
+    if (i == s.len) { pass raw token(Kind.Eof, i, i); }
+    int64:lo = i;
+    uint8:b = s.ptr[i];
+    i += 1i64;
+    if (raw digit(b)) {
+        int64:v = (b => int64) - 48i64;
+        while (i < s.len && raw digit(s.ptr[i])) decreases s.len - i {
+            if (b == 48u8) { pass raw token(Kind.Unsupported, lo, i + 1i64); }
+            int64:d = (s.ptr[i] => int64) - 48i64;
+            if (v > (MAX_INTEGER - d) / 10i64) { pass raw token(Kind.TooBig, i, i + 1i64); }
+            v = v * 10i64 + d;
+            i += 1i64;
+        }
+        if (i < s.len && (s.ptr[i] == 46u8 || raw name_byte(s.ptr[i]))) {
+            pass raw token(Kind.Unsupported, lo, i + 1i64);
+        }
+        pass Token{ kind: Kind.Number, lo: lo, hi: i, number: v };
+    }
+    if (raw name_byte(b)) {
+        while (i < s.len && (raw name_byte(s.ptr[i]) || raw digit(s.ptr[i]))) decreases s.len - i {
+            i += 1i64;
+        }
+        string:name = string_slice(s, lo, i) ?| "";
+        if (string_equals(name, "console")) { pass raw token(Kind.Console, lo, i); }
+        if (string_equals(name, "log")) { pass raw token(Kind.Log, lo, i); }
+        pass raw token(Kind.Unsupported, lo, i);
+    }
+    if (b == 43u8 || b == 45u8 || b == 42u8) {
+        if (i < s.len && (s.ptr[i] == b || s.ptr[i] == 61u8)) {
+            pass raw token(Kind.Unsupported, lo, i + 1i64);
+        }
+        if (b == 43u8) { pass raw token(Kind.Plus, lo, i); }
+        if (b == 45u8) { pass raw token(Kind.Minus, lo, i); }
+        pass raw token(Kind.Star, lo, i);
+    }
+    if (b == 40u8) { pass raw token(Kind.Left, lo, i); }
+    if (b == 41u8) { pass raw token(Kind.Right, lo, i); }
+    if (b == 59u8) { pass raw token(Kind.Semi, lo, i); }
+    if (b == 46u8) { pass raw token(Kind.Dot, lo, i); }
+    if (b == 0u8) { pass raw token(Kind.Invalid, lo, i); }
+    pass raw token(Kind.Unsupported, lo, i);
+};

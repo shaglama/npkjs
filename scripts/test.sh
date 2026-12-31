@@ -12,3 +12,16 @@ for mode in O0 O2; do
     cmp /dev/null "build/$mode/stderr"
 done
 echo "Nitpick byte I/O passed at -O0 and -O2"
+
+printf '5\n' > build/core.expected
+for mode in O0 O2; do
+    scripts/build.sh "-$mode" tests/unit/core.npk
+    timeout 10s "build/$mode/core" > "build/$mode/core.actual" 2> "build/$mode/core.stderr"
+    cmp build/core.expected "build/$mode/core.actual"
+    cmp /dev/null "build/$mode/core.stderr"
+    echo "Source, AST, bytecode and VM checks passed at -$mode"
+
+    scripts/build.sh "-$mode" src/npkjs.npk
+    python3 tests/cli/arithmetic.py "build/$mode/npkjs"
+    python3 tests/cli/check.py "build/$mode/npkjs"
+done

@@ -19,7 +19,7 @@ Start with a typed instruction record containing opcode, two signed indices and 
 | First instructions | Stack effect, bottom to top | Contract |
 | --- | --- | --- |
 | `Const k` | empty → value | Constant pool index in range. |
-| `Pos`, `Neg` | a → result | Preserve signed zero once Number support lands. |
+| `Pos`, `Neg` | a → result | Preserve signed zero. |
 | `Add`, `Sub`, `Mul` | a b → result | Pop right then left. Later use JS conversions in spec order. |
 | `Log n` | n values → undefined | Temporary first-program intrinsic, replaced by normal property lookup and call in 05.02. |
 | `Pop` | a → empty | Discard a completed non-final statement. |
@@ -31,7 +31,7 @@ Frames store realm, function, PC, stack base, environment, receiver, new target 
 
 ## Values, references and the heap
 
-Begin with a discriminated value and separate payload fields. Use `flt64` for Number after the small exact-integer subset. Keep undefined, null, boolean, string, symbol, BigInt and object distinct. Private names, missing properties, holes, uninitialized bindings and absent descriptor fields are internal states. Never encode them as user-visible undefined. Keep SameValue, SameValueZero, strict and abstract equality separate. Representation changes require differential evidence for all four.
+Begin with a discriminated value and separate payload fields. Use `flt64` for Number, including the small exact-integer subset. Keep undefined, null, boolean, string, symbol, BigInt and object distinct. Private names, missing properties, holes, uninitialized bindings and absent descriptor fields are internal states. Never encode them as user-visible undefined. Keep SameValue, SameValueZero, strict and abstract equality separate. Representation changes require differential evidence for all four.
 
 1. Use nominal index types. Slot zero means absent. Heap references carry slot and generation with a checked lookup. Reuse increments the generation and retires the slot on overflow. Handles contain no owning Nitpick strings or lists. Heap entries own their variable storage exactly once. Reacquire any entry after possible allocation, callback or list growth.
 2. Start with non-moving mark and sweep and an explicit gray worklist. At a safe point trace realm intrinsics, active stacks, locals, captures, pending completions, constants, handles held by native code, jobs, registered I/O, live modules and suspended continuations. A scoped root stack must unwind to its saved length on every exit, including exceptions. Push temporaries before an operation that can allocate. Mark before following edges. Avoid guest calls while collecting.

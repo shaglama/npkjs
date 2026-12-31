@@ -1,0 +1,52 @@
+mod:io;
+
+use "../../.tools/npk/lib/nio.npk".*;
+
+use "../contracts.npk".*;
+
+// Use the unbuffered descriptor path. A failed write must reach the caller.
+pub func:send_text = bool(fd:sink, string:text) never fails {
+    fixed uint8[]:bytes = string_bytes(text);
+    int64:off = 0i64;
+    // A partial write advances the window and an interruption retries it.
+    while (off < bytes.len) unbounded {
+        fixed uint8[]:part = bytes[off...bytes.len];
+        Result<int64>:r = write(sink, part.ptr, part.len);
+        if (r.is_error) {
+            if (r.err == Interrupted) { continue; }
+            pass false;
+        }
+        if (r.value == 0i64) { pass false; }
+        off += r.value;
+    }
+    pass true;
+};
+
+pub func:report = int32(int32:code, string:msg) never fails {
+    if (!(raw send_text(raw nio_stderr_fd(), "npkjs: " + msg + "\n"))) { pass IO_ERROR; }
+    pass code;
+};
+
+// One extra byte distinguishes exact fit from truncation, even on a pipe.
+pub func:load_bytes = int32(fd:src, string->:body) never fails {
+    buffer:buf = buffer_new(MAX_SOURCE + 1i64);
+    int64:used = 0i64;
+    // Each successful read advances used. A signal can interrupt any read.
+    while (used <= MAX_SOURCE) unbounded {
+        uint8[]:room = buf[used...buf.len];
+        Result<int64>:r = read(src, room.ptr, room.len);
+        if (r.is_error) {
+            if (r.err == Interrupted) { continue; }
+            if (r.err == IoEof) {
+                string:view = string_from_bytes(buf.ptr, buf.len);
+                Result<string>:copy = string_slice(view, 0i64, used);
+                if (copy.is_error) { pass INTERNAL; }
+                <-body = move(copy.value);
+                pass OK;
+            }
+            pass raw report(IO_ERROR, "cannot read source");
+        }
+        used += r.value;
+    }
+    pass raw report(LIMIT_ERROR, "source exceeds 1048576 bytes");
+};

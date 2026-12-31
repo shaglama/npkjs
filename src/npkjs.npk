@@ -1,0 +1,64 @@
+mod:npkjs;
+
+use "../.tools/npk/lib/nio.npk".*;
+use "./contracts.npk".*;
+use "./source/lines.npk".*;
+use "./syntax/scan.npk".*;
+use "./syntax/parse.npk".*;
+use "./code/chunk.npk".*;
+use "./code/lower.npk".*;
+use "./vm/run.npk".*;
+use "./driver/io.npk".*;
+use "./driver/cli.npk".*;
+
+func:run_input = int32(Input->:input) never fails {
+    if (input.body.len > MAX_SOURCE) { pass raw report(LIMIT_ERROR, "source exceeds 1048576 bytes"); }
+    List<int64>:starts = raw list_init::<int64>(32i64);
+    Script:p = raw new_script();
+    drop index_source(input.body, @starts, @p.diag);
+    if (p.diag.code == OK) { drop parse_script(@p, input.body); }
+    if (p.diag.code == OK && input.mode != Mode.Check) {
+        Chunk:c = raw new_chunk();
+        drop lower_script(@p, @c, input.body.len);
+        drop execute(@c, input.body.len, input.mode == Mode.Print, @p.diag);
+    }
+    if (p.diag.code == OK) { pass OK; }
+    string:category = "InternalError";
+    if (p.diag.code == SYNTAX) { category = "SyntaxError"; }
+    if (p.diag.code == UNSUPPORTED) { category = "Unsupported"; }
+    if (p.diag.code == LIMIT_ERROR) { category = "LimitError"; }
+    if (p.diag.code == IO_ERROR) { category = "InputOutputError"; }
+    string:place = raw location(input.body, @starts, p.diag.offset);
+    string:msg = input.label + ":" + place + ": " + category + ": " + p.diag.message + "\n";
+    if (!(raw send_text(raw nio_stderr_fd(), msg))) { pass IO_ERROR; }
+    pass p.diag.code;
+};
+
+func:main = int32(cstring[]:argv) {
+    Input:input = Input{ mode: Mode.Run, label: "", body: "", ready: false };
+    int32:status = raw read_args(argv, @input);
+    if (status != OK || !input.ready) { exit status; }
+    exit raw run_input(@input);
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (RequiresViolated)  { exit 83i32; },
+        (IntOverflow)       { exit 84i32; },
+        (CastRange)         { exit 91i32; },
+        (LimitViolated)     { exit 90i32; },
+        (OutOfBounds)       { exit 85i32; },
+        (DecreasesViolated) { exit 86i32; },
+        (ShiftRange)        { exit 87i32; },
+        (DivByZero)         { exit 88i32; },
+        (DivOverflow)       { exit 89i32; },
+        (HeapOom)           { exit 92i32; },
+        (HeapBadRequest)    { exit 93i32; },
+        (Unreachable)       { exit 94i32; },
+        (WildLeak)          { exit 95i32; },
+        (StackExhausted)    { exit 96i32; },
+        (MachineFault)      { exit 97i32; },
+        (*)                 { exit 99i32; }
+    }
+    exit 99i32;
+};

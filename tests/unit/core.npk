@@ -1,0 +1,100 @@
+mod:core;
+
+use "../../src/contracts.npk".*;
+use "../../src/source/lines.npk".*;
+use "../../src/syntax/scan.npk".*;
+use "../../src/syntax/parse.npk".*;
+use "../../src/code/chunk.npk".*;
+use "../../src/code/lower.npk".*;
+use "../../src/vm/run.npk".*;
+
+func:main = int32(cstring[]:_~argv) {
+    // Neither a CRLF nor an astral character advances the column by its byte length.
+    string:s = "a\r\n🌍\r1";
+    List<int64>:starts = raw list_init::<int64>(1i64);
+    Diagnostic:d = raw no_error();
+    drop index_source(s, @starts, @d);
+    if (d.code != OK || starts.count != 3i64 || starts[1i64] != 3i64 || starts[2i64] != 8i64) { exit 10i32; }
+    if (!string_equals(raw location(s, @starts, 7i64), "2:3")) { exit 11i32; }
+
+    string:input = "\r\n12+3";
+    Token:t = raw scan_token(input, 0i64);
+    if (t.kind != Kind.Number || t.lo != 2i64 || t.hi != 4i64 || t.number != 12i64) { exit 12i32; }
+    Token:plus = raw scan_token(input, t.hi);
+    if (plus.kind != Kind.Plus || plus.lo != 4i64 || plus.hi != 5i64) { exit 13i32; }
+    Token:eof = raw scan_token(input, input.len);
+    if (eof.kind != Kind.Eof || eof.lo != 6i64 || eof.hi != 6i64) { exit 14i32; }
+
+    Script:tree = raw new_script();
+    drop parse_script(@tree, "8-3-2");
+    if (tree.diag.code != OK || tree.roots.count != 1i64 || tree.nodes.count != 5i64) { exit 15i32; }
+    Node:root = tree.nodes[tree.roots[0i64]];
+    if (root.kind != Expr.Sub || root.left != 2i64 || root.right != 3i64) { exit 16i32; }
+    if (tree.nodes[root.left].kind != Expr.Sub || tree.nodes[root.right].token.number != 2i64) { exit 17i32; }
+
+    Script:p = raw new_script();
+    drop parse_script(@p, "2+3*4");
+    if (p.diag.code != OK) { exit 18i32; }
+    Chunk:c = raw new_chunk();
+    drop lower_script(@p, @c, 5i64);
+    if ((raw verify(@c, 5i64)) != 3i64 || c.instructions.count != 6i64) { exit 19i32; }
+    for (int64:i in 0i64...3i64) {
+        if (c.instructions[i].op != Op.Const || c.instructions[i].operand != i) { exit 20i32; }
+        if (c.constants[i] != i + 2i64) { exit 21i32; }
+    }
+    if (c.instructions[3i64].op != Op.Mul || c.instructions[3i64].lo != 3i64) { exit 22i32; }
+    if (c.instructions[4i64].op != Op.Add || c.instructions[4i64].lo != 1i64) { exit 23i32; }
+    if (c.instructions[5i64].op != Op.End) { exit 24i32; }
+
+    // A hand-built program, independent of the parser and emitter.
+    Chunk:manual = raw new_chunk();
+    drop list_push(@manual.constants, 7i64);
+    drop list_push(@manual.constants, 2i64);
+    drop emit(@manual, Op.Const, 0i64, 0i64, 1i64);
+    drop emit(@manual, Op.Const, 1i64, 2i64, 3i64);
+    drop emit(@manual, Op.Sub, 0i64, 1i64, 2i64);
+    if ((raw verify(@manual, 3i64)) != 0i64) { exit 25i32; }
+    drop emit(@manual, Op.End, 0i64, 3i64, 3i64);
+    if ((raw verify(@manual, 3i64)) != 2i64) { exit 26i32; }
+    drop execute(@manual, 3i64, true, @d);
+    if (d.code != OK) { exit 27i32; }
+
+    manual.instructions[0i64].operand = manual.constants.count;
+    if ((raw verify(@manual, 3i64)) != 0i64) { exit 28i32; }
+    manual.instructions[0i64].operand = -1i64;
+    if ((raw verify(@manual, 3i64)) != 0i64) { exit 29i32; }
+    manual.instructions[0i64].operand = 0i64;
+    manual.instructions[0i64].op = Op.Pop;
+    if ((raw verify(@manual, 3i64)) != 0i64) { exit 30i32; }
+    manual.instructions[0i64].op = Op.Const;
+    manual.instructions[2i64].op = Op.Neg;
+    if ((raw verify(@manual, 3i64)) != 0i64) { exit 31i32; }
+    manual.instructions[2i64].op = Op.Sub;
+    if ((raw verify(@manual, 2i64)) != 0i64) { exit 32i32; }
+    drop emit(@manual, Op.Pop, 0i64, 3i64, 3i64);
+    drop execute(@manual, 3i64, false, @d);
+    if (d.code != INTERNAL) { exit 33i32; }
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (RequiresViolated)  { exit 83i32; },
+        (IntOverflow)       { exit 84i32; },
+        (CastRange)         { exit 91i32; },
+        (LimitViolated)     { exit 90i32; },
+        (OutOfBounds)       { exit 85i32; },
+        (DecreasesViolated) { exit 86i32; },
+        (ShiftRange)        { exit 87i32; },
+        (DivByZero)         { exit 88i32; },
+        (DivOverflow)       { exit 89i32; },
+        (HeapOom)           { exit 92i32; },
+        (HeapBadRequest)    { exit 93i32; },
+        (Unreachable)       { exit 94i32; },
+        (WildLeak)          { exit 95i32; },
+        (StackExhausted)    { exit 96i32; },
+        (MachineFault)      { exit 97i32; },
+        (*)                 { exit 99i32; }
+    }
+    exit 99i32;
+};

@@ -1,0 +1,127 @@
+mod:parse;
+
+use "../contracts.npk".*;
+use "./scan.npk".*;
+
+#[derive(Copy)]
+pub enum:Expr = { Integer; Positive; Negative; Add; Sub; Mul; Log; };
+
+#[derive(Copy)]
+pub struct:Node = {
+    Expr:kind;
+    Token:token;
+    int64:left;
+    int64:right;
+};
+
+pub struct:Script = {
+    Token:look;
+    List<Node>:nodes;
+    List<int64>:roots;
+    Diagnostic:diag;
+};
+
+pub func:new_script = Script() never fails {
+    pass Script{
+        look: Token{ kind: Kind.Eof, lo: 0i64, hi: 0i64, number: 0i64 },
+        nodes: raw list_init::<Node>(32i64), roots: raw list_init::<int64>(8i64),
+        diag: raw no_error()
+    };
+};
+
+func:advance = NIL(Script->:p, string:s) never fails {
+    Token:t = raw scan_token(s, p.look.hi);
+    p.look = t;
+    if (t.kind == Kind.TooBig) { drop diagnose(@p.diag, LIMIT_ERROR, t.lo, "integer literal out of range"); }
+    if (t.kind == Kind.Unsupported) { drop diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token"); }
+    if (t.kind == Kind.Invalid) { drop diagnose(@p.diag, SYNTAX, t.lo, "unexpected NUL"); }
+    pass NIL;
+};
+
+func:expect = bool(Script->:p, string:s, Kind:kind, string:message) never fails {
+    if (p.diag.code != OK) { pass false; }
+    if (p.look.kind != kind) {
+        drop diagnose(@p.diag, SYNTAX, p.look.lo, message);
+        pass false;
+    }
+    drop advance(p, s);
+    pass true;
+};
+
+// Append in evaluation order. No recursion is needed to lower a long left spine.
+func:node = int64(Script->:p, Expr:kind, Token:t, int64:left, int64:right) never fails {
+    int64:id = p.nodes.count;
+    drop list_push(@p.nodes, Node{ kind: kind, token: t, left: left, right: right });
+    pass id;
+};
+
+func:precedence = int64(Kind:k) never fails {
+    if (k == Kind.Star) { pass 2i64; }
+    if (k == Kind.Plus || k == Kind.Minus) { pass 1i64; }
+    pass 0i64;
+};
+
+// Nesting counts prefix operators, parentheses and calls. Binary recursion
+// strictly increases the minimum precedence, so it adds at most two levels.
+func:expression = int64(Script->:p, string:s, int64:minimum, int64:depth) never fails {
+    if (p.diag.code != OK) { pass -1i64; }
+    Token:t = p.look;
+    if (depth > MAX_DEPTH) {
+        drop diagnose(@p.diag, LIMIT_ERROR, t.lo, "expression nesting exceeds 128");
+        pass -1i64;
+    }
+    int64:left = -1i64;
+    if (t.kind == Kind.Number) {
+        left = raw node(p, Expr.Integer, t, -1i64, -1i64);
+        drop advance(p, s);
+    } else if (t.kind == Kind.Plus || t.kind == Kind.Minus) {
+        drop advance(p, s);
+        int64:child = raw expression(p, s, 3i64, depth + 1i64);
+        if (p.diag.code != OK) { pass -1i64; }
+        Expr:kind = is (t.kind == Kind.Plus) : Expr.Positive : Expr.Negative;
+        left = raw node(p, kind, t, child, -1i64);
+    } else if (t.kind == Kind.Left || t.kind == Kind.Console) {
+        drop advance(p, s);
+        if (t.kind == Kind.Console) {
+            if (!(raw expect(p, s, Kind.Dot, "expected '.' after console"))) { pass -1i64; }
+            if (!(raw expect(p, s, Kind.Log, "expected log"))) { pass -1i64; }
+            if (!(raw expect(p, s, Kind.Left, "expected '(' after log"))) { pass -1i64; }
+        }
+        left = raw expression(p, s, 1i64, depth + 1i64);
+        if (!(raw expect(p, s, Kind.Right, "expected ')'"))) { pass -1i64; }
+        if (t.kind == Kind.Console) { left = raw node(p, Expr.Log, t, left, -1i64); }
+    } else {
+        drop diagnose(@p.diag, SYNTAX, t.lo, "expected expression");
+        pass -1i64;
+    }
+    // Every turn consumes a binary operator and its right operand.
+    while (p.diag.code == OK) unbounded {
+        Token:op = p.look;
+        int64:prec = raw precedence(op.kind);
+        if (prec < minimum) { break; }
+        drop advance(p, s);
+        int64:right = raw expression(p, s, prec + 1i64, depth);
+        if (p.diag.code != OK) { pass -1i64; }
+        Expr:binary = Expr.Add;
+        if (op.kind == Kind.Minus) { binary = Expr.Sub; }
+        if (op.kind == Kind.Star) { binary = Expr.Mul; }
+        left = raw node(p, binary, op, left, right);
+    }
+    pass left;
+};
+
+pub func:parse_script = NIL(Script->:p, string:s) never fails {
+    drop advance(p, s);
+    // Empty statements preserve the most recent non-empty completion.
+    while (p.diag.code == OK && p.look.kind != Kind.Eof) decreases s.len - p.look.lo {
+        if (p.look.kind == Kind.Semi) { drop advance(p, s); continue; }
+        int64:root = raw expression(p, s, 1i64, 0i64);
+        if (p.diag.code != OK) { break; }
+        drop list_push(@p.roots, root);
+        if (p.look.kind != Kind.Eof && p.look.kind != Kind.Semi) {
+            drop diagnose(@p.diag, SYNTAX, p.look.lo, "expected ';' between statements");
+            break;
+        }
+    }
+    pass NIL;
+};
