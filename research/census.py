@@ -6,9 +6,11 @@ import tarfile
 from collections import Counter
 from pathlib import Path
 
-REVISION = "3bdf15a6e251c469fea90cc613486b84272785a7"
-ARCHIVE = "85e9e9fecb4ccfcb45271d563a928643750b6b6a556a97d8571f934999956dd6"
-MANIFEST = "e96cf766cf2bed826940dda018557f85468a4077c321e880e7e96a9460cdc94e"
+PINS = Path(__file__).resolve().parents[1] / ".github/ci/pins.env"
+pins = dict(line.split("=", 1) for line in PINS.read_text().splitlines() if line.startswith("TEST262_"))
+REVISION = pins["TEST262_COMMIT"]
+ARCHIVE = pins["TEST262_SHA256"]
+MANIFEST = pins["TEST262_PATHS_SHA256"]
 
 
 def main(path):

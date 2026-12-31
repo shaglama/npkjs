@@ -11,7 +11,7 @@ Variables, strings, functions, modules and async I/O are still ahead. See [progr
 
 ## Build and run
 
-Use x86-64 Linux, Git, Bash, Python 3.10+, standard GNU utilities including `timeout`, `flock` from util-linux, and **LLVM 20.1.8** with `llc`, `opt` and `ld.lld`. See [Nitpick's installation guide](https://github.com/alternative-intelligence-cp/nitpick/blob/2ab8d2c4b258d516400371dc8211d513b915d3cf/INSTALL.md).
+Use x86-64 Linux, Git, Bash, standard GNU utilities including `timeout`, `flock` from util-linux, and **LLVM 20.1.8** with `llc`, `opt` and `ld.lld`. See [Nitpick's installation guide](https://github.com/alternative-intelligence-cp/nitpick/blob/2ab8d2c4b258d516400371dc8211d513b915d3cf/INSTALL.md).
 
 ```sh
 git clone https://github.com/shaglama/npkjs.git
@@ -40,7 +40,7 @@ The current [subset](roadmap/runtime.md) requires semicolons between statements.
 
 ## Test the engine
 
-Run `scripts/test.sh` to build and check both `-O0` and `-O2`. The suite checks [byte I/O](tests/seed.npk), [tokens, syntax trees and bytecode](tests/unit/core.npk), [CLI behavior](tests/cli/check.py) and [generated expressions](tests/cli/arithmetic.py). The optional `python3 tests/cli/differential.py` compares 3,000 expressions against a locally installed Node.js and checks both builds on 1,000 byte inputs.
+Install curl and CPython 3.10–3.14 with pip on a glibc system. Run `scripts/test.sh` to build and check both `-O0` and `-O2`. The first run downloads the pinned Test262 archive and a hashed PyYAML wheel. [Test262 discovery](tests/test262/README.md) checks the manifest and runner rules. All upstream variants remain pending. The suite checks [byte I/O](tests/seed.npk), [tokens, syntax trees and bytecode](tests/unit/core.npk), [CLI behavior](tests/cli/check.py) and [generated expressions](tests/cli/arithmetic.py). The optional `python3 tests/cli/differential.py` compares 3,000 expressions against a locally installed Node.js and checks both builds on 1,000 byte inputs.
 
 ## What we're building
 

@@ -28,12 +28,12 @@ These observed local revisions are research references. Record full commits and 
 
 ## Test inventory
 
-The [June 2026 standard](https://262.ecma-international.org/17.0/) sets the language target. The [Test262 snapshot](https://github.com/tc39/test262/tree/3bdf15a6e251c469fea90cc613486b84272785a7) includes separate suites and proposals. Count regular `test/**/*.js` paths excluding `*_FIXTURE.js`. These counts describe files, before variants, eligibility or execution.
+The [June 2026 standard](https://262.ecma-international.org/17.0/) sets the language target. The [Test262 snapshot](https://github.com/tc39/test262/tree/3bdf15a6e251c469fea90cc613486b84272785a7) includes separate suites and proposals. Count regular `test/**/*.js` paths excluding `*_FIXTURE.js`. These counts describe the original suffix-based sample. [Full discovery](../tests/test262/README.md) also accounts for one extensionless test and 19 further fixtures.
 
 ```sh
-mkdir -p .tools/research
-curl -fsSL --retry 3 https://codeload.github.com/tc39/test262/tar.gz/3bdf15a6e251c469fea90cc613486b84272785a7 -o .tools/research/test262.tar.gz
-python3 research/census.py .tools/research/test262.tar.gz
+mkdir -p .tools/test262
+curl -fsSL --retry 3 https://codeload.github.com/tc39/test262/tar.gz/3bdf15a6e251c469fea90cc613486b84272785a7 -o .tools/test262/test262.tar.gz
+python3 research/census.py .tools/test262/test262.tar.gz
 ```
 
 | Directory | Candidate files |
@@ -46,4 +46,4 @@ python3 research/census.py .tools/research/test262.tar.gz
 | staging | 1,487 |
 | **Total** | **54,111** |
 
-There were 295 additional JS fixtures. [The counter](census.py) verifies the archive and sorted UTF-8 path manifest with LF endings. Investigate transport changes before updating a digest. Preserve [upstream notices](https://github.com/tc39/test262/blob/3bdf15a6e251c469fea90cc613486b84272785a7/LICENSE) with any redistributed material. Regular bootstrap checks need no such download.
+There were 295 additional JS fixtures. [The counter](census.py) verifies the archive and sorted UTF-8 path manifest with LF endings. Investigate transport changes before updating a digest. Preserve [upstream notices](https://github.com/tc39/test262/blob/3bdf15a6e251c469fea90cc613486b84272785a7/LICENSE) with any redistributed material. The compiler bootstrap needs no test archive. The full test command now downloads its own verified copy.
