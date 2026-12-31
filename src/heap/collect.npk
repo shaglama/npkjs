@@ -1,0 +1,88 @@
+mod:collect;
+
+use "../value/value.npk".*;
+use "./slots.npk".*;
+
+// Mark on first discovery. The free list uses only empty slots, so the
+// same link in a live slot can carry the worklist at no extra byte cost.
+func:mark = bool(Heap->:h, HeapSlot->:gray, HeapHandle:ref, ValueKind:kind) never fails {
+    int64:i = raw slot_index(h, ref, kind);
+    if (i < 0i64) { pass false; }
+    if (!h.cells[i].marked) {
+        h.cells[i].marked = true;
+        h.cells[i].next_free = <-gray;
+        <-gray = ref.slot;
+    }
+    pass true;
+};
+
+func:mark_value = bool(Heap->:h, HeapSlot->:gray, Value:v) never fails {
+    if (!(raw is_reference_kind(v.kind))) { pass raw absent_handle(v.handle); }
+    pass raw mark(h, gray, v.handle, v.kind);
+};
+
+func:mark_values = bool(Heap->:h, HeapSlot->:gray, fixed Value[]:values) never fails {
+    for (int64:i in 0i64...values.len) {
+        if (!(raw mark_value(h, gray, values[i]))) { pass false; }
+    }
+    pass true;
+};
+
+// Owners supply borrowed views at the safe point. The heap never keeps
+// pointers into a growable stack or code arena. Atom buckets are weak.
+func:trace = bool(Heap->:h, fixed Value[]:constants, fixed Value[]:operands, fixed Value[]:realms) never fails {
+    HeapSlot:gray = HeapSlot{ index: 0u32 };
+    for (int64:i in 0i64...h.roots.count) {
+        HeapHandle:ref = h.roots[i];
+        if (!(raw mark(h, @gray, ref, ref.kind))) { pass false; }
+    }
+    if (!(raw mark_values(h, @gray, constants))) { pass false; }
+    if (!(raw mark_values(h, @gray, operands))) { pass false; }
+    if (!(raw mark_values(h, @gray, realms))) { pass false; }
+    int64:left = h.live;
+    while (gray.index != 0u32) decreases left {
+        int64:i = (gray.index => int64) - 1i64;
+        gray = h.cells[i].next_free;
+        h.cells[i].next_free = HeapSlot{ index: 0u32 };
+        int64:n = raw field_count(h.cells[i].fields);
+        for (int64:j in 0i64...n) {
+            Value:child = raw field_at(h.cells[i].fields, j);
+            if (!(raw mark_value(h, @gray, child))) { pass false; }
+        }
+        left -= 1i64;
+    }
+    pass true;
+};
+
+pub func:collect_heap = bool(Heap->:h, fixed Value[]:constants, fixed Value[]:operands, fixed Value[]:realms) never fails {
+    if (!(raw trace(h, constants, operands, realms))) {
+        // A stale or mistyped edge is an engine error. Roll back the marks
+        // and pending links before reporting it. Nothing has been swept.
+        for (int64:i in 0i64...h.cells.count) {
+            if (h.cells[i].marked) {
+                h.cells[i].marked = false;
+                h.cells[i].next_free = HeapSlot{ index: 0u32 };
+            }
+        }
+        pass false;
+    }
+    int64:before = h.live;
+    int64:bytes = h.aux_bytes;
+    for (int64:i in 0i64...h.cells.count) {
+        if (h.cells[i].kind == ValueKind.Empty) { continue; }
+        if (h.cells[i].marked) {
+            h.cells[i].marked = false;
+            continue;
+        }
+        HeapHandle:ref = HeapHandle{
+            slot: HeapSlot{ index: (i + 1i64) =>! uint32 },
+            generation: h.cells[i].generation, kind: h.cells[i].kind
+        };
+        if (!(raw release_slot(h, ref))) { !!! Unreachable; }
+    }
+    h.gc = CollectionStats{
+        cycles: h.gc.cycles + 1i64, marked: h.live,
+        freed: before - h.live, freed_bytes: bytes - h.aux_bytes
+    };
+    pass true;
+};

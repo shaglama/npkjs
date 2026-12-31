@@ -63,12 +63,25 @@ func:matches = bool(buffer:data, fixed uint16[]:units) never fails {
     pass true;
 };
 
+func:hash_unit = int64(int64:hash, int64:code_unit) never fails {
+    pass (hash * 16777619i64 + code_unit) % 4294967291i64;
+};
+
+// Recompute an atom's hash from its stored units for the heap verifier.
+pub func:text_hash = int64(buffer:data) never fails {
+    int64:hash = 0i64;
+    for (int64:i in 0i64...(data.len / 2i64)) {
+        hash = raw hash_unit(hash, raw read_unit(data, i));
+    }
+    pass hash;
+};
+
 // The input belongs to the caller (typically Script.units), never a view
 // into the heap. Compare every unit after a hash hit, including U+0000.
 pub func:intern_string = HeapHandle?(Heap->:h, fixed uint16[]:units) never fails {
     int64:hash = 0i64;
     for (int64:i in 0i64...units.len) {
-        hash = (hash * 16777619i64 + (units[i] => int64)) % 4294967291i64;
+        hash = raw hash_unit(hash, units[i] => int64);
     }
     HeapSlot:slot = h.buckets[hash % h.buckets.count];
     int64:left = h.atoms;

@@ -191,6 +191,10 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check(["-p", "'x' + (1+2)"], b"x3\n")
     check(["-p", "console.log('before') + '!'"], b"before\nundefined!\n")
     check(["-p", "'seen ' + console.log('first')"], b"first\nseen undefined\n")
+    # Over 72 MiB of intermediate UTF-16 data. The computed prefix lives
+    # below the accumulator on the stack. Only the pool retains the suffix.
+    chain = "+".join(["'x'"] * 8700)
+    check(["-p", f"('L'+1)+({chain})+'R'"], b"L1" + b"x" * 8700 + b"R\n")
     fail("console.log(1); +('2')", 17, "numeric conversion of strings", 4, "Unsupported")
     fail("console.log(1); ('x'+3)*2", 24, "numeric conversion of strings", 4, "Unsupported")
     fail("'a' + 1n", 7, "unsupported numeric literal", 4, "Unsupported")

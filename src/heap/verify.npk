@@ -1,0 +1,102 @@
+mod:verify;
+
+use "../value/value.npk".*;
+use "./slots.npk".*;
+use "./utf16.npk".*;
+
+// Debug checks run between collections. Walk each list with a hard bound
+// before using a link. Matching the independently counted totals then
+// proves that no free slot or atom is missing.
+func:check_free_list = bool(Heap->:h, int64:expected) never fails {
+    HeapSlot:slot = h.free_head;
+    int64:left = expected;
+    while (slot.index != 0u32) decreases left {
+        int64:i = (slot.index => int64) - 1i64;
+        if (left == 0i64 || i >= h.cells.count || h.cells[i].kind != ValueKind.Empty
+            || h.cells[i].generation.serial == 4294967295u32) { pass false; }
+        slot = h.cells[i].next_free;
+        left -= 1i64;
+    }
+    pass left == 0i64;
+};
+
+func:check_buckets = bool(Heap->:h, int64:expected) never fails {
+    if (h.buckets.count < 1i64 || h.buckets.count != h.buckets.cap
+        || h.atoms != expected || h.atoms > h.buckets.count) { pass false; }
+    int64:left = expected;
+    for (int64:b in 0i64...h.buckets.count) {
+        HeapSlot:slot = h.buckets[b];
+        HeapSlot:prev = HeapSlot{ index: 0u32 };
+        while (slot.index != 0u32) decreases left {
+            int64:i = (slot.index => int64) - 1i64;
+            if (left == 0i64 || i >= h.cells.count || h.cells[i].prev_atom.index != prev.index
+                || h.cells[i].atom_hash < 0i64 || h.cells[i].atom_hash % h.buckets.count != b) { pass false; }
+            prev = slot;
+            slot = h.cells[i].next_atom;
+            left -= 1i64;
+        }
+    }
+    pass left == 0i64;
+};
+
+func:check_payload = bool(Heap->:h, int64:i) never fails {
+    if (h.cells[i].atom_hash == -1i64) {
+        if (h.cells[i].prev_atom.index != 0u32 || h.cells[i].next_atom.index != 0u32) { pass false; }
+    } else if (h.cells[i].atom_hash < 0i64 || !h.cells[i].has_text) { pass false; }
+    if (h.cells[i].has_text) {
+        if (h.cells[i].kind != ValueKind.String || h.cells[i].text.len != h.cells[i].aux_bytes
+            || h.cells[i].text.len % 2i64 != 0i64 || h.cells[i].text.cap != h.cells[i].text.len) { pass false; }
+        if (h.cells[i].atom_hash >= 0i64 && (raw text_hash(h.cells[i].text)) != h.cells[i].atom_hash) {
+            pass false;
+        }
+    } else if (h.cells[i].text.cap != 0i64 || h.cells[i].text.len != 0i64
+        || h.cells[i].kind == ValueKind.String) { pass false; }
+    pick (h.cells[i].fields) {
+        (Fields.None) { pass true; },
+        (Fields.Strong(values)) {
+            if (h.cells[i].kind != ValueKind.Object || values.count == 0i64 || values.count != values.cap
+                || h.cells[i].aux_bytes != values.cap * #size_of<Value>()) { pass false; }
+            for (int64:j in 0i64...values.count) {
+                if (!(raw valid_value(h, values[j]))) { pass false; }
+            }
+            pass true;
+        }
+    }
+};
+
+// Only the debug verifier allocates scratch space. Count each stack entry
+// independently so duplicate roots cannot hide a wrong per-cell pin count.
+pub func:verify_heap = bool(Heap->:h) never fails {
+    List<int64>:pins = raw list_init::<int64>(h.cells.count);
+    for (int64:i in 0i64...h.cells.count) { drop list_push(@pins, 0i64); }
+    for (int64:j in 0i64...h.roots.count) {
+        HeapHandle:ref = h.roots[j];
+        int64:i = raw slot_index(h, ref, ref.kind);
+        if (i < 0i64) { pass false; }
+        pins[i] += 1i64;
+    }
+    int64:live = 0i64;
+    int64:retired = 0i64;
+    int64:atoms = 0i64;
+    int64:bytes = 0i64;
+    for (int64:i in 0i64...h.cells.count) {
+        if (h.cells[i].marked || h.cells[i].generation.serial == 0u32 || h.cells[i].root_count != pins[i]
+            || h.cells[i].aux_bytes < 0i64 || h.cells[i].aux_bytes > h.aux_bytes - bytes
+            || !(raw check_payload(h, i))) { pass false; }
+        if (h.cells[i].kind == ValueKind.Empty) {
+            if (h.cells[i].aux_bytes != 0i64) { pass false; }
+            if (h.cells[i].generation.serial == 4294967295u32) {
+                if (h.cells[i].next_free.index != 0u32) { pass false; }
+                retired += 1i64;
+            }
+        } else {
+            if (!(raw is_reference_kind(h.cells[i].kind)) || h.cells[i].next_free.index != 0u32) { pass false; }
+            live += 1i64;
+            bytes += h.cells[i].aux_bytes;
+            if (h.cells[i].atom_hash >= 0i64) { atoms += 1i64; }
+        }
+    }
+    pass h.live == live && h.retired == retired && h.aux_bytes == bytes
+        && h.peak_bytes >= (raw heap_bytes(h)) && h.peak_bytes <= h.byte_limit
+        && (raw check_free_list(h, h.cells.count - live - retired)) && (raw check_buckets(h, atoms));
+};

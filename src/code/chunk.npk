@@ -36,7 +36,7 @@ pub func:emit = NIL(Chunk->:c, Op:op, int64:operand, int64:lo, int64:hi) never f
 // Zero means invalid. A valid chunk always produces a completion, even
 // for an empty script, so its peak stack height is at least one.
 pub func:verify = int64(Chunk->:c, Heap->:h, int64:source_len) never fails {
-    // The collector will visit the whole pool, including unused entries.
+    // The collector visits the whole pool, including unused entries.
     // Literal numbers are unsigned. Overflow can produce +Infinity.
     for (int64:i in 0i64...c.constants.count) {
         Value:v = c.constants[i];
