@@ -101,13 +101,18 @@ pub func:write_reference = ValueStatus(Heap->:h, Plan->:q, Reference:r, Value:v,
     bool:pending = h.records[r.record].slots[b.slot].kind == ValueKind.Uninitialized;
     if (initialize) {
         if (!pending || b.kind == BindingKind.Implicit
-            || (b.kind == BindingKind.Function && v.kind != ValueKind.Object)) { pass ValueStatus.Invalid; }
+            || ((b.kind == BindingKind.Function || b.kind == BindingKind.FunctionName)
+                && v.kind != ValueKind.Object)) { pass ValueStatus.Invalid; }
     } else {
         // An implicit slot is absent until the first successful sloppy
         // write. In particular, resolving an assignment never creates it.
         if (pending && (b.kind != BindingKind.Implicit || r.strict)) { pass ValueStatus.ReferenceError; }
         if (b.kind == BindingKind.Const) { pass ValueStatus.TypeError; }
-        if (raw fixed_global(b.kind)) { pass is (r.strict) : ValueStatus.TypeError : ValueStatus.Ok; }
+        // A named expression's private binding ignores a sloppy write.
+        // Strictness comes from the reference, including a nested body.
+        if (b.kind == BindingKind.FunctionName || raw fixed_global(b.kind)) {
+            pass is (r.strict) : ValueStatus.TypeError : ValueStatus.Ok;
+        }
     }
     drop set_binding_slot(h, r.record, b.slot, v);
     pass ValueStatus.Ok;

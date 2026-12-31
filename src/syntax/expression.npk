@@ -7,6 +7,7 @@ use "./scan.npk".*;
 use "./operators.npk".*;
 use "./tree.npk".*;
 use "./early.npk".*;
+use "./parse.npk".*;
 
 pub func:advance = NIL(Script->:p, string:s, Goal:goal) never fails {
     drop accept_token(p, raw scan_token(s, p.look.hi, goal));
@@ -210,6 +211,16 @@ func:primary = int64(Script->:p, string:s, int64:depth, Goal:after) never fails 
         pass raw node(p, Expr.Array, t, -1i64, last);
     }
     if (t.kind == Kind.Name) {
+        if (raw is_word(s, t, "function")) {
+            // Reserve the leaf before parsing its body. Crossing back to
+            // statements must not reset the enclosing nesting budget.
+            int64:id = raw node(p, Expr.Function, t, -1i64, -1i64);
+            int64:fn = raw ordinary_function(p, s, p.statement_depth + depth, false, after);
+            if (p.diag.code != OK) { pass -1i64; }
+            p.nodes[id].left = fn;
+            p.nodes[id].right = p.nodes.count;
+            pass id;
+        }
         if (raw is_word(s, t, "this") || raw is_word(s, t, "true")
             || raw is_word(s, t, "false") || raw is_word(s, t, "null")) {
             drop advance(p, s, after);
@@ -393,8 +404,15 @@ pub func:finish_cover = NIL(Script->:p) never fails {
     pass NIL;
 };
 
-pub func:value_expr = int64(Script->:p, string:s, int64:minimum, bool:allow_in) never fails {
+pub func:expression_root = int64(Script->:p, string:s, int64:minimum, bool:allow_in) never fails {
+    int64:start = p.nodes.count;
     int64:id = raw parse_expr(p, s, minimum, 0i64, Goal.Div, allow_in);
+    if (p.diag.code == OK) { p.nodes[id].start = start; }
+    pass id;
+};
+
+pub func:value_expr = int64(Script->:p, string:s, int64:minimum, bool:allow_in) never fails {
+    int64:id = raw expression_root(p, s, minimum, allow_in);
     drop finish_cover(p);
     pass id;
 };

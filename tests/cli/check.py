@@ -8,6 +8,7 @@ from pathlib import Path
 
 from branches import check_branches
 from control import check_control
+from functions import check_functions
 from limits import check_demo, check_limits
 from references import check_references
 
@@ -47,6 +48,7 @@ def fail(source, col, reason, code=1, category="SyntaxError", output=b""):
 
 with tempfile.TemporaryDirectory(dir="build") as directory:
     work = Path(directory).resolve()
+    check_functions(check, fail)
     check_control(check, fail)
     check_branches(check, fail)
     check_references(check, fail)

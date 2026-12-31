@@ -19,16 +19,16 @@ func:condition = int64(Script->:p, string:s) never fails {
 };
 
 // A brace ending a statement is followed by a possible new statement.
-// Object literals use the caller's lexical goal instead.
-func:block = int64(Script->:p, string:s, Control:ctx, int64:depth, bool:directives) never fails {
+// A function expression returns to the lexical goal of its caller.
+func:block = int64(Script->:p, string:s, Control:ctx, int64:depth, bool:directives, Goal:after) never fails {
     Token:t = p.look;
     if (!(raw expect(p, s, Kind.LBrace, Goal.RegExp, "expected '{'"))) { pass -1i64; }
     int64:body = raw statement_list(p, s, ctx, depth + 1i64, directives, false);
-    if (!(raw expect(p, s, Kind.RBrace, Goal.RegExp, "expected '}'"))) { pass -1i64; }
+    if (!(raw expect(p, s, Kind.RBrace, after, "expected '}'"))) { pass -1i64; }
     pass raw statement_node(p, Stmt.Block, t, body, -1i64, -1i64);
 };
 
-func:function_decl = int64(Script->:p, string:s, int64:depth) never fails {
+pub func:ordinary_function = int64(Script->:p, string:s, int64:depth, bool:declaration, Goal:after) never fails {
     Token:t = p.look;
     drop advance(p, s, Goal.Div);
     if (p.look.kind == Kind.Star) {
@@ -36,13 +36,24 @@ func:function_decl = int64(Script->:p, string:s, int64:depth) never fails {
         pass -1i64;
     }
     Token:name = p.look;
-    if (!(raw binding_name(p, s, false))) { pass -1i64; }
-    int64:id = raw statement_node(p, Stmt.Binding, name, -1i64, -1i64, -1i64);
+    int64:id = -1i64;
+    if (declaration || name.kind != Kind.LParen) {
+        if (!(raw binding_name(p, s, false))) { pass -1i64; }
+        id = raw statement_node(p, Stmt.Binding, name, -1i64, -1i64, -1i64);
+    }
     int64:params = raw parameters(p, s);
     if (p.diag.code != OK) { pass -1i64; }
     bool:inherited = p.strict;
     Control:local = raw context(p, true);
-    int64:body = raw block(p, s, local, depth, true);
+    // A deferred shorthand error in a surrounding assignment pattern
+    // cannot be decided by an expression inside this function.
+    Diagnostic:pending = raw no_error();
+    if (p.cover.code != OK) {
+        drop diagnose(@pending, p.cover.code, p.cover.offset, p.cover.message);
+        p.cover = raw no_error();
+    }
+    int64:body = raw block(p, s, local, depth, true, after);
+    p.cover = move(pending);
     if (p.diag.code == OK && p.strict) { drop strict_signature(p, s, name, params); }
     int64:fn = raw statement_node(p, Stmt.Function, t, id, params, body);
     p.strict = inherited;
@@ -106,7 +117,7 @@ func:for_loop = int64(Script->:p, string:s, Control:ctx, int64:depth) never fail
     } else if (first.kind != Kind.Semi) {
         // Only the outer initializer is parsed with In disabled. Grouping,
         // computed keys and the middle arm of ?: allow the operator again.
-        int64:id = raw parse_expr(p, s, SEQUENCE, 0i64, Goal.Div, false);
+        int64:id = raw expression_root(p, s, SEQUENCE, false);
         if (p.diag.code != OK) { pass -1i64; }
         if (raw iteration_separator(s, p.look)) {
             if (raw is_word(s, p.look, "of") && (raw is_word(s, first, "let")
@@ -157,7 +168,6 @@ func:selection = int64(Script->:p, string:s, Control:ctx, int64:depth) never fai
     while (p.diag.code == OK && raw clause_start(s, p.look)) decreases s.len - p.look.lo {
         Token:key = p.look;
         drop advance(p, s, Goal.RegExp);
-        int64:start = p.nodes.count;
         int64:value = -1i64;
         if (raw is_word(s, key, "case")) { value = raw value_expr(p, s, SEQUENCE, true); }
         else if (has_default) {
@@ -166,7 +176,7 @@ func:selection = int64(Script->:p, string:s, Control:ctx, int64:depth) never fai
         } else { has_default = true; }
         if (!(raw expect(p, s, Kind.Colon, Goal.RegExp, "expected ':'"))) { pass -1i64; }
         int64:body = raw statement_list(p, s, ctx, depth + 1i64, false, true);
-        int64:id = raw statement_node(p, Stmt.Clause, key, value, body, start);
+        int64:id = raw statement_node(p, Stmt.Clause, key, value, body, -1i64);
         drop append_stmt(p, @clauses, id);
     }
     if (!(raw expect(p, s, Kind.RBrace, Goal.RegExp, "expected '}'"))) { pass -1i64; }
@@ -176,7 +186,7 @@ func:selection = int64(Script->:p, string:s, Control:ctx, int64:depth) never fai
 func:try_stmt = int64(Script->:p, string:s, Control:ctx, int64:depth) never fails {
     Token:t = p.look;
     drop advance(p, s, Goal.Div);
-    int64:body = raw block(p, s, ctx, depth, false);
+    int64:body = raw block(p, s, ctx, depth, false, Goal.RegExp);
     int64:handler = -1i64;
     int64:cleanup = -1i64;
     if (p.diag.code == OK && raw is_word(s, p.look, "catch")) {
@@ -190,12 +200,12 @@ func:try_stmt = int64(Script->:p, string:s, Control:ctx, int64:depth) never fail
             id = raw statement_node(p, Stmt.Binding, name, -1i64, -1i64, -1i64);
             if (!(raw expect(p, s, Kind.RParen, Goal.Div, "expected ')'"))) { pass -1i64; }
         }
-        int64:arm = raw block(p, s, ctx, depth, false);
+        int64:arm = raw block(p, s, ctx, depth, false, Goal.RegExp);
         handler = raw statement_node(p, Stmt.Catch, key, id, arm, -1i64);
     }
     if (p.diag.code == OK && raw is_word(s, p.look, "finally")) {
         drop advance(p, s, Goal.Div);
-        cleanup = raw block(p, s, ctx, depth, false);
+        cleanup = raw block(p, s, ctx, depth, false, Goal.RegExp);
     } else if (handler < 0i64) {
         drop diagnose(@p.diag, SYNTAX, p.look.lo, "expected catch or finally");
     }
@@ -216,6 +226,14 @@ func:labelled = int64(Script->:p, string:s, Control:ctx, int64:depth) never fail
 };
 
 func:statement = int64(Script->:p, string:s, Control:ctx, int64:depth, bool:allow_decl) never fails {
+    int64:saved = p.statement_depth;
+    p.statement_depth = depth;
+    int64:id = raw parse_statement(p, s, ctx, depth, allow_decl);
+    p.statement_depth = saved;
+    pass id;
+};
+
+func:parse_statement = int64(Script->:p, string:s, Control:ctx, int64:depth, bool:allow_decl) never fails {
     if (p.diag.code != OK) { pass -1i64; }
     Token:t = p.look;
     if (depth > MAX_DEPTH) {
@@ -226,7 +244,7 @@ func:statement = int64(Script->:p, string:s, Control:ctx, int64:depth, bool:allo
         drop advance(p, s, Goal.RegExp);
         pass raw statement_node(p, Stmt.Empty, t, -1i64, -1i64, -1i64);
     }
-    if (t.kind == Kind.LBrace) { pass raw block(p, s, ctx, depth, false); }
+    if (t.kind == Kind.LBrace) { pass raw block(p, s, ctx, depth, false, Goal.RegExp); }
     if (raw label_start(s, t)) { pass raw labelled(p, s, ctx, depth); }
     if (raw is_word(s, t, "if") || raw is_word(s, t, "with")) { pass raw branch(p, s, ctx, depth); }
     if (raw is_word(s, t, "for")) { pass raw for_loop(p, s, ctx, depth); }
@@ -251,7 +269,7 @@ func:statement = int64(Script->:p, string:s, Control:ctx, int64:depth, bool:allo
             drop diagnose(@p.diag, SYNTAX, t.lo, "declaration requires a block");
             pass -1i64;
         }
-        if (raw is_word(s, t, "function")) { pass raw function_decl(p, s, depth); }
+        if (raw is_word(s, t, "function")) { pass raw ordinary_function(p, s, depth, true, Goal.RegExp); }
         int64:id = raw declaration(p, s, false);
         drop terminate(p, s);
         pass id;

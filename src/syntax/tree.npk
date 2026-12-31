@@ -7,12 +7,16 @@ use "./text.npk".*;
 
 #[derive(Copy)]
 pub enum:Expr = {
-    Numeric; Text; Reference; Keyword; Group;
+    Numeric; Text; Reference; Keyword; Group; Function;
     Unary; Prefix; Postfix; Binary; Assignment; Conditional; Branches; Sequence;
     Property; Member; Index; Call; New; Construct;
     Array; Object; Computed; Pair; Item; Spread; Hole;
 };
 
+// A statement-level expression root stores its first node in start.
+// Reference.left is the use scope and right is the resolved binding ID.
+// Function is a leaf in the parent expression. Its left names a Function
+// statement and right skips the nested body's nodes in this same arena.
 // Most children are earlier node IDs, with -1 for an absent child.
 // Conditional.right points to a Branches pair. Call, Construct, Array and
 // Object use right for the last Item, Spread or Hole. Each entry points
@@ -20,6 +24,7 @@ pub enum:Expr = {
 #[derive(Copy)]
 pub struct:Node = {
     Expr:kind;
+    int64:start;
     Token:token;
     int64:left;
     int64:right;
@@ -48,7 +53,6 @@ pub enum:Stmt = {
 // Lists of statements, bindings and switch clauses use next in source order.
 // Child indices refer to statements except for expression slots. -1 is absent.
 // Expression, Return, Throw, Binding and Clause hold their expression in a.
-// Clause.c starts its test range (or the default body) in the expression arena.
 // If/While/With/Switch use a for the test and b for the body, c for else.
 // For pairs a Header with a body. Header has initializer statement, test
 // and step. ForIn/ForOf carry the initializer, RHS expression and body.
@@ -74,6 +78,7 @@ pub struct:Label = { Token:name; bool:iteration; };
 
 pub struct:Script = {
     Token:look;
+    int64:statement_depth;
     bool:strict;
     List<Node>:nodes;
     // Top-level expression roots for syntax inspection. Lowering walks body.
@@ -90,7 +95,7 @@ pub struct:Script = {
 
 pub func:new_script = Script() never fails {
     pass Script{
-        look: raw token(Kind.Eof, 0i64, 0i64),
+        statement_depth: 0i64, look: raw token(Kind.Eof, 0i64, 0i64),
         plan: raw new_plan(), strict: false, body: -1i64, cover: raw no_error(),
         labels: raw list_init::<Label>(4i64), statements: raw list_init::<Statement>(16i64),
         nodes: raw list_init::<Node>(32i64), roots: raw list_init::<int64>(8i64),
@@ -106,8 +111,14 @@ pub func:node = int64(Script->:p, Expr:kind, Token:t, int64:left, int64:right) n
     if (kind == Expr.Member || kind == Expr.Index || kind == Expr.Call) {
         chain = t.kind == Kind.OptionalChain || p.nodes[left].chain;
     }
-    drop list_push(@p.nodes, Node{ kind: kind, token: t, left: left, right: right, chain: chain });
+    drop list_push(@p.nodes, Node{ kind: kind, start: -1i64, token: t, left: left, right: right, chain: chain });
     pass id;
+};
+
+// Only the function expression itself belongs to the enclosing evaluation.
+// Its body has separate roots, including when the function is itself a root.
+pub func:next_node = int64(Node:n, int64:i) never fails {
+    pass is (n.kind == Expr.Function) : n.right : i + 1i64;
 };
 
 // Parentheses preserve a Reference, but end an optional chain for any

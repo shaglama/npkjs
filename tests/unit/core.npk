@@ -13,6 +13,7 @@ use "./environments.npk".*;
 use "./references.npk".*;
 use "./branches.npk".*;
 use "./flow.npk".*;
+use "./captures.npk".*;
 use "./values.npk".*;
 use "./conversion.npk".*;
 use "./heap.npk".*;
@@ -35,6 +36,8 @@ use "../../src/code/lower.npk".*;
 use "../../src/vm/run.npk".*;
 
 func:main = int32(cstring[]:argv) {
+    int32:captures = raw check_captures();
+    if (captures != 0i32) { exit captures; }
     int32:flow_status = raw check_flow();
     if (flow_status != 0i32) { exit flow_status; }
     int32:branch_status = raw check_branches();
