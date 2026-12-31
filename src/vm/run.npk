@@ -220,11 +220,31 @@ func:trace_jump = NIL(BranchTrace->:trace, Instruction:ins, int64:at, int64:pc,
     pass NIL;
 };
 
+// Capture before unwinding even one frame. Each suspended caller points
+// just past its call instruction. The synthetic script has no BodyCode
+// in hand-built chunks, so never index the body table for that frame.
+func:capture_stack = NIL(Chunk->:c, List<StackMap>->:maps, List<Frame>->:frames,
+    int64:pc, StackTrace->:trace) never fails {
+    drop list_clear(@trace.sites);
+    int64:depth = frames.count;
+    for (int64:i in 0i64...MAX_TRACE_FRAMES) {
+        Instruction:ins = c.instructions[pc];
+        int64:body = (<-maps)[pc].body;
+        FrameName:name = is (body == SCRIPT_SCOPE) : SCRIPT_NAME : c.bodies[body].name;
+        drop list_push(@trace.sites, StackSite{ name: name, lo: ins.lo, hi: ins.hi });
+        if (depth == 0i64) { trace.truncated = false; pass NIL; }
+        depth -= 1i64;
+        pc = (<-frames)[depth].resume - 1i64;
+    }
+    trace.truncated = true;
+    pass NIL;
+};
+
 // No guest allocation occurs while unwinding. An explicit value stays
 // rooted at the top of the stack. A generated error has a diagnostic
 // until the first handler needs to retain it as a guest object.
 func:route_abrupt = int64(Heap->:h, Chunk->:c, VmRoots->:vm, List<StackMap>->:maps,
-    List<Frame>->:frames, List<Target>->:targets, List<Completion>->:pending,
+    List<Frame>->:frames, List<Target>->:targets, List<SavedCompletion>->:pending,
     int64->:base, int64:site, Completion:flow, Diagnostic->:d) never fails {
     Instruction:origin = c.instructions[flow.origin];
     Value:v = UNDEFINED;
@@ -234,6 +254,17 @@ func:route_abrupt = int64(Heap->:h, Chunk->:c, VmRoots->:vm, List<StackMap>->:ma
     // Resume has already closed the finalizer. Continue the search in
     // its enclosing scope, never in the range that caused this cleanup.
     if (c.instructions[site].op == Op.Resume) { site = (<-maps)[site].entry; }
+    else if (flow.kind == CompletionKind.Throw) {
+        // A nullish assignment reports the member access after its RHS
+        // has run. Use that saved target span, not the later store token.
+        int64:at = site;
+        int64:target = (<-maps)[site].target;
+        if (d.code == UNCAUGHT && origin.op == Op.Store && target >= 0i64
+            && c.instructions[target].op == Op.ElementTarget && c.instructions[target].lo == d.offset) {
+            at = target;
+        }
+        drop capture_stack(c, maps, frames, at, @d.trace);
+    }
     while (true) decreases frames.count {
         int64:landing = raw exit_blocks(h, c, maps, pending, base, site, stop, flow.kind);
         if (landing == -2i64) {
@@ -259,6 +290,9 @@ func:route_abrupt = int64(Heap->:h, Chunk->:c, VmRoots->:vm, List<StackMap>->:ma
                 v = materialized.value;
             }
             if (landing >= 0i64 && c.instructions[landing].op == Op.Catch) {
+                // A later throw of a caught primitive starts a new trace.
+                drop list_clear(@d.trace.sites);
+                d.trace.truncated = false;
                 drop list_push(@vm.operands, v);
             } else { vm.operands[<-base] = v; }
             pass is (landing >= 0i64) : landing : origin.operand;
@@ -305,7 +339,14 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
         pass EMPTY_COMPLETION;
     }
     int64:depth = h.records.count;
-    defer { drop unwind(h, depth); }
+    defer {
+        drop unwind(h, depth);
+        // Formatting a thrown value can itself hit a host limit.
+        if (d.code != UNCAUGHT) {
+            drop list_clear(@d.trace.sites);
+            d.trace.truncated = false;
+        }
+    }
     VmRoots:vm = raw new_vm_roots(peak);
     if (raw needs_records(@c.plan)) {
         RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count], operands: NIL, realms: NIL };
@@ -323,7 +364,7 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
     int64:base = 0i64;
     int64:next_gc = h.byte_limit / 2i64;
     int64:pc = 0i64;
-    List<Completion>:pending = raw list_init::<Completion>(1i64);
+    List<SavedCompletion>:pending = raw list_init::<SavedCompletion>(1i64);
     Completion:flow = NORMAL;
     while (true) decreases h.work.budget - h.work.used {
         // Host failures bypass guest cleanup. Every abrupt exit is
@@ -438,7 +479,9 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
             // again the current completion, ready to resume its exit.
             discard(raw list_pop(@vm.operands));
             base -= 1i64;
-            flow = raw list_pop(@pending);
+            SavedCompletion:saved = raw list_pop(@pending);
+            flow = saved.flow;
+            drop restore_trace(@d.trace, saved.trace.sites[0i64...saved.trace.sites.count], saved.trace.truncated);
             continue;
         }
         if (op == Op.Begin || op == Op.Body || op == Op.Undefined) { drop list_push(@vm.operands, UNDEFINED); continue; }
@@ -618,7 +661,10 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
             if (op == Op.Finally) {
                 // Protect the saved value below a fresh completion slot.
                 // All root views already include this operand prefix.
-                drop list_push(@pending, incoming);
+                StackTrace:prior = StackTrace{ sites: raw copy_sites(@d.trace), truncated: d.trace.truncated };
+                drop list_push(@pending, SavedCompletion{ flow: incoming, trace: move(prior) });
+                drop list_clear(@d.trace.sites);
+                d.trace.truncated = false;
                 base += 1i64;
                 drop list_push(@vm.operands, UNDEFINED);
             }

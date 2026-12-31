@@ -28,7 +28,62 @@ pub func:guest_category = string(GuestError:kind) never fails {
     }
 };
 
+// A trace outlives bytecode and heap teardown. All spans refer to the
+// input retained by the driver, never to a VM stack or a guest value.
+pub fixed int64:MAX_TRACE_FRAMES = 16i64;
+
+#[derive(Copy)]
+pub enum:FrameKind = { Script; Named; Anonymous; Arrow; };
+
+#[derive(Copy)]
+pub struct:FrameName = { FrameKind:kind; int64:lo; int64:hi; };
+
+pub fixed FrameName:SCRIPT_NAME = FrameName{ kind: FrameKind.Script, lo: 0i64, hi: 0i64 };
+
+pub func:valid_name_span = bool(FrameName:name, int64:size) never fails {
+    if (name.kind == FrameKind.Named) { pass name.lo >= 0i64 && name.hi > name.lo && name.hi <= size; }
+    pass name.lo == 0i64 && name.hi == 0i64;
+};
+
+#[derive(Copy)]
+pub struct:StackSite = { FrameName:name; int64:lo; int64:hi; };
+
+// A complete trace ends in one script frame. A truncated trace ends
+// in a function and fills the whole allowance.
+pub func:valid_trace = bool(fixed StackSite[]:sites, bool:truncated, int64:offset) never fails {
+    int64:n = sites.len;
+    if (n < 1i64 || n > MAX_TRACE_FRAMES || offset != sites[0i64].lo
+        || (truncated && n != MAX_TRACE_FRAMES)) { pass false; }
+    for (int64:j in 0i64...n) {
+        StackSite:site = sites[j];
+        if (site.lo < 0i64 || site.hi < site.lo || site.hi > MAX_SOURCE
+            || !(raw valid_name_span(site.name, MAX_SOURCE))
+            || (site.name.kind == FrameKind.Script) != (j == n - 1i64 && !truncated)) { pass false; }
+    }
+    pass true;
+};
+
+pub struct:StackTrace = { List<StackSite>:sites; bool:truncated; };
+
+pub func:empty_trace = StackTrace() never fails {
+    pass StackTrace{ sites: raw list_init::<StackSite>(1i64), truncated: false };
+};
+
+pub func:copy_sites = List<StackSite>(StackTrace->:trace) never fails {
+    List<StackSite>:sites = raw list_init::<StackSite>(trace.sites.count);
+    for (int64:i in 0i64...trace.sites.count) { drop list_push(@sites, trace.sites[i]); }
+    pass move(sites);
+};
+
+pub func:restore_trace = NIL(StackTrace->:trace, fixed StackSite[]:sites, bool:truncated) never fails {
+    drop list_clear(@trace.sites);
+    for (int64:i in 0i64...sites.len) { drop list_push(@trace.sites, sites[i]); }
+    trace.truncated = truncated;
+    pass NIL;
+};
+
 pub struct:Diagnostic = {
+    StackTrace:trace;
     GuestError:guest;
     int32:code;
     int64:offset;
@@ -36,7 +91,7 @@ pub struct:Diagnostic = {
 };
 
 pub func:no_error = Diagnostic() never fails {
-    pass Diagnostic{ guest: GuestError.Syntax, code: OK, offset: 0i64, message: "" };
+    pass Diagnostic{ trace: raw empty_trace(), guest: GuestError.Syntax, code: OK, offset: 0i64, message: "" };
 };
 
 // Preserve the original failure when unwinding a nested expression.

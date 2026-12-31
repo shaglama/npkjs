@@ -86,9 +86,9 @@ def check_exceptions(check, fail):
     fail("function f(){return f()}try{f()}catch(e){1}", 22, "call depth limit exceeded", 6, "LimitError")
     check(["--work-limit", "40", "-p", "try{for(;;){}}catch{console.log(3)}"], code=6,
           error=b"<eval>:1:12: LimitError: work limit exceeded\n")
-    check(["--gc-stress", "--stats", "--heap-bytes", "399", "-p", "try{missing}catch(e){e}"],
-          b"ReferenceError: name is not defined\n", stats={"peakBytes": 399})
-    check(["--gc-stress", "--stats", "--heap-bytes", "398", "-p", "try{missing}catch(e){e}"],
+    check(["--gc-stress", "--stats", "--heap-bytes", "439", "-p", "try{missing}catch(e){e}"],
+          b"ReferenceError: name is not defined\n", stats={"peakBytes": 439})
+    check(["--gc-stress", "--stats", "--heap-bytes", "438", "-p", "try{missing}catch(e){e}"],
           code=6, error=b"<eval>:1:13: LimitError: heap byte limit exceeded\n", stats={})
     nested = "try{" * 128 + "throw 4" + "}catch(e){throw e}" * 127 + "}catch(e){e}"
     check(["--gc-stress", "-p", nested], b"4\n")
@@ -98,8 +98,8 @@ def check_exceptions(check, fail):
         ("let n=0;for(let i=0;i<1000;++i){try{missing}catch(e){n+=typeof e==='object'}}n", b"1000\n"),
     ):
         for flags in ([], ["--gc-stress"]):
-            stats = check(["--stats", *flags, "--heap-bytes", "4096", "-p", source], result, stats={})
-            if stats["peakBytes"] > 4096 or (not flags and not stats["retries"]):
+            stats = check(["--stats", *flags, "--heap-bytes", "2560", "-p", source], result, stats={})
+            if stats["peakBytes"] > 2560 or (not flags and not stats["retries"]):
                 raise AssertionError(("exception collection", flags, stats))
 
     check(["--gc-stress", "--stats", str(Path("examples/orders.js").resolve())],

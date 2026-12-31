@@ -191,7 +191,7 @@ func:global_kind = BindingKind(string:w) never fails {
 func:copy_layouts = NIL(Script->:p, Chunk->:c, string:s) never fails {
     for (int64:i in 0i64...p.plan.scopes.count) {
         drop list_push(@c.plan.scopes, p.plan.scopes[i]);
-        drop list_push(@c.bodies, BodyCode{ pc: -1i64, parameters: 0i64 });
+        drop list_push(@c.bodies, BodyCode{ pc: -1i64, parameters: 0i64, name: SCRIPT_NAME });
     }
     for (int64:i in 0i64...p.plan.bindings.count) {
         Binding:b = p.plan.bindings[i];
@@ -552,7 +552,12 @@ pub func:lower_script = NIL(Script->:p, Chunk->:c, Heap->:h, string:s) never fai
             count += 1i64;
             parameter = p.statements[parameter].next;
         }
-        c.bodies[body.scope] = BodyCode{ pc: c.instructions.count, parameters: count };
+        FrameName:name = FrameName{ kind: FrameKind.Anonymous, lo: 0i64, hi: 0i64 };
+        if (fn.a >= 0i64) {
+            Token:t = p.statements[fn.a].token;
+            name = FrameName{ kind: FrameKind.Named, lo: t.lo, hi: t.hi };
+        } else if (c.plan.scopes[fn.scope].arrow) { name.kind = FrameKind.Arrow; }
+        c.bodies[body.scope] = BodyCode{ pc: c.instructions.count, parameters: count, name: name };
         drop emit(c, Op.Body, body.scope, fn.token.lo, fn.token.hi);
         if (raw separate_vars(@c.plan, fn.scope)) {
             drop parameter_code(p, c, h, s, @e, fn, body);

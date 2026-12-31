@@ -1,0 +1,93 @@
+mod:diagnostics;
+
+use "../contracts.npk".*;
+use "../source/decode.npk".*;
+use "../source/lines.npk".*;
+use "../syntax/identifier.npk".*;
+
+// The renderer has no heap, bytecode or guest-call interface.
+// File names may contain non-UTF-8 bytes even for a valid script.
+// Preserve valid sequences and replace each invalid byte with U+FFFD.
+func:quoted = string(string:s) never fails {
+    int64:n = 2i64;
+    int64:i = 0i64;
+    while (i < s.len) decreases s.len - i {
+        uint8:b = s.ptr[i];
+        Point:p = raw from_utf8(s, i);
+        if (p.width < 0i64) { n += 3i64; i += 1i64; continue; }
+        if (b < 32u8) { n += 6i64; }
+        else if (b == 34u8 || b == 92u8) { n += 2i64; }
+        else { n += p.width; }
+        i += p.width;
+    }
+    buffer:out = buffer_new(n);
+    out[0i64] = 34u8;
+    string:hex = "0123456789abcdef";
+    int64:k = 1i64;
+    i = 0i64;
+    while (i < s.len) decreases s.len - i {
+        uint8:b = s.ptr[i];
+        Point:p = raw from_utf8(s, i);
+        if (p.width < 0i64) {
+            out[k] = 239u8;
+            out[k + 1i64] = 191u8;
+            out[k + 2i64] = 189u8;
+            k += 3i64;
+            i += 1i64;
+            continue;
+        }
+        if (b < 32u8) {
+            out[k] = 92u8;
+            out[k + 1i64] = 117u8;
+            out[k + 2i64] = 48u8;
+            out[k + 3i64] = 48u8;
+            out[k + 4i64] = hex.ptr[(b => int64) / 16i64];
+            out[k + 5i64] = hex.ptr[(b => int64) % 16i64];
+            k += 6i64;
+        } else {
+            if (b == 34u8 || b == 92u8) { out[k] = 92u8; k += 1i64; }
+            for (int64:j in 0i64...p.width) { out[k] = s.ptr[i + j]; k += 1i64; }
+        }
+        i += p.width;
+    }
+    out[k] = 34u8;
+    string:view = string_from_bytes(out.ptr, out.len);
+    pass string_slice(view, 0i64, n) ?! Unreachable;
+};
+
+// Bound output for a recursive function with a long identifier. Decode
+// whole identifiers only, so no escape or UTF-8 sequence gets split.
+func:frame_name = string(string:s, FrameName:name) never fails {
+    pick (name.kind) {
+        (FrameKind.Script) { pass "<script>"; },
+        (FrameKind.Arrow) { pass "<arrow>"; },
+        (FrameKind.Anonymous) { pass "<anonymous>"; },
+        (FrameKind.Named) {
+            if (name.hi - name.lo > 128i64) { pass "<long name>"; }
+            pass raw decode_name(s, name.lo, name.hi);
+        }
+    }
+};
+
+func:coordinates = string(Position:p) never fails {
+    pass ",\"line\":" + int_to_string(p.line) + ",\"column\":" + int_to_string(p.column);
+};
+
+pub func:diagnostic_json = string(string:s, List<int64>->:starts, string:label,
+    string:phase, string:category, Diagnostic->:d) never fails {
+    string:frames = "";
+    for (int64:i in 0i64...d.trace.sites.count) {
+        StackSite:site = d.trace.sites[i];
+        string:name = raw frame_name(s, site.name);
+        if (i != 0i64) { frames = frames + ","; }
+        frames = frames + "{\"function\":" + (raw quoted(name))
+            + ",\"offset\":" + int_to_string(site.lo) + ",\"end\":" + int_to_string(site.hi)
+            + (raw coordinates(raw position(s, starts, site.lo))) + "}";
+    }
+    string:cut = is (d.trace.truncated) : "true" : "false";
+    pass "{\"phase\":" + (raw quoted(phase)) + ",\"code\":" + int_to_string(d.code => int64)
+        + ",\"category\":" + (raw quoted(category)) + ",\"message\":" + (raw quoted(d.message))
+        + ",\"source\":" + (raw quoted(label)) + ",\"offset\":" + int_to_string(d.offset)
+        + (raw coordinates(raw position(s, starts, d.offset)))
+        + ",\"frames\":[" + frames + "],\"truncated\":" + cut + "}\n";
+};

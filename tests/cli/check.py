@@ -10,6 +10,7 @@ from arguments import check_arguments
 from arrows import check_arrows
 from branches import check_branches
 from control import check_control
+from diagnostics import check_diagnostics
 from exceptions import check_exceptions
 from finalizers import check_finalizers
 from functions import check_functions
@@ -55,6 +56,7 @@ def fail(source, col, reason, code=1, category="SyntaxError", output=b""):
 
 with tempfile.TemporaryDirectory(dir="build") as directory:
     work = Path(directory).resolve()
+    check_diagnostics(check, fail, work)
     check_finalizers(check, fail)
     check_exceptions(check, fail)
     check_arrows(check, fail)
@@ -570,5 +572,9 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
                              stderr=full, timeout=5)
         if run.returncode != 3 or run.stdout:
             raise AssertionError("statistics write failure did not propagate")
+        run = subprocess.run([binary, "--diagnostic-json", "-p", "throw 5"], cwd=work, stdout=subprocess.PIPE,
+                             stderr=full, timeout=5)
+        if run.returncode != 3 or run.stdout:
+            raise AssertionError("diagnostic write failure did not propagate")
 
 print(f"{binary}: {checks} CLI cases, nonblocking help and failed write passed")

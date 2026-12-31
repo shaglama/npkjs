@@ -38,10 +38,16 @@ pub enum:IndexedKind = { None; Array; Arguments; MappedArguments; };
 // the original number of actuals. Their writable length is entry -1.
 pub struct:Elements = { IndexedKind:kind; int64:length; List<Element>:items; };
 
+// The slot owns the UTF-8 message in text and an exact-sized vector of
+// source spans. Neither contains a guest edge. Keep the slot size fixed.
+pub struct:SavedError = {
+    GuestError:guest; bool:truncated; int64:offset; List<StackSite>:sites;
+};
+
 pub enum:Fields = {
     Indexed(Elements);
     None; Strong(List<Value>); Name(Identity); BigInt(Integer);
-    Closure(Closure); Context(CapturedScope); Captured(Value); Exception(Diagnostic);
+    Closure(Closure); Context(CapturedScope); Captured(Value); Exception(SavedError);
 };
 
 pub func:identity_of = Identity(Fields:f) never fails {
@@ -62,6 +68,8 @@ pub struct:Cell = {
     Fields:fields;
     int64:aux_bytes;
     int64:root_count;
+    // has_text identifies UTF-16 string storage. An exception uses the
+    // buffer for its UTF-8 diagnostic and cannot be a string or atom.
     // A zero-byte buffer owns no allocation. An empty String still has
     // a payload, unlike a bare slot that is waiting to be initialized.
     buffer:text;
@@ -395,7 +403,11 @@ pub func:exception_info = bool(Heap->:h, Value:v, Diagnostic->:d) never fails {
     if (i < 0i64) { pass false; }
     pick (h.cells[i].fields) {
         (Fields.Exception(info)) {
-            drop uncaught(d, info.guest, info.offset, info.message);
+            if (d.code != OK) { pass false; }
+            string:msg = string_from_bytes(h.cells[i].text.ptr, h.cells[i].text.len);
+            drop uncaught(d, info.guest, info.offset, msg);
+            // A rethrow keeps the origin even after the cell is swept.
+            drop restore_trace(@d.trace, info.sites[0i64...info.sites.count], info.truncated);
             pass true;
         },
         (*) { pass false; }

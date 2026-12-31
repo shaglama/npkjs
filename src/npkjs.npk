@@ -4,6 +4,7 @@ use "../.tools/npk/lib/nio.npk".*;
 use "./contracts.npk".*;
 use "./work.npk".*;
 use "./driver/stats.npk".*;
+use "./driver/diagnostics.npk".*;
 use "./source/lines.npk".*;
 use "./source/decode.npk".*;
 use "./syntax/identifier.npk".*;
@@ -22,9 +23,14 @@ func:run_input = int32(Input->:input, Stats->:stats) never fails {
     if (input.body.len > MAX_SOURCE) { pass raw report(LIMIT_ERROR, "source exceeds 1048576 bytes"); }
     List<int64>:starts = raw list_init::<int64>(32i64);
     Script:p = raw new_script();
+    string:phase = "decode";
     drop index_source(input.body, @starts, @p.diag);
-    if (p.diag.code == OK) { drop parse_script(@p, input.body); }
+    if (p.diag.code == OK) {
+        phase = "parse";
+        drop parse_script(@p, input.body);
+    }
     if (p.diag.code == OK && input.mode != Mode.Check) {
+        phase = "compile";
         if (input.heap_bytes < (raw minimum_heap_bytes())) {
             drop diagnose(@p.diag, LIMIT_ERROR, 0i64, "heap limit below initial footprint");
         } else {
@@ -35,6 +41,7 @@ func:run_input = int32(Input->:input, Stats->:stats) never fails {
                 Chunk:c = raw new_chunk();
                 drop lower_script(@p, @c, @h, input.body);
                 if (p.diag.code == OK) {
+                    phase = "runtime";
                     discard(raw execute(@c, @h, input.body.len, input.mode == Mode.Print, @p.diag));
                 }
             }
@@ -47,15 +54,18 @@ func:run_input = int32(Input->:input, Stats->:stats) never fails {
     string:category = "InternalError";
     if (p.diag.code == UNCAUGHT) {
         category = raw guest_category(p.diag.guest);
-        if (p.diag.guest == GuestError.Thrown) {
-            p.diag.message = raw diagnostic_text(p.diag.message);
-        }
     }
     if (p.diag.code == UNSUPPORTED) { category = "Unsupported"; }
     if (p.diag.code == LIMIT_ERROR) { category = "LimitError"; }
     if (p.diag.code == IO_ERROR) { category = "InputOutputError"; }
-    string:place = raw location(input.body, @starts, p.diag.offset);
-    string:msg = input.label + ":" + place + ": " + category + ": " + p.diag.message + "\n";
+    string:msg;
+    if (input.json) {
+        msg = raw diagnostic_json(input.body, @starts, input.label, phase, category, @p.diag);
+    } else {
+        if (p.diag.guest == GuestError.Thrown) { p.diag.message = raw diagnostic_text(p.diag.message); }
+        string:place = raw location(input.body, @starts, p.diag.offset);
+        msg = (raw diagnostic_text(input.label)) + ":" + place + ": " + category + ": " + p.diag.message + "\n";
+    }
     if (!(raw send_text(raw nio_stderr_fd(), msg))) { pass IO_ERROR; }
     pass p.diag.code;
 };
