@@ -1,0 +1,188 @@
+mod:symbol;
+
+use "./value.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/allocate.npk".*;
+use "../heap/utf16.npk".*;
+
+// ECMA-262 edition 17, Table 1. The ordinal indexes the agent's fixed
+// cache. Its spelling is a description, never a registry key.
+#[derive(Copy)]
+pub enum:WellKnown = {
+    AsyncIterator; HasInstance; IsConcatSpreadable; Iterator; Match; MatchAll;
+    Replace; Search; Species; Split; ToPrimitive; ToStringTag; Unscopables;
+};
+
+pub func:well_known_text = string(WellKnown:id) never fails {
+    pick (id) {
+        (WellKnown.AsyncIterator) { pass "Symbol.asyncIterator"; },
+        (WellKnown.HasInstance) { pass "Symbol.hasInstance"; },
+        (WellKnown.IsConcatSpreadable) { pass "Symbol.isConcatSpreadable"; },
+        (WellKnown.Iterator) { pass "Symbol.iterator"; },
+        (WellKnown.Match) { pass "Symbol.match"; },
+        (WellKnown.MatchAll) { pass "Symbol.matchAll"; },
+        (WellKnown.Replace) { pass "Symbol.replace"; },
+        (WellKnown.Search) { pass "Symbol.search"; },
+        (WellKnown.Species) { pass "Symbol.species"; },
+        (WellKnown.Split) { pass "Symbol.split"; },
+        (WellKnown.ToPrimitive) { pass "Symbol.toPrimitive"; },
+        (WellKnown.ToStringTag) { pass "Symbol.toStringTag"; },
+        (WellKnown.Unscopables) { pass "Symbol.unscopables"; }
+    }
+};
+
+func:allocation_result = ValueResult(Heap->:h, HeapHandle:ref) never fails {
+    if (h.alloc.invalid) { pass INVALID_VALUE; }
+    if (ref.slot.index == 0u32) { pass VALUE_LIMIT; }
+    pass raw value_ok((raw reference_value(ref.kind, ref)) ??! Unreachable);
+};
+
+func:make_name = ValueResult(Heap->:h, RootViews:views, NameRole:role,
+    HeapHandle:description, int64:hash, int64:known_id) never fails {
+    Identity:info = Identity{ role: role, description: description, hash: hash };
+    HeapHandle:ref = (raw allocate_identity(h, views, info, known_id)) ?? NO_HANDLE;
+    pass raw allocation_result(h, ref);
+};
+
+// Inputs to these storage operations are already converted. A local
+// description may be undefined. All other names require a String.
+pub func:new_symbol = ValueResult(Heap->:h, RootViews:views, Value:desc) never fails {
+    if (desc.kind == ValueKind.Undefined && raw absent_handle(desc.handle)) {
+        pass raw make_name(h, views, NameRole.Local, NO_HANDLE, 0i64, -1i64);
+    }
+    if (desc.kind != ValueKind.String || (raw unit_count(h, desc.handle)) < 0i64) { pass INVALID_VALUE; }
+    pass raw make_name(h, views, NameRole.Local, desc.handle, 0i64, -1i64);
+};
+
+pub func:new_private_name = ValueResult(Heap->:h, RootViews:views, Value:desc) never fails {
+    if (desc.kind != ValueKind.String || (raw unit_count(h, desc.handle)) < 0i64) { pass INVALID_VALUE; }
+    pass raw make_name(h, views, NameRole.Private, desc.handle, 0i64, -1i64);
+};
+
+func:symbol_index = int64(Heap->:h, Value:v) never fails {
+    if (v.kind != ValueKind.Symbol) { pass -1i64; }
+    int64:i = raw slot_index(h, v.handle, ValueKind.Symbol);
+    if (i < 0i64) { pass -1i64; }
+    NameRole:role = (raw identity_of(h.cells[i].fields)).role;
+    if (role == NameRole.None || role == NameRole.Private) { pass -1i64; }
+    pass i;
+};
+
+pub func:same_symbol = bool(Heap->:h, Value:a, Value:b) never fails {
+    int64:i = raw symbol_index(h, a);
+    pass i >= 0i64 && i == (raw symbol_index(h, b));
+};
+
+pub func:is_property_key = bool(Heap->:h, Value:v) never fails {
+    if (v.kind == ValueKind.String) { pass (raw unit_count(h, v.handle)) >= 0i64; }
+    pass (raw symbol_index(h, v)) >= 0i64;
+};
+
+pub func:same_property_key = bool(Heap->:h, Value:a, Value:b) never fails {
+    if (a.kind == ValueKind.String && b.kind == ValueKind.String) {
+        pass raw equal_strings(h, a.handle, b.handle);
+    }
+    pass raw same_symbol(h, a, b);
+};
+
+pub func:symbol_description = ValueResult(Heap->:h, Value:v) never fails {
+    if (!(raw valid_value(h, v)) || !(raw is_guest(v))) { pass INVALID_VALUE; }
+    if (v.kind != ValueKind.Symbol) { pass TYPE_ERROR; }
+    int64:i = raw symbol_index(h, v);
+    if (i < 0i64) { pass INVALID_VALUE; }
+    Identity:info = raw identity_of(h.cells[i].fields);
+    if (info.role == NameRole.Local && raw absent_handle(info.description)) { pass raw value_ok(UNDEFINED); }
+    if ((raw unit_count(h, info.description)) < 0i64) { pass INVALID_VALUE; }
+    pass raw value_ok((raw reference_value(ValueKind.String, info.description)) ??! Unreachable);
+};
+
+// Lookups never allocate. Equal, independently built strings can have
+// different handles, and different strings can have identical hashes.
+pub func:find_registered = ValueResult(Heap->:h, HeapHandle:key, int64:hash) never fails {
+    if (h.registry.count < 1i64 || hash < 0i64 || (raw unit_count(h, key)) < 0i64) { pass INVALID_VALUE; }
+    int64:b = hash % h.registry.count;
+    for (int64:probe in 0i64...h.registry.count) {
+        HeapHandle:ref = h.registry[b];
+        if (raw absent_handle(ref)) { pass raw value_ok(UNDEFINED); }
+        int64:i = raw slot_index(h, ref, ValueKind.Symbol);
+        if (i < 0i64) { pass INVALID_VALUE; }
+        Identity:info = raw identity_of(h.cells[i].fields);
+        if (info.role != NameRole.Registered || (raw unit_count(h, info.description)) < 0i64) { pass INVALID_VALUE; }
+        if (info.hash == hash && raw equal_strings(h, key, info.description)) {
+            pass raw value_ok((raw reference_value(ValueKind.Symbol, ref)) ??! Unreachable);
+        }
+        b = (b + 1i64) % h.registry.count;
+    }
+    pass INVALID_VALUE;
+};
+
+pub func:symbol_for = ValueResult(Heap->:h, RootViews:views, Value:key) never fails {
+    if (key.kind != ValueKind.String) { pass INVALID_VALUE; }
+    int64:i = raw slot_index(h, key.handle, ValueKind.String);
+    if (i < 0i64 || !h.cells[i].has_text) { pass INVALID_VALUE; }
+    int64:hash = h.cells[i].atom_hash;
+    if (hash < 0i64) { hash = raw text_hash(h.cells[i].text); }
+    ValueResult:found = raw find_registered(h, key.handle, hash);
+    if (found.status != ValueStatus.Ok || found.value.kind != ValueKind.Undefined) { pass found; }
+    pass raw make_name(h, views, NameRole.Registered, key.handle, hash, -1i64);
+};
+
+pub func:symbol_key_for = ValueResult(Heap->:h, Value:v) never fails {
+    ValueResult:desc = raw symbol_description(h, v);
+    if (desc.status != ValueStatus.Ok) { pass desc; }
+    int64:i = raw symbol_index(h, v);
+    if ((raw identity_of(h.cells[i].fields)).role == NameRole.Registered) { pass desc; }
+    pass raw value_ok(UNDEFINED);
+};
+
+pub func:well_known_symbol = ValueResult(Heap->:h, RootViews:views, WellKnown:id) never fails {
+    int64:index = (id =>! int32) => int64;
+    if (index < 0i64 || index >= h.known.len) { pass INVALID_VALUE; }
+    HeapHandle:ref = h.known[index];
+    if (!(raw absent_handle(ref))) {
+        int64:i = raw slot_index(h, ref, ValueKind.Symbol);
+        if (i < 0i64 || (raw identity_of(h.cells[i].fields)).role != NameRole.WellKnown) { pass INVALID_VALUE; }
+        pass raw value_ok((raw reference_value(ValueKind.Symbol, ref)) ??! Unreachable);
+    }
+    HeapHandle:desc = (raw intern_utf8(h, views, raw well_known_text(id))) ?? NO_HANDLE;
+    if (desc.slot.index == 0u32) { pass raw allocation_result(h, NO_HANDLE); }
+    pass raw make_name(h, views, NameRole.WellKnown, desc, 0i64, index);
+};
+
+#[derive(Copy)]
+pub enum:SymbolConversion = { Implicit; Explicit; };
+
+// ToString(Symbol) throws. Explicit String(Symbol) uses
+// SymbolDescriptiveString and preserves every UTF-16 unit.
+pub func:symbol_to_string = ValueResult(Heap->:h, RootViews:views, Value:v, SymbolConversion:mode) never fails {
+    ValueResult:desc = raw symbol_description(h, v);
+    if (desc.status != ValueStatus.Ok) { pass desc; }
+    if (mode == SymbolConversion.Implicit) { pass TYPE_ERROR; }
+    RootScope:scope = raw begin_roots(h);
+    defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
+    Value[1]:input = [v];
+    if (!(raw root_values(h, views, input[0i64...1i64]))) { pass raw allocation_result(h, NO_HANDLE); }
+    fixed uint8[]:prefix = string_bytes("Symbol(");
+    int64:n = 0i64;
+    if (desc.value.kind == ValueKind.String) { n = raw unit_count(h, desc.value.handle); }
+    HeapHandle:out = (raw allocate_text(h, views, prefix.len + n + 1i64, -1i64)) ?? NO_HANDLE;
+    if (out.slot.index == 0u32) { pass raw allocation_result(h, NO_HANDLE); }
+    int64:i = raw slot_index(h, out, ValueKind.String);
+    for (int64:j in 0i64...prefix.len) {
+        h.cells[i].text[2i64 * j] = prefix[j];
+        h.cells[i].text[2i64 * j + 1i64] = 0u8;
+    }
+    if (n > 0i64) {
+        int64:src = raw slot_index(h, desc.value.handle, ValueKind.String);
+        if (src < 0i64) {
+            if (!(raw release_slot(h, out))) { !!! Unreachable; }
+            pass INVALID_VALUE;
+        }
+        for (int64:j in 0i64...(2i64 * n)) { h.cells[i].text[2i64 * prefix.len + j] = h.cells[src].text[j]; }
+    }
+    int64:close = 2i64 * (prefix.len + n);
+    h.cells[i].text[close] = 41u8;
+    h.cells[i].text[close + 1i64] = 0u8;
+    pass raw allocation_result(h, out);
+};
