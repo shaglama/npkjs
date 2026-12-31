@@ -248,5 +248,10 @@ pub func:check_eval_source = int32() never fails {
     if (status != 0i32) { pass status; }
     status = raw sweep("let x=40;let f=new Function('y=2','return ()=>x+y');f()()");
     if (status != 0i32) { pass status; }
-    pass raw sweep("Function(42n)()===undefined?42:0");
+    status = raw sweep("Function(42n)()===undefined?42:0");
+    if (status != 0i32) { pass status; }
+    // Discard a saved throw before compiling. The next replacement
+    // adds a receiver and keeps a captured cell live through a default.
+    pass raw sweep("'use strict';function make(){try{throw 1}finally{return Function('g','x=g()','return x+this[1]')}}"
+        + "function go(...a){let z=2;return a[0](()=>z)}go(make(),40)");
 };

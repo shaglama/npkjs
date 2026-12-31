@@ -1204,3 +1204,23 @@ for callee in ("Function", "new Function"):
             constructor_cases.append("let n=0;try{" + callee + "((n++," + json.dumps(params) + "),(n++,"
                                      + json.dumps(body) + "))()}finally{console.log(n)}")
 compare_effects("Function constructor", constructor_cases)
+
+# Node supplies the language results at shallow depth. Separate CLI
+# cases check constant stack usage beyond either engine's ordinary limit.
+tail_cases = []
+for frame in (
+    "return @", "return n ? (n ? @ : 0) : 1", "return !n ? 1 : @", "return n && @",
+    "return !n || @", "return null ?? @", "return (console.log(n),(@))",
+    "try{throw n}catch(e){return @}", "try{throw n}finally{return @}",
+    "try{return @}finally{console.log(n)}", "try{return @}catch{console.log(n);return -1}",
+    "try{throw n}catch{return @}finally{console.log(n)}",
+    "return 1+@", "return @ || 7", "return (@, n)", "return n=@",
+):
+    for call in ("f(n-1)", "(0,f)(n-1)", "pack(f,n)[0](n-1)", "(()=>f(n-1))()"):
+        for end in ("return this===undefined", "return this && this[1]", "return arguments[0]",
+                    "return get()", "throw 8", "missing", "return (0,eval)('42')", "return eval('n')"):
+            for n in (1, 2, 5):
+                tail_cases.append(
+                    "'use strict';function pack(...a){return a}function f(n,get=()=>n+2){if(!n){"
+                    + end + "}" + frame.replace("@", call) + "}f(" + str(n) + ")")
+compare_effects("strict call", tail_cases)

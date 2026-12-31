@@ -326,7 +326,8 @@ pub struct:StackMap = {
     int64:body;
     int64:entry;   // PC of the active block entry, or -1 at body scope
     int64:handler; // Innermost protected range in this body, or -1
-    int64:last_init;
+    int32:last_init;
+    bool:tail;     // A forwarding Jump or an eligible Call/CallMethod
 };
 
 func:valid_pool = bool(Chunk->:c, Heap->:h) never fails {
@@ -402,7 +403,8 @@ func:valid_handler = bool(Chunk->:c, Handler:r, int64:pc) never fails {
 // initialization state, restored after each lexical block.
 func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never fails {
     int64:count = c.instructions.count;
-    if (count == 0i64) { pass false; }
+    // Pack the initializer PC and tail flag in one map word.
+    if (count == 0i64 || count > 2147483647i64) { pass false; }
     int64:scope = SCRIPT_SCOPE;
     int64:body = SCRIPT_SCOPE;
     // A split entry must bind every parameter in order, exactly once,
@@ -417,7 +419,7 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
     int64:entry = -1i64;
     int64:handler = -1i64;
     int64:next_handler = 0i64;
-    int64:last_init = -1i64;
+    int32:last_init = -1i32;
     buffer:initialized = buffer_new(c.plan.bindings.count);
     for (int64:i in 0i64...initialized.len) { initialized[i] = 0u8; }
     for (int64:pc in 0i64...count) {
@@ -439,11 +441,11 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             params = raw separate_vars(@c.plan, fn);
             scope = is (params) : fn : body;
             if (params) { formal = c.plan.scopes[fn].first; }
-            last_init = -1i64;
+            last_init = -1i32;
             control = true;
         }
         drop list_push(maps, StackMap{ height: -1i64, target: -1i64, region: region,
-            body: body, entry: entry, handler: handler, last_init: last_init });
+            body: body, entry: entry, handler: handler, last_init: last_init, tail: false });
         if (raw statement_op(op)) {
             if (!control || (op == Op.Begin && pc != 0i64)) { pass false; }
             if (op == Op.Clause && (entry < 0i64 || c.instructions[entry].op != Op.EnterSwitch)) { pass false; }
@@ -462,7 +464,7 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             if (!params || loading || formal >= 0i64 || arg != body) { pass false; }
             params = false;
             scope = body;
-            last_init = -1i64;
+            last_init = -1i32;
             region += 1i64;
         } else if (op == Op.This) {
             if (arg != 0i64 || (body != SCRIPT_SCOPE && c.plan.scopes[raw activation(@c.plan, scope)].arrow)) {
@@ -523,7 +525,7 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
                 if (op != Op.Catch && bound) { pass false; }
                 entered[arg] = 1u8;
                 entry = pc;
-                last_init = -1i64;
+                last_init = -1i32;
                 scope = arg;
             } else {
                 if (scope != arg || entry < 0i64) { pass false; }
@@ -575,7 +577,7 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
                     loading = false;
                 } else if (b.kind != BindingKind.Let && b.kind != BindingKind.Const) { pass false; }
                 initialized[arg] = 1u8;
-                last_init = pc;
+                last_init = pc =>! int32;
                 region += 1i64;
             }
         } else if (raw is_jump(op)) {
@@ -625,6 +627,31 @@ func:join_edge = bool(List<StackMap>->:maps, List<int64>->:queue, int64:pc, int6
     (<-maps)[pc].target = target;
     drop list_push(queue, pc);
     pass true;
+};
+
+// Grouping emits nothing. In a returned expression, the last comma
+// operand, right logical operand and either conditional arm can only
+// reach Return directly or through the forward jumps over other arms.
+// Derive this from verified edges, never from a caller-supplied flag.
+// Walk backwards once so even heavily shared jump chains cost O(code).
+func:mark_tail_calls = NIL(Chunk->:c, List<StackMap>->:maps) never fails {
+    int64:pc = c.instructions.count;
+    while (pc > 0i64) decreases pc {
+        pc -= 1i64;
+        Instruction:ins = c.instructions[pc];
+        bool:jump = ins.op == Op.Jump;
+        if (!jump && ins.op != Op.Call && ins.op != Op.CallMethod) { continue; }
+        StackMap:m = (<-maps)[pc];
+        if (m.height < 0i64 || m.body == SCRIPT_SCOPE || m.handler >= 0i64
+            || !c.plan.scopes[m.body].strict) { continue; }
+        int64:next = is (jump) : ins.operand : pc + 1i64;
+        if (next <= pc) { continue; }
+        Op:op = c.instructions[next].op;
+        if (op == Op.Return || (op == Op.Jump && (<-maps)[next].tail)) {
+            (<-maps)[pc].tail = true;
+        }
+    }
+    pass NIL;
 };
 
 // Zero means invalid. Keep at least one operand slot even for a chunk
@@ -755,6 +782,7 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
         if (height > peak) { peak = height; }
         if (!(raw join_edge(maps, @queue, pc + 1i64, height, target))) { pass 0i64; }
     }
+    drop mark_tail_calls(c, maps);
     pass peak;
 };
 
