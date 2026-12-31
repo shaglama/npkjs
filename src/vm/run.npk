@@ -124,7 +124,8 @@ pub func:execute = Value(Chunk->:c, Heap->:h, int64:source_len, bool:print_resul
 
 pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:print_result,
     Diagnostic->:d, BranchTrace->:trace) never fails {
-    int64:peak = raw verify(c, h, source_len);
+    List<StackMap>:maps = raw list_init::<StackMap>(c.instructions.count);
+    int64:peak = raw verify_maps(c, h, source_len, @maps);
     if (peak == 0i64) {
         drop diagnose(d, INTERNAL, 0i64, "invalid bytecode");
         pass EMPTY_COMPLETION;
@@ -160,7 +161,36 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
         pc += 1i64;
         if (raw is_jump(op)) {
             bool:taken = true;
-            if (op != Op.Jump) {
+            if (op == Op.Transfer) {
+                // The verifier proved the destination is an ancestor.
+                int64:entry = maps[at].entry;
+                while (entry != maps[ins.operand].entry) decreases entry {
+                    if (!(raw leave_record(h, c.instructions[entry].operand))) {
+                        drop diagnose(d, INTERNAL, ins.lo, "invalid jump environment");
+                        pass EMPTY_COMPLETION;
+                    }
+                    entry = maps[entry].entry;
+                }
+            } else if (op == Op.Case) {
+                // The discriminant remains rooted while evaluating all
+                // candidate expressions, including ones with side effects.
+                Value:test = raw list_pop(@vm.operands);
+                Value:key = vm.operands[vm.operands.count - 1i64];
+                ValueResult:r;
+                {
+                    RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                        operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                    r = raw binary(h, views, Op.StrictEqual, key, test);
+                }
+                if (r.status != ValueStatus.Ok) {
+                    drop failure(h, d, ins, r.status);
+                    pass EMPTY_COMPLETION;
+                }
+                taken = r.value.boolean;
+                if (taken) { discard(raw list_pop(@vm.operands)); }
+            } else if (op == Op.NoMatch) {
+                discard(raw list_pop(@vm.operands));
+            } else if (op != Op.Jump && op != Op.Go) {
                 Value:v = vm.operands[vm.operands.count - 1i64];
                 if (op == Op.Coalesce || op == Op.CoalesceAssign) {
                     taken = v.kind != ValueKind.Null && v.kind != ValueKind.Undefined;
@@ -176,10 +206,13 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
                 }
                 // A short circuit returns the original value without
                 // writing. The other edge still owns its saved target.
-                if (op == Op.JumpFalse || !taken) { discard(raw list_pop(@vm.operands)); }
+                if (op == Op.JumpFalse || op == Op.Unless || !taken) { discard(raw list_pop(@vm.operands)); }
                 if (taken && raw logical_store(op)) { discard(raw list_pop(@targets)); }
             }
-            if (taken) { pc = ins.operand; }
+            if (taken) {
+                pc = ins.operand;
+                if (pc <= at) { drop note_backedge(@h.work); }
+            }
             if (trace.steps.count < trace.max_steps) {
                 drop list_push(@trace.steps, BranchStep{ pc: at, next: pc, lo: ins.lo, hi: ins.hi,
                     height: vm.operands.count, targets: targets.count, taken: taken });
@@ -190,7 +223,14 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
             drop list_push(@vm.operands, c.constants[ins.operand]);
             continue;
         }
-        if (op == Op.Undefined) { drop list_push(@vm.operands, UNDEFINED); continue; }
+        if (op == Op.Mark || op == Op.Clause) { continue; }
+        if (op == Op.Begin || op == Op.Undefined) { drop list_push(@vm.operands, UNDEFINED); continue; }
+        if (op == Op.Clear) { vm.operands[0i64] = UNDEFINED; continue; }
+        if (op == Op.Complete) {
+            Value:completion = raw list_pop(@vm.operands);
+            vm.operands[0i64] = completion;
+            continue;
+        }
         if (op == Op.Pop) { discard(raw list_pop(@vm.operands)); continue; }
         if (op == Op.Leave) {
             if (!(raw leave_record(h, ins.operand))) {
@@ -227,7 +267,7 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
         }
         int64:before = h.gc.cycles;
         int64:requests = h.alloc.requests;
-        if (op == Op.Enter) {
+        if (op == Op.Enter || op == Op.EnterSwitch) {
             RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                 operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
             ValueStatus:status = raw enter_record(h, views, @c.plan, ins.operand);

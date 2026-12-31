@@ -589,3 +589,38 @@ for _ in range(500):
     branches.append(f"let x={x}, y={y}; const z={z}; const result={branch_expr(4)}; "
                     "console.log(x); console.log(y); console.log(typeof result); result")
 compare_effects("branch", branches)
+
+# Probe completion values separately from output. Every generated loop
+# advances in its header or test even when a nested continue is taken.
+controls = []
+for value in branch_atoms:
+    for yes in (";", "{}", "7", "{let x=1;}", "{1; void 0}", "console.log('yes')", "missing"):
+        for no in ("", " else 2;", " else {console.log('no'); 3}"):
+            controls.append(f"42; if ({value}) {yes}" + ("" if yes.endswith(("}", ";")) else ";") + no)
+for start in ("-1", "0", "1", "2", "3", "1n", "'1'", "NaN"):
+    for position in range(5):
+        for stop in ("", "break;"):
+            arms = [f"case (console.log('test {i}'),{i}): console.log('hit {i}'); {i}; {stop}" for i in range(3)]
+            if position < 4:
+                arms.insert(position, f"default: console.log('default'); -1; {stop}")
+            controls.append(f"let key={start}; 42; switch ((console.log('key'),key))" + "{" + "".join(arms) + "}")
+for loop in ("for(let i=0;i<4;i++)", "while(i++<4)", "do"):
+    suffix = " while(++i<4);" if loop == "do" else ""
+    for test in ("i===0", "i===1", "i===2", "i<4", "false", "true"):
+        for action in ("break", "continue", "break outer", "continue outer", "break done"):
+            for final in ("", "i;", "let y=i;", "void 0;"):
+                controls.append(f"let i=0; 42; done: {{outer: another: {loop} {{let x=i; console.log(x);"
+                                f"if({test}) {action}; {final}}}{suffix}}}")
+
+control_rng = random.Random(404)
+for _ in range(500):
+    width, height = control_rng.randint(1, 5), control_rng.randint(1, 4)
+    actions = control_rng.choices(("break", "continue", "continue inner", "break inner", "continue outer",
+                                   "break outer", "break end", "score+=x", "score-=j", "console.log(x)"), k=4)
+    arms = [f"case {n}: {actions[n]};" for n in range(3)]
+    arms.insert(control_rng.randrange(4), f"default: {actions[3]};")
+    body = "".join(arms)
+    controls.append(f"let score=0; end: {{ outer: for(let i=0;i<{width};i++){{"
+                    f"inner: for(let j=0;j<{height};j++){{let x=i*10+j; console.log(x);"
+                    f"switch((i+j)%4){{{body}}} score++;}} score+=100;}} }} score")
+compare_effects("statement", controls)

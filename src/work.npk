@@ -10,12 +10,13 @@ pub struct:Work = {
     sealed int64:used;
     sealed int64:instructions;
     sealed int64:resolutions;
+    sealed int64:backedges;
     sealed bool:denied;
 };
 
 pub func:new_work = Work(int64:budget) never fails
     requires budget >= 0i64 {
-    pass Work{ budget: budget, used: 0i64, instructions: 0i64, resolutions: 0i64, denied: false };
+    pass Work{ budget: budget, used: 0i64, instructions: 0i64, resolutions: 0i64, backedges: 0i64, denied: false };
 };
 
 // A failed charge consumes nothing. Test the factors before forming a
@@ -43,5 +44,12 @@ pub func:begin_instruction = bool(Work->:w) never fails {
 // The dispatch charge already pays for resolving a static name.
 pub func:note_resolution = NIL(Work->:w) never fails {
     w.resolutions += 1i64;
+    pass NIL;
+};
+
+// Count actual transfers, including a jump back to its own instruction.
+// The instruction itself has already been charged.
+pub func:note_backedge = NIL(Work->:w) never fails {
+    w.backedges += 1i64;
     pass NIL;
 };

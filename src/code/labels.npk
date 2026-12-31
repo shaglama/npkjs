@@ -1,0 +1,77 @@
+mod:labels;
+
+use "./chunk.npk".*;
+use "../syntax/tokens.npk".*;
+use "../syntax/tree.npk".*;
+
+// Branch operands form backwards lists of unresolved transfers until
+// their enclosing statement knows where to send them.
+#[derive(Copy)]
+pub struct:Destination = {
+    Stmt:kind;
+    int64:name;
+    int64:breaks;
+    int64:continues;
+};
+
+pub func:open_destination = NIL(List<Destination>->:destinations, Statement:n) never fails {
+    drop list_push(destinations, Destination{ kind: n.kind, name: n.token.lo, breaks: -1i64, continues: -1i64 });
+    pass NIL;
+};
+
+func:find = int64(List<Destination>->:destinations, Statement:n) never fails {
+    bool:again = n.kind == Stmt.Continue;
+    int64:i = destinations.count;
+    while (i > 0i64) decreases i {
+        i -= 1i64;
+        Destination:d = (<-destinations)[i];
+        if (n.a < 0i64) {
+            if (d.kind != Stmt.Label && (!again || d.kind != Stmt.Switch)) { pass i; }
+        } else if (d.kind == Stmt.Label && d.name == n.a) {
+            if (!again) { pass i; }
+            // The parser accepts a continue only if the consecutive
+            // labels immediately enclose an iteration statement.
+            for (int64:j in i + 1i64...destinations.count) {
+                if ((<-destinations)[j].kind != Stmt.Label) { pass j; }
+            }
+            break;
+        }
+    }
+    !!! Unreachable;
+};
+
+pub func:transfer = NIL(Chunk->:c, List<Destination>->:destinations, Statement:n) never fails {
+    int64:i = raw find(destinations, n);
+    int64:pc = c.instructions.count;
+    bool:again = n.kind == Stmt.Continue;
+    int64:prev = is (again) : (<-destinations)[i].continues : (<-destinations)[i].breaks;
+    drop emit(c, Op.Transfer, prev, n.token.lo, n.token.hi);
+    if (again) { (<-destinations)[i].continues = pc; }
+    else { (<-destinations)[i].breaks = pc; }
+    pass NIL;
+};
+
+func:patch_list = NIL(Chunk->:c, int64:pc, int64:dest) never fails {
+    while (pc >= 0i64) decreases pc {
+        int64:prev = c.instructions[pc].operand;
+        c.instructions[pc].operand = dest;
+        pc = prev;
+    }
+    pass NIL;
+};
+
+pub func:mark = int64(Chunk->:c, Token:t) never fails {
+    int64:pc = c.instructions.count;
+    drop emit(c, Op.Mark, 0i64, t.lo, t.hi);
+    pass pc;
+};
+
+pub func:close_destination = NIL(Chunk->:c, List<Destination>->:destinations, Token:t, int64:again) never fails {
+    Destination:d = raw list_pop(destinations);
+    if (d.breaks >= 0i64) {
+        int64:exit_pc = raw mark(c, t);
+        drop patch_list(c, d.breaks, exit_pc);
+    }
+    drop patch_list(c, d.continues, again);
+    pass NIL;
+};

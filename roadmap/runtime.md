@@ -77,6 +77,12 @@ As of 04.03 the [shell](../tests/cli/branches.py) evaluates `&&`, `||`, `??` and
 
 For `&&=`, `||=` and `??=`, read the name once. If its value wins, return it immediately. Otherwise evaluate the right operand and perform a normal assignment. A missing or uninitialized name fails at the read. A constant throws only on a write. Parsing, name resolution and literal conversion still cover both sides. A skipped arm can consume compilation resources or expose a syntax error or unsupported feature. Its instructions consume no execution budget and perform no effects.
 
+As of 04.04 the [interpreter](../tests/cli/control.py) runs `if` and `else`, `while`, `do…while`, traditional `for`, `switch`, labels, `break` and `continue`. A `for` continue runs the update before the next test. A `do…while` continue runs its test. A labelled jump exits every intervening block, including the shared scope of a switch. Each new block entry starts with fresh lexical slots. The work limit bounds even a loop with an empty body.
+
+An empty block, label or declaration can leave a previous completion intact. A conditional, loop or switch starts with `undefined`. For example, `1; {}` returns 1, `1; if (false) 2` returns `undefined` and `while (true) { 7; break }` returns 7. The loop initializer, test and update do not become its result.
+
+A switch evaluates its discriminant once before entering the clause scope. It tests cases in order with strict equality, including those after a middle default. A match stops further tests. If there is no match, execution starts at default when present. Bodies fall through to the next body without retesting. A declaration in a skipped clause can still hide an outer name and leave its own slot uninitialized.
+
 Unsupported statements still prevent all execution. For example, executing `console.log(7); if (x) y()` exits 4 with empty stdout. A syntax error in the same position still exits 1. A script or function may nest statements up to 128 levels.
 
 The VM executes Number, BigInt, String, Boolean and null literals. `void` evaluates its operand and yields undefined, as does a successful call to `console.log`. Conversions, unary operators, arithmetic, bitwise operations and comparisons follow the [primitive operator rules](engine.md#primitive-operators). A guest TypeError or RangeError stops at the operator and exits 1. Preserve earlier side effects. A later parse or lowering error still prevents the entire program from running.
@@ -85,7 +91,7 @@ Display Numbers with the [decimal formatter](engine.md#number-conversion) and pr
 
 The [heap budget](engine.md#heap-contracts) defaults to 64 MiB. After an allocating instruction publishes its result, the VM checks the collection threshold. It starts at half the configured byte limit. Each [collection](engine.md#garbage-collection) moves it halfway from retained bytes to the limit. If a reservation would exceed the budget, [collect and retry](engine.md#allocation-and-recovery) the reservation once. A collection during an instruction also satisfies the threshold check at its end. A stale traced handle gives `InternalError`. Exhausting the heap or work allowance reports `LimitError` and exits 6. A compile-time refusal produces no output. A runtime refusal preserves effects of already executed instructions.
 
-Limit expression depth to 128 and input to 1 MiB. Statement control flow, optional chains and property updates still produce an unsupported-feature diagnostic before the first effect.
+Limit expression depth to 128 and input to 1 MiB. Functions, `for…in`, `for…of`, exception handling, optional chains and property updates still produce an unsupported-feature diagnostic before the first effect.
 
 | Invocation or input | Observable result |
 | --- | --- |

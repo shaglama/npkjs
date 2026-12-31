@@ -157,6 +157,7 @@ func:selection = int64(Script->:p, string:s, Control:ctx, int64:depth) never fai
     while (p.diag.code == OK && raw clause_start(s, p.look)) decreases s.len - p.look.lo {
         Token:key = p.look;
         drop advance(p, s, Goal.RegExp);
+        int64:start = p.nodes.count;
         int64:value = -1i64;
         if (raw is_word(s, key, "case")) { value = raw value_expr(p, s, SEQUENCE, true); }
         else if (has_default) {
@@ -165,7 +166,7 @@ func:selection = int64(Script->:p, string:s, Control:ctx, int64:depth) never fai
         } else { has_default = true; }
         if (!(raw expect(p, s, Kind.Colon, Goal.RegExp, "expected ':'"))) { pass -1i64; }
         int64:body = raw statement_list(p, s, ctx, depth + 1i64, false, true);
-        int64:id = raw statement_node(p, Stmt.Clause, key, value, body, -1i64);
+        int64:id = raw statement_node(p, Stmt.Clause, key, value, body, start);
         drop append_stmt(p, @clauses, id);
     }
     if (!(raw expect(p, s, Kind.RBrace, Goal.RegExp, "expected '}'"))) { pass -1i64; }
