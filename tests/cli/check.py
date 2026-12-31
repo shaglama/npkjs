@@ -12,6 +12,7 @@ from control import check_control
 from functions import check_functions
 from limits import check_demo, check_limits
 from parameters import check_parameters
+from receivers import check_receivers
 from references import check_references
 from rest import check_rest
 
@@ -51,6 +52,7 @@ def fail(source, col, reason, code=1, category="SyntaxError", output=b""):
 
 with tempfile.TemporaryDirectory(dir="build") as directory:
     work = Path(directory).resolve()
+    check_receivers(check, fail)
     check_arguments(check, fail)
     check_functions(check, fail)
     check_parameters(check, fail)
@@ -496,7 +498,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     fail("console.log(7); +1n; 0&&1", 17, "cannot convert BigInt to Number", 1, "TypeError", b"7\n")
     fail("console.log(7); +1n; 0&&f.x()", 25, "unsupported token", 4, "Unsupported")
     fail("console.log(7); +1n; 0+", 24, "expected expression")
-    fail("console.log(7); this", 17, "unsupported token", 4, "Unsupported")
+    check(["-p", "console.log(7); this"], b"7\n[globalThis]\n")
     fail("console.log(7); " + "9" * 73729 + "n", 17, "work limit exceeded", 6, "LimitError")
     for source in ("0n", "1_000n", "0xAn", "0b1_0n", "0O7n", "9" * 300 + "n"):
         check(["--check", "-"], data=source.encode())

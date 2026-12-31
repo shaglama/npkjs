@@ -16,7 +16,7 @@ pub enum:RecordKind = { GlobalObject; Function; Variables; FunctionName; Declara
 #[derive(Copy)]
 pub enum:BindingKind = {
     Var; Let; Const; Parameter; Arguments; Function; FunctionName; Catch;
-    Implicit; Undefined; NaN; Infinity;
+    Implicit; GlobalThis; Undefined; NaN; Infinity;
 };
 
 pub func:fixed_global = bool(BindingKind:k) never fails {

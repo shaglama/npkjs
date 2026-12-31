@@ -70,6 +70,7 @@ The current instruction record contains an opcode, one signed operand and a span
 | --- | --- | --- |
 | `Const k` | empty → value | Check every pool entry and the index. Accept Boolean, null, live String and unsigned BigInt literals and unsigned Numbers including +Infinity. Reject stale or incomplete handles, negative numbers, −0 and NaN. |
 | `Undefined` | empty → undefined | Supply an empty script result or the value for `let x`. |
+| `This` | empty → value | Read the current receiver. Top-level code always reads the script's global receiver. |
 | `Begin` | empty → undefined | Reserve operand zero for the current result in scripts with statement control flow. |
 | `Body b` | empty → undefined | Start the verified range for body layout b. Reserve a frame-local completion slot. |
 | `Argument b` | empty → value | Load the supplied argument at binding b’s position, or undefined if omitted. |
@@ -77,6 +78,8 @@ The current instruction record contains an opcode, one signed operand and a span
 | `StartBody b` | unchanged | Release the argument list and enter the variable and declarative records for b. |
 | `Closure b` | empty → function | Allocate a fresh closure over the active lexical context. Initialize the private name if present. |
 | `Call n` | callee and n arguments → value | Enter the closure with the last n operands as arguments. Resume at the next PC with one result. |
+| `GetMethod n` | n operands → receiver, callee | Read the indexed property once and protect the pair through argument evaluation. |
+| `CallMethod n` | receiver, callee and n arguments → value | Consume the matching method reference. Keep the receiver live through entry, defaults and execution. |
 | `Return` | saved slot and value → value | Finish this call and unwind all its active records. |
 | `NextIteration s` | unchanged | Publish fresh captured cells for the active loop layout s. |
 | `Clear` | previous → undefined | Begin a conditional statement, loop or switch. |
@@ -120,9 +123,11 @@ The script starts at PC zero and ends at `End`. [Lowering](../src/code/lower.npk
 
 For a function with defaults the [structural pass](../src/code/chunk.npk) requires `Argument` and `Init` pairs in binding order and a single `StartBody` transition. Each optional `IfDefined` must target its own `Init`. Parameter expressions use the parameter record for visibility checks. Both arms must leave one value above the completion slot. No outstanding reference or intermediate value may cross into the next parameter or the body.
 
-The worklist starts each entry with zero operands and no pending references. Each PC gets one entry map. Height −1 denotes unreachable code. A target index names the `Target`, `ElementTarget` or `Read` instruction that produced the current reference. Following its entry map recovers the saved base and preceding state. Every later edge to that PC must agree on height and the same reference chain. This keeps the maps linear in the size of the chunk. Check underflow on each reachable path and reserve the maximum operand depth. Report verifier failure as an engine defect before any guest effect.
+The worklist starts each entry with zero operands and no pending references. Each PC gets one entry map. Height −1 denotes unreachable code. A target index names the `Target`, `ElementTarget`, `GetMethod` or `Read` instruction that produced the current reference. Following its entry map recovers the saved base and preceding state. Every later edge to that PC must agree on height and the same reference chain. This keeps the maps linear in the size of the chunk. Check underflow on each reachable path and reserve the maximum operand depth. Report verifier failure as an engine defect before any guest effect.
 
 For `a[i++] += f()`, [resolve the element](../src/vm/elements.npk) once. Both the original receiver and computed key stay on the operand stack while the callee runs, even if it overwrites `a`. On a store, update or taken logical assignment guard, replace those operands and the result with just the result. Both outgoing edges must agree at the join.
+
+For `(a[i])(x, y)`, [classification](../src/code/lower.npk) looks through groups around the callee and marks both the member and its call. A comma, assignment or conditional stops that search. `GetMethod` replaces the key with the selected function, or pushes the function for a named `length` access. The protected height is the original height minus the member width plus two. `CallMethod` requires exactly the declared argument count above that height. A plain call, store or branch join cannot consume the pair. The [trace fixture](../tests/unit/receivers.npk) checks a branch with two pending methods and an assignment.
 
 The [VM](../src/vm/run.npk) charges each dispatched instruction, including every backward jump. The internal `execute_traced` entry point accepts a bounded branch trace. Each event records the source span, PC, selected successor, taken flag and outgoing operand and reference depths relative to the current frame. The trace holds no guest values. A full trace marks truncation and execution continues. [Tests](../tests/unit/branches.npk) compare actual transfers to the verifier maps.
 
@@ -136,15 +141,21 @@ The [destination stack](../src/code/labels.npk) resolves unlabelled breaks to th
 
 Each case test has its own expression root in `Clause.a`. Emit all case tests before the bodies so that the discriminant stays rooted during the search and fallthrough skips the remaining tests. `Work.backedges` counts every taken transfer to the current or an earlier PC, even when the bounded trace is full. This counter is internal and the public statistics format stays unchanged.
 
+### Script and function receivers
+
+A single execution has one global receiver. [`global_receiver`](../src/vm/run.npk) allocates an ordinary object slot on demand and holds it in `vm.realms[0]`. With a `GlobalThis` binding, script entry initializes it before guest code. Otherwise the first top-level or sloppy plain-call `This` requests the object. An untaken `this` expression alone costs no allocation. A top-level `var globalThis` reuses the writable binding. A function declaration can replace it, and lexical declarations can shadow it. The realm table keeps the original object alive independently of the binding.
+
+An ordinary method call uses the object immediately below the callee. This applies to both rest arrays and arguments objects and to both strict and sloppy code. A plain call reads `undefined` when the callee's body layout is strict and the global receiver otherwise. The body layout also identifies the function during parameter evaluation. A strict script still uses the global object at top level. General properties and primitive receivers follow in 05.
+
 ### Frames and completions
 
-The [interpreter](../src/vm/run.npk) uses an explicit stack of suspended callers. Each entry stores the resume PC, caller operand base, callee position, saved reference depth and record depth. For lists without defaults, the callee and arguments remain rooted until the declared bindings are installed. The new frame then reuses the former callee position for its completion slot.
+The [interpreter](../src/vm/run.npk) uses an explicit stack of suspended callers. Each entry stores the resume PC, caller operand base, callee position, result destination, saved reference depth and record depth. The destination is the callee position for a plain call or the receiver position immediately below it for a method call. For lists without defaults, the callee and arguments remain rooted until the declared bindings are installed. The new frame then reuses the former callee position for its completion slot.
 
 With defaults, the completion slot initially sits above all actual arguments. `Argument` indexes the saved range between the callee and that slot. A nested call in a default can grow the stack and trigger collection without losing later arguments. `StartBody` moves the completion slot back to the callee position and releases the arguments before allocating the body records. All caller operands below it remain visible to collection. References below the saved depth still point to records or contexts rooted by the caller. The verifier protects that prefix during the call. Callee expression statements discard their values. Bare returns and fallthrough supply `undefined`.
 
-`Return` replaces the completion slot with the returned value before unwinding to the saved record depth. This also covers returns inside nested blocks, loops and switches. A failed instruction unwinds every active record back to the host entry depth. The VM currently bounds active calls and combined stack slots in [contracts](../src/contracts.npk). The engine uses one instruction budget and one heap across all calls.
+`Return` publishes the value at the saved destination and drops the remaining callee slots before unwinding to the saved record depth. This also covers returns inside nested blocks, loops and switches. A failed instruction unwinds every active record back to the host entry depth. The VM currently bounds active calls and combined stack slots in [contracts](../src/contracts.npk). The engine uses one instruction budget and one heap across all calls.
 
-Extend frames with realm, function identity, receiver, new target and handler depth as the corresponding features land. A VM loop advances explicit frames, including when getters, proxies, coercions and built-ins re-enter. Carry continuation state across nested calls. Use explicit completions for normal, return, throw, break and continue with optional value and label. Distinguish empty completion from undefined. `finally` saves the pending completion, which an abrupt finalizer supersedes. Suspending a generator or async function saves its stack segment, handlers and resume mode. Primitive operations report language errors as throw completions. An out-of-budget result goes directly to the host. Do not convert Nitpick traps into catchable JavaScript errors.
+Extend frames with realm, function identity, new target and handler depth as the corresponding features land. A VM loop advances explicit frames, including when getters, proxies, coercions and built-ins re-enter. Carry continuation state across nested calls. Use explicit completions for normal, return, throw, break and continue with optional value and label. Distinguish empty completion from undefined. `finally` saves the pending completion, which an abrupt finalizer supersedes. Suspending a generator or async function saves its stack segment, handlers and resume mode. Primitive operations report language errors as throw completions. An out-of-budget result goes directly to the host. Do not convert Nitpick traps into catchable JavaScript errors.
 
 ## Values, references and the heap
 
@@ -242,7 +253,7 @@ One heap serves one agent. All its realm tables share two sets of strong roots.
 
 ### Garbage collection
 
-The [VM](../src/vm/run.npk) lends the [collector](../src/heap/collect.npk) a `RootViews` record at a safe point. These cover the entire active constant pool, the live portion of the operand stack and the realm table. The shell starts with one script frame and an empty realm table. Calls share the rooted operand stack. The collector also reads all active environment slots, the scoped roots, Symbol registry and well-known Symbol cache. A Nitpick local holding a handle confers no liveness. Publish values before collecting, including the result of a string addition. Keep the pool visible even when the next literal has yet to execute.
+The [VM](../src/vm/run.npk) lends the [collector](../src/heap/collect.npk) a `RootViews` record at a safe point. These cover the entire active constant pool, the live portion of the operand stack and the realm table. The shell roots the [global receiver](#script-and-function-receivers) in the realm table once allocated. Calls share the rooted operand stack. The collector also reads all active environment slots, the scoped roots, Symbol registry and well-known Symbol cache. A Nitpick local holding a handle confers no liveness. Publish values before collecting, including the result of a string addition. Keep the pool visible even when the next literal has yet to execute.
 
 [Rest arrays](../src/heap/indexed.npk) store only present elements, ordered by numeric index. Their logical length can exceed the number of entries. A dense prefix permits direct lookup. Use binary search after a gap. `MISSING` distinguishes holes from present `undefined` until the read. The collector traces every present value, including a reference to the array itself.
 

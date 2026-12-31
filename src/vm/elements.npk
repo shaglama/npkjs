@@ -13,7 +13,11 @@ use "../heap/utf16.npk".*;
 // A target keeps the receiver on the operand stack for the complete
 // operation. The index survives reentry without holding a stack pointer.
 #[derive(Copy)]
-pub struct:ElementRef = { int64:slot; int64:key; };
+pub struct:ElementRef = { int64:slot; int64:key; int64:at; };
+
+func:nullish_base = bool(Value:v) never fails {
+    pass v.kind == ValueKind.Undefined || v.kind == ValueKind.Null;
+};
 
 func:element_key = int64?(Heap->:h, RootViews:views, Value:key, Diagnostic->:d, int64:at) never fails {
     if (key.kind == ValueKind.Number) {
@@ -39,7 +43,10 @@ func:element_key = int64?(Heap->:h, RootViews:views, Value:key, Diagnostic->:d, 
 // property key. Leave all other objects and property names for 05.
 pub func:resolve_element = ElementRef(Heap->:h, RootViews:views, int64:width, Diagnostic->:d, int64:at) never fails {
     fixed Value[]:values = views.operands ??! Unreachable;
-    ElementRef:ref = ElementRef{ slot: values.len - width, key: LENGTH_KEY };
+    ElementRef:ref = ElementRef{ slot: values.len - width, key: LENGTH_KEY, at: at };
+    // The key expression has run. A nullish base fails at the read or
+    // write itself, so plain assignment still evaluates its right side.
+    if (raw nullish_base(values[ref.slot])) { pass ref; }
     if ((raw indexed_kind(h, values[ref.slot])) == IndexedKind.None) {
         drop diagnose(d, UNSUPPORTED, at, "unsupported property access");
     } else if (width == 2i64) {
@@ -50,14 +57,21 @@ pub func:resolve_element = ElementRef(Heap->:h, RootViews:views, int64:width, Di
     pass ref;
 };
 
-pub func:read_element = Value(Heap->:h, Value:owner, int64:key) never fails {
-    Value:v = raw indexed_get(h, owner, key);
+pub func:read_element = Value(Heap->:h, Value:owner, ElementRef:ref, Diagnostic->:d) never fails {
+    if (raw nullish_base(owner)) {
+        drop uncaught(d, GuestError.Type, ref.at, "cannot read property of null or undefined");
+        pass EMPTY_COMPLETION;
+    }
+    Value:v = raw indexed_get(h, owner, ref.key);
     pass is (v.kind == ValueKind.Missing) : UNDEFINED : v;
 };
 
 pub func:write_element = NIL(Heap->:h, RootViews:views, ElementRef:ref, Value:v,
     Diagnostic->:d, int64:at) never fails {
     fixed Value[]:values = views.operands ??! Unreachable;
+    if (raw nullish_base(values[ref.slot])) {
+        pass raw uncaught(d, GuestError.Type, ref.at, "cannot set property of null or undefined");
+    }
     if (ref.key == LENGTH_KEY && (raw indexed_kind(h, values[ref.slot])) == IndexedKind.Array) {
         if (v.kind == ValueKind.Object) { pass raw diagnose(d, UNSUPPORTED, at, "unsupported object conversion"); }
         ValueResult:r = raw convert_primitive(h, views, Conversion.Number, v);

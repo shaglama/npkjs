@@ -115,7 +115,18 @@ A final `...xs` gathers the remaining arguments into a fresh array. For example,
 
 Ordinary functions can read the values supplied by the caller through the [`arguments` object](tests/cli/arguments.py). In `function f(x) { arguments[0] = 7; return x } f(1)` the result is 7. The same call returns 1 if the body starts with `"use strict"` or the parameter has a default. Indexed writes leave `arguments.length` alone. The shell displays the object as `[Arguments]`.
 
-A bare `return` and reaching the end of the body both return `undefined`. The shell displays a function as `[Function]`. Receivers (`this`), general method calls and object-to-primitive conversion are pending.
+A bare `return` and reaching the end of the body both return `undefined`. The shell displays a function as `[Function]`. A plain call sets `this` to the global object in non-strict functions and to `undefined` in strict functions. At script level, `this` is the global object even in strict mode. The writable name `globalThis` initially refers to that object.
+
+Calling a function through an index gives it the array or arguments object as its receiver. Try this example with `build/O2/npkjs -p`.
+
+```js
+function run(...items) {
+    return items[0]();
+}
+run(function () { return this[1] + this[2] }, 19, 23)
+```
+
+The result is `42`. Parenthesizing `(items[0])()` keeps the receiver. Assigning `items[0]` to a local and calling that local makes a plain call. Arrow functions, general object properties and object-to-primitive conversion are pending.
 
 The engine has [internal Symbol operations](src/value/symbol.npk). Two local Symbols with the same description are distinct. Looking up the same string in the registry returns the same Symbol across realm tables in one heap. The [tests](tests/unit/symbols.npk) also check that private names stay out of public property keys. The shell can parse calls such as `Symbol.for("x")` with `--check`. Running them still gives an unsupported-feature diagnostic. The public constructor and prototype are planned for [06.01](roadmap/steps/06-library.md).
 
@@ -153,7 +164,7 @@ Run `python3 -B tests/unit/bigint_model.py` for an optional [comparison with Pyt
 
 With Node.js installed, `python3 -B tests/unit/coercion_model.py` compares 14 [conversion results](tests/unit/coerceprobe.npk) per input for 3,540 UTF-16 strings. These include every midpoint for clamping a byte, strings containing unpaired surrogates and large signed numbers.
 
-After the suite passes, `python3 tests/cli/differential.py` optionally compares both builds with a locally installed Node.js. It checks 1,101 binding cases, 1,280 expression branches, 1,255 statement cases, 1,020 call cases, 1,000 defaults, 1,000 rest cases, 384 nested assignments and 1,177 `arguments` cases under forced collection for matching results, output order and error classes. The suite covers primitive comparisons, shifts, BigInt operations and special powers, plus 3,000 arithmetic expressions, 94 identifier cases, 322 numeric spellings, 289 string and template cases, 1,017 expression syntax cases, 1,040 function expression syntax cases, 480 default parameter syntax cases, 512 rest signatures and 577 statement syntax cases. A [test-only reader](tests/unit/textprobe.npk) compares 1,200 raw and cooked UTF-16 values with Node.js. The script also compares the exact output bytes of 2,416 string expressions.
+After the suite passes, `python3 tests/cli/differential.py` optionally compares both builds with a locally installed Node.js. It checks 1,101 binding cases, 1,280 expression branches, 1,255 statement cases, 1,020 call cases, 1,000 defaults, 1,000 rest cases, 384 nested assignments, 1,177 `arguments` cases and 2,088 receiver cases under forced collection for matching results, output order and error classes. The suite covers primitive comparisons, shifts, BigInt operations and special powers, plus 3,000 arithmetic expressions, 94 identifier cases, 322 numeric spellings, 289 string and template cases, 1,017 expression syntax cases, 1,040 function expression syntax cases, 480 default parameter syntax cases, 512 rest signatures and 577 statement syntax cases. A [test-only reader](tests/unit/textprobe.npk) compares 1,200 raw and cooked UTF-16 values with Node.js. The script also compares the exact output bytes of 2,416 string expressions.
 
 The same script checks decimal output on both sides of every positive, representable power of two. A [Number probe](tests/unit/numberprobe.npk) compares arithmetic, equality and decimal round trips on 2,624 pairs of binary64 values, including subnormals, infinities and NaNs. An independent rational model checks nondecimal output. The script also checks agreement between builds on 1,000 byte inputs.
 

@@ -91,7 +91,7 @@ func:logical_code = Op?(Kind:k) never fails {
 };
 
 #[derive(Copy)]
-enum:Role = { Value; Assign; Modify; Query; Console; Hidden; Log; Branch; Unsupported; };
+enum:Role = { Value; Assign; Modify; Query; Method; Console; Hidden; Log; Branch; Unsupported; };
 
 struct:Emission = {
     List<Role>:roles;
@@ -146,7 +146,12 @@ func:classify = Emission(Script->:p, string:s) never fails {
             int64:id = n.left;
             while (p.nodes[id].kind == Expr.Group) decreases id { id = p.nodes[id].left; }
             Node:base = p.nodes[id];
-            if (base.kind == Expr.Reference && base.right == UNRESOLVED) {
+            // Grouping preserves a property reference. Sequence,
+            // conditional and assignment expressions yield just a value.
+            if (raw indexed_access(p, s, base)) {
+                e.roles[id] = Role.Method;
+                e.roles[i] = Role.Method;
+            } else if (base.kind == Expr.Reference && base.right == UNRESOLVED) {
                 string:w = raw name_value(s, base.token);
                 if (string_equals(w, "Symbol") || string_equals(w, "eval") || string_equals(w, "Function")) {
                     e.roles[id] = Role.Unsupported;
@@ -154,7 +159,10 @@ func:classify = Emission(Script->:p, string:s) never fails {
             }
         } else if (raw indexed_access(p, s, n)) {
             Node:base = p.nodes[n.left];
-            if (base.kind == Expr.Reference && base.right == UNRESOLVED) { e.roles[n.left] = Role.Unsupported; }
+            if (base.kind == Expr.Reference && base.right == UNRESOLVED
+                && (raw global_kind(raw name_value(s, base.token))) == BindingKind.Implicit) {
+                e.roles[n.left] = Role.Unsupported;
+            }
         } else if (n.kind == Expr.Member || n.kind == Expr.Index || n.kind == Expr.Call
             || n.kind == Expr.New || n.kind == Expr.Construct) {
             if (p.nodes[n.left].kind == Expr.Reference) { e.roles[n.left] = Role.Unsupported; }
@@ -171,6 +179,7 @@ func:classify = Emission(Script->:p, string:s) never fails {
 };
 
 func:global_kind = BindingKind(string:w) never fails {
+    if (string_equals(w, "globalThis")) { pass BindingKind.GlobalThis; }
     if (string_equals(w, "undefined")) { pass BindingKind.Undefined; }
     if (string_equals(w, "NaN")) { pass BindingKind.NaN; }
     if (string_equals(w, "Infinity")) { pass BindingKind.Infinity; }
@@ -190,7 +199,11 @@ func:copy_layouts = NIL(Script->:p, Chunk->:c, string:s) never fails {
         if (b.function >= 0i64) { b.function = p.statements[p.statements[b.function].c].scope; }
         if (b.owner == GLOBAL_OBJECT || b.owner == SCRIPT_SCOPE) {
             BindingKind:k = raw global_kind(raw name_value(s, b.token));
-            if (raw fixed_global(k)) {
+            // A global var redeclares the writable property. Lexical
+            // declarations shadow it and a hoisted function replaces it.
+            if (k == BindingKind.GlobalThis && b.owner == GLOBAL_OBJECT && b.kind == BindingKind.Var) {
+                b.kind = k;
+            } else if (raw fixed_global(k)) {
                 if (b.owner == SCRIPT_SCOPE) {
                     pass raw diagnose(@p.diag, SYNTAX, b.token.lo, "restricted global binding");
                 }
@@ -278,7 +291,9 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e,
         Op:op = Op.Const;
         int64:arg = 0i64;
         bool:output = true;
-        if (n.kind == Expr.Keyword && raw is_word(s, t, "null")) {
+        if (n.kind == Expr.Keyword && raw is_word(s, t, "this")) {
+            op = Op.This;
+        } else if (n.kind == Expr.Keyword && raw is_word(s, t, "null")) {
             arg = c.constants.count;
             drop list_push(@c.constants, JS_NULL);
         } else if (n.kind == Expr.Keyword && (raw is_word(s, t, "true") || raw is_word(s, t, "false"))) {
@@ -335,7 +350,7 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e,
                 drop emit(c, Op.ElementTarget, arg, t.lo, t.hi);
                 if (role == Role.Modify) { drop emit(c, Op.Read, 0i64, t.lo, t.hi); }
                 output = false;
-            } else { op = Op.GetElement; }
+            } else { op = is (role == Role.Method) : Op.GetMethod : Op.GetElement; }
         } else if (role == Role.Branch) {
             if (n.kind == Expr.Assignment) { drop emit(c, Op.Store, 0i64, t.lo, t.hi); }
             drop patch_end(c, e);
@@ -362,7 +377,7 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e,
             op = Op.Closure;
             arg = p.statements[p.statements[n.left].c].scope;
         } else if (n.kind == Expr.Call && !n.chain) {
-            op = Op.Call;
+            op = is (role == Role.Method) : Op.CallMethod : Op.Call;
             int64:item = n.right;
             while (item >= 0i64) decreases item {
                 arg += 1i64;

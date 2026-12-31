@@ -1,0 +1,155 @@
+mod:receivers;
+
+use "./compile.npk".*;
+use "../../src/contracts.npk".*;
+use "../../src/work.npk".*;
+use "../../src/code/chunk.npk".*;
+use "../../src/resolve/layout.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/vm/run.npk".*;
+
+func:check_methods = int32() never fails {
+    string:s = "function f(...a){return (a[0])(this)}";
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    Chunk:c = raw compile(@h, s);
+    int64:get = -1i64;
+    for (int64:i in 0i64...c.instructions.count) {
+        if (c.instructions[i].op == Op.GetMethod) { get = i; }
+    }
+    int64:call = get + 2i64;
+    List<StackMap>:maps = raw list_init::<StackMap>(c.instructions.count);
+    if (get < 0i64 || c.instructions[get].operand != 2i64 || c.instructions[get + 1i64].op != Op.This
+        || c.instructions[call].op != Op.CallMethod || c.instructions[call].operand != 1i64
+        || (raw verify_maps(@c, @h, s.len, @maps)) != 4i64) { pass 1i32; }
+    if (maps[call].height != 4i64 || maps[call].target != get || maps[call + 1i64].height != 2i64
+        || maps[call + 1i64].target != -1i64) { pass 2i32; }
+    c.instructions[get].operand = 0i64;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 3i32; }
+    c.instructions[get].operand = 2i64;
+    c.instructions[call].operand = 0i64;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 4i32; }
+    // A plain call consuming two actuals would have the right net stack
+    // effect, but cannot borrow either member of the protected pair.
+    c.instructions[call].op = Op.Call;
+    c.instructions[call].operand = 2i64;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 5i32; }
+    c.instructions[call].op = Op.CallMethod;
+    c.instructions[call].operand = 1i64;
+    if ((raw verify(@c, @h, s.len)) != 4i64) { pass 6i32; }
+    // A one-operand read also leaves the same height as GetMethod 2.
+    // The verifier must still require a matching method reference.
+    c.instructions[get].op = Op.GetElement;
+    c.instructions[get].operand = 1i64;
+    Diagnostic:d = raw no_error();
+    discard(raw execute(@c, @h, s.len, false, @d));
+    if (d.code != INTERNAL || h.work.instructions != 0i64 || h.alloc.requests != 0i64) { pass 7i32; }
+    pass 0i32;
+};
+
+func:reclaimed = bool(Heap->:h) never fails {
+    pass h.records.count == 0i64 && h.roots.count == 0i64 && !(raw scope_active(h))
+        && raw verify_heap(h) && raw collect_heap(h, NO_ROOTS) && h.live == 0i64 && h.aux_bytes == 0i64;
+};
+
+// A branch inside two pending methods and an assignment must report
+// the same reference depth as the verifier. Each call uses its own base.
+func:trace_methods = int32() never fails {
+    string:s = "function pack(...a){return a}function id(x){return this[1]+x}"
+        + "let a=pack(id,3),b=pack(id,4);a[1]+=a[0](b[0](false?0:1));a[1]";
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    h.alloc.stress = true;
+    Chunk:c = raw compile(@h, s);
+    List<StackMap>:maps = raw list_init::<StackMap>(c.instructions.count);
+    if ((raw verify_maps(@c, @h, s.len, @maps)) == 0i64) { pass 17i32; }
+    Diagnostic:d = raw no_error();
+    BranchTrace:trace = raw branch_trace(1i64);
+    Value:v = raw execute_traced(@c, @h, s.len, false, @d, @trace);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 11.0f64
+        || trace.truncated || trace.steps.count != 1i64 || !(raw reclaimed(@h))) { pass 18i32; }
+    BranchStep:b = trace.steps[0i64];
+    if (b.height != maps[b.next].height || b.targets != 3i64) { pass 19i32; }
+    int64:id = maps[b.next].target;
+    for (int64:i in 0i64...2i64) {
+        if (id < 0i64 || c.instructions[id].op != Op.GetMethod) { pass 20i32; }
+        id = maps[id].target;
+    }
+    if (id < 0i64 || c.instructions[id].op != Op.Read) { pass 21i32; }
+    pass 0i32;
+};
+
+// A script's receiver is shared within an execution. A second execution
+// gets a fresh realm, even with the same compiled code and heap.
+func:check_global = int32() never fails {
+    string:s = "this";
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    h.alloc.stress = true;
+    Chunk:c = raw compile(@h, s);
+    Diagnostic:d = raw no_error();
+    h.alloc.fail_at = 1i64;
+    discard(raw execute(@c, @h, s.len, false, @d));
+    if (d.code != LIMIT_ERROR || !(raw reclaimed(@h))) { pass 8i32; }
+    h.alloc.fail_at = 0i64;
+    d = raw no_error();
+    Value:a = raw execute(@c, @h, s.len, false, @d);
+    if (d.code != OK || a.kind != ValueKind.Object || !(raw valid_value(@h, a))) { pass 9i32; }
+    Value:b = raw execute(@c, @h, s.len, false, @d);
+    if (d.code != OK || b.kind != ValueKind.Object || !(raw valid_value(@h, b))
+        || raw valid_value(@h, a) || !(raw reclaimed(@h))) { pass 10i32; }
+    string:t = "var a;globalThis";
+    Chunk:bad = raw compile(@h, t);
+    if ((raw verify(@bad, @h, t.len)) == 0i64) { pass 11i32; }
+    bad.plan.bindings[bad.plan.scopes[GLOBAL_OBJECT].first].kind = BindingKind.GlobalThis;
+    if ((raw verify(@bad, @h, t.len)) != 0i64) { pass 12i32; }
+    pass 0i32;
+};
+
+// Drop the caller's last local reference before entry. The first default
+// invokes another method. The second reads the original receiver again.
+// Reassigning globalThis leaves the global object rooted only by the VM.
+func:exercise_receiver = int32(bool:stress, int64:budget, int64:refusal) never fails {
+    string:s = "function pack(...a){return a}function other(){return this[2]}"
+        + " function take(x=this[1](),y=this){return x+y[2]+this[2]}"
+        + "globalThis=0;let a=pack(take,other,7);a[0](a=undefined)+(this===globalThis)";
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    h.alloc.stress = stress;
+    Chunk:c = raw compile(@h, s);
+    if (h.work.used != 7i64 || h.alloc.requests != 0i64) { pass 13i32; }
+    h.work = raw new_work(budget);
+    h.alloc.fail_at = refusal;
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute(@c, @h, s.len, false, @d);
+    if (budget < 74i64 || refusal != 0i64) {
+        if (d.code != LIMIT_ERROR || v.kind != ValueKind.Empty || !(raw reclaimed(@h))
+            || (refusal != 0i64 && h.alloc.requests != refusal)) { pass 14i32; }
+        h.work = raw new_work(74i64);
+        h.alloc.fail_at = 0i64;
+        d = raw no_error();
+        v = raw execute(@c, @h, s.len, false, @d);
+    } else if (h.alloc.requests != 14i64) { pass 15i32; }
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 21.0f64 || h.work.used != 74i64
+        || h.work.instructions != 53i64 || !(raw reclaimed(@h))) { pass 16i32; }
+    pass 0i32;
+};
+
+pub func:check_receivers = int32() never fails {
+    int32:status = raw check_methods();
+    if (status != 0i32) { pass status; }
+    status = raw trace_methods();
+    if (status != 0i32) { pass status; }
+    status = raw check_global();
+    if (status != 0i32) { pass status; }
+    for (int64:mode in 0i64...2i64) {
+        for (int64:j in 0i64...76i64) {
+            status = raw exercise_receiver(mode != 0i64, j, 0i64);
+            if (status != 0i32) { pass status; }
+        }
+        for (int64:j in 1i64...15i64) {
+            status = raw exercise_receiver(mode != 0i64, 74i64, j);
+            if (status != 0i32) { pass status; }
+        }
+    }
+    pass 0i32;
+};
