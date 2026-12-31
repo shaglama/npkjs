@@ -208,7 +208,9 @@ func:copy_layouts = NIL(Script->:p, Chunk->:c, SourceView->:s) never fails {
     for (int64:i in 0i64...p.plan.bindings.count) {
         Binding:b = p.plan.bindings[i];
         if (b.function >= 0i64) { b.function = p.statements[p.statements[b.function].c].scope; }
-        if (b.owner == GLOBAL_OBJECT || b.owner == SCRIPT_SCOPE) {
+        // Lexical declarations and strict var declarations in eval
+        // have their own records, even for names like undefined.
+        if (!p.eval_code && (b.owner == GLOBAL_OBJECT || b.owner == SCRIPT_SCOPE)) {
             BindingKind:k = raw global_kind(raw name_value(s, b.token));
             // A global var redeclares the writable property. Lexical
             // declarations shadow it and a hoisted function replaces it.

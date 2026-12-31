@@ -4,6 +4,7 @@ use "../contracts.npk".*;
 use "../work.npk".*;
 use "../../.tools/npk/lib/nio.npk".*;
 use "./io.npk".*;
+use "./diagnostics.npk".*;
 
 pub enum:Mode = { Run; Print; Check; };
 
@@ -30,34 +31,6 @@ func:usage_error = int32() never fails {
 
 func:arg_text = string(cstring:arg) never fails {
     pass string_from_bytes(arg.ptr, arg.len) + "";
-};
-
-// Escape controls in filenames and uncaught values in one bounded pass
-// over the output. Repeated string concatenation would copy long prefixes.
-pub func:diagnostic_text = string(string:name) never fails {
-    int64:n = name.len;
-    for (int64:i in 0i64...name.len) {
-        if (name.ptr[i] < 32u8 || name.ptr[i] == 127u8) { n += 3i64; }
-    }
-    if (n == name.len) { pass name + ""; }
-    string:hex = "0123456789abcdef";
-    buffer:out = buffer_new(n);
-    int64:k = 0i64;
-    for (int64:i in 0i64...name.len) {
-        uint8:b = name.ptr[i];
-        if (b < 32u8 || b == 127u8) {
-            out[k] = 92u8;
-            out[k + 1i64] = 120u8;
-            out[k + 2i64] = hex.ptr[(b => int64) / 16i64];
-            out[k + 3i64] = hex.ptr[(b => int64) % 16i64];
-            k += 4i64;
-        } else {
-            out[k] = b;
-            k += 1i64;
-        }
-    }
-    string:view = string_from_bytes(out.ptr, out.len);
-    pass string_slice(view, 0i64, n) ?! Unreachable;
 };
 
 // Negative sentinel for an invalid argument. Check the next digit

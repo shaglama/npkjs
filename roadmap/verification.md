@@ -157,7 +157,7 @@ Run `scripts/test.sh`. The [native fixture](../tests/unit/active_compile.npk) ex
 
 The `retry` case starts its counters after the first registration. Execution takes 76 work units and 20 guest reservations on the pinned target. Sweep allowances 0–77 and refuse each reservation. After a refusal, verify that all frames unwound, only verified code remains and the same heap can run the entry again. The entry costs 5,915 retained bytes. Both scripts together cost 9,902. Check both thresholds and the adjacent values around the second one. Repeated caught syntax errors must eventually exhaust a 12,288-byte allowance while leaving just the original code unit.
 
-Check a rethrown syntax error at UTF-16 offset 7 after an astral character and CRLF, a restricted global function at offset 9, and a generated reference error passing through a finalizer that compiles another script. Verify that invalid arguments are catchable and that an unsupported expression bypasses both catch and finally. The CLI still uses its single-chunk entry. Run `python3 -B tests/limits/replay.py` and `python3 -B tests/cli/trace_matrix.py` to compare counters and diagnostics across builds.
+Check a rethrown syntax error at UTF-16 offset 7 after an astral character and CRLF, a restricted global function at offset 9, and a generated reference error passing through a finalizer that compiles another script. Verify that invalid arguments are catchable and that an unsupported expression bypasses both catch and finally. The CLI uses its single-chunk entry when a script cannot obtain `eval`. Run `python3 -B tests/limits/replay.py` and `python3 -B tests/cli/trace_matrix.py` to compare counters and diagnostics across builds.
 
 An optional local comparison covers 320 programs per build in each collection mode. Substitute a quoted script for `child`, one callee expression for `runner` and a cleanup statement for `cleanup` in this template. Compare the integer completion with Node.js `vm.runInNewContext`. Give the outer context a `run` binding that calls `vm.runInNewContext` with the child source and a fresh context. These cases exercise only results independent of receiver identity.
 
@@ -198,7 +198,19 @@ n
 
 `python3 -B tests/cli/differential.py` compares 1,216 cases per build with a local Node.js. The first 1,152 combine strict and sloppy code, eight callee forms, twelve argument choices and six possible trailing effects. Another 64 overwrite the binding during the call. Compare identity inside the script and check completion, output order and error class outside it.
 
-For a separate check of the 14 string calls, replace `'1'` in the [cases](../tests/cli/eval_calls.py) with `'typeof localProbe'` and wrap each script in `{let localProbe=42; … }`. Run each with Node.js `vm.runInNewContext` in a fresh context. Seven report `"number"` and must give the direct diagnostic in the shell. The other seven report `"undefined"` and must give the indirect diagnostic. Once source execution lands, compare the actual results.
+For a separate check of the 14 string calls, replace `'1'` in the [cases](../tests/cli/eval_calls.py) with `'typeof localProbe'` and wrap each script in `{let localProbe=42; … }`. Run each with Node.js `vm.runInNewContext` in a fresh context. Seven report `"number"` and must give the direct diagnostic in the shell. The other seven report `"undefined"` and must give the indirect diagnostic. Once outer name lookup lands, compare the actual results.
+
+### Eval source
+
+Run `scripts/test.sh`. The [shell cases](../tests/cli/eval_calls.py) cover both call forms, strict directives, escaped arrows, a method receiver retained through a default parameter, extra arguments, UTF-16 input and catchable errors. The [sequence demo](../examples/sequences.js) alternates two generated closures. Compare `node examples/sequences.js` with `build/O2/npkjs --gc-stress examples/sequences.js`. Both end with `9,34,985`.
+
+The [native tests](../tests/unit/eval_source.npk) run in the core gate. An entry in strict mode catches a direct legacy-octal syntax error, then indirect eval parses the same source and yields 8. Require 42 overall, three retained sources, two code units and a refusal from a later native invocation. In disposable copies remove `direct &&` from the computation of `Compilation.strict` in [dispatch](../src/vm/run.npk). The fixture must exit 2 at both optimization levels. Keep the separate caller-scope fault for outer name lookup.
+
+The growth case uses 22 code units. It drops the caller's array binding before compiling a second arrow that inherits the array as its receiver. It also keeps an assignment target and BigInt operand live during table growth. The retry case measures work, guest allocations and retained bytes from a successful script. Test every work allowance through the measured cost plus one, each allocation refusal, and both sides of the retained byte boundary. Check the heap and repeat the execution on it after work or allocation failure. Repeat with forced collection.
+
+The shell accepts 524,288 UTF-16 spaces and refuses one more at the caller. On a 4 KiB heap hold the first of 201 generated closures, then call it after all other closures are discarded. Require result 2, allocation retries under pressure, a collection per request under stress and zero survivors. The [diagnostics cases](../tests/cli/diagnostics.py) check a file, stdin, virtual inputs, syntax errors, rethrows and callbacks. Verify UTF-16 spans after a surrogate pair, with byte spans for the outer frame.
+
+`python3 -B tests/cli/differential.py` adds 1,024 string eval cases to the Node.js comparison. Cross two caller modes, six call forms, twenty strings and four later argument lists. Another 64 cases compare receiver identity in ordinary calls and method calls.
 
 ### Finalizer results
 

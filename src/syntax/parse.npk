@@ -360,6 +360,9 @@ func:statement_list = int64(Script->:p, SourceView->:s, Control:ctx, int64:depth
 };
 
 pub func:parse_source = NIL(Script->:p, SourceView->:s) never fails {
+    // A direct eval can enter already strict. No surrounding parse
+    // will check its legacy literals and reserved names on return.
+    bool:inherited = p.strict;
     drop advance(p, s, Goal.HashbangOrRegExp);
     Control:ctx = raw context(p, false);
     p.body = raw statement_list(p, s, ctx, 0i64, true, false);
@@ -367,6 +370,10 @@ pub func:parse_source = NIL(Script->:p, SourceView->:s) never fails {
     if (p.look.kind != Kind.Eof) {
         drop diagnose(@p.diag, SYNTAX, p.look.lo, "unexpected '}'");
         pass NIL;
+    }
+    if (inherited) {
+        drop strict_body(p, s, 0i64);
+        if (p.diag.code != OK) { pass NIL; }
     }
     drop check_declarations(p, s);
     if (p.diag.code != OK) { pass NIL; }

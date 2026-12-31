@@ -4,9 +4,14 @@ import json
 import re
 
 
-def record(category, message, frames, *, label="<eval>", phase="runtime", code=1, truncated=False, point=None):
-    sites = [dict(function=name, offset=lo, end=hi, line=line, column=col)
-             for name, lo, hi, line, col in frames]
+def record(category, message, frames, *, label="<eval>", phase="runtime", code=1, truncated=False, point=None,
+           sources=None):
+    sites = []
+    for i, (name, lo, hi, line, col) in enumerate(frames):
+        site = dict(function=name)
+        if sources is not None:
+            site["source"] = sources[i]
+        sites.append(dict(site, offset=lo, end=hi, line=line, column=col))
     offset, line, column = point if point is not None else (frames[0][1], *frames[0][3:])
     data = dict(phase=phase, code=code, category=category, message=message, source=label,
                 offset=offset, line=line, column=column, frames=sites, truncated=truncated)
@@ -91,6 +96,32 @@ def check_diagnostics(check, fail, work):
     source = "function f(n){if(n)return f(n-1);missing}try{f(40)}catch(e){throw e}"
     uncaught(source, "ReferenceError", ref, [("f", 33, 40, 1, 34)] + [("f", 27, 28, 1, 28)] * 15,
              truncated=True)
+
+    # Generated positions count UTF-16 units, entry positions count bytes.
+    # Each frame gets its own label if any source differs from the entry.
+    generated = "<eval:1>"
+    file = work / "entry.js"
+    file.write_text(r"""function f(){return eval("'🌍';\r\n)")}f()""", encoding="utf-8")
+    frames = [("<generated>", 7, 7, 2, 1), ("f", 24, 25, 1, 25), (script, 42, 43, 1, 41)]
+    check([option, "--gc-stress", file.name], code=1,
+          error=record("SyntaxError", "expected expression", frames, label=generated,
+                       sources=[generated, file.name, file.name]))
+    source = """let f=eval("(function 内(){'😃';1n+1})");eval('1');f()"""
+    frames = [("内", 21, 22, 1, 22), (script, 55, 56, 1, 52)]
+    check([option, "--gc-stress", "-p", source], code=1,
+          error=record("TypeError", "cannot mix BigInt and Number", frames, label=generated,
+                       sources=[generated, "<eval>"]))
+    frames = [("<generated>", 0, 5, 1, 1), (script, 26, 27, 1, 27)]
+    check([option, "-"], code=1, data=b'try{eval(")")}catch{};eval("throw 7")',
+          error=record("Uncaught", "7", frames, label="<eval:2>", sources=["<eval:2>", "<stdin>"]))
+    frames = [("bad", 15, 22, 1, 16), ("<arrow>", 5, 6, 1, 6), (script, 39, 40, 1, 40)]
+    check([option, "-p", 'function bad(){missing}eval("(f=>f())")(bad)'], code=1,
+          error=record("ReferenceError", ref, frames, sources=["<eval>", generated, "<eval>"]))
+    frames = [("<generated>", 2, 3, 1, 3), (script, 8, 9, 1, 9)]
+    check([option, "-p", 'try{eval("1n+2")}catch(e){eval("3"); throw e}'], code=1,
+          error=record("TypeError", "cannot mix BigInt and Number", frames, label=generated,
+                       sources=[generated, "<eval>"]))
+    uncaught('try{eval(")")}catch{};missing', "ReferenceError", ref, [(script, 22, 29, 1, 23)])
 
     # Source decoding and pre-execution checks have locations, never
     # synthetic guest frames. A host refusal during display has no residual throw.

@@ -248,18 +248,25 @@ func:resolve_arguments = int64(Plan->:q, SourceView->:s, Node:n, int64:id) never
     pass args;
 };
 
-// Only an arrow's this requires a lexical edge. Append a hidden binding
-// after all parameters and arguments slots, outside the name index.
-func:capture_receivers = NIL(Script->:p, SourceView->:s) never fails {
+// An arrow or a possible direct eval can read the receiver after the
+// defining invocation returns. Append its hidden cell outside the name
+// index, after all parameters and arguments slots.
+func:capture_receivers = NIL(Script->:p, SourceView->:s, bool:can_eval) never fails {
     for (int64:i in 0i64...p.nodes.count) {
         Node:n = p.nodes[i];
-        if (n.kind != Expr.Keyword || !(raw is_word(s, n.token, "this"))) { continue; }
+        bool:call = can_eval && n.kind == Expr.Call && !n.chain;
+        if (call) {
+            n = raw ungroup(p, n.left);
+            if (n.kind != Expr.Reference || !string_equals(raw name_value(s, n.token), "eval")) { continue; }
+        } else if (n.kind != Expr.Keyword || !(raw is_word(s, n.token, "this"))) { continue; }
         if (n.left < SCRIPT_SCOPE) {
             pass raw diagnose(@p.diag, INTERNAL, n.token.lo, "missing receiver scope");
         }
         int64:fn = raw activation(@p.plan, n.left);
-        if (!p.plan.scopes[fn].arrow) { continue; }
         int64:owner = raw receiver_owner(@p.plan, n.left);
+        if (call) {
+            if (owner == GLOBAL_OBJECT && !p.eval_code) { continue; }
+        } else if (!p.plan.scopes[fn].arrow && !(p.eval_code && owner == GLOBAL_OBJECT)) { continue; }
         int64:id = p.plan.scopes[owner].receiver;
         if (id < 0i64) {
             id = raw append_binding(@p.plan, Binding{ with_key: WithKey.Absent, kind: BindingKind.Receiver, token: n.token, owner: owner,
@@ -268,7 +275,7 @@ func:capture_receivers = NIL(Script->:p, SourceView->:s) never fails {
             p.plan.scopes[owner].receiver = id;
             drop share_binding(@p.plan, id);
         }
-        p.nodes[i].right = id;
+        if (!call && p.plan.scopes[fn].arrow) { p.nodes[i].right = id; }
     }
     pass NIL;
 };
@@ -289,6 +296,7 @@ pub func:check_declarations = NIL(Script->:p, SourceView->:s) never fails {
             if (p.diag.code != OK) { pass NIL; }
         }
     }
+    bool:can_eval = p.eval_code;
     for (int64:i in 0i64...p.nodes.count) {
         Node:n = p.nodes[i];
         if (n.kind != Expr.Reference) { continue; }
@@ -298,6 +306,10 @@ pub func:check_declarations = NIL(Script->:p, SourceView->:s) never fails {
         string:w = raw name_value(s, n.token);
         int64:id = raw lexical_name(@p.plan, s, n.left, w);
         if (string_equals(w, "arguments")) { id = raw resolve_arguments(@p.plan, s, n, id); }
+        if (!can_eval && string_equals(w, "eval") && (id == UNRESOLVED
+            || (p.plan.bindings[id].owner == GLOBAL_OBJECT && raw eval_binding(p.plan.bindings[id])))) {
+            can_eval = true;
+        }
         p.nodes[i].right = id;
         drop note_capture(@p.plan, n.left, id);
     }
@@ -305,7 +317,7 @@ pub func:check_declarations = NIL(Script->:p, SourceView->:s) never fails {
         Binding:b = p.plan.bindings[i];
         if (b.argument >= 0i64 && raw mapped_arguments(@p.plan, b.owner)) { drop share_binding(@p.plan, i); }
     }
-    drop capture_receivers(p, s);
+    drop capture_receivers(p, s, can_eval);
     drop link_captures(@p.plan);
     pass NIL;
 };
