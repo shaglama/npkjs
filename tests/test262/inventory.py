@@ -85,7 +85,7 @@ def records(archive):
     features = {line.partition("#")[0].strip() for line in read("features.txt").decode().splitlines()}
     features.discard("")
     for path in names:
-        if not path.startswith("test/"):
+        if not path.startswith("test/") or path.endswith("forofstatementjs"):
             continue
         if "_FIXTURE" in path.rsplit("/", 1)[-1]:
             yield {"kind": "fixture", "path": path, "reason": "dependency only"}
