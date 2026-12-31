@@ -1,0 +1,131 @@
+mod:numeric_text;
+
+use "./value.npk".*;
+use "./print_number.npk".*;
+use "./read_number.npk".*;
+use "../source/decode.npk".*;
+use "../syntax/digits.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/utf16.npk".*;
+
+#[derive(Copy)]
+pub struct:NumericSpan = { int64:lo; int64:hi; int64:radix; bool:negative; };
+
+func:blank = bool(int64:cp) never fails {
+    pass raw js_space(cp) || raw line_break(cp);
+};
+
+// Shared by StringNumericLiteral and StringIntegerLiteral. Trim only at
+// the ends. A sign suppresses radix prefixes. Empty text denotes zero,
+// whereas a sign or prefix without digits is invalid syntax.
+pub func:numeric_span = NumericSpan?(Heap->:h, HeapHandle:ref) never fails {
+    int64:hi = raw unit_count(h, ref);
+    if (hi < 0i64) { pass NIL; }
+    int64:lo = 0i64;
+    while (lo < hi && raw blank(raw unit_at(h, ref, lo))) decreases hi - lo { lo += 1i64; }
+    while (hi > lo && raw blank(raw unit_at(h, ref, hi - 1i64))) decreases hi - lo { hi -= 1i64; }
+    bool:negative = false;
+    int64:radix = 10i64;
+    if (lo < hi) {
+        int64:first = raw unit_at(h, ref, lo);
+        if (first == 43i64 || first == 45i64) {
+            negative = first == 45i64;
+            lo += 1i64;
+        } else if (first == 48i64 && lo + 1i64 < hi) {
+            int64:p = raw unit_at(h, ref, lo + 1i64);
+            if (p <= 127i64) { radix = raw prefix_radix(p =>! uint8); }
+            if (radix != 10i64) { lo += 2i64; }
+        }
+        if (lo == hi) { pass NIL; }
+    }
+    pass NumericSpan{ lo: lo, hi: hi, radix: radix, negative: negative };
+};
+
+func:ascii_matches = bool(Heap->:h, HeapHandle:ref, int64:lo, int64:hi, string:s) never fails {
+    if (hi - lo != s.len) { pass false; }
+    for (int64:i in 0i64...s.len) {
+        if ((raw unit_at(h, ref, lo + i)) != (s.ptr[i] => int64)) { pass false; }
+    }
+    pass true;
+};
+
+func:digits_end = int64(Heap->:h, HeapHandle:ref, int64:lo, int64:hi, int64:radix) never fails {
+    int64:i = lo;
+    while (i < hi) decreases hi - i {
+        int64:c = raw unit_at(h, ref, i);
+        if (c > 127i64) { break; }
+        int64:d = raw digit_value(c =>! uint8);
+        if (d < 0i64 || d >= radix) { break; }
+        i += 1i64;
+    }
+    pass i;
+};
+
+// Decimal input permits ".5", "1." and "1.e2". It always needs a
+// significand digit, and an exponent marker always needs its own digits.
+func:valid_digits = bool(Heap->:h, HeapHandle:ref, NumericSpan:d) never fails {
+    int64:i = raw digits_end(h, ref, d.lo, d.hi, d.radix);
+    if (d.radix != 10i64) { pass i == d.hi; }
+    bool:seen = i > d.lo;
+    if (i < d.hi && (raw unit_at(h, ref, i)) == 46i64) {
+        int64:start = i + 1i64;
+        i = raw digits_end(h, ref, start, d.hi, 10i64);
+        seen = seen || i > start;
+    }
+    if (!seen) { pass false; }
+    if (i == d.hi) { pass true; }
+    int64:marker = raw unit_at(h, ref, i);
+    if (marker != 69i64 && marker != 101i64) { pass false; }
+    i += 1i64;
+    if (i < d.hi) {
+        int64:sign = raw unit_at(h, ref, i);
+        if (sign == 43i64 || sign == 45i64) { i += 1i64; }
+    }
+    pass i < d.hi && (raw digits_end(h, ref, i, d.hi, 10i64)) == d.hi;
+};
+
+pub func:string_to_number = ValueResult(Heap->:h, Value:v) never fails {
+    if (v.kind != ValueKind.String || (raw unit_count(h, v.handle)) < 0i64) { pass INVALID_VALUE; }
+    NumericSpan?:span = raw numeric_span(h, v.handle);
+    if (span == NIL) { pass raw value_ok(raw number_value(0.0f64 / 0.0f64)); }
+    NumericSpan:d = span ??! Unreachable;
+    if (d.lo == d.hi) { pass raw value_ok(raw number_value(0.0f64)); }
+    flt64:x = 0.0f64;
+    if (d.radix == 10i64 && raw ascii_matches(h, v.handle, d.lo, d.hi, "Infinity")) {
+        x = 1.0f64 / 0.0f64;
+    } else {
+        if (!(raw valid_digits(h, v.handle, d))) { pass raw value_ok(raw number_value(0.0f64 / 0.0f64)); }
+        int64:i = raw slot_index(h, v.handle, ValueKind.String);
+        fixed uint8[]:bytes = h.cells[i].text[0i64...h.cells[i].text.len];
+        x = raw number_from_units(bytes, 2i64, d.lo, d.hi, d.radix);
+    }
+    if (d.negative) { x = -x; }
+    pass raw value_ok(raw number_value(x));
+};
+
+// CanonicalNumericIndexString compares the original spelling even for
+// NaN or infinity. "-0" is the only exception to the round-trip rule.
+pub func:canonical_numeric_index = ValueResult(Heap->:h, Value:v) never fails {
+    ValueResult:r = raw string_to_number(h, v);
+    if (r.status != ValueStatus.Ok) { pass r; }
+    int64:n = raw unit_count(h, v.handle);
+    if (raw ascii_matches(h, v.handle, 0i64, n, "-0")) { pass raw value_ok(raw number_value(-0.0f64)); }
+    if (raw ascii_matches(h, v.handle, 0i64, n, raw number_text(r.value.number, 10i64))) { pass r; }
+    pass raw value_ok(UNDEFINED);
+};
+
+// Ordinary array indices have canonical decimal spellings in [0, 2^32-2].
+// Reject long input before accumulation and avoid floating-point rounding.
+pub func:array_index = int64?(Heap->:h, Value:key) never fails {
+    if (key.kind != ValueKind.String) { pass NIL; }
+    int64:n = raw unit_count(h, key.handle);
+    if (n <= 0i64 || n > 10i64 || (n > 1i64 && (raw unit_at(h, key.handle, 0i64)) == 48i64)) { pass NIL; }
+    int64:index = 0i64;
+    for (int64:i in 0i64...n) {
+        int64:c = raw unit_at(h, key.handle, i);
+        if (c < 48i64 || c > 57i64) { pass NIL; }
+        index = index * 10i64 + c - 48i64;
+    }
+    if (index >= 4294967295i64) { pass NIL; }
+    pass index;
+};

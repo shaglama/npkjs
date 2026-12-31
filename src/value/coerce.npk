@@ -1,0 +1,168 @@
+mod:coerce;
+
+use "./value.npk".*;
+use "./integer.npk".*;
+use "./numeric_text.npk".*;
+use "./print_number.npk".*;
+use "./symbol.npk".*;
+use "./bigint.npk".*;
+use "./big_text.npk".*;
+use "./limbs.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/allocate.npk".*;
+use "../heap/utf16.npk".*;
+
+#[derive(Copy)]
+pub enum:Conversion = {
+    Primitive; Boolean; Number; Numeric; BigInt; String; PropertyKey;
+    IntegerOrInfinity; Int32; Uint32; Int16; Uint16; Int8; Uint8; Uint8Clamp;
+    BigInt64; BigUint64; Length; Index;
+};
+
+#[derive(Copy)]
+pub enum:Hint = { Default; Number; String; };
+
+// A well-formed handle alone does not guarantee an installed body.
+func:ready = bool(Heap->:h, Value:v) never fails {
+    if (!(raw is_guest(v)) || !(raw valid_value(h, v))) { pass false; }
+    if (v.kind == ValueKind.String) { pass (raw unit_count(h, v.handle)) >= 0i64; }
+    if (v.kind == ValueKind.BigInt) { pass (raw big_shape(h, v)) != NIL; }
+    if (v.kind == ValueKind.Symbol) { pass (raw symbol_description(h, v)).status == ValueStatus.Ok; }
+    pass true;
+};
+
+func:truth = bool(Heap->:h, Value:v) never fails {
+    if (v.kind == ValueKind.Undefined || v.kind == ValueKind.Null) { pass false; }
+    if (v.kind == ValueKind.Boolean) { pass v.boolean; }
+    if (v.kind == ValueKind.Number) { pass v.number != 0.0f64 && v.number == v.number; }
+    if (v.kind == ValueKind.String) { pass (raw unit_count(h, v.handle)) != 0i64; }
+    if (v.kind == ValueKind.BigInt) { pass ((raw big_shape(h, v)) ??! Unreachable).used != 0i64; }
+    pass true;
+};
+
+func:as_number = ValueResult(Heap->:h, Value:v) never fails {
+    if (v.kind == ValueKind.Number) { pass raw value_ok(v); }
+    if (v.kind == ValueKind.String) { pass raw string_to_number(h, v); }
+    if (v.kind == ValueKind.Symbol || v.kind == ValueKind.BigInt) { pass TYPE_ERROR; }
+    if (v.kind == ValueKind.Undefined) { pass raw value_ok(raw number_value(0.0f64 / 0.0f64)); }
+    if (v.kind == ValueKind.Boolean && v.boolean) { pass raw value_ok(raw number_value(1.0f64)); }
+    pass raw value_ok(raw number_value(0.0f64));
+};
+
+func:as_bigint = ValueResult(Heap->:h, RootViews:views, Value:v) never fails {
+    if (v.kind == ValueKind.BigInt) { pass raw value_ok(v); }
+    if (v.kind == ValueKind.String) {
+        ValueResult:r = raw big_from_string(h, views, v);
+        if (r.status == ValueStatus.Ok && r.value.kind == ValueKind.Undefined) { pass SYNTAX_ERROR; }
+        pass r;
+    }
+    if (v.kind != ValueKind.Boolean) { pass TYPE_ERROR; }
+    HeapHandle:ref = raw reserve_integer(h, views, 1i64, 0i64);
+    if (ref.slot.index == 0u32) { pass raw big_refusal(h); }
+    Integer:out = raw workspace(1i64);
+    if (v.boolean) { out.words[0i64] = 1i64; out.used = 1i64; }
+    pass raw finish_integer(h, ref, move(out));
+};
+
+func:as_string = ValueResult(Heap->:h, RootViews:views, Value:v) never fails {
+    if (v.kind == ValueKind.String) { pass raw value_ok(v); }
+    if (v.kind == ValueKind.Symbol) { pass raw symbol_to_string(h, views, v, SymbolConversion.Implicit); }
+    if (v.kind == ValueKind.BigInt) { pass raw big_to_string(h, views, v, 10i64); }
+    string:text = "undefined";
+    if (v.kind == ValueKind.Number) { text = raw number_text(v.number, 10i64); }
+    else if (v.kind == ValueKind.Boolean) { text = is (v.boolean) : "true" : "false"; }
+    else if (v.kind == ValueKind.Null) { text = "null"; }
+    HeapHandle:ref = (raw intern_utf8(h, views, text)) ?? NO_HANDLE;
+    if (h.alloc.invalid) { pass INVALID_VALUE; }
+    if (ref.slot.index == 0u32) { pass VALUE_LIMIT; }
+    pass raw value_ok((raw reference_value(ValueKind.String, ref)) ??! Unreachable);
+};
+
+func:integer_result = ValueResult(Conversion:op, flt64:x) never fails {
+    flt64:n = 0.0f64;
+    pick (op) {
+        (Conversion.Int8) { n = raw wrap_integer(x, 8i64, true); },
+        (Conversion.Uint8) { n = raw wrap_integer(x, 8i64, false); },
+        (Conversion.Int16) { n = raw wrap_integer(x, 16i64, true); },
+        (Conversion.Uint16) { n = raw wrap_integer(x, 16i64, false); },
+        (Conversion.Int32) { n = raw wrap_integer(x, 32i64, true); },
+        (Conversion.Uint32) { n = raw wrap_integer(x, 32i64, false); },
+        (Conversion.Uint8Clamp) { n = raw clamp_uint8(x); },
+        (Conversion.IntegerOrInfinity) { n = raw integer_or_infinity(x); },
+        (Conversion.Length) {
+            n = raw integer_or_infinity(x);
+            if (n < 0.0f64) { n = 0.0f64; }
+            if (n > MAX_SAFE_INTEGER) { n = MAX_SAFE_INTEGER; }
+        },
+        (Conversion.Index) {
+            n = raw integer_or_infinity(x);
+            if (n < 0.0f64 || n > MAX_SAFE_INTEGER) { pass RANGE_ERROR; }
+        },
+        (*) { pass INVALID_VALUE; }
+    }
+    pass raw value_ok(raw number_value(n));
+};
+
+// Use only after ToPrimitive, except for ToBoolean which never calls
+// guest code. Constructor-specific exceptions belong in the library.
+pub func:convert_primitive = ValueResult(Heap->:h, RootViews:views, Conversion:op, Value:v) never fails {
+    if (!(raw ready(h, v))) { pass INVALID_VALUE; }
+    if (op == Conversion.Boolean) { pass raw value_ok(raw boolean_value(raw truth(h, v))); }
+    if (v.kind == ValueKind.Object) { pass INVALID_VALUE; }
+    if (op == Conversion.Primitive) { pass raw value_ok(v); }
+    if (op == Conversion.PropertyKey && v.kind == ValueKind.Symbol) { pass raw value_ok(v); }
+    if (op == Conversion.PropertyKey || op == Conversion.String) { pass raw as_string(h, views, v); }
+    if (op == Conversion.BigInt || op == Conversion.BigInt64 || op == Conversion.BigUint64) {
+        ValueResult:r = raw as_bigint(h, views, v);
+        if (r.status != ValueStatus.Ok || op == Conversion.BigInt) { pass r; }
+        pass raw big_width(h, views, r.value, 64i64, op == Conversion.BigInt64);
+    }
+    if (op == Conversion.Numeric && v.kind == ValueKind.BigInt) { pass raw value_ok(v); }
+    ValueResult:number = raw as_number(h, v);
+    if (number.status != ValueStatus.Ok || op == Conversion.Numeric || op == Conversion.Number) { pass number; }
+    pass raw integer_result(op, number.value.number);
+};
+
+// Reentry can replace the operand stack. Store a rooted receiver and the
+// pending operation, never a borrowed RootViews or a slot table index.
+// A Call must be completed exactly once, including on abrupt return.
+#[derive(Copy)]
+pub struct:PrimitiveCall = {
+    Value:receiver;
+    Hint:hint;
+    hidden Conversion:op;
+    hidden RootScope:scope;
+};
+
+pub enum:ConversionStep = { Done(ValueResult); Call(PrimitiveCall); };
+
+pub func:start_conversion = ConversionStep(Heap->:h, RootViews:views, Conversion:op, Value:v) never fails {
+    if (v.kind != ValueKind.Object || op == Conversion.Boolean) {
+        pass ConversionStep.Done(raw convert_primitive(h, views, op, v));
+    }
+    if (!(raw ready(h, v))) { pass ConversionStep.Done(INVALID_VALUE); }
+    Hint:hint = Hint.Number;
+    if (op == Conversion.Primitive) { hint = Hint.Default; }
+    if (op == Conversion.String || op == Conversion.PropertyKey) { hint = Hint.String; }
+    RootScope:scope = raw begin_roots(h);
+    Value[1]:args = [v];
+    if (!(raw root_values(h, views, args[0i64...1i64]))) {
+        if (!(raw end_roots(h, scope))) { !!! Unreachable; }
+        if (h.alloc.invalid) { pass ConversionStep.Done(INVALID_VALUE); }
+        pass ConversionStep.Done(VALUE_LIMIT);
+    }
+    pass ConversionStep.Call(PrimitiveCall{ receiver: v, hint: hint, op: op, scope: scope });
+};
+
+// Resume with the current root views after the VM performs ToPrimitive.
+// Unpin before consuming the result. No allocation intervenes between
+// the pop and the primitive operation protecting its own inputs.
+pub func:finish_conversion = ValueResult(Heap->:h, RootViews:views, PrimitiveCall:pending,
+    ValueResult:returned) never fails {
+    if (!(raw end_roots(h, pending.scope))) { pass INVALID_VALUE; }
+    if (returned.status != ValueStatus.Ok) { pass returned; }
+    if (!(raw ready(h, returned.value))) { pass INVALID_VALUE; }
+    if (returned.value.kind == ValueKind.Object) { pass TYPE_ERROR; }
+    pass raw convert_primitive(h, views, pending.op, returned.value);
+};

@@ -1,0 +1,40 @@
+mod:integer;
+
+use "./number.npk".*;
+
+pub fixed flt64:MAX_SAFE_INTEGER = 9007199254740991.0f64;
+
+// At and above 2^52 all finite binary64 values are already integral.
+// This also keeps both infinities away from a machine-integer cast.
+pub func:integer_or_infinity = flt64(flt64:x) never fails {
+    if (x != x || x == 0.0f64) { pass 0.0f64; }
+    if (x <= -4503599627370496.0f64 || x >= 4503599627370496.0f64) { pass x; }
+    pass (x =>! int64) =>! flt64;
+};
+
+// Truncate before taking the remainder. Reduce in binary64 so even
+// values far beyond int64 have well-defined low bits. Normalize -0.
+pub func:wrap_integer = flt64(flt64:x, int64:width, bool:signed) never fails
+    requires width == 8i64 || width == 16i64 || width == 32i64 {
+    NumberClass:c = raw number_class(x);
+    if (c == NumberClass.NaN || c == NumberClass.PositiveInfinity || c == NumberClass.NegativeInfinity) {
+        pass 0.0f64;
+    }
+    flt64:modulus = (1i64 << width) =>! flt64;
+    flt64:r = (raw integer_or_infinity(x)) % modulus;
+    if (r == 0.0f64) { pass 0.0f64; }
+    if (r < 0.0f64) { r += modulus; }
+    if (signed && r >= modulus / 2.0f64) { r -= modulus; }
+    pass r;
+};
+
+pub func:clamp_uint8 = flt64(flt64:x) never fails {
+    if (x != x || x <= 0.0f64) { pass 0.0f64; }
+    if (x >= 255.0f64) { pass 255.0f64; }
+    int64:lower = x =>! int64;
+    flt64:f = lower =>! flt64;
+    if (x < f + 0.5f64) { pass f; }
+    if (x > f + 0.5f64) { pass f + 1.0f64; }
+    if (lower % 2i64 == 0i64) { pass f; }
+    pass f + 1.0f64;
+};

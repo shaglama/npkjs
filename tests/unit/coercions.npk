@@ -1,0 +1,325 @@
+mod:coercions;
+
+use "../../src/driver/io.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/value/coerce.npk".*;
+use "../../src/value/number.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/allocate.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/heap/utf16.npk".*;
+use "../../src/value/bigint.npk".*;
+use "../../src/value/symbol.npk".*;
+use "../../src/value/numeric_text.npk".*;
+
+func:matches_number = bool(ValueResult:r, flt64:expected) never fails {
+    pass r.status == ValueStatus.Ok && r.value.kind == ValueKind.Number
+        && raw number_same_value(r.value.number, expected);
+};
+
+func:check_clamp = int32() never fails {
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    if (!(raw matches_number(raw convert_primitive(@h, NO_ROOTS, Conversion.Uint8Clamp,
+        raw number_value(2.5f64)), 2.0f64))) { pass 1i32; }
+    if (!(raw matches_number(raw convert_primitive(@h, NO_ROOTS, Conversion.Uint8Clamp,
+        raw number_value(3.5f64)), 4.0f64))) { pass 2i32; }
+    if ((raw convert_primitive(@h, NO_ROOTS, Conversion.Index, raw number_value(-1.0f64))).status
+        != ValueStatus.RangeError) { pass 3i32; }
+    pass 0i32;
+};
+
+func:text = Value(Heap->:h, string:s) never fails {
+    HeapHandle:ref = (raw intern_utf8(h, NO_ROOTS, s)) ??! Unreachable;
+    pass (raw reference_value(ValueKind.String, ref)) ??! Unreachable;
+};
+
+func:converted = ValueResult(Heap->:h, Conversion:op, Value:v) never fails {
+    pass raw convert_primitive(h, NO_ROOTS, op, v);
+};
+
+func:has_text = bool(Heap->:h, ValueResult:r, string:expected) never fails {
+    if (r.status != ValueStatus.Ok || r.value.kind != ValueKind.String) { pass false; }
+    pass string_equals((raw to_utf8(h, r.value.handle, Utf8Policy.Strict)) ?? "?", expected);
+};
+
+func:check_widths = int32() never fails {
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    fixed Conversion[6]:ops = [Conversion.Int8, Conversion.Uint8, Conversion.Int16,
+        Conversion.Uint16, Conversion.Int32, Conversion.Uint32];
+    fixed flt64[6]:expected = [-1.0f64, 255.0f64, -1.0f64, 65535.0f64, -1.0f64, 4294967295.0f64];
+    Value:inf = raw number_value(1.0f64 / 0.0f64);
+    Value:nan = raw number_value(0.0f64 / 0.0f64);
+    for (int64:i in 0i64...ops.len) {
+        if (!(raw matches_number(raw converted(@h, ops[i], raw number_value(-1.75f64)), expected[i]))
+            || !(raw matches_number(raw converted(@h, ops[i], raw number_value(4294967295.25f64)), expected[i]))
+            || !(raw matches_number(raw converted(@h, ops[i], inf), 0.0f64))
+            || !(raw matches_number(raw converted(@h, ops[i], nan), 0.0f64))
+            || !(raw matches_number(raw converted(@h, ops[i], raw number_value(-0.0f64)), 0.0f64))
+            || !(raw matches_number(raw converted(@h, ops[i], raw number_value(1.7976931348623157e308f64)), 0.0f64))) {
+            pass 4i32;
+        }
+    }
+    if (!(raw matches_number(raw converted(@h, Conversion.Int32, raw number_value(2147483648.0f64)), -2147483648.0f64))
+        || !(raw matches_number(raw converted(@h, Conversion.Uint32, raw number_value(-4294967297.5f64)), 4294967295.0f64))
+        || !(raw matches_number(raw converted(@h, Conversion.Uint32, raw number_value(9007199254740994.0f64)), 2.0f64))
+        || !(raw matches_number(raw converted(@h, Conversion.Int16, raw number_value(32768.0f64)), -32768.0f64))
+        || !(raw matches_number(raw converted(@h, Conversion.Int8, raw number_value(128.0f64)), -128.0f64))) { pass 5i32; }
+    for (int64:i in 0i64...255i64) {
+        flt64:x = (i =>! flt64) + 0.5f64;
+        if (!(raw matches_number(raw converted(@h, Conversion.Uint8Clamp, raw number_value(x)),
+            (i + i % 2i64) =>! flt64))) { pass 6i32; }
+    }
+    if (!(raw matches_number(raw converted(@h, Conversion.Uint8Clamp, inf), 255.0f64))
+        || !(raw matches_number(raw converted(@h, Conversion.Uint8Clamp, nan), 0.0f64))
+        || !(raw matches_number(raw converted(@h, Conversion.Uint8Clamp, raw number_value(0.5000000000000001f64)), 1.0f64))
+        || !(raw matches_number(raw converted(@h, Conversion.Uint8Clamp, raw number_value(1.4999999999999998f64)), 1.0f64))) {
+        pass 7i32;
+    }
+    Value:max = raw number_value(9007199254740991.0f64);
+    Value:larger = raw number_value(9007199254740992.0f64);
+    if (!(raw matches_number(raw converted(@h, Conversion.IntegerOrInfinity, raw number_value(-3.9f64)), -3.0f64))
+        || !(raw matches_number(raw converted(@h, Conversion.IntegerOrInfinity, inf), inf.number))
+        || !(raw matches_number(raw converted(@h, Conversion.IntegerOrInfinity, nan), 0.0f64))
+        || !(raw matches_number(raw converted(@h, Conversion.Length, inf), max.number))
+        || !(raw matches_number(raw converted(@h, Conversion.Length, raw number_value(-inf.number)), 0.0f64))
+        || !(raw matches_number(raw converted(@h, Conversion.Length, larger), max.number))
+        || !(raw matches_number(raw converted(@h, Conversion.Index, max), max.number))
+        || !(raw matches_number(raw converted(@h, Conversion.Index, UNDEFINED), 0.0f64))
+        || !(raw matches_number(raw converted(@h, Conversion.Index, raw number_value(-0.9f64)), 0.0f64))
+        || (raw converted(@h, Conversion.Index, larger)).status != ValueStatus.RangeError
+        || (raw converted(@h, Conversion.Index, inf)).status != ValueStatus.RangeError) { pass 8i32; }
+    pass 0i32;
+};
+
+func:check_numeric_text = int32() never fails {
+    Heap:h = (raw new_heap(32768i64)) ??! Unreachable;
+    h.alloc.stress = true;
+    fixed string[16]:input = ["", " \r\n\t", "010", "-0", "+.5", "-1.e2", "0xFf", "0O17",
+        "0B101", ".5E+2", "0123.400e-1", "9007199254740993", "5e-324", "-1e-99999", " +Infinity ", "-Infinity"];
+    flt64:inf = 1.0f64 / 0.0f64;
+    flt64[16]:want = [0.0f64, 0.0f64, 10.0f64, -0.0f64, 0.5f64, -100.0f64, 255.0f64, 15.0f64,
+        5.0f64, 50.0f64, 12.34f64, 9007199254740992.0f64, 5.0e-324f64, -0.0f64, inf, -inf];
+    for (int64:i in 0i64...input.len) {
+        Value:v = raw text(@h, input[i]);
+        int64:requests = h.alloc.requests;
+        if (!(raw matches_number(raw converted(@h, Conversion.Number, v), want[i]))
+            || !(raw matches_number(raw converted(@h, Conversion.Numeric, v), want[i]))
+            || h.alloc.requests != requests) { pass 9i32; }
+    }
+    fixed string[21]:bad = ["+", "-", ".", ".e1", "1e", "1e+", "1e-0x1", "Infinity!", "infinity",
+        "0x", "-0b11", "+0xF", "-0o7", "1_000", "0x1_0", "1n", "1 2", "0o8", "1.2.3", "NaN", "０"];
+    flt64:nan = 0.0f64 / 0.0f64;
+    for (int64:i in 0i64...bad.len) {
+        if (!(raw matches_number(raw converted(@h, Conversion.Number, raw text(@h, bad[i])), nan))) { pass 10i32; }
+    }
+    // U+0131 has the same low byte as '1'. Reject it, NUL, NEL and lone
+    // surrogates, even after an exponent already guarantees overflow.
+    uint16[7]:units = [65279u16, 8232u16, 49u16, 46u16, 53u16, 12288u16, 8233u16];
+    fixed uint16[4]:suffixes = [305u16, 0u16, 133u16, 55296u16];
+    for (int64:i in 0i64...5i64) {
+        HeapHandle:ref = (raw intern_string(@h, NO_ROOTS, units[0i64...7i64])) ??! Unreachable;
+        Value:v = (raw reference_value(ValueKind.String, ref)) ??! Unreachable;
+        flt64:expected = is (i == 0i64) : 1.5f64 : nan;
+        if (!(raw matches_number(raw string_to_number(@h, v), expected))) { pass 11i32; }
+        if (i < 4i64) { units[4i64] = suffixes[i]; }
+    }
+    if (!(raw matches_number(raw string_to_number(@h, raw text(@h, "1e99999999999999999999x")), nan))
+        || !(raw verify_heap(@h))) { pass 12i32; }
+    pass 0i32;
+};
+
+func:object = Value(Heap->:h) never fails {
+    HeapHandle:ref = (raw allocate_slot(h, NO_ROOTS, ValueKind.Object, 0i64)) ??! Unreachable;
+    pass (raw reference_value(ValueKind.Object, ref)) ??! Unreachable;
+};
+
+func:check_kinds = int32() never fails {
+    Heap:h = (raw new_heap(32768i64)) ??! Unreachable;
+    Value:zero = (raw converted(@h, Conversion.BigInt, raw boolean_value(false))).value;
+    Value:one = (raw converted(@h, Conversion.BigInt, raw boolean_value(true))).value;
+    Value:symbol = (raw new_symbol(@h, NO_ROOTS, UNDEFINED)).value;
+    Value:empty = raw text(@h, "");
+    Value:not_empty = raw text(@h, "0");
+    Value:obj = raw object(@h);
+    Value:private_key = (raw new_private_name(@h, NO_ROOTS, not_empty)).value;
+    flt64:nan = 0.0f64 / 0.0f64;
+    Value[16]:values = [UNDEFINED, JS_NULL, raw boolean_value(false), raw number_value(nan),
+        raw number_value(0.0f64), raw number_value(-0.0f64), empty, zero,
+        raw boolean_value(true), raw number_value(5.0e-324f64), raw number_value(-1.0f64),
+        raw number_value(1.0f64 / 0.0f64), not_empty, one, symbol, obj];
+    int64:requests = h.alloc.requests;
+    for (int64:i in 0i64...values.len) {
+        ValueResult:b = raw converted(@h, Conversion.Boolean, values[i]);
+        if (b.status != ValueStatus.Ok || b.value.kind != ValueKind.Boolean || b.value.boolean != (i >= 8i64)) {
+            pass 13i32;
+        }
+    }
+    Value[7]:invalid = [private_key, MISSING, HOLE, UNINITIALIZED, ABSENT_FIELD, EMPTY_COMPLETION,
+        Value{ kind: ValueKind.Boolean, handle: empty.handle, boolean: false, number: 0.0f64 }];
+    for (int64:i in 0i64...invalid.len) {
+        if ((raw converted(@h, Conversion.Boolean, invalid[i])).status != ValueStatus.Invalid
+            || (raw converted(@h, Conversion.PropertyKey, invalid[i])).status != ValueStatus.Invalid) { pass 14i32; }
+    }
+    fixed Conversion[8]:forbidden = [Conversion.Numeric, Conversion.Number, Conversion.String, Conversion.Int32,
+        Conversion.Uint8Clamp, Conversion.BigInt, Conversion.BigInt64, Conversion.Index];
+    for (int64:i in 0i64...forbidden.len) {
+        if ((raw converted(@h, forbidden[i], symbol)).status != ValueStatus.TypeError) { pass 15i32; }
+    }
+    if (!(raw matches_number(raw converted(@h, Conversion.Number, UNDEFINED), nan))
+        || !(raw matches_number(raw converted(@h, Conversion.Number, JS_NULL), 0.0f64))
+        || !(raw matches_number(raw converted(@h, Conversion.Numeric, raw boolean_value(true)), 1.0f64))
+        || (raw converted(@h, Conversion.Number, one)).status != ValueStatus.TypeError
+        || (raw converted(@h, Conversion.BigInt, raw number_value(1.0f64))).status != ValueStatus.TypeError
+        || (raw converted(@h, Conversion.BigInt, JS_NULL)).status != ValueStatus.TypeError
+        || ((raw big_compare(@h, one, (raw converted(@h, Conversion.Numeric, one)).value)) ?? 1i64) != 0i64
+        || !(raw same_symbol(@h, symbol, (raw converted(@h, Conversion.PropertyKey, symbol)).value))
+        || !(raw same_symbol(@h, symbol, (raw converted(@h, Conversion.Primitive, symbol)).value))
+        || h.alloc.requests != requests) { pass 16i32; }
+    if (!(raw has_text(@h, raw converted(@h, Conversion.String, UNDEFINED), "undefined"))
+        || !(raw has_text(@h, raw converted(@h, Conversion.String, JS_NULL), "null"))
+        || !(raw has_text(@h, raw converted(@h, Conversion.String, raw boolean_value(false)), "false"))
+        || !(raw has_text(@h, raw converted(@h, Conversion.PropertyKey, raw boolean_value(true)), "true"))
+        || !(raw has_text(@h, raw converted(@h, Conversion.PropertyKey, raw number_value(-0.0f64)), "0"))
+        || !(raw has_text(@h, raw converted(@h, Conversion.String, raw number_value(1.0e21f64)), "1e+21"))
+        || !(raw has_text(@h, raw converted(@h, Conversion.String, zero), "0"))
+        || !(raw has_text(@h, raw converted(@h, Conversion.PropertyKey, one), "1"))) { pass 17i32; }
+    if (!(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64
+        || (raw converted(@h, Conversion.Boolean, empty)).status != ValueStatus.Invalid
+        || (raw converted(@h, Conversion.Numeric, one)).status != ValueStatus.Invalid
+        || (raw converted(@h, Conversion.PropertyKey, symbol)).status != ValueStatus.Invalid
+        || !(raw verify_heap(@h))) { pass 18i32; }
+    pass 0i32;
+};
+
+func:check_keys = int32() never fails {
+    Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
+    if (((raw array_index(@h, raw text(@h, "0"))) ?? -1i64) != 0i64
+        || ((raw array_index(@h, raw text(@h, "4294967294"))) ?? -1i64) != 4294967294i64) { pass 19i32; }
+    fixed string[10]:other = ["-0", "4294967295", "1e+21", "-Infinity", "NaN",
+        "9007199254740992", "-1", "1.5", "Infinity", "5e-324"];
+    for (int64:i in 0i64...other.len) {
+        Value:v = raw text(@h, other[i]);
+        ValueResult:index = raw canonical_numeric_index(@h, v);
+        if ((raw array_index(@h, v)) != NIL || index.status != ValueStatus.Ok
+            || index.value.kind != ValueKind.Number || !(raw number_same_value(index.value.number,
+                (raw string_to_number(@h, v)).value.number))) { pass 20i32; }
+    }
+    fixed string[9]:invalid = ["", " 1", "01", "+0", "0x1", "1.0", "1e21", "9007199254740993", "1e999"];
+    for (int64:i in 0i64...invalid.len) {
+        Value:v = raw text(@h, invalid[i]);
+        ValueResult:r = raw canonical_numeric_index(@h, v);
+        if ((raw array_index(@h, v)) != NIL || r.status != ValueStatus.Ok
+            || r.value.kind != ValueKind.Undefined) { pass 21i32; }
+    }
+    pass 0i32;
+};
+
+func:check_big = int32() never fails {
+    Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
+    h.alloc.stress = true;
+    fixed string[4]:inputs = ["-1", "18446744073709551615", "0x8000000000000000", "18446744073709551616"];
+    fixed string[4]:outputs = ["18446744073709551615", "-1", "-9223372036854775808", "0"];
+    for (int64:i in 0i64...inputs.len) {
+        Conversion:op = is (i == 0i64) : Conversion.BigUint64 : Conversion.BigInt64;
+        ValueResult:n = raw converted(@h, op, raw text(@h, inputs[i]));
+        if (n.status != ValueStatus.Ok || n.value.kind != ValueKind.BigInt
+            || !(raw has_text(@h, raw converted(@h, Conversion.String, n.value), outputs[i]))) { pass 22i32; }
+    }
+    Value:bad = raw text(@h, "-0x1");
+    if ((raw converted(@h, Conversion.BigInt, bad)).status != ValueStatus.SyntaxError
+        || (raw converted(@h, Conversion.BigUint64, bad)).status != ValueStatus.SyntaxError
+        || !(raw verify_heap(@h))) { pass 23i32; }
+    // Refuse each reservation of a string-to-signed-64 conversion.
+    for (int64:i in 1i64...3i64) {
+        Value:v = raw text(@h, "18446744073709551615");
+        h.alloc.fail_at = h.alloc.requests + i;
+        if ((raw converted(@h, Conversion.BigInt64, v)).status != ValueStatus.Limit
+            || raw scope_active(@h) || h.roots.count != 0i64 || !(raw verify_heap(@h))
+            || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64) { pass 24i32; }
+    }
+    pass 0i32;
+};
+
+func:request = PrimitiveCall(Heap->:h, Conversion:op, Value:v) never fails {
+    ConversionStep:step = raw start_conversion(h, NO_ROOTS, op, v);
+    pick (step) {
+        (ConversionStep.Call(pending)) { pass pending; },
+        (ConversionStep.Done(answer)) { !!! Unreachable; }
+    }
+};
+
+func:immediate = ValueResult(Heap->:h, Conversion:op, Value:v) never fails {
+    ConversionStep:step = raw start_conversion(h, NO_ROOTS, op, v);
+    pick (step) {
+        (ConversionStep.Done(answer)) { pass answer; },
+        (ConversionStep.Call(pending)) { !!! Unreachable; }
+    }
+};
+
+// Simulate reentry with nested hooks, collection, changed VM roots and
+// both normal and abrupt exits. No guest object methods exist yet.
+func:check_boundary = int32() never fails {
+    Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
+    h.alloc.stress = true;
+    Value:obj = raw object(@h);
+    ValueResult:b = raw immediate(@h, Conversion.Boolean, obj);
+    if (b.status != ValueStatus.Ok || b.value.kind != ValueKind.Boolean || !b.value.boolean
+        || !(raw matches_number(raw immediate(@h, Conversion.Primitive, raw number_value(7.0f64)), 7.0f64))
+        || raw scope_active(@h)) { pass 25i32; }
+    PrimitiveCall:outer = raw request(@h, Conversion.PropertyKey, obj);
+    if (outer.hint != Hint.String || outer.receiver.handle.slot.index != obj.handle.slot.index
+        || h.roots.count != 1i64 || raw release_slot(@h, obj.handle)) { pass 26i32; }
+    Value:second = raw object(@h);
+    h.alloc.fail_at = h.alloc.requests + 1i64;
+    if ((raw immediate(@h, Conversion.Number, second)).status != ValueStatus.Limit
+        || h.roots.count != 1i64 || !(raw valid_value(@h, second))) { pass 27i32; }
+    PrimitiveCall:inner = raw request(@h, Conversion.BigInt64, second);
+    if (inner.hint != Hint.Number || h.roots.count != 2i64 || !(raw collect_heap(@h, NO_ROOTS))
+        || h.live != 2i64 || !(raw verify_heap(@h))
+        || (raw finish_conversion(@h, NO_ROOTS, outer, TYPE_ERROR)).status != ValueStatus.Invalid
+        || h.roots.count != 2i64) { pass 28i32; }
+    Value:key = raw text(@h, "18446744073709551615");
+    ValueResult:n = raw finish_conversion(@h, NO_ROOTS, inner, raw value_ok(key));
+    if (n.status != ValueStatus.Ok || n.value.kind != ValueKind.BigInt || h.roots.count != 1i64
+        || !(raw valid_value(@h, obj)) || raw valid_value(@h, second)) { pass 29i32; }
+    Value[1]:operands = [n.value];
+    RootViews:current = RootViews{ operands: operands[0i64...1i64], constants: NIL, realms: NIL };
+    ValueResult:r = raw finish_conversion(@h, current, outer, raw value_ok(raw number_value(42.0f64)));
+    if (!(raw has_text(@h, r, "42")) || !(raw valid_value(@h, n.value)) || raw scope_active(@h)
+        || (raw finish_conversion(@h, current, outer, RANGE_ERROR)).status != ValueStatus.Invalid
+        || !(raw has_text(@h, raw converted(@h, Conversion.String, n.value), "-1"))) { pass 30i32; }
+    Value:v = raw object(@h);
+    PrimitiveCall:normal = raw request(@h, Conversion.Primitive, v);
+    if (normal.hint != Hint.Default
+        || (raw finish_conversion(@h, NO_ROOTS, normal, raw value_ok(v))).status != ValueStatus.TypeError) {
+        pass 31i32;
+    }
+    PrimitiveCall:abrupt = raw request(@h, Conversion.String, v);
+    if (abrupt.hint != Hint.String || (raw finish_conversion(@h, NO_ROOTS, abrupt, SYNTAX_ERROR)).status
+        != ValueStatus.SyntaxError || raw scope_active(@h) || h.roots.count != 0i64) { pass 32i32; }
+    PrimitiveCall:failure = raw request(@h, Conversion.String, v);
+    h.alloc.fail_at = h.alloc.requests + 1i64;
+    if ((raw finish_conversion(@h, NO_ROOTS, failure, raw value_ok(JS_NULL))).status != ValueStatus.Limit
+        || raw scope_active(@h) || !(raw verify_heap(@h)) || !(raw collect_heap(@h, NO_ROOTS))
+        || h.live != 0i64 || h.aux_bytes != 0i64) { pass 33i32; }
+    pass 0i32;
+};
+
+pub func:check_coercions = int32() never fails {
+    int32:clamped = raw check_clamp();
+    if (clamped != 0i32) { pass raw report(clamped, "integer conversion check"); }
+    int32:widths = raw check_widths();
+    if (widths != 0i32) { pass raw report(widths, "integer widths check"); }
+    int32:strings = raw check_numeric_text();
+    if (strings != 0i32) { pass raw report(strings, "StringToNumber check"); }
+    int32:kinds = raw check_kinds();
+    if (kinds != 0i32) { pass raw report(kinds, "primitive kinds check"); }
+    int32:keys = raw check_keys();
+    if (keys != 0i32) { pass raw report(keys, "numeric property keys check"); }
+    int32:wide = raw check_big();
+    if (wide != 0i32) { pass raw report(wide, "BigInt conversion check"); }
+    int32:boundary = raw check_boundary();
+    if (boundary != 0i32) { pass raw report(boundary, "ToPrimitive reentry check"); }
+    pass 0i32;
+};

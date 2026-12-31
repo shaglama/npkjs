@@ -5,13 +5,6 @@ use "./tokens.npk".*;
 use "./digits.npk".*;
 use "./identifier.npk".*;
 
-func:prefix_radix = int64(uint8:b) never fails {
-    if (b == 98u8 || b == 66u8) { pass 2i64; }
-    if (b == 111u8 || b == 79u8) { pass 8i64; }
-    if (b == 120u8 || b == 88u8) { pass 16i64; }
-    pass 10i64;
-};
-
 // Either consume a digit or consume a separator and its following digit.
 // Leave a misplaced separator at the error position for the caller.
 func:digit_run = int64(string:s, int64:start, int64:radix) never fails {
