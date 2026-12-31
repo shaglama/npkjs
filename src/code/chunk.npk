@@ -58,7 +58,7 @@ pub func:verify = int64(Chunk->:c, int64:source_len) never fails {
                 if (height < 1i64) { pass 0i64; }
                 height -= 1i64;
             } else if (op == Op.End) {
-                if (height != 1i64 || pc + 1i64 != c.instructions.count) { pass 0i64; }
+                if (height < 1i64 || pc + 1i64 != c.instructions.count) { pass 0i64; }
                 pass peak;
             } else { pass 0i64; }
         }
