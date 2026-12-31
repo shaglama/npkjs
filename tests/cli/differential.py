@@ -1,5 +1,6 @@
 """Optional local Node comparison and byte-input stress. Run after scripts/test.sh."""
 
+import json
 import random
 import subprocess
 from pathlib import Path
@@ -48,3 +49,35 @@ for _ in range(1000):
     if debug[0] not in (0, 1, 3, 4, 6) or debug != optimized:
         raise AssertionError((data, debug, optimized))
 print("1000 byte-input comparisons passed")
+
+# Compare only Script parsing for standalone names. An unsupported identifier
+# is still pending execution, so check for its specific exit and diagnostic.
+# Use characters shared across both UCD versions. The full, version-specific
+# comparison runs separately against the pinned Unicode data.
+reserved = """break case catch class const continue debugger default delete do else enum
+export extends false finally for function if import in instanceof new null return
+super switch this throw true try typeof var void while with""".split()
+names = ["as", "async", "of", "let", "static", "await", "yield", r"\u0061sync", r"console.\u0069f"]
+names += [rf"\u{ord(w[0]):04x}{w[1:]}" for w in reserved]
+for cp in (36, 95, 0xB7, 0x301, 0x3B1, 0x200C, 0x200D, 0x2118, 0x10400, 0x1F310, 0x10FFFF):
+    for char in (chr(cp), rf"\u{{{cp:x}}}"):
+        names.extend([char, "x" + char])
+names.extend([r"\u0030", r"x\u0030", r"\u{}", r"\uD801\uDC00", r"\u{110000}"])
+reference = """
+const { Script } = require('node:vm');
+const cases = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+console.log(JSON.stringify(cases.map(s => {
+    try { new Script(s); return true; }
+    catch (e) { if (e instanceof SyntaxError) return false; throw e; }
+})));
+"""
+valid = json.loads(subprocess.check_output(
+    ["node", "-e", reference], input=json.dumps(names).encode(), timeout=10))
+for binary in BINARIES:
+    for name, accepted in zip(names, valid, strict=True):
+        code, out, err = run(binary, name.encode("utf-8"))
+        expected_code, category = ((4, b"Unsupported: unsupported token") if accepted
+                                   else (1, b"SyntaxError:"))
+        if code != expected_code or out or category not in err:
+            raise AssertionError((binary, name, accepted, code, out, err))
+    print(binary, len(names), "identifier syntax classifications agree")

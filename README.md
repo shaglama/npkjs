@@ -7,7 +7,7 @@
 
 **Status** · The [first milestone](roadmap/steps/01-shell.md) runs small JavaScript arithmetic programs. It accepts comments, a leading hashbang, Unicode whitespace, decimal integers, unary signs, addition, subtraction, multiplication, parentheses, semicolon-separated expressions and single-argument `console.log`. The engine parses the entire script, verifies its bytecode and executes it without another JavaScript runtime.
 
-Variables, strings, functions, modules and async I/O are still ahead. See [progress](roadmap/STATUS.md) and the [implementation plan](roadmap/README.md). Both npkjs and its compiler are experimental. Use trusted inputs.
+The scanner recognizes Unicode identifier names and escapes. For example, `\u0063onsole.l\u{6f}g(42)` prints `42`. Only the built-in `console.log` call is executable by name so far. Variables, strings, functions, modules and async I/O are still ahead. See [progress](roadmap/STATUS.md) and the [implementation plan](roadmap/README.md). Both npkjs and its compiler are experimental. Use trusted inputs.
 
 ## Build and run
 
@@ -40,7 +40,9 @@ The current [subset](roadmap/runtime.md) requires semicolons between statements.
 
 ## Test the engine
 
-Install curl and CPython 3.10–3.14 with pip on a glibc system. Run `scripts/test.sh` to build and check both `-O0` and `-O2`. The first run downloads the pinned Test262 archive and a hashed PyYAML wheel. [Test262 discovery](tests/test262/README.md) checks the manifest and runner rules. All upstream variants remain pending. The suite checks [byte I/O](tests/seed.npk), [tokens, syntax trees and bytecode](tests/unit/core.npk), [CLI behavior](tests/cli/check.py) and [generated expressions](tests/cli/arithmetic.py). The optional `python3 tests/cli/differential.py` compares 3,000 expressions against a locally installed Node.js and checks both builds on 1,000 byte inputs.
+Install curl and CPython 3.10–3.14 with pip on a glibc system. Run `scripts/test.sh` to build and check both `-O0` and `-O2`. The first run downloads the pinned Unicode properties, Test262 archive and a hashed PyYAML wheel. [Test262 discovery](tests/test262/README.md) checks the manifest and runner rules. All upstream variants remain pending.
+
+The suite checks [byte I/O](tests/seed.npk), [identifier properties for every code point](tests/unit/identifiers.npk), [tokens, syntax trees and bytecode](tests/unit/core.npk), [CLI behavior](tests/cli/check.py) and [generated expressions](tests/cli/arithmetic.py). The optional `python3 tests/cli/differential.py` compares 3,000 expressions and 94 identifier cases against a locally installed Node.js and checks both builds on 1,000 byte inputs.
 
 ## What we're building
 
@@ -52,4 +54,4 @@ Install curl and CPython 3.10–3.14 with pip on a glibc system. Run `scripts/te
 
 Start at the [roadmap](roadmap/README.md). Work on a branch in this repository, add a test that can detect the change and open a pull request. GitHub requires a current, passing `gates` check before merge. [Verification](roadmap/verification.md) covers local reproduction and the checks planned for releases.
 
-Licensed under [Apache-2.0](LICENSE).
+Licensed under [Apache-2.0](LICENSE). The [generated identifier tables](src/source/identifier_data.npk) incorporate data under the [Unicode License v3](src/source/UNICODE-LICENSE.txt).

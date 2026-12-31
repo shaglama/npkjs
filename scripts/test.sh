@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 python3 scripts/check-roadmap.py
+scripts/unicode.sh
 scripts/test262.sh
 mkdir -p build
 printf 'a\r\n\0\xf0\x9f\x8c\x8d' > build/input
@@ -17,10 +18,16 @@ echo "Nitpick byte I/O passed at -O0 and -O2"
 printf '5\n' > build/core.expected
 for mode in O0 O2; do
     scripts/build.sh "-$mode" tests/unit/core.npk
-    timeout 10s "build/$mode/core" > "build/$mode/core.actual" 2> "build/$mode/core.stderr"
+    timeout 10s "build/$mode/core" < build/identifier-flags.bin \
+        > "build/$mode/core.actual" 2> "build/$mode/core.stderr" || {
+        status=$?
+        cat "build/$mode/core.stderr" >&2
+        echo "Core tests failed at -$mode with exit $status" >&2
+        exit "$status"
+    }
     cmp build/core.expected "build/$mode/core.actual"
     cmp /dev/null "build/$mode/core.stderr"
-    echo "Source, AST, bytecode and VM checks passed at -$mode"
+    echo "Source, Unicode identifiers, AST, bytecode and VM checks passed at -$mode"
 
     scripts/build.sh "-$mode" src/npkjs.npk
     python3 tests/cli/arithmetic.py "build/$mode/npkjs"
