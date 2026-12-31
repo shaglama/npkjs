@@ -1,6 +1,7 @@
 mod:lines;
 
 use "./decode.npk".*;
+use "./view.npk".*;
 use "../contracts.npk".*;
 
 // Validate the entire external source before scanning. Keep raw byte offsets.
@@ -38,6 +39,11 @@ pub func:index_units = NIL(List<uint16>->:s, List<int64>->:starts) never fails {
 pub struct:Position = { int64:line; int64:column; };
 
 pub func:position = Position(string:s, List<int64>->:starts, int64:offset) never fails {
+    SourceView:input = raw byte_view(string_bytes(s));
+    pass raw source_position(@input, starts, offset);
+};
+
+pub func:source_position = Position(SourceView->:s, List<int64>->:starts, int64:offset) never fails {
     int64:line = 1i64;
     int64:hi = starts.count;
     while (line < hi) decreases hi - line {
@@ -45,9 +51,11 @@ pub func:position = Position(string:s, List<int64>->:starts, int64:offset) never
         if ((<-starts)[mid] > offset) { hi = mid; }
         else { line = mid + 1i64; }
     }
+    int64:start = (<-starts)[line - 1i64];
+    if (s.units != NIL) { pass Position{ line: line, column: offset - start + 1i64 }; }
     int64:col = 1i64;
-    for (int64:i in (<-starts)[line - 1i64]...offset) {
-        uint8:b = s.ptr[i];
+    for (int64:i in start...offset) {
+        uint8:b = s.bytes[i];
         if (b >= 240u8) { col += 2i64; }
         else if ((b & 192u8) != 128u8) { col += 1i64; }
     }
@@ -64,7 +72,14 @@ pub struct:Source = {
     int32:id;
     string:label;
     string:text;
+    List<uint16>:units;
+    bool:guest;
     List<int64>:starts;
+};
+
+pub func:source_view = SourceView(Source->:src) never fails {
+    if (src.guest) { pass raw unit_view(@src.units); }
+    pass raw byte_view(string_bytes(src.text));
 };
 
 pub func:source_index = int64(List<Source>->:sources, int32:id) never fails {

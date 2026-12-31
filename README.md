@@ -121,7 +121,7 @@ The [resolver](src/resolve/layout.npk) checks even unreachable declarations. A `
 
 The [Tower of Hanoi demo](examples/hanoi.js) solves a three-disk puzzle in seven moves. The recursive solver passes each move to a callback that remembers how many moves it has seen. Each call to `reporter()` creates a new counter. Closures from one call can share a binding, and a classic `for (let …)` loop gives each iteration a fresh binding.
 
-The [native VM tests](tests/unit/ownership.npk) pass a closure between separately compiled scripts. The function keeps its original bindings, constants and source location, even when the caller has a function with the same local body ID. The shell still takes one script at a time. Dynamic compilation with `eval` and `Function` is in progress.
+The [native VM tests](tests/unit/ownership.npk) pass a closure between separately compiled scripts. In the [generated source example](tests/unit/guest_source.npk), one script builds a string containing a lone UTF-16 surrogate. The host compiles that string and passes the resulting function to a third script. Comparing the original code unit succeeds and the call returns `42`. The shell still runs one script at a time. JavaScript `eval` and `Function` remain unsupported.
 
 A missing argument supplies `undefined`. [Default parameters](tests/cli/parameters.py) run from left to right whenever an argument is missing or explicitly `undefined`. For example, `area(7)` above uses the width for both dimensions, while `area(7, 0)` gives zero. A default can use an earlier parameter. Reading a later one throws `ReferenceError`, even when the caller supplied its value.
 

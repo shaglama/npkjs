@@ -1,5 +1,6 @@
 mod:bindings;
 
+use "../source/view.npk".*;
 use "../contracts.npk".*;
 use "./tokens.npk".*;
 use "./scan.npk".*;
@@ -8,19 +9,19 @@ use "./early.npk".*;
 use "./operators.npk".*;
 use "./expression.npk".*;
 
-pub func:lexical_let = bool(string:s, Token:t) never fails {
+pub func:lexical_let = bool(SourceView->:s, Token:t) never fails {
     if (!(raw is_word(s, t, "let"))) { pass false; }
-    Token:next = raw scan_token(s, t.hi, Goal.Div);
+    Token:next = raw scan_view(s, t.hi, Goal.Div);
     pass next.kind == Kind.LBracket || next.kind == Kind.LBrace
         || (next.kind == Kind.Name && !(raw is_word(s, next, "in"))
             && !(raw is_word(s, next, "instanceof")));
 };
 
-pub func:declaration_start = bool(string:s, Token:t) never fails {
+pub func:declaration_start = bool(SourceView->:s, Token:t) never fails {
     pass raw is_word(s, t, "var") || raw is_word(s, t, "const") || raw lexical_let(s, t);
 };
 
-pub func:binding_name = bool(Script->:p, string:s, bool:lexical) never fails {
+pub func:binding_name = bool(Script->:p, SourceView->:s, bool:lexical) never fails {
     Token:t = p.look;
     if (t.kind == Kind.LBrace || t.kind == Kind.LBracket || t.kind == Kind.Ellipsis) {
         drop diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported binding pattern");
@@ -49,7 +50,7 @@ func:restricted_binding = bool(string:w) never fails {
 
 // An initializer is an AssignmentExpression with In enabled, even
 // when the surrounding function expression is in a for header.
-pub func:parameters = int64(Script->:p, string:s) never fails {
+pub func:parameters = int64(Script->:p, SourceView->:s) never fails {
     Chain:args = raw new_chain();
     if (!(raw expect(p, s, Kind.LParen, Goal.Div, "expected '('"))) { pass -1i64; }
     while (p.diag.code == OK && p.look.kind != Kind.RParen) decreases s.len - p.look.lo {
@@ -91,7 +92,7 @@ pub func:parameters = int64(Script->:p, string:s) never fails {
     pass args.first;
 };
 
-pub func:strict_signature = NIL(Script->:p, string:s, Token:name, int64:args) never fails {
+pub func:strict_signature = NIL(Script->:p, SourceView->:s, Token:name, int64:args) never fails {
     if (name.kind == Kind.Name && raw restricted_binding(raw name_value(s, name))) {
         drop diagnose(@p.diag, SYNTAX, name.lo, "invalid binding in strict mode");
         pass NIL;
@@ -108,11 +109,11 @@ pub func:strict_signature = NIL(Script->:p, string:s, Token:name, int64:args) ne
     pass NIL;
 };
 
-pub func:iteration_separator = bool(string:s, Token:t) never fails {
+pub func:iteration_separator = bool(SourceView->:s, Token:t) never fails {
     pass raw is_word(s, t, "in") || raw is_word(s, t, "of");
 };
 
-pub func:declaration = int64(Script->:p, string:s, bool:header) never fails {
+pub func:declaration = int64(Script->:p, SourceView->:s, bool:header) never fails {
     Token:first = p.look;
     Stmt:kind = Stmt.Var;
     if (raw is_word(s, first, "let")) { kind = Stmt.Let; }

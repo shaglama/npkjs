@@ -7,9 +7,41 @@ use "../../.tools/npk/lib/nio.npk".*;
 use "../../src/contracts.npk".*;
 use "../../src/driver/io.npk".*;
 use "../../src/source/decode.npk".*;
+use "../../src/source/view.npk".*;
 use "../../src/source/lines.npk".*;
 use "../../src/syntax/tree.npk".*;
 use "../../src/syntax/parse.npk".*;
+
+// Repeat the same Script parse with native UTF-16 offsets. Record the
+// corresponding error offset while decoding, including a zero-width EOF.
+// The private protocol still reports the original file's byte span.
+func:check_units = bool(string:s, Script->:file) never fails {
+    List<uint16>:units = raw list_init::<uint16>(s.len);
+    int64:offset = -1i64;
+    int64:i = 0i64;
+    while (i < s.len) decreases s.len - i {
+        if (i == file.diag.offset) { offset = units.count; }
+        Point:cp = raw from_utf8(s, i);
+        if (cp.width <= 0i64) { pass false; }
+        drop append_utf16(@units, cp.value);
+        i += cp.width;
+    }
+    if (file.diag.offset == s.len) { offset = units.count; }
+    Script:guest = raw new_script();
+    SourceView:input = raw unit_view(@units);
+    drop parse_source(@guest, @input);
+    if (guest.diag.code != file.diag.code) { pass false; }
+    if (file.diag.code != OK) {
+        pass offset >= 0i64 && guest.diag.offset == offset && string_equals(guest.diag.message, file.diag.message);
+    }
+    if (guest.strict != file.strict || guest.nodes.count != file.nodes.count
+        || guest.statements.count != file.statements.count || guest.plan.bindings.count != file.plan.bindings.count
+        || guest.units.count != file.units.count) { pass false; }
+    for (int64:j in 0i64...file.units.count) {
+        if (guest.units[j] != file.units[j]) { pass false; }
+    }
+    pass true;
+};
 
 func:main = int32(cstring[]:_~argv) {
     string:s = "";
@@ -20,6 +52,7 @@ func:main = int32(cstring[]:_~argv) {
     drop index_source(s, @starts, @p.diag);
     if (p.diag.code != OK) { exit p.diag.code; }
     drop parse_script(@p, s);
+    if (!(raw check_units(s, @p))) { exit INTERNAL; }
 
     string:kind = "OK";
     int64:lo = 0i64;

@@ -1,5 +1,6 @@
 mod:declarations;
 
+use "../source/view.npk".*;
 use "../contracts.npk".*;
 use "../resolve/layout.npk".*;
 use "./tokens.npk".*;
@@ -146,7 +147,7 @@ func:collect = NIL(Script->:p, List<Declared>->:names, int64:first, int64:owner)
 // Install lexical declarations first. Then walk every var and parameter
 // from its source scope to its variable record, checking every intervening
 // lexical record, including declarations seen later in source order.
-func:declare = NIL(Script->:p, string:s, Declared:n) never fails {
+func:declare = NIL(Script->:p, SourceView->:s, Declared:n) never fails {
     Token:t = p.statements[n.id].token;
     string:w = raw name_value(s, t);
     int64:h = raw name_hash(w);
@@ -210,7 +211,7 @@ func:declare = NIL(Script->:p, string:s, Declared:n) never fails {
 // Materialize only when a use would reach the implicit binding. An
 // ordinary function shadows even a private expression name or outer
 // parameter called arguments. Local lexicals and formals still win.
-func:resolve_arguments = int64(Plan->:q, string:s, Node:n, int64:id) never fails {
+func:resolve_arguments = int64(Plan->:q, SourceView->:s, Node:n, int64:id) never fails {
     int64:fn = raw activation(q, n.left);
     // A local declaration in any intervening arrow wins. Otherwise
     // lookup continues in the enclosing invocation, even after return.
@@ -250,7 +251,7 @@ func:resolve_arguments = int64(Plan->:q, string:s, Node:n, int64:id) never fails
 
 // Only an arrow's this requires a lexical edge. Append a hidden binding
 // after all parameters and arguments slots, outside the name index.
-func:capture_receivers = NIL(Script->:p, string:s) never fails {
+func:capture_receivers = NIL(Script->:p, SourceView->:s) never fails {
     for (int64:i in 0i64...p.nodes.count) {
         Node:n = p.nodes[i];
         if (n.kind != Expr.Keyword || !(raw is_word(s, n.token, "this"))) { continue; }
@@ -273,7 +274,7 @@ func:capture_receivers = NIL(Script->:p, string:s) never fails {
     pass NIL;
 };
 
-pub func:check_declarations = NIL(Script->:p, string:s) never fails {
+pub func:check_declarations = NIL(Script->:p, SourceView->:s) never fails {
     List<Declared>:names = raw list_init::<Declared>(8i64);
     int64:global = raw add_layout(@p.plan, RecordKind.GlobalObject, -1i64, p.strict);
     int64:root = raw add_layout(@p.plan, RecordKind.Declarative, global, p.strict);

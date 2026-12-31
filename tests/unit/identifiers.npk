@@ -5,6 +5,7 @@ use "../../src/driver/io.npk".*;
 use "../../src/syntax/identifier.npk".*;
 use "../../src/syntax/tokens.npk".*;
 use "../../src/syntax/scan.npk".*;
+use "../../src/source/view.npk".*;
 
 // The oracle is a dense map expanded directly from UCD rows before merging.
 pub func:check_identifiers = int32() never fails {
@@ -18,22 +19,26 @@ pub func:check_identifiers = int32() never fails {
         }
     }
     string:source = "/*\n*/#\\u{10400}π0+1";
-    Token:t = raw scan_token(source, 0i64, Goal.Div);
+    SourceView:source_view = raw byte_view(string_bytes(source));
+    Token:t = raw scan_view(@source_view, 0i64, Goal.Div);
     if (t.kind != Kind.PrivateName || t.lo != 5i64 || t.hi != 18i64
-        || !t.escaped || !t.line_before || !string_equals(raw name_value(source, t), "#𐐀π0")) { pass 52i32; }
-    if ((raw scan_token(source, t.hi, Goal.Div)).kind != Kind.Plus) { pass 53i32; }
+        || !t.escaped || !t.line_before || !string_equals(raw name_value(@source_view, t), "#𐐀π0")) { pass 52i32; }
+    if ((raw scan_view(@source_view, t.hi, Goal.Div)).kind != Kind.Plus) { pass 53i32; }
 
     string:literal = "async;";
+    SourceView:literal_view = raw byte_view(string_bytes(literal));
     string:escaped = "\\u0061sync;";
-    Token:a = raw scan_token(literal, 0i64, Goal.Div);
-    Token:b = raw scan_token(escaped, 0i64, Goal.Div);
-    if (!(raw is_word(literal, a, "async")) || raw is_word(literal, a, "await")
-        || raw is_word(escaped, b, "async") || !b.escaped || b.hi != 10i64) { pass 54i32; }
-    if (!string_equals(raw name_value(literal, a), raw name_value(escaped, b))) { pass 55i32; }
+    SourceView:escaped_view = raw byte_view(string_bytes(escaped));
+    Token:a = raw scan_view(@literal_view, 0i64, Goal.Div);
+    Token:b = raw scan_view(@escaped_view, 0i64, Goal.Div);
+    if (!(raw is_word(@literal_view, a, "async")) || raw is_word(@literal_view, a, "await")
+        || raw is_word(@escaped_view, b, "async") || !b.escaped || b.hi != 10i64) { pass 54i32; }
+    if (!string_equals(raw name_value(@literal_view, a), raw name_value(@escaped_view, b))) { pass 55i32; }
 
     string:decomposed = "e\\u0301";
-    Token:c = raw scan_token(decomposed, 0i64, Goal.Div);
-    string:text = raw name_value(decomposed, c);
+    SourceView:decomposed_view = raw byte_view(string_bytes(decomposed));
+    Token:c = raw scan_view(@decomposed_view, 0i64, Goal.Div);
+    string:text = raw name_value(@decomposed_view, c);
     if (text.len != 3i64 || string_equals(text, "é")) { pass 56i32; }
     string:parts = "a\\u{200d}\\u0301";
     if ((raw scan_token(parts, 0i64, Goal.Div)).hi != parts.len) { pass 57i32; }

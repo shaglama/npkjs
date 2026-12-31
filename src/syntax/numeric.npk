@@ -1,5 +1,6 @@
 mod:numeric;
 
+use "../source/view.npk".*;
 use "../source/decode.npk".*;
 use "./tokens.npk".*;
 use "./digits.npk".*;
@@ -7,47 +8,47 @@ use "./identifier.npk".*;
 
 // Either consume a digit or consume a separator and its following digit.
 // Leave a misplaced separator at the error position for the caller.
-func:digit_run = int64(string:s, int64:start, int64:radix) never fails {
+func:digit_run = int64(SourceView->:s, int64:start, int64:radix) never fails {
     int64:i = start;
     while (i < s.len) decreases s.len - i {
         int64:at = i;
-        if (s.ptr[i] == 95u8 && i > start && i + 1i64 < s.len) { at += 1i64; }
-        int64:d = raw digit_value(s.ptr[at]);
+        if ((raw ascii_at(s, i)) == 95u8 && i > start && i + 1i64 < s.len) { at += 1i64; }
+        int64:d = raw digit_value(raw ascii_at(s, at));
         if (d < 0i64 || d >= radix) { break; }
         i = at + 1i64;
     }
     pass i;
 };
 
-func:number_error = Token(string:s, int64:i, Kind:k) never fails {
+func:number_error = Token(SourceView->:s, int64:i, Kind:k) never fails {
     if (i == s.len) { pass raw token(k, i, i); }
-    if (s.ptr[i] == 95u8) { pass raw token(Kind.BadSeparator, i, i + 1i64); }
-    pass raw token(k, i, i + (raw from_utf8(s, i)).width);
+    if ((raw ascii_at(s, i)) == 95u8) { pass raw token(Kind.BadSeparator, i, i + 1i64); }
+    pass raw token(k, i, i + (raw source_point(s, i)).width);
 };
 
 // ECMA-262 §12.9.3. The scanner receives a digit or '.' followed by a
 // decimal digit. No conversion or machine integer bound applies to a token.
-pub func:numeric_literal = Token(string:s, int64:lo) never fails
+pub func:scan_number = Token(SourceView->:s, int64:lo) never fails
     requires lo >= 0i64
     requires lo < s.len {
     Token:t = raw token(Kind.Number, lo, lo);
     t.radix = 10i64;
     int64:i = lo;
-    if (s.ptr[i] == 48u8) {
+    if ((raw ascii_at(s, i)) == 48u8) {
         i += 1i64;
-        if (i < s.len) { t.radix = raw prefix_radix(s.ptr[i]); }
+        if (i < s.len) { t.radix = raw prefix_radix(raw ascii_at(s, i)); }
         if (t.radix != 10i64) {
             int64:start = i + 1i64;
             i = raw digit_run(s, start, t.radix);
             if (i == start) { pass raw number_error(s, i, Kind.MissingBaseDigit); }
-        } else if (i < s.len && raw digit(s.ptr[i])) {
+        } else if (i < s.len && raw digit(raw ascii_at(s, i))) {
             // A leading-zero run containing 8 or 9 is non-octal decimal.
             // Only this legacy form admits a fraction or exponent. Neither
             // form accepts separators in the integer part or a BigInt suffix.
             t.legacy = true;
             t.radix = 8i64;
-            while (i < s.len && raw digit(s.ptr[i])) decreases s.len - i {
-                if (s.ptr[i] >= 56u8) { t.radix = 10i64; }
+            while (i < s.len && raw digit(raw ascii_at(s, i))) decreases s.len - i {
+                if ((raw ascii_at(s, i)) >= 56u8) { t.radix = 10i64; }
                 i += 1i64;
             }
         }
@@ -55,30 +56,37 @@ pub func:numeric_literal = Token(string:s, int64:lo) never fails
         i = raw digit_run(s, i, 10i64);
     }
     if (t.radix == 10i64) {
-        if (i < s.len && s.ptr[i] == 46u8) {
+        if (i < s.len && (raw ascii_at(s, i)) == 46u8) {
             t.decimal_tail = true;
             i = raw digit_run(s, i + 1i64, 10i64);
         }
-        if (i < s.len && (s.ptr[i] == 101u8 || s.ptr[i] == 69u8)) {
+        if (i < s.len && ((raw ascii_at(s, i)) == 101u8 || (raw ascii_at(s, i)) == 69u8)) {
             t.decimal_tail = true;
             i += 1i64;
-            if (i < s.len && (s.ptr[i] == 43u8 || s.ptr[i] == 45u8)) { i += 1i64; }
+            if (i < s.len && ((raw ascii_at(s, i)) == 43u8 || (raw ascii_at(s, i)) == 45u8)) { i += 1i64; }
             int64:start = i;
             i = raw digit_run(s, start, 10i64);
             if (i == start) { pass raw number_error(s, i, Kind.MissingExponent); }
         }
     }
-    if (i < s.len && s.ptr[i] == 110u8) {
+    if (i < s.len && (raw ascii_at(s, i)) == 110u8) {
         if (t.decimal_tail || t.legacy) { pass raw number_error(s, i, Kind.BadBigInt); }
         t.kind = Kind.BigInt;
         i += 1i64;
     }
     if (i < s.len) {
-        Point:next = raw from_utf8(s, i);
-        if (raw digit(s.ptr[i]) || s.ptr[i] == 92u8 || raw id_start(next.value)) {
+        Point:next = raw source_point(s, i);
+        if (raw digit(raw ascii_at(s, i)) || (raw ascii_at(s, i)) == 92u8 || raw id_start(next.value)) {
             pass raw number_error(s, i, Kind.BadNumberEnd);
         }
     }
     t.hi = i;
     pass t;
+};
+
+pub func:numeric_literal = Token(string:s, int64:lo) never fails
+    requires lo >= 0i64
+    requires lo < s.len {
+    SourceView:input = raw byte_view(string_bytes(s));
+    pass raw scan_number(@input, lo);
 };

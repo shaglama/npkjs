@@ -1,5 +1,6 @@
 mod:control;
 
+use "../source/view.npk".*;
 use "../contracts.npk".*;
 use "./tokens.npk".*;
 use "./scan.npk".*;
@@ -29,13 +30,13 @@ pub func:can_end = bool(Token:t) never fails {
 
 // Call only after a complete production with a terminating semicolon.
 // Empty statements and the two separators in a for header require real tokens.
-pub func:terminate = NIL(Script->:p, string:s) never fails {
+pub func:terminate = NIL(Script->:p, SourceView->:s) never fails {
     if (p.diag.code != OK) { pass NIL; }
     if (p.look.kind == Kind.Semi) { drop advance(p, s, Goal.RegExp); }
     else if (p.look.line_before && (p.look.kind == Kind.Slash || p.look.kind == Kind.SlashAssign)) {
         // After an uninitialized binding, a slash following ASI starts
         // the next statement. An expression would have consumed division.
-        Token:t = raw scan_token(s, p.look.lo, Goal.RegExp);
+        Token:t = raw scan_view(s, p.look.lo, Goal.RegExp);
         t.line_before = true;
         drop accept_token(p, t);
     }
@@ -45,15 +46,15 @@ pub func:terminate = NIL(Script->:p, string:s) never fails {
     pass NIL;
 };
 
-pub func:loop_start = bool(string:s, Token:t) never fails {
+pub func:loop_start = bool(SourceView->:s, Token:t) never fails {
     pass raw is_word(s, t, "while") || raw is_word(s, t, "do") || raw is_word(s, t, "for");
 };
 
-pub func:label_start = bool(string:s, Token:t) never fails {
-    pass t.kind == Kind.Name && (raw scan_token(s, t.hi, Goal.Div)).kind == Kind.Colon;
+pub func:label_start = bool(SourceView->:s, Token:t) never fails {
+    pass t.kind == Kind.Name && (raw scan_view(s, t.hi, Goal.Div)).kind == Kind.Colon;
 };
 
-func:find_label = int64(Script->:p, string:s, Control:ctx, Token:t) never fails {
+func:find_label = int64(Script->:p, SourceView->:s, Control:ctx, Token:t) never fails {
     string:w = raw name_value(s, t);
     if (raw always_reserved(w) || (p.strict && raw strict_reserved(w))) {
         drop diagnose(@p.diag, SYNTAX, t.lo, "invalid label");
@@ -67,7 +68,7 @@ func:find_label = int64(Script->:p, string:s, Control:ctx, Token:t) never fails 
 
 // In outer: inner: while (...) both labels denote the loop. A block,
 // conditional or other intervening statement breaks that relationship.
-pub func:push_labels = NIL(Script->:p, string:s, Control:ctx, int64:depth) never fails {
+pub func:push_labels = NIL(Script->:p, SourceView->:s, Control:ctx, int64:depth) never fails {
     int64:base = p.labels.count;
     while (p.diag.code == OK && raw label_start(s, p.look)) decreases s.len - p.look.lo {
         Token:t = p.look;
@@ -90,7 +91,7 @@ pub func:push_labels = NIL(Script->:p, string:s, Control:ctx, int64:depth) never
     pass NIL;
 };
 
-pub func:jump = int64(Script->:p, string:s, Control:ctx) never fails {
+pub func:jump = int64(Script->:p, SourceView->:s, Control:ctx) never fails {
     Token:t = p.look;
     bool:again = raw is_word(s, t, "continue");
     Stmt:kind = is (again) : Stmt.Continue : Stmt.Break;
@@ -117,7 +118,7 @@ pub func:jump = int64(Script->:p, string:s, Control:ctx) never fails {
     pass raw statement_node(p, kind, t, name, -1i64, -1i64);
 };
 
-pub func:abrupt = int64(Script->:p, string:s, Control:ctx) never fails {
+pub func:abrupt = int64(Script->:p, SourceView->:s, Control:ctx) never fails {
     Token:t = p.look;
     bool:throwing = raw is_word(s, t, "throw");
     if (!throwing && !ctx.can_return) {
@@ -126,7 +127,7 @@ pub func:abrupt = int64(Script->:p, string:s, Control:ctx) never fails {
     }
     // Check the restricted boundary even if the next expression would
     // start with unsupported syntax, such as a RegExp literal.
-    Token:next = raw scan_token(s, t.hi, Goal.RegExp);
+    Token:next = raw scan_view(s, t.hi, Goal.RegExp);
     if (throwing && next.line_before) {
         drop diagnose(@p.diag, SYNTAX, next.lo, "line break after throw");
         pass -1i64;

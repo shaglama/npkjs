@@ -1,5 +1,6 @@
 mod:escape;
 
+use "../source/view.npk".*;
 use "./digits.npk".*;
 use "../source/decode.npk".*;
 
@@ -7,18 +8,18 @@ fixed Point:BAD_ESCAPE = Point{ value: -1i64, width: -1i64 };
 
 // Start at the backslash. Accept the value of a surrogate here. It is the
 // caller's grammar that forbids surrogates in names but permits them in strings.
-pub func:unicode_escape = Point(string:s, int64:pos) never fails
+pub func:unicode_escape = Point(SourceView->:s, int64:pos) never fails
     requires pos >= 0i64 {
-    if (s.len - pos < 3i64 || s.ptr[pos] != 92u8 || s.ptr[pos + 1i64] != 117u8) { pass BAD_ESCAPE; }
-    bool:braced = s.ptr[pos + 2i64] == 123u8;
+    if (s.len - pos < 3i64 || (raw ascii_at(s, pos)) != 92u8 || (raw ascii_at(s, pos + 1i64)) != 117u8) { pass BAD_ESCAPE; }
+    bool:braced = (raw ascii_at(s, pos + 2i64)) == 123u8;
     int64:start = is (braced) : pos + 3i64 : pos + 2i64;
     int64:i = start;
     int64:value = 0i64;
     while (i < s.len) decreases s.len - i {
-        if (braced && s.ptr[i] == 125u8 && i > start) {
+        if (braced && (raw ascii_at(s, i)) == 125u8 && i > start) {
             pass Point{ value: value, width: i + 1i64 - pos };
         }
-        int64:d = raw digit_value(s.ptr[i]);
+        int64:d = raw digit_value(raw ascii_at(s, i));
         if (d < 0i64) { pass BAD_ESCAPE; }
         value = value * 16i64 + d;
         if (value > 1114111i64) { pass BAD_ESCAPE; }
@@ -30,10 +31,10 @@ pub func:unicode_escape = Point(string:s, int64:pos) never fails
 
 // A negative value with positive width means a line continuation. A
 // negative width marks invalid syntax. Keep legacy escapes for strict mode.
-pub func:text_escape = Point(string:s, int64:pos, int64:stop, bool:quoted, int64->:legacy) never fails {
+pub func:text_escape = Point(SourceView->:s, int64:pos, int64:stop, bool:quoted, int64->:legacy) never fails {
     int64:i = pos + 1i64;
     if (i >= stop) { pass BAD_ESCAPE; }
-    uint8:b = s.ptr[i];
+    uint8:b = raw ascii_at(s, i);
     if (b == 117u8) {
         Point:u = raw unicode_escape(s, pos);
         if (pos + u.width > stop) { pass BAD_ESCAPE; }
@@ -41,13 +42,13 @@ pub func:text_escape = Point(string:s, int64:pos, int64:stop, bool:quoted, int64
     }
     if (b == 120u8) {
         if (stop - i < 3i64) { pass BAD_ESCAPE; }
-        int64:hi = raw digit_value(s.ptr[i + 1i64]);
-        int64:lo = raw digit_value(s.ptr[i + 2i64]);
+        int64:hi = raw digit_value(raw ascii_at(s, i + 1i64));
+        int64:lo = raw digit_value(raw ascii_at(s, i + 2i64));
         if (hi < 0i64 || lo < 0i64) { pass BAD_ESCAPE; }
         pass Point{ value: hi * 16i64 + lo, width: 4i64 };
     }
     if (raw digit(b)) {
-        if (b == 48u8 && (i + 1i64 == stop || !(raw digit(s.ptr[i + 1i64])))) {
+        if (b == 48u8 && (i + 1i64 == stop || !(raw digit(raw ascii_at(s, i + 1i64))))) {
             pass Point{ value: 0i64, width: 2i64 };
         }
         if (!quoted) { pass BAD_ESCAPE; }
@@ -58,16 +59,16 @@ pub func:text_escape = Point(string:s, int64:pos, int64:stop, bool:quoted, int64
         int64:value = 0i64;
         int64:j = i;
         while (j < stop && j - i < max_digits) decreases stop - j {
-            uint8:d = s.ptr[j];
+            uint8:d = raw ascii_at(s, j);
             if (d < 48u8 || d > 55u8) { break; }
             value = value * 8i64 + (d => int64) - 48i64;
             j += 1i64;
         }
         pass Point{ value: value, width: j - pos };
     }
-    Point:cp = raw from_utf8(s, i);
+    Point:cp = raw source_point(s, i);
     if (raw line_break(cp.value)) {
-        if (cp.value == 13i64 && i + 1i64 < stop && s.ptr[i + 1i64] == 10u8) { cp.width += 1i64; }
+        if (cp.value == 13i64 && i + 1i64 < stop && (raw ascii_at(s, i + 1i64)) == 10u8) { cp.width += 1i64; }
         pass Point{ value: -1i64, width: cp.width + 1i64 };
     }
     // Quotes, backslash and non-escape characters stand for themselves.

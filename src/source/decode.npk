@@ -10,8 +10,13 @@ fixed Point:END_SOURCE = Point{ value: -1i64, width: 0i64 };
 
 pub func:from_utf8 = Point(string:s, int64:pos) never fails
     requires pos >= 0i64 {
+    pass raw read_utf8(string_bytes(s), pos);
+};
+
+pub func:read_utf8 = Point(fixed uint8[]:s, int64:pos) never fails
+    requires pos >= 0i64 {
     if (pos >= s.len) { pass END_SOURCE; }
-    uint8:b = s.ptr[pos];
+    uint8:b = s[pos];
     if (b < 128u8) { pass Point{ value: b => int64, width: 1i64 }; }
     if (b < 194u8 || b > 244u8) { pass BAD_UTF8; }
     int64:n = is (b < 224u8) : 2i64 : is (b < 240u8) : 3i64 : 4i64;
@@ -19,7 +24,7 @@ pub func:from_utf8 = Point(string:s, int64:pos) never fails
     uint8:mask = is (n == 2i64) : 31u8 : is (n == 3i64) : 15u8 : 7u8;
     int64:cp = (b & mask) => int64;
     for (int64:j in 1i64...n) {
-        uint8:c = s.ptr[pos + j];
+        uint8:c = s[pos + j];
         if ((c & 192u8) != 128u8) { pass BAD_UTF8; }
         cp = cp * 64i64 + ((c & 63u8) => int64);
     }
@@ -46,9 +51,14 @@ pub func:from_utf16 = Point(List<uint16>->:s, int64:pos, int64:stop) never fails
     requires pos >= 0i64
     requires stop <= s.count {
     if (pos >= stop) { pass END_SOURCE; }
-    int64:lo = -1i64;
-    if (pos + 1i64 < stop) { lo = (<-s)[pos + 1i64] => int64; }
-    pass raw utf16_point((<-s)[pos] => int64, lo);
+    pass raw read_utf16((<-s)[0i64...stop], pos);
+};
+
+pub func:read_utf16 = Point(fixed uint16[]:s, int64:pos) never fails
+    requires pos >= 0i64 {
+    if (pos >= s.len) { pass END_SOURCE; }
+    int64:lo = is (pos + 1i64 < s.len) : s[pos + 1i64] => int64 : -1i64;
+    pass raw utf16_point(s[pos] => int64, lo);
 };
 
 // Shared by parser-owned units and heap strings. A missing second

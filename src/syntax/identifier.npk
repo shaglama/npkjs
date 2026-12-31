@@ -1,5 +1,6 @@
 mod:identifier;
 
+use "../source/view.npk".*;
 use "./escape.npk".*;
 use "../source/identifier_data.npk".*;
 use "../source/decode.npk".*;
@@ -30,24 +31,29 @@ pub func:id_part = bool(int64:cp) never fails {
     pass raw inside(cp, ID_CONTINUE[0i64...ID_CONTINUE.len]);
 };
 
-// Only validated name spans enter here. Every escape shrinks in UTF-8,
-// so the original byte count bounds the scratch space. No normalization.
-pub func:decode_name = string(string:s, int64:lo, int64:hi) never fails
+// Validated names contain only scalars. Escapes shrink in UTF-8. A
+// guest code unit needs at most three UTF-8 bytes, a pair needs four.
+// Keep spelling exact, including combining marks and join controls.
+pub func:decode_name = string(SourceView->:s, int64:lo, int64:hi) never fails
     requires lo >= 0i64
     requires hi > lo
     requires hi <= s.len {
-    buffer:buf = buffer_new(hi - lo);
+    int64:scale = is (s.units == NIL) : 1i64 : 3i64;
+    buffer:buf = buffer_new(scale * (hi - lo));
     int64:n = 0i64;
     int64:i = lo;
     while (i < hi) decreases hi - i {
-        if (s.ptr[i] != 92u8) {
-            buf[n] = s.ptr[i];
+        uint8:b = raw ascii_at(s, i);
+        if (b != 92u8 && (s.units == NIL || b < 128u8)) {
+            buf[n] = b;
             n += 1i64;
             i += 1i64;
             continue;
         }
-        Point:cp = raw unicode_escape(s, i);
-        if (cp.width <= 0i64 || i + cp.width > hi) { pass ""; }
+        Point:cp = is (b == 92u8) : raw unicode_escape(s, i) : raw source_point(s, i);
+        if (cp.width <= 0i64 || i + cp.width > hi || (cp.value >= 55296i64 && cp.value <= 57343i64)) {
+            pass "";
+        }
         string:encoded = raw codepoint_to_string(cp.value =>! uint32);
         for (int64:j in 0i64...encoded.len) {
             buf[n] = encoded.ptr[j];

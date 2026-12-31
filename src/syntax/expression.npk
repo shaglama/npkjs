@@ -1,5 +1,6 @@
 mod:expression;
 
+use "../source/view.npk".*;
 use "../contracts.npk".*;
 use "./tokens.npk".*;
 use "./text.npk".*;
@@ -10,8 +11,8 @@ use "./early.npk".*;
 use "./parse.npk".*;
 use "./arrows.npk".*;
 
-pub func:advance = NIL(Script->:p, string:s, Goal:goal) never fails {
-    drop accept_token(p, raw scan_token(s, p.look.hi, goal));
+pub func:advance = NIL(Script->:p, SourceView->:s, Goal:goal) never fails {
+    drop accept_token(p, raw scan_view(s, p.look.hi, goal));
     pass NIL;
 };
 
@@ -38,7 +39,7 @@ pub func:accept_token = NIL(Script->:p, Token:t) never fails {
     pass NIL;
 };
 
-pub func:expect = bool(Script->:p, string:s, Kind:kind, Goal:next, string:message) never fails {
+pub func:expect = bool(Script->:p, SourceView->:s, Kind:kind, Goal:next, string:message) never fails {
     if (p.diag.code != OK) { pass false; }
     if (p.look.kind != kind) {
         drop diagnose(@p.diag, SYNTAX, p.look.lo, message);
@@ -54,7 +55,7 @@ func:template_start = bool(Kind:k) never fails {
 
 // Each iteration consumes a chunk and, unless it is the last one, an
 // expression. The caller supplies the goal for the token after the literal.
-func:text_literal = int64(Script->:p, string:s, int64:tag, int64:depth, Goal:after) never fails {
+func:text_literal = int64(Script->:p, SourceView->:s, int64:tag, int64:depth, Goal:after) never fails {
     Token:first = p.look;
     int64:previous = -1i64;
     int64:sub = -1i64;
@@ -87,7 +88,7 @@ func:text_literal = int64(Script->:p, string:s, int64:tag, int64:depth, Goal:aft
 
 // Items form a backwards list on the left with their value on the right.
 // Nested lists can interleave in the arena. A trailing comma is not a hole.
-func:items = int64(Script->:p, string:s, int64:depth, Goal:after, bool:is_array) never fails {
+func:items = int64(Script->:p, SourceView->:s, int64:depth, Goal:after, bool:is_array) never fails {
     Kind:close = is (is_array) : Kind.RBracket : Kind.RParen;
     int64:last = -1i64;
     drop advance(p, s, Goal.RegExp);
@@ -113,7 +114,7 @@ func:items = int64(Script->:p, string:s, int64:depth, Goal:after, bool:is_array)
     pass last;
 };
 
-func:data_property = int64(Script->:p, string:s, int64:depth) never fails {
+func:data_property = int64(Script->:p, SourceView->:s, int64:depth) never fails {
     Token:t = p.look;
     int64:key = -1i64;
     if (t.kind == Kind.Name) {
@@ -158,7 +159,7 @@ func:data_property = int64(Script->:p, string:s, int64:depth) never fails {
     pass raw node(p, Expr.Pair, colon, key, value);
 };
 
-func:object_literal = int64(Script->:p, string:s, int64:depth, Goal:after) never fails {
+func:object_literal = int64(Script->:p, SourceView->:s, int64:depth, Goal:after) never fails {
     Token:open = p.look;
     int64:last = -1i64;
     bool:proto = false;
@@ -189,7 +190,7 @@ func:object_literal = int64(Script->:p, string:s, int64:depth, Goal:after) never
     pass raw node(p, Expr.Object, open, -1i64, last);
 };
 
-func:primary = int64(Script->:p, string:s, int64:depth, Goal:after) never fails {
+func:primary = int64(Script->:p, SourceView->:s, int64:depth, Goal:after) never fails {
     Token:t = p.look;
     if (t.kind == Kind.Number || t.kind == Kind.BigInt) {
         drop advance(p, s, after);
@@ -232,7 +233,7 @@ func:primary = int64(Script->:p, string:s, int64:depth, Goal:after) never fails 
         }
         drop advance(p, s, after);
         if (raw is_word(s, t, "async") && !p.look.line_before && p.look.kind == Kind.Name
-            && (raw is_word(s, p.look, "function") || (raw scan_token(s, p.look.hi, Goal.Div)).kind == Kind.Arrow)) {
+            && (raw is_word(s, p.look, "function") || (raw scan_view(s, p.look.hi, Goal.Div)).kind == Kind.Arrow)) {
             drop diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported async function");
             pass -1i64;
         }
@@ -244,7 +245,7 @@ func:primary = int64(Script->:p, string:s, int64:depth, Goal:after) never fails 
 
 // A constructor consumes a MemberExpression before taking its own argument
 // list. In new A.b(x).c(y) only the second parentheses denote a Call.
-func:left_hand = int64(Script->:p, string:s, int64:depth, Goal:after, bool:constructor) never fails {
+func:left_hand = int64(Script->:p, SourceView->:s, int64:depth, Goal:after, bool:constructor) never fails {
     if (p.diag.code != OK) { pass -1i64; }
     if (depth > MAX_DEPTH) {
         drop diagnose(@p.diag, LIMIT_ERROR, p.look.lo, "expression nesting exceeds 128");
@@ -305,7 +306,7 @@ func:left_hand = int64(Script->:p, string:s, int64:depth, Goal:after, bool:const
     pass left;
 };
 
-func:operand = int64(Script->:p, string:s, int64:depth, Goal:after) never fails {
+func:operand = int64(Script->:p, SourceView->:s, int64:depth, Goal:after) never fails {
     if (p.diag.code != OK) { pass -1i64; }
     Token:t = p.look;
     if (depth > MAX_DEPTH) {
@@ -339,7 +340,7 @@ func:operand = int64(Script->:p, string:s, int64:depth, Goal:after) never fails 
 
 // The next minimum rises on left-associative operators. Every edge that
 // can reset or retain it consumes depth instead, including both arms of ?:.
-pub func:parse_expr = int64(Script->:p, string:s, int64:minimum, int64:depth, Goal:after, bool:allow_in) never fails {
+pub func:parse_expr = int64(Script->:p, SourceView->:s, int64:minimum, int64:depth, Goal:after, bool:allow_in) never fails {
     int64:start = p.nodes.count;
     int64:left = raw operand(p, s, depth, after);
     if (p.diag.code == OK && p.look.kind == Kind.Arrow) {
@@ -404,14 +405,14 @@ pub func:finish_cover = NIL(Script->:p) never fails {
     pass NIL;
 };
 
-pub func:expression_root = int64(Script->:p, string:s, int64:minimum, bool:allow_in) never fails {
+pub func:expression_root = int64(Script->:p, SourceView->:s, int64:minimum, bool:allow_in) never fails {
     int64:start = p.nodes.count;
     int64:id = raw parse_expr(p, s, minimum, 0i64, Goal.Div, allow_in);
     if (p.diag.code == OK) { p.nodes[id].start = start; }
     pass id;
 };
 
-pub func:value_expr = int64(Script->:p, string:s, int64:minimum, bool:allow_in) never fails {
+pub func:value_expr = int64(Script->:p, SourceView->:s, int64:minimum, bool:allow_in) never fails {
     int64:id = raw expression_root(p, s, minimum, allow_in);
     drop finish_cover(p);
     pass id;

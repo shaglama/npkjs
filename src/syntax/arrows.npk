@@ -1,5 +1,6 @@
 mod:arrows;
 
+use "../source/view.npk".*;
 use "../contracts.npk".*;
 use "./tokens.npk".*;
 use "./scan.npk".*;
@@ -11,7 +12,7 @@ use "./parse.npk".*;
 // Parse the common prefix once. Keep the usual left-associated comma
 // tree until the token following ')' decides between a group and a
 // parameter list. Empty lists, a trailing comma and rest require =>.
-pub func:parenthesized = int64(Script->:p, string:s, int64:depth, Goal:after) never fails {
+pub func:parenthesized = int64(Script->:p, SourceView->:s, int64:depth, Goal:after) never fails {
     Token:open = p.look;
     Token:comma = open;
     drop advance(p, s, Goal.RegExp);
@@ -95,7 +96,7 @@ func:convert_head = int64(Script->:p, int64:head) never fails {
     pass args.first;
 };
 
-pub func:arrow_expression = int64(Script->:p, string:s, int64:start, int64:left, int64:depth,
+pub func:arrow_expression = int64(Script->:p, SourceView->:s, int64:start, int64:left, int64:depth,
     Goal:after, bool:allow_in) never fails {
     Token:t = p.look;
     Node:n = p.nodes[left];

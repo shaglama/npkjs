@@ -1,5 +1,6 @@
 mod:lower;
 
+use "../source/view.npk".*;
 use "../work.npk".*;
 use "../resolve/layout.npk".*;
 use "../contracts.npk".*;
@@ -21,7 +22,7 @@ use "./with_names.npk".*;
 // Recognize only the original shell intrinsic. The parser sees a normal
 // call. Suppress its callee during postorder emission, leaving the
 // argument expression to emit its own instructions.
-func:console_call = bool(Script->:p, string:s, Node:n) never fails {
+func:console_call = bool(Script->:p, SourceView->:s, Node:n) never fails {
     if (n.kind != Expr.Call || n.chain || n.right < 0i64) { pass false; }
     Node:arg = p.nodes[n.right];
     Node:member = p.nodes[n.left];
@@ -31,7 +32,7 @@ func:console_call = bool(Script->:p, string:s, Node:n) never fails {
         && string_equals(raw name_value(s, p.nodes[member.right].token), "log");
 };
 
-func:operator_code = Op?(string:s, Node:n) never fails {
+func:operator_code = Op?(SourceView->:s, Node:n) never fails {
     Kind:k = n.token.kind;
     if (n.kind == Expr.Unary) {
         if (k == Kind.Plus) { pass Op.Pos; }
@@ -106,7 +107,7 @@ struct:Emission = {
 
 // The only executable named property so far is length. Keep optional
 // chains and unrelated members on the lowering diagnostic path.
-func:indexed_access = bool(Script->:p, string:s, Node:n) never fails {
+func:indexed_access = bool(Script->:p, SourceView->:s, Node:n) never fails {
     if (n.chain) { pass false; }
     if (n.kind == Expr.Index) { pass true; }
     pass n.kind == Expr.Member && string_equals(raw name_value(s, p.nodes[n.right].token), "length");
@@ -114,7 +115,7 @@ func:indexed_access = bool(Script->:p, string:s, Node:n) never fails {
 
 // Parent nodes determine whether an identifier yields a value or a
 // reference. Classify first to keep emission iterative on long spines.
-func:classify = Emission(Script->:p, string:s) never fails {
+func:classify = Emission(Script->:p, SourceView->:s) never fails {
     Emission:e = Emission{ roles: raw list_init::<Role>(p.nodes.count),
         after: raw list_init::<int64>(p.nodes.count), pending: raw list_init::<int64>(4i64),
         completion: -1i64, control: false, in_function: false,
@@ -196,7 +197,7 @@ func:global_kind = BindingKind(string:w) never fails {
 
 // The chunk owns its executable layouts. Source spans remain useful
 // after the syntax tree and the compiler's name index have been dropped.
-func:copy_layouts = NIL(Script->:p, Chunk->:c, string:s) never fails {
+func:copy_layouts = NIL(Script->:p, Chunk->:c, SourceView->:s) never fails {
     for (int64:i in 0i64...p.plan.scopes.count) {
         drop list_push(@c.plan.scopes, p.plan.scopes[i]);
         drop list_push(@c.bodies, BodyCode{ pc: -1i64, parameters: 0i64, name: SCRIPT_NAME });
@@ -228,7 +229,7 @@ func:copy_layouts = NIL(Script->:p, Chunk->:c, string:s) never fails {
 
 // Reserve one absent global slot per unresolved spelling. Do not publish
 // a value until a sloppy assignment actually completes.
-func:global_slot = int64(Plan->:q, string:s, Token:t, string:w, int64:nodes) never fails {
+func:global_slot = int64(Plan->:q, SourceView->:s, Token:t, string:w, int64:nodes) never fails {
     if (q.index.count == 0i64) {
         int64:size = 2i64 * nodes + 1i64;
         drop list_reserve(@q.index, size);
@@ -243,7 +244,7 @@ func:global_slot = int64(Plan->:q, string:s, Token:t, string:w, int64:nodes) nev
     pass id;
 };
 
-func:emit_name = NIL(Script->:p, Chunk->:c, string:s, Token:t, int64:scope, int64:id, Role:role) never fails {
+func:emit_name = NIL(Script->:p, Chunk->:c, SourceView->:s, Token:t, int64:scope, int64:id, Role:role) never fails {
     string:w = raw name_value(s, t);
     if (role == Role.Console && id == UNRESOLVED) { pass NIL; }
     if (role == Role.Console || role == Role.Unsupported
@@ -287,7 +288,7 @@ func:between = NIL(Chunk->:c, Emission->:e, Node:parent, Token:left) never fails
 
 // Each root carries its own range. Emit a parent independently of every
 // nested function and of the order chosen for a loop or switch.
-func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e,
+func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission->:e,
     int64:root) never fails {
     int64:cursor = p.nodes[root].start;
     while (cursor <= root) decreases p.nodes.count - cursor {
@@ -317,7 +318,14 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e,
             ValueResult:r;
             {
                 RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count], operands: NIL, realms: NIL };
-                r = raw big_from_literal(h, views, s, t);
+                if (s.units == NIL) {
+                    r = raw big_from_literal(h, views, string_from_bytes(s.bytes.ptr, s.bytes.len), t);
+                } else {
+                    Token:local = t;
+                    local.hi -= t.lo;
+                    local.lo = 0i64;
+                    r = raw big_from_literal(h, views, raw ascii_text(s, t.lo, t.hi), local);
+                }
             }
             if (r.status != ValueStatus.Ok || r.value.kind != ValueKind.BigInt) {
                 if (r.status == ValueStatus.Limit) { drop diagnose_limit(h, @p.diag, t.lo, "BigInt literal exceeds budget"); }
@@ -333,7 +341,12 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e,
             }
             int64:start = t.lo;
             if (t.radix != 10i64 && !t.legacy) { start += 2i64; }
-            flt64:value = raw number_from_digits(s, start, t.hi, t.radix);
+            flt64:value;
+            if (s.units == NIL) {
+                value = raw number_from_digits(string_from_bytes(s.bytes.ptr, s.bytes.len), start, t.hi, t.radix);
+            } else {
+                value = raw number_from_digits(raw ascii_text(s, start, t.hi), 0i64, t.hi - start, t.radix);
+            }
             arg = c.constants.count;
             drop list_push(@c.constants, raw number_value(value));
         } else if (n.kind == Expr.Text) {
@@ -407,7 +420,7 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e,
     pass NIL;
 };
 
-func:declarators = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, Statement:n) never fails {
+func:declarators = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission->:e, Statement:n) never fails {
     int64:id = n.a;
     while (id >= 0i64) decreases p.statements.count - id {
         Statement:b = p.statements[id];
@@ -434,7 +447,7 @@ func:declarators = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, 
 
 // Declarations and empty statements preserve the most recent nonempty
 // completion. Only another expression statement displaces that value.
-func:statements = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, int64:first) never fails {
+func:statements = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission->:e, int64:first) never fails {
     int64:id = first;
     while (id >= 0i64) decreases p.statements.count - id {
         Statement:n = p.statements[id];
@@ -492,7 +505,7 @@ func:statements = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, i
 
 // A normal exit skips the catch but runs the same finalizer as an
 // abrupt exit. Keep one copy of each arm, including nested finalizers.
-func:protected_block = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, Statement:n) never fails {
+func:protected_block = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission->:e, Statement:n) never fails {
     Statement:body = p.statements[n.a];
     int64:id = c.handlers.count;
     drop list_push(@c.handlers, Handler{ start: c.instructions.count, catch_pc: -1i64,
@@ -527,7 +540,7 @@ func:protected_block = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->
 
 // Parameter expressions run in source order in the callee. Each
 // defined argument skips exactly its own default and joins at Init.
-func:parameter_code = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e,
+func:parameter_code = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission->:e,
     Statement:fn, Statement:body) never fails {
     int64:id = fn.b;
     while (id >= 0i64) decreases p.statements.count - id {
@@ -548,7 +561,7 @@ func:parameter_code = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:
     pass NIL;
 };
 
-pub func:lower_script = NIL(Script->:p, Chunk->:c, Heap->:h, string:s) never fails {
+pub func:lower_source = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s) never fails {
     if (c.plan.owner != 0i32) { pass raw diagnose(@p.diag, INTERNAL, 0i64, "code already bound"); }
     c.plan.owner = raw issue_code(h);
     if (c.plan.owner == 0i32) { pass raw diagnose(@p.diag, LIMIT_ERROR, 0i64, "code identity limit exceeded"); }
@@ -599,7 +612,7 @@ pub func:lower_script = NIL(Script->:p, Chunk->:c, Heap->:h, string:s) never fai
 
 // If, iteration and switch fill an empty result with undefined. Blocks,
 // labels and declarations instead preserve the last nonempty completion.
-func:conditional = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, Statement:n) never fails {
+func:conditional = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission->:e, Statement:n) never fails {
     Token:t = n.token;
     drop emit(c, Op.Clear, 0i64, t.lo, t.hi);
     drop expression(p, c, h, s, e, n.a);
@@ -621,14 +634,14 @@ func:conditional = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, 
     pass NIL;
 };
 
-func:effect = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, int64:id) never fails {
+func:effect = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission->:e, int64:id) never fails {
     drop expression(p, c, h, s, e, id);
     Token:t = p.nodes[id].token;
     drop emit(c, Op.Pop, 0i64, t.lo, t.hi);
     pass NIL;
 };
 
-func:iteration = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, Statement:n) never fails {
+func:iteration = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission->:e, Statement:n) never fails {
     Token:t = n.token;
     drop emit(c, Op.Clear, 0i64, t.lo, t.hi);
     drop open_destination(@e.destinations, n);
@@ -684,7 +697,7 @@ func:iteration = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, St
 
 // Keep the discriminant on the operand stack until a match. Emit all
 // tests first so reaching another body by fallthrough skips its test.
-func:selection = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, Statement:n) never fails {
+func:selection = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission->:e, Statement:n) never fails {
     Token:t = n.token;
     drop emit(c, Op.Clear, 0i64, t.lo, t.hi);
     drop expression(p, c, h, s, e, n.a);
@@ -727,4 +740,9 @@ func:selection = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, St
     drop emit(c, Op.Leave, n.scope, t.lo, t.hi);
     drop close_destination(c, @e.destinations, t, -1i64);
     pass NIL;
+};
+
+pub func:lower_script = NIL(Script->:p, Chunk->:c, Heap->:h, string:s) never fails {
+    SourceView:input = raw byte_view(string_bytes(s));
+    pass raw lower_source(p, c, h, @input);
 };
