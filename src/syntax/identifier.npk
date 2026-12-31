@@ -1,0 +1,91 @@
+mod:identifier;
+
+use "../source/identifier_data.npk".*;
+use "../source/decode.npk".*;
+
+// Each pair is [first, past). An odd count of edges <= cp means membership.
+func:inside = bool(int64:cp, fixed uint32[]:edges) never fails {
+    int64:lo = 0i64;
+    int64:hi = edges.len;
+    while (lo < hi) decreases hi - lo {
+        int64:mid = lo + (hi - lo) / 2i64;
+        if ((edges[mid] => int64) <= cp) { lo = mid + 1i64; }
+        else { hi = mid; }
+    }
+    pass (lo & 1i64) != 0i64;
+};
+
+pub func:id_start = bool(int64:cp) never fails {
+    if (cp < 128i64) {
+        pass cp == 36i64 || cp == 95i64 || (cp >= 65i64 && cp <= 90i64)
+            || (cp >= 97i64 && cp <= 122i64);
+    }
+    pass raw inside(cp, ID_START[0i64...ID_START.len]);
+};
+
+pub func:id_part = bool(int64:cp) never fails {
+    if (cp < 128i64) { pass (cp >= 48i64 && cp <= 57i64) || raw id_start(cp); }
+    // ID_Continue in the pinned UCD includes U+200C and U+200D.
+    pass raw inside(cp, ID_CONTINUE[0i64...ID_CONTINUE.len]);
+};
+
+func:hex_value = int64(uint8:b) never fails {
+    if (b >= 48u8 && b <= 57u8) { pass (b => int64) - 48i64; }
+    if (b >= 65u8 && b <= 70u8) { pass (b => int64) - 55i64; }
+    if (b >= 97u8 && b <= 102u8) { pass (b => int64) - 87i64; }
+    pass -1i64;
+};
+
+fixed Point:BAD_ESCAPE = Point{ value: -1i64, width: -1i64 };
+
+// Start at the backslash. Accept the value of a surrogate here. It is the
+// caller's grammar that forbids surrogates in names but permits them in strings.
+pub func:unicode_escape = Point(string:s, int64:pos) never fails
+    requires pos >= 0i64 {
+    if (s.len - pos < 3i64 || s.ptr[pos] != 92u8 || s.ptr[pos + 1i64] != 117u8) { pass BAD_ESCAPE; }
+    bool:braced = s.ptr[pos + 2i64] == 123u8;
+    int64:start = is (braced) : pos + 3i64 : pos + 2i64;
+    int64:i = start;
+    int64:value = 0i64;
+    while (i < s.len) decreases s.len - i {
+        if (braced && s.ptr[i] == 125u8 && i > start) {
+            pass Point{ value: value, width: i + 1i64 - pos };
+        }
+        int64:d = raw hex_value(s.ptr[i]);
+        if (d < 0i64) { pass BAD_ESCAPE; }
+        value = value * 16i64 + d;
+        if (value > 1114111i64) { pass BAD_ESCAPE; }
+        i += 1i64;
+        if (!braced && i - start == 4i64) { pass Point{ value: value, width: 6i64 }; }
+    }
+    pass BAD_ESCAPE;
+};
+
+// Only validated name spans enter here. Every escape shrinks in UTF-8,
+// so the original byte count bounds the scratch space. No normalization.
+pub func:decode_name = string(string:s, int64:lo, int64:hi) never fails
+    requires lo >= 0i64
+    requires hi > lo
+    requires hi <= s.len {
+    buffer:buf = buffer_new(hi - lo);
+    int64:n = 0i64;
+    int64:i = lo;
+    while (i < hi) decreases hi - i {
+        if (s.ptr[i] != 92u8) {
+            buf[n] = s.ptr[i];
+            n += 1i64;
+            i += 1i64;
+            continue;
+        }
+        Point:cp = raw unicode_escape(s, i);
+        if (cp.width <= 0i64 || i + cp.width > hi) { pass ""; }
+        string:encoded = raw codepoint_to_string(cp.value =>! uint32);
+        for (int64:j in 0i64...encoded.len) {
+            buf[n] = encoded.ptr[j];
+            n += 1i64;
+        }
+        i += cp.width;
+    }
+    string:view = string_from_bytes(buf.ptr, buf.len);
+    pass string_slice(view, 0i64, n) ?| "";
+};

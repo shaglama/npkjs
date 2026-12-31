@@ -3,6 +3,7 @@ mod:core;
 use "../../src/contracts.npk".*;
 use "../../src/source/lines.npk".*;
 use "../../src/source/decode.npk".*;
+use "./identifiers.npk".*;
 use "../../src/syntax/scan.npk".*;
 use "../../src/syntax/parse.npk".*;
 use "../../src/code/chunk.npk".*;
@@ -10,6 +11,8 @@ use "../../src/code/lower.npk".*;
 use "../../src/vm/run.npk".*;
 
 func:main = int32(cstring[]:_~argv) {
+    int32:names = raw check_identifiers();
+    if (names != 0i32) { exit names; }
     // Neither a CRLF nor an astral character advances the column by its byte length.
     string:s = "a\r\n🌍\r1";
     List<int64>:starts = raw list_init::<int64>(1i64);

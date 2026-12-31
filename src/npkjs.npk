@@ -4,6 +4,7 @@ use "../.tools/npk/lib/nio.npk".*;
 use "./contracts.npk".*;
 use "./source/lines.npk".*;
 use "./source/decode.npk".*;
+use "./syntax/identifier.npk".*;
 use "./syntax/scan.npk".*;
 use "./syntax/parse.npk".*;
 use "./code/chunk.npk".*;

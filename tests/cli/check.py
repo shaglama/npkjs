@@ -54,6 +54,22 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check(["-p", "#! empty"], b"undefined\n")
     check(["-p", "1 + /* x /* */ 2 // trailing"], b"3\n")
     check(["-p", "console/*comment*/.log(3)"], b"3\nundefined\n")
+    check(["-e", r"\u0063onsole.l\u{6F}g(42)"], b"42\n")
+    check(["-e", r"con\u{000000000073}ole.\u006cog(7)"], b"7\n")
+    for name in ("π", "𐐀", "a\u0301", "A\u200c\u200d", "$_", "async", "await", "yield",
+                 r"\u{10400}", r"_\u200D", r"consol\u0065X", r"#\u0069f", "#π", r"\u0061wait"):
+        fail(name, 1, "unsupported token", 4, "Unsupported")
+    for name in ("\u200c", "\u200d", "\u0301", "🌍", "#", "#0", "#\u200c"):
+        fail(name, 1, "invalid identifier start")
+    fail("𐐀🌐", 3, "invalid identifier start")
+    fail("console.foo🌐", 12, "invalid identifier start")
+    for invalid in ("\\", r"\x41", r"\u", r"\u00FG", r"\u{}", r"\u{42", r"\u{110000}",
+                    r"\u{FFFFFFFFFFFFFFFFFFFF}", r"\uD801\uDC00", r"\u{dfff}", r"\u200C", r"\u0030"):
+        fail(invalid, 1, "invalid identifier escape")
+    fail(r"a\u{2d}", 2, "invalid identifier escape")
+    fail(r"#\u{30}", 2, "invalid identifier escape")
+    fail(r"console.log(1); \u0069f", 17, "escaped reserved word")
+    fail(r"console.\u0069f", 9, "unsupported token", 4, "Unsupported")
     fail("1 + /* unterminated", 5, "unterminated block comment")
     fail(" #!late", 2, "hashbang must start at byte zero")
     fail("\ufeff#!late", 2, "hashbang must start at byte zero")
@@ -108,6 +124,10 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     fail("(" * 129 + "1" + ")" * 129, 130, "expression nesting exceeds 128", 6, "LimitError")
     fail("- " * 129 + "1", 259, "expression nesting exceeds 128", 6, "LimitError")
     check(["-"], data=b" " * 1048575 + b"1")
+    prefix, suffix = br"\u{", b"63}onsole.log(1)"
+    check(["-"], b"1\n", data=prefix + b"0" * (1048576 - len(prefix + suffix)) + suffix)
+    check(["-"], data=prefix + b"0" * (1048576 - len(prefix)), code=1,
+          error=b"<stdin>:1:1: SyntaxError: invalid identifier escape\n")
     check(["-"], data=b" " * 1048577, code=6, error=b"npkjs: source exceeds 1048576 bytes\n")
     check(["-"], data=b"1;\r\n1+\x00", code=1, error=b"<stdin>:2:3: SyntaxError: unexpected NUL\n")
     check(["-"], data=b"\r\n1 + \r)", code=1, error=b"<stdin>:3:1: SyntaxError: expected expression\n")

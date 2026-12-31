@@ -23,7 +23,7 @@ pub struct:Script = {
 
 pub func:new_script = Script() never fails {
     pass Script{
-        look: Token{ kind: Kind.Eof, lo: 0i64, hi: 0i64, number: 0i64, line_before: false },
+        look: Token{ kind: Kind.Eof, lo: 0i64, hi: 0i64, number: 0i64, line_before: false, escaped: false },
         nodes: raw list_init::<Node>(32i64), roots: raw list_init::<int64>(8i64),
         diag: raw no_error()
     };
@@ -33,11 +33,32 @@ func:advance = NIL(Script->:p, string:s) never fails {
     Token:t = raw scan_token(s, p.look.hi);
     p.look = t;
     if (t.kind == Kind.TooBig) { drop diagnose(@p.diag, LIMIT_ERROR, t.lo, "integer literal out of range"); }
-    if (t.kind == Kind.Unsupported) { drop diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token"); }
+    if (t.kind == Kind.Unsupported || t.kind == Kind.PrivateName) {
+        drop diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token");
+    }
+    if (t.kind == Kind.BadStart) { drop diagnose(@p.diag, SYNTAX, t.lo, "invalid identifier start"); }
+    if (t.kind == Kind.BadEscape) { drop diagnose(@p.diag, SYNTAX, t.lo, "invalid identifier escape"); }
     if (t.kind == Kind.OpenComment) { drop diagnose(@p.diag, SYNTAX, t.lo, "unterminated block comment"); }
     if (t.kind == Kind.LateHashbang) { drop diagnose(@p.diag, SYNTAX, t.lo, "hashbang must start at byte zero"); }
     if (t.kind == Kind.Invalid) { drop diagnose(@p.diag, SYNTAX, t.lo, "unexpected NUL"); }
     pass NIL;
+};
+
+// ECMA-262 §12.7.2. Await, Yield and strict-only restrictions depend on
+// the enclosing grammar. Property names do not use this test.
+func:always_reserved = bool(string:w) never fails {
+    pass string_equals(w, "break") || string_equals(w, "case") || string_equals(w, "catch")
+        || string_equals(w, "class") || string_equals(w, "const") || string_equals(w, "continue")
+        || string_equals(w, "debugger") || string_equals(w, "default") || string_equals(w, "delete")
+        || string_equals(w, "do") || string_equals(w, "else") || string_equals(w, "enum")
+        || string_equals(w, "export") || string_equals(w, "extends") || string_equals(w, "false")
+        || string_equals(w, "finally") || string_equals(w, "for") || string_equals(w, "function")
+        || string_equals(w, "if") || string_equals(w, "import") || string_equals(w, "in")
+        || string_equals(w, "instanceof") || string_equals(w, "new") || string_equals(w, "null")
+        || string_equals(w, "return") || string_equals(w, "super") || string_equals(w, "switch")
+        || string_equals(w, "this") || string_equals(w, "throw") || string_equals(w, "true")
+        || string_equals(w, "try") || string_equals(w, "typeof") || string_equals(w, "var")
+        || string_equals(w, "void") || string_equals(w, "while") || string_equals(w, "with");
 };
 
 func:expect = bool(Script->:p, string:s, Kind:kind, string:message) never fails {
@@ -82,16 +103,32 @@ func:expression = int64(Script->:p, string:s, int64:minimum, int64:depth) never 
         if (p.diag.code != OK) { pass -1i64; }
         Expr:kind = is (t.kind == Kind.Plus) : Expr.Positive : Expr.Negative;
         left = raw node(p, kind, t, child, -1i64);
-    } else if (t.kind == Kind.Left || t.kind == Kind.Console) {
-        drop advance(p, s);
-        if (t.kind == Kind.Console) {
+    } else if (t.kind == Kind.Left || t.kind == Kind.Name) {
+        if (t.kind == Kind.Name) {
+            string:name = raw name_value(s, t);
+            if (t.escaped && raw always_reserved(name)) {
+                drop diagnose(@p.diag, SYNTAX, t.lo, "escaped reserved word");
+                pass -1i64;
+            }
+            // Scan the boundary before reporting an unimplemented reference.
+            // An invalid next character has its own lexical diagnostic.
+            drop advance(p, s);
+            if (!string_equals(name, "console")) {
+                drop diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token");
+                pass -1i64;
+            }
             if (!(raw expect(p, s, Kind.Dot, "expected '.' after console"))) { pass -1i64; }
-            if (!(raw expect(p, s, Kind.Log, "expected log"))) { pass -1i64; }
+            Token:property = p.look;
+            if (!(raw expect(p, s, Kind.Name, "expected log"))) { pass -1i64; }
+            if (!string_equals(raw name_value(s, property), "log")) {
+                drop diagnose(@p.diag, UNSUPPORTED, property.lo, "unsupported token");
+                pass -1i64;
+            }
             if (!(raw expect(p, s, Kind.Left, "expected '(' after log"))) { pass -1i64; }
-        }
+        } else { drop advance(p, s); }
         left = raw expression(p, s, 1i64, depth + 1i64);
         if (!(raw expect(p, s, Kind.Right, "expected ')'"))) { pass -1i64; }
-        if (t.kind == Kind.Console) { left = raw node(p, Expr.Log, t, left, -1i64); }
+        if (t.kind == Kind.Name) { left = raw node(p, Expr.Log, t, left, -1i64); }
     } else {
         drop diagnose(@p.diag, SYNTAX, t.lo, "expected expression");
         pass -1i64;

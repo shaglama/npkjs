@@ -1,0 +1,42 @@
+mod:identifiers;
+
+use "../../.tools/npk/lib/nio.npk".*;
+use "../../src/driver/io.npk".*;
+use "../../src/syntax/identifier.npk".*;
+use "../../src/syntax/scan.npk".*;
+
+// The oracle is a dense map expanded directly from UCD rows before merging.
+pub func:check_identifiers = int32() never fails {
+    string:flags = read_stdin() ?| "";
+    if (flags.len != 1114112i64) { pass 50i32; }
+    for (int64:cp in 0i64...flags.len) {
+        uint8:mask = flags.ptr[cp];
+        if ((raw id_start(cp)) != ((mask & 1u8) != 0u8)
+            || (raw id_part(cp)) != ((mask & 2u8) != 0u8)) {
+            pass raw report(51i32, "identifier property mismatch at code point " + int_to_string(cp));
+        }
+    }
+    string:source = "/*\n*/#\\u{10400}π0+1";
+    Token:t = raw scan_token(source, 0i64);
+    if (t.kind != Kind.PrivateName || t.lo != 5i64 || t.hi != 18i64
+        || !t.escaped || !t.line_before || !string_equals(raw name_value(source, t), "#𐐀π0")) { pass 52i32; }
+    if ((raw scan_token(source, t.hi)).kind != Kind.Plus) { pass 53i32; }
+
+    string:literal = "async;";
+    string:escaped = "\\u0061sync;";
+    Token:a = raw scan_token(literal, 0i64);
+    Token:b = raw scan_token(escaped, 0i64);
+    if (!(raw is_word(literal, a, "async")) || raw is_word(literal, a, "await")
+        || raw is_word(escaped, b, "async") || !b.escaped || b.hi != 10i64) { pass 54i32; }
+    if (!string_equals(raw name_value(literal, a), raw name_value(escaped, b))) { pass 55i32; }
+
+    string:decomposed = "e\\u0301";
+    Token:c = raw scan_token(decomposed, 0i64);
+    string:text = raw name_value(decomposed, c);
+    if (text.len != 3i64 || string_equals(text, "é")) { pass 56i32; }
+    string:parts = "a\\u{200d}\\u0301";
+    if ((raw scan_token(parts, 0i64)).hi != parts.len) { pass 57i32; }
+    if ((raw scan_token("\\u{200d}", 0i64)).kind != Kind.BadEscape) { pass 58i32; }
+    if ((raw scan_token("\\u{3d000}", 0i64)).kind != Kind.Name) { pass 59i32; }
+    pass 0i32;
+};
