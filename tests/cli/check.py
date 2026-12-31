@@ -6,6 +6,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from arguments import check_arguments
 from branches import check_branches
 from control import check_control
 from functions import check_functions
@@ -50,6 +51,7 @@ def fail(source, col, reason, code=1, category="SyntaxError", output=b""):
 
 with tempfile.TemporaryDirectory(dir="build") as directory:
     work = Path(directory).resolve()
+    check_arguments(check, fail)
     check_functions(check, fail)
     check_parameters(check, fail)
     check_rest(check, fail)

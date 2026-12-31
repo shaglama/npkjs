@@ -326,14 +326,6 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e,
             arg = c.constants.count;
             drop list_push(@c.constants, (raw reference_value(ValueKind.String, ref)) ??! Unreachable);
         } else if (n.kind == Expr.Reference) {
-            // An implicit arguments object shadows even an outer binding.
-            int64:fn = raw activation(@p.plan, n.left);
-            if (fn != GLOBAL_OBJECT && string_equals(raw name_value(s, t), "arguments")) {
-                if (n.right < 0i64 || (raw activation(@p.plan, p.plan.bindings[n.right].owner)) != fn
-                    || (p.plan.bindings[n.right].kind == BindingKind.Var && p.plan.bindings[n.right].copy_from < 0i64)) {
-                    pass raw diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported arguments object");
-                }
-            }
             drop emit_name(p, c, s, t, n.right, role);
             if (p.diag.code != OK) { pass NIL; }
             output = false;

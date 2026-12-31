@@ -139,8 +139,8 @@ def check_functions(check, fail):
         ("function ", "undefined(){}", "restricted global function", "TypeError"),
     ):
         fail(prefix + suffix, len(prefix) + 1, message, 1, kind)
-    for prefix in ("function f(){return ", "var arguments=7; function f(){return ", "function f(){var arguments;"):
-        fail(prefix + "arguments} f()", len(prefix) + 1, "unsupported arguments object", 4, "Unsupported")
+    for prefix in ("function f(){return ", "var arguments=7; function f(){return ", "function f(){var arguments;return "):
+        check(["--gc-stress", "-p", prefix + "arguments} f()"], b"[Arguments]\n")
     fail("console.log(3); f(...x)", 19, "unsupported token", 4, "Unsupported")
     for op in ("+1", "++", "==1", "<1"):
         fail("function f(){} f" + op, 17, "unsupported object conversion", 4, "Unsupported")

@@ -30,10 +30,15 @@ pub struct:CapturedScope = { int64:layout; List<Value>:links; };
 #[derive(Copy)]
 pub struct:Element = { int64:index; Value:value; };
 
-pub struct:Elements = { int64:length; List<Element>:items; };
+#[derive(Copy)]
+pub enum:IndexedKind = { None; Array; Arguments; MappedArguments; };
+
+// For arrays, length is the live uint32 length. For arguments it is
+// the original number of actuals. Their writable length is entry -1.
+pub struct:Elements = { IndexedKind:kind; int64:length; List<Element>:items; };
 
 pub enum:Fields = {
-    Array(Elements);
+    Indexed(Elements);
     None; Strong(List<Value>); Name(Identity); BigInt(Integer);
     Closure(Closure); Context(CapturedScope); Captured(Value);
 };
@@ -347,7 +352,7 @@ func:reserve_aux = bool(Heap->:h, int64:i, int64:extra) never fails {
 
 pub func:field_count = int64(Fields:f) never fails {
     pick (f) {
-        (Fields.Array(a)) { pass a.items.count; },
+        (Fields.Indexed(a)) { pass a.items.count; },
         (Fields.Closure(fn)) { pass 1i64; },
         (Fields.Context(ctx)) { pass ctx.links.count; },
         (Fields.Captured(v)) { pass 1i64; },
@@ -360,7 +365,7 @@ pub func:field_count = int64(Fields:f) never fails {
 
 pub func:field_at = Value(Fields:f, int64:i) never fails {
     pick (f) {
-        (Fields.Array(a)) { pass a.items[i].value; },
+        (Fields.Indexed(a)) { pass a.items[i].value; },
         (Fields.Closure(fn)) { pass fn.outer; },
         (Fields.Context(ctx)) { pass ctx.links[i]; },
         (Fields.Captured(v)) { pass v; },
@@ -449,11 +454,11 @@ pub func:bare_slot = bool(Heap->:h, int64:i) never fails {
 
 // Account for both vectors during a replacement. Only the old vector
 // is published until the caller commits and releases its charge.
-pub func:try_array_bytes = bool(Heap->:h, HeapHandle:ref, int64:bytes) never fails {
+pub func:try_element_bytes = bool(Heap->:h, HeapHandle:ref, int64:bytes) never fails {
     int64:i = raw slot_index(h, ref, ValueKind.Object);
     if (i < 0i64 || bytes < 0i64) { pass false; }
     pick (h.cells[i].fields) {
-        (Fields.Array(a)) { pass raw reserve_aux(h, i, bytes); },
+        (Fields.Indexed(a)) { pass raw reserve_aux(h, i, bytes); },
         (*) { pass false; }
     }
 };
