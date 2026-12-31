@@ -67,7 +67,7 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(spec["variants"], modes)
             host = FakeHost(Observation("normal"))
             for mode in modes:
-                self.assertEqual(run_variant(host, spec, mode, SOURCE), "pass")
+                self.assertEqual(run_variant(host, spec, mode, SOURCE).result, "pass")
                 _, goal, files, text, wait = host.calls[-1]
                 self.assertEqual(goal, "module" if mode == "module" else "script")
                 self.assertEqual(files, [] if "raw" in flags else ["assert.js", "sta.js"])
@@ -94,7 +94,7 @@ class InventoryTests(unittest.TestCase):
             for seen, expected in observations:
                 with self.subTest(phase=phase, seen=seen):
                     host = FakeHost(seen)
-                    self.assertEqual(run_variant(host, spec, "strict", SOURCE), expected)
+                    self.assertEqual(run_variant(host, spec, "strict", SOURCE).result, expected)
                     self.assertEqual(host.closed, 1)
 
     def test_async(self):
@@ -103,13 +103,13 @@ class InventoryTests(unittest.TestCase):
                                  ((COMPLETE, COMPLETE), "mismatch"),
                                  (("Test262:AsyncTestFailure: error", COMPLETE), "mismatch")]:
             host = FakeHost(Observation("normal", printed=prints))
-            self.assertEqual(run_variant(host, spec, "sloppy", SOURCE), expected)
+            self.assertEqual(run_variant(host, spec, "sloppy", SOURCE).result, expected)
             self.assertEqual(host.calls[0][2], ["assert.js", "sta.js", "doneprintHandle.js", "case.js"])
             self.assertTrue(host.calls[0][-1])
 
     def test_unexpected_exception(self):
         host = FakeHost(Observation("throw", "runtime", "Error"))
-        self.assertEqual(run_variant(host, case(), "sloppy", SOURCE), "mismatch")
+        self.assertEqual(run_variant(host, case(), "sloppy", SOURCE).result, "mismatch")
         with self.assertRaises(ValueError):
             run_variant(host, case(), "raw", SOURCE)
         self.assertEqual(host.closed, 1)

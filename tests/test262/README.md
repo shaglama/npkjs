@@ -1,4 +1,4 @@
-# Test262 discovery and parser checks
+# Test262 discovery, parsing and execution
 
 `scripts/test262.sh` verifies the archive and the selected PyYAML wheel, checks the runner with synthetic outcomes, builds `build/test262.jsonl` and compares its digest and counts with [the baseline](baseline.json). It never executes upstream JavaScript. Production `npkjs` does not use Python or Test262.
 
@@ -11,7 +11,8 @@ One line is one path relative to the [pinned repository](https://github.com/tc39
 * The original [.js census](../../research/baseline.md) counted 54,111 candidates. Discovery adds one extensionless file ending in `forofstatementjs` with valid test metadata and the `explicit-resource-management` feature. Keep it visible under its actual name. No claim about edition eligibility follows from discovery.
 * The archive includes 314 fixtures, including JSON, binary and extensionless dependencies. The filename marker `_FIXTURE` takes precedence over the suffix. Fixtures never become standalone passes.
 * Two module cases also carry `raw`. They run once with the module goal, unchanged source and no harness. Other raw inputs get one unchanged script variant. Ordinary scripts expand to two variants unless restricted by their flags.
-* All 103,972 variants remain pending for execution. The [synthetic host](check.py) exercises realm and verdict rules independently. See [04.12](../../roadmap/steps/04-execution.md) for the first execution adapter.
+* Discovery lists all 103,972 variants as pending. Its counters describe the inventory before either probe runs. The [parse summary](parse-baseline.json) and [execution summary](execute-baseline.json) each reconcile their own selection against that inventory. The selections overlap. Never add their totals.
+* The manifest now reports `discovery only` instead of `no execution adapter` for each test. Restoring the original reason on all 54,112 rows reproduced the previous SHA-256, `152a93c469e272ced6f2cf7caa3a9d8b46e46e34bba6f324e0682bdbaf9b2922`. No paths, flags, features, dependencies or expectations changed.
 
 ## Parse-only checks
 
@@ -55,6 +56,36 @@ diff -u tests/test262/parse-baseline.json build/test262-parse.json
 
 Inspect `build/O0/test262-parse.jsonl` and `build/O2/test262-parse.jsonl` for the exact path, variant, expected and observed results, local control, elapsed nanoseconds and hashes. The seed is null because selection and repairs are deterministic. Each probe has a five-second deadline. The summary excludes timings and compiler output hashes. Its selection digest covers the ordered IDs, section, transformed inputs, expected outcomes, spans and repairs. A changed digest needs review even when counts match.
 
+## Script execution
+
+The [execution selection](execute_shard.py) starts with the seven [§12.5 cases](lexical.py) under `test/language/comments/hashbang/`. All seven specify `raw`. They run once per build with their original bytes, no strict prefix and no harness. Both runners check the same [manifest and archive](corpus.py) and use the same [variant and verdict rules](runner.py).
+
+| Original case | Required observation |
+| --- | --- |
+| `not-empty.js` | Normal completion |
+| `line-terminator-carriage-return.js`, `line-terminator-line-separator.js`, `line-terminator-paragraph-separator.js` | The line terminator ends the hashbang. The block completes normally. |
+| `preceding-empty-statement.js`, `preceding-whitespace.js`, `preceding-hashbang.js` | Parse SyntaxError with no evaluated instructions |
+
+This accounts for seven variants, including **four evaluated originals**. The remaining 103,965 are pending. The three separate controls use the same repairs as the parse check. Correcting the hashbang must let each script reach its guard and throw a primitive at runtime. Controls and synthetic scripts receive no credit. `use-strict.js` needs object literals in [05.04](../../roadmap/steps/05-objects.md). The pinned `assert.js` and `sta.js` still encounter unsupported operations. Keep them unmodified. Cases needing host hooks, modules or async execution await the relevant engine and host work.
+
+The [adapter](execute_adapter.py) writes each input to a numbered file under `build/`. The original label travels separately. Each variant gets a fresh [native session](executeprobe.npk). The probe executes any harness files in order, then the case as a separate script using the same globals. It checks parsing independently before evaluation. Even an unexpectedly accepted parse-negative cannot execute. A syntax error in `eval` occurs at runtime. A harness failure cannot satisfy a negative case. The [synthetic cases](check_execute.py) exercise strict and ordinary scripts, includes, isolation after a throw, generated code, unsupported goals, work limits and malformed reports.
+
+The host forces collection before guest allocations and verifies the heap between scripts. Each session has a 64 MiB guest heap and 1,000,000 work units. Each source is limited to 1 MiB. The adapter gives each process five seconds. A diagnostic from the host, an invalid record, a timeout, a trap or a failure to release all roots, guest cells and auxiliary allocations invalidates the process results.
+
+### Replaying execution
+
+Run `scripts/test.sh` first. To repeat the execution stage with the existing probes and manifest, run the following at the repository root.
+
+```sh
+for mode in O0 O2; do
+    PYTHONPATH="$PWD" python3 -B tests/test262/check_execute.py "build/$mode/executeprobe"
+done
+PYTHONPATH="$PWD" python3 -B tests/test262/execute_shard.py
+diff -u tests/test262/execute-baseline.json build/test262-execute.json
+```
+
+Inspect `build/O0/test262-execute.jsonl` and `build/O2/test262-execute.jsonl` for each original and its optional control. The records include input and probe hashes, engine and corpus revisions, byte counts, elapsed nanoseconds, phase, exception category, input index and instruction count. The selection digest covers paths, variants, sections, expected outcomes and input hashes including the controls. Changes require review. Both builds must agree on the observations, including instruction counts.
+
 ## Milestone 02 reproduction
 
 The [pins](../../.github/ci/pins.env) record the digests for Nitpick `2ab8d2c4`, LLVM 20.1.8, Unicode 18.0.0 and Test262 `3bdf15a6`. The [wheel hashes](../../.github/ci/requirements.txt) cover the metadata reader. With verified caches present, `scripts/test.sh` regenerated the identifier tables, manifest and parser summary offline. Both builds matched all selected cases and all 67 controls, with zero failures. The [source limits](../../src/contracts.npk) are 1 MiB and 128 levels of nesting for statements and expressions separately.
@@ -63,4 +94,4 @@ In each mode `npkjs -p '2 + 3 * 4'` produced 14, `npkjs examples/first.js` print
 
 ## Updating pins
 
-Review the upstream guide and changes to features, flags, supported Python wheels and licenses. Update the pins, run `scripts/test262.sh` and inspect its diff. Reconcile every added and removed path with the previous manifest, including fixtures and nonstandard suffixes. Review any change to variant expansion or expected phases. Rerun the parser checks against the updated inventory and review selected source changes, locations and controls. Commit new baselines only after accounting for the differences. Never derive the expected digest during a normal CI run.
+Review the upstream guide and changes to features, flags, supported Python wheels and licenses. Update the pins, run `scripts/test262.sh` and inspect its diff. Reconcile every added and removed path with the previous manifest, including fixtures and nonstandard suffixes. Review any change to variant expansion or expected phases. Rerun both selections against the updated inventory and review selected source changes, locations, phases, outcomes and controls. Commit new baselines only after accounting for the differences. Never derive the expected digest during a normal CI run.

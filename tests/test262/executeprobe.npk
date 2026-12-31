@@ -1,0 +1,124 @@
+// Test-only host. Each (role, label, file) triple is one unmodified
+// script. A test or parse-only input ends a variant. Only the host
+// writes to stdout, after successful teardown.
+mod:executeprobe;
+
+use "../../.tools/npk/lib/nio.npk".*;
+use "../../src/contracts.npk".*;
+use "../../src/work.npk".*;
+use "../../src/driver/io.npk".*;
+use "../../src/driver/stats.npk".*;
+use "../../src/source/lines.npk".*;
+use "../../src/syntax/tree.npk".*;
+use "../../src/syntax/parse.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/code/program.npk".*;
+use "../../src/vm/run.npk".*;
+use "../../src/vm/session.npk".*;
+
+func:argument = string(cstring:arg) never fails {
+    pass string_from_bytes(arg.ptr, arg.len);
+};
+
+func:load_input = int32(cstring:path, string->:body) never fails {
+    Result<fd>:file = open(path, 0i64, 0i64);
+    if (file.is_error) { pass IO_ERROR; }
+    int32:status = raw load_bytes(file.value, body);
+    Result<NIL>:closed = close(file.value);
+    if (closed.is_error) { pass IO_ERROR; }
+    pass status;
+};
+
+// Parse the test independently. A declaration conflict in the shared
+// global environment and a syntax error inside eval both occur later.
+// An accepted parse-negative must never run its body.
+func:parse_test = NIL(string:text, Diagnostic->:d) never fails {
+    List<int64>:starts = raw list_init::<int64>(8i64);
+    drop index_source(text, @starts, d);
+    if (d.code != OK) { pass NIL; }
+    Script:tree = raw new_script();
+    tree.plan.session = true;
+    drop parse_script(@tree, text);
+    <-d = move(tree.diag);
+    pass NIL;
+};
+
+func:variant = int32(Session->:s, cstring[]:args, bool:parse_only, string->:report) never fails {
+    int64:n = args.len / 3i64;
+    for (int64:i in 0i64...n) {
+        string:text = "";
+        int32:status = raw load_input(args[3i64 * i + 2i64], @text);
+        if (status != OK) { pass status; }
+        Diagnostic:d = raw no_error();
+        bool:test = i == n - 1i64;
+        string:phase = "harness";
+        int64:start = s.program.heap.work.instructions;
+        if (test) {
+            phase = "parse";
+            drop parse_test(text, @d);
+        }
+        if (d.code == OK && (!test || !parse_only)) {
+            if (test) { phase = "runtime"; }
+            discard(raw execute_script_with_compilation(s, raw argument(args[3i64 * i + 1i64]), text, @d));
+        }
+        if (!(raw program_ready(@s.program)) || !(raw collect_heap(@s.program.heap, NO_ROOTS))
+            || !(raw verify_heap(@s.program.heap))) { pass INTERNAL; }
+        if (!test && d.code == OK) { continue; }
+        string:category = "OK";
+        if (d.code == UNCAUGHT) { category = raw guest_category(d.guest); }
+        else if (d.code == UNSUPPORTED) { category = "Unsupported"; }
+        else if (d.code != OK) { pass d.code; }
+        <-report = "npkjs-exec-v1\t" + int_to_string(i) + "\t" + phase + "\t" + category
+            + "\t" + int_to_string(s.program.heap.work.instructions - start) + "\n";
+        pass OK;
+    }
+    pass INTERNAL;
+};
+
+func:main = int32(cstring[]:argv) {
+    if (argv.len < 4i64 || (argv.len - 1i64) % 3i64 != 0i64) { exit USAGE; }
+    int64:first = 1i64;
+    for (int64:i in 0i64...((argv.len - 1i64) / 3i64)) {
+        string:role = raw argument(argv[1i64 + i * 3i64]);
+        if (string_equals(role, "harness")) { continue; }
+        bool:parse_only = string_equals(role, "parse");
+        if (!parse_only && !string_equals(role, "test")) { exit USAGE; }
+        int64:stop = 4i64 + i * 3i64;
+        string:line = "";
+        Session:s = (raw new_session(DEFAULT_HEAP_BYTES)) ??! Unreachable;
+        s.program.heap.alloc.stress = true;
+        s.program.heap.work = raw new_work(1000000i64);
+        int32:status = raw variant(@s, argv[first...stop], parse_only, @line);
+        Stats:stats = NO_STATS;
+        if (!(raw close_session(@s)) || !(raw finish_stats(@s.program.heap, @stats))
+            || stats.live_after_gc != 0i64 || s.program.heap.aux_bytes != 0i64) { exit INTERNAL; }
+        if (status != OK) { exit status; }
+        if (!(raw send_text(raw nio_stdout_fd(), line))) { exit IO_ERROR; }
+        first = stop;
+    }
+    if (first != argv.len) { exit USAGE; }
+    exit OK;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (RequiresViolated)  { exit 83i32; },
+        (IntOverflow)       { exit 84i32; },
+        (CastRange)         { exit 91i32; },
+        (LimitViolated)     { exit 90i32; },
+        (OutOfBounds)       { exit 85i32; },
+        (DecreasesViolated) { exit 86i32; },
+        (ShiftRange)        { exit 87i32; },
+        (DivByZero)         { exit 88i32; },
+        (DivOverflow)       { exit 89i32; },
+        (HeapOom)           { exit 92i32; },
+        (HeapBadRequest)    { exit 93i32; },
+        (Unreachable)       { exit 94i32; },
+        (WildLeak)          { exit 95i32; },
+        (StackExhausted)    { exit 96i32; },
+        (MachineFault)      { exit 97i32; },
+        (*)                 { exit 99i32; }
+    }
+    exit 99i32;
+};
