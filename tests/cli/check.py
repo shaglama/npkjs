@@ -48,6 +48,80 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check(["--check", "-file name.js"])
     check(["--check", "-"], data=b"console.log(2147483647 + 1)")
     check(["--check", "-"], code=1, data=b"1+", error=b"<stdin>:1:3: SyntaxError: expected expression\n")
+    # ASI applies after complete statements. A continuation still wins.
+    check(["-p", "1\n2\nconsole.log(3)\n4"], b"3\n4\n")
+    check(["-p", "console.log(1)/*\n*/console.log(2)\n3\n+4"], b"1\n2\n7\n")
+    check(["-p", "1\n(2)"], code=4, error=b"<eval>:2:1: Unsupported: unsupported token\n")
+    for gap in ("\n", "\r", "\r\n", "\u2028", "\u2029", "/*\n*/"):
+        check(["--check", "-"], data=f"function f(){{return{gap}42}}".encode())
+        col = 3 if gap.startswith("/*") else 1
+        check(["--check", "-"], data=f"throw{gap}x".encode(), code=1,
+              error=f"<stdin>:2:{col}: SyntaxError: line break after throw\n".encode())
+        for header in (f"for(x{gap}y;z);", f"for(x;y{gap}z);"):
+            check(["--check", "-"], data=header.encode(), code=1,
+                  error=f"<stdin>:2:{col}: SyntaxError: expected ';' in for header\n".encode())
+    check(["--check", "-"], data=b"throw\n/x/", code=1,
+          error=b"<stdin>:2:1: SyntaxError: line break after throw\n")
+    for source in (b"var x\n/r/", b"let x\n/=r/", b"{}\n/r/"):
+        check(["--check", "-"], data=source, code=4,
+              error=b"<stdin>:2:1: Unsupported: unsupported token\n")
+    for source in ("{}", "{1\n2}", "let x; const y=0, z=y; var a, b=1", "if(x)if(y)f();else g()",
+                   "a:b:for(;;){while(x){continue a}break b}", "out:{break out}", "x:;x:;",
+                   "while(x){break\nmissing}", "do ; while(x) y()", "for(const x of xs){}",
+                   "for(let i=0;i<n;i++) if(i)continue", "for(x in a,b);", "for(x of (a,b));",
+                   "for(let i=(x in y);i in z;i++);", "for(a=x?b in c:d;;);",
+                   "switch(x){case 1:case 2:break; default: debugger}", "try{}catch{}",
+                   "try{throw e} catch(e){f(e)} finally {g()}", "function f(a,a){return 0}",
+                   "function f(a,b,){'use strict';return a+b}", "function f(){'use strict'} with(x){}",
+                   r"function f(){'use\x20strict';with(x){}}", "{'use strict'; with(x){}}",
+                   "let a;{let a} function f(){var a}", "function f(a){var a; return a}"):
+        check(["--check", "-"], data=source.encode())
+    fail("throw;", 6, "expected expression")
+    fail("return 0", 1, "return outside function")
+    fail("continue", 1, "continue outside loop")
+    fail("break", 1, "break outside loop or switch")
+    fail("a: a: while (true) break a", 4, "duplicate label")
+    fail(r"a: \u0061: ;", 4, "duplicate label")
+    fail("x:{while(1)continue x}", 21, "continue label must name a loop")
+    fail("x: foo(); break x;", 17, "unknown label")
+    fail("for (i=0 i<3; i++) x", 10, "expected ';' in for header")
+    fail("for(let x=1 of xs);", 13, "expected one uninitialized loop binding")
+    fail("for (x = 0 in y);", 12, "invalid assignment target")
+    fail("if(x)else y", 6, "unexpected statement clause")
+    fail("if(x) y else z", 9, "expected ';' between statements")
+    fail("loop: while (x) { function f(){ break loop } }", 39, "unknown label")
+    fail("for(;;){function f(){continue}}", 22, "continue outside loop")
+    fail("switch(x){default: default:}", 20, "duplicate default clause")
+    fail("try{}", 6, "expected catch or finally")
+    fail("'use strict'; with(x)y", 15, "with in strict mode")
+    fail("function f(eval){'use strict'}", 12, "invalid binding in strict mode")
+    fail(r"function f(){'\1';'use strict'}", 15, "legacy escape in strict mode")
+    fail("const x", 7, "missing const initializer")
+    for source, col in (("let a;{var a}", 12), ("if(false){let a;let a}", 21),
+                        (r"let a;const \u0061=2", 13), ("function f(a){let a}", 19),
+                        ("function f(a,a){'use strict'}", 14), ("try{}catch(x){var x}", 19),
+                        ("for(let x of xs){var x}", 22), ("switch(x){case 1:let y;default:let y}", 36)):
+        fail(source, col, "duplicate binding")
+    fail("({x=1})", 4, "invalid shorthand initializer")
+    fail("({x=1}=obj)", 7, "unsupported assignment pattern", 4, "Unsupported")
+    fail("for ({a} of xs);", 10, "unsupported assignment pattern", 4, "Unsupported")
+    fail("for (let [a,b] of xs){}", 10, "unsupported binding pattern", 4, "Unsupported")
+    fail("function f(x=1){}", 13, "unsupported parameter default", 4, "Unsupported")
+    fail("async function f(){}", 1, "unsupported async function", 4, "Unsupported")
+    fail("function* f(){}", 1, "unsupported generator", 4, "Unsupported")
+    fail("async x => x", 1, "unsupported async function", 4, "Unsupported")
+    fail("() => x", 2, "unsupported arrow parameters", 4, "Unsupported")
+    fail("x = async function(){}", 5, "unsupported async function", 4, "Unsupported")
+    fail("for (let.x of xs);", 6, "invalid for-of target")
+    check(["--check", "-"], data=b"if(x) let\ny=1")
+    for stmt in ("{console.log(9)}", "if(false) console.log(9)", "function f(){return 1}",
+                 "debugger", "let x=3", "throw 0", "for(;;){}", "a:;"):
+        fail("console.log(7); " + stmt, 17, "unsupported statement", 4, "Unsupported")
+    for start, stop in (("{", "}"), ("if(x)", ""), ("function f(){", "}"), ("while(1)", "")):
+        check(["--check", "-"], data=(start * 128 + ";" + stop * 128).encode())
+        fail(start * 129 + ";" + stop * 129, len(start) * 129 + 1,
+             "statement nesting exceeds 128", 6, "LimitError")
+    check(["--check", "-"], data=b"var x;\n" * 10000)
     check(["-e", ""])
     check(["-p", "\ufeff1\ufeff+\u00a02"], b"3\n")
     check(["-p", "#! /usr/bin/env npkjs\r\n1+2"], b"3\n")
@@ -219,8 +293,8 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     fail("(1+2", 5, "expected ')'")
     fail("1)", 2, "expected ';' between statements")
     fail("1 + *2", 5, "expected expression")
-    for source in ("consoleX.log(3)", "let x = 1"):
-        fail(source, 1, "unsupported token", 4, "Unsupported")
+    fail("consoleX.log(3)", 1, "unsupported token", 4, "Unsupported")
+    fail("let x = 1", 1, "unsupported statement", 4, "Unsupported")
     fail("console.log(7)*4", 15, "arithmetic on undefined", 4, "Unsupported", b"7\n")
 
     check(["-p", "0x2a + 0b1_0 * 0o10 - 1_6"], b"42\n")

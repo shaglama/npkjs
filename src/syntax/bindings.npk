@@ -1,0 +1,123 @@
+mod:bindings;
+
+use "../contracts.npk".*;
+use "./tokens.npk".*;
+use "./scan.npk".*;
+use "./tree.npk".*;
+use "./early.npk".*;
+use "./operators.npk".*;
+use "./expression.npk".*;
+
+pub func:lexical_let = bool(string:s, Token:t) never fails {
+    if (!(raw is_word(s, t, "let"))) { pass false; }
+    Token:next = raw scan_token(s, t.hi, Goal.Div);
+    pass next.kind == Kind.LBracket || next.kind == Kind.LBrace
+        || (next.kind == Kind.Name && !(raw is_word(s, next, "in"))
+            && !(raw is_word(s, next, "instanceof")));
+};
+
+pub func:declaration_start = bool(string:s, Token:t) never fails {
+    pass raw is_word(s, t, "var") || raw is_word(s, t, "const") || raw lexical_let(s, t);
+};
+
+pub func:binding_name = bool(Script->:p, string:s, bool:lexical) never fails {
+    Token:t = p.look;
+    if (t.kind == Kind.LBrace || t.kind == Kind.LBracket || t.kind == Kind.Ellipsis) {
+        drop diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported binding pattern");
+        pass false;
+    }
+    if (t.kind != Kind.Name) {
+        drop diagnose(@p.diag, SYNTAX, t.lo, "expected binding identifier");
+        pass false;
+    }
+    string:w = raw name_value(s, t);
+    if (raw always_reserved(w) || (lexical && string_equals(w, "let"))) {
+        drop diagnose(@p.diag, SYNTAX, t.lo, "invalid binding identifier");
+        pass false;
+    }
+    if (p.strict && raw restricted_binding(w)) {
+        drop diagnose(@p.diag, SYNTAX, t.lo, "invalid binding in strict mode");
+        pass false;
+    }
+    drop advance(p, s, Goal.Div);
+    pass p.diag.code == OK;
+};
+
+func:restricted_binding = bool(string:w) never fails {
+    pass raw strict_reserved(w) || string_equals(w, "eval") || string_equals(w, "arguments");
+};
+
+// Only simple parameters are supported. A body directive can make the
+// function name and the entire parameter list subject to strict rules.
+pub func:parameters = int64(Script->:p, string:s) never fails {
+    Chain:args = raw new_chain();
+    if (!(raw expect(p, s, Kind.LParen, Goal.Div, "expected '('"))) { pass -1i64; }
+    while (p.diag.code == OK && p.look.kind != Kind.RParen) decreases s.len - p.look.lo {
+        Token:t = p.look;
+        if (!(raw binding_name(p, s, false))) { pass -1i64; }
+        if (p.look.kind == Kind.Assign) {
+            drop diagnose(@p.diag, UNSUPPORTED, p.look.lo, "unsupported parameter default");
+            pass -1i64;
+        }
+        int64:id = raw statement_node(p, Stmt.Binding, t, -1i64, -1i64, -1i64);
+        drop append_stmt(p, @args, id);
+        if (p.look.kind != Kind.Comma) { break; }
+        drop advance(p, s, Goal.Div);
+    }
+    if (!(raw expect(p, s, Kind.RParen, Goal.RegExp, "expected ')'"))) { pass -1i64; }
+    pass args.first;
+};
+
+pub func:strict_signature = NIL(Script->:p, string:s, Token:name, int64:args) never fails {
+    if (raw restricted_binding(raw name_value(s, name))) {
+        drop diagnose(@p.diag, SYNTAX, name.lo, "invalid binding in strict mode");
+        pass NIL;
+    }
+    int64:id = args;
+    while (id >= 0i64) decreases p.statements.count - id {
+        Token:t = p.statements[id].token;
+        if (raw restricted_binding(raw name_value(s, t))) {
+            drop diagnose(@p.diag, SYNTAX, t.lo, "invalid binding in strict mode");
+            pass NIL;
+        }
+        id = p.statements[id].next;
+    }
+    pass NIL;
+};
+
+pub func:iteration_separator = bool(string:s, Token:t) never fails {
+    pass raw is_word(s, t, "in") || raw is_word(s, t, "of");
+};
+
+pub func:declaration = int64(Script->:p, string:s, bool:header) never fails {
+    Token:first = p.look;
+    Stmt:kind = Stmt.Var;
+    if (raw is_word(s, first, "let")) { kind = Stmt.Let; }
+    if (raw is_word(s, first, "const")) { kind = Stmt.Const; }
+    drop advance(p, s, Goal.Div);
+    Chain:decls = raw new_chain();
+    while (p.diag.code == OK) decreases s.len - p.look.lo {
+        Token:t = p.look;
+        if (!(raw binding_name(p, s, kind != Stmt.Var))) { pass -1i64; }
+        int64:init = -1i64;
+        if (p.look.kind == Kind.Assign) {
+            drop advance(p, s, Goal.RegExp);
+            init = raw value_expr(p, s, ASSIGNMENT, !header);
+            if (p.diag.code != OK) { pass -1i64; }
+        }
+        if (header && raw iteration_separator(s, p.look)) {
+            if (decls.first >= 0i64 || init >= 0i64) {
+                drop diagnose(@p.diag, SYNTAX, p.look.lo, "expected one uninitialized loop binding");
+                pass -1i64;
+            }
+        } else if (kind == Stmt.Const && init < 0i64) {
+            drop diagnose(@p.diag, SYNTAX, t.lo, "missing const initializer");
+            pass -1i64;
+        }
+        int64:id = raw statement_node(p, Stmt.Binding, t, init, -1i64, -1i64);
+        drop append_stmt(p, @decls, id);
+        if (p.look.kind != Kind.Comma) { break; }
+        drop advance(p, s, Goal.Div);
+    }
+    pass raw statement_node(p, kind, first, decls.first, -1i64, -1i64);
+};

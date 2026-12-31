@@ -159,6 +159,54 @@ expressions.update(("({class:1})", "a?b=c:d=e", "a?b,c:d", "a?b:c,d", "x?.3:4", 
                     "f`${a?.b(c)}${x ? {...y} : z}`", "f`${x, y}`"))
 compare_syntax("expression", expressions)
 
+# Script statements. Keep optional legacy web grammar and future productions
+# out of the reference set. Comparing parse success alone cannot distinguish
+# return-newline from a return with a value, so the core suite inspects both.
+statements = set()
+for gap in (" ", "\n", "\r", "\r\n", "\u2028", "\u2029", "/**/", "/*\n*/", "//...\n"):
+    for start, stop in (("1", "2"), ("x", "++y"), ("x", "--y"), ("x", "+y"), ("x", "[0]"),
+                        ("x", "(y)"), ("let x", "let y"), ("debugger", "y"), ("1", "`x`"),
+                        ("throw", "x"), ("'use strict'", "with(x){}"), ("if (x) y", "else z")):
+        statements.add(start + gap + stop)
+    for keyword in ("return", "throw"):
+        statements.add("function f(){" + keyword + gap + "(1+2)}")
+    for keyword in ("break", "continue"):
+        statements.add("a:while(x){" + keyword + gap + "missing}")
+    statements.add("for (i=0" + gap + "i<3; i++);")
+    statements.add("for (i=0; i<3" + gap + "i++);")
+for body in ("break", "continue", "break a", "continue a", "break b", "continue b", "return 1",
+             "a: x", "b: x", "function f(){ break a }", "function f(){ return 1 }"):
+    for start in ("", "a:", "a: while (1)", "a: b: for(;;)", "a: if(x) while(1)",
+                  "a: switch(x) {case 1:", "a: while(1) switch(x) {default:", "function f()"):
+        statements.add(start + "{" + body + "}" + ("}" if "switch" in start else ""))
+for init in ("", "let i", "let i=0", "const i", "const i=0", "var a,b", "i", "i,j", "a.b",
+             "a?.b", "a+b", "(x in y)", "i = (x in y)", "i = x ? y in z : false", "async"):
+    for tail in (";;", ";i<10;i++", " in obj", " of xs", " of xs,ys", " in obj,other"):
+        statements.add("for (" + init + tail + ") {}")
+for directive in ("", "'use strict';", "'ok';'use strict';", r"'use\x20strict';",
+                  "('use strict');", "0;'use strict';", "'use strict'\n"):
+    for body in ("with (o) {}", "let eval", "var arguments", "delete (x)", "077", r"'\7'",
+                 "x: while(x) continue x", "let a; {var a}", "function g(a,a){}", "public:;"):
+        statements.add("function f(){" + directive + body + "}")
+        statements.add(directive + body)
+    for params in ("a,a", "a,b,", "eval", "arguments", "yield", r"a,\u0061"):
+        statements.add("function f(" + params + "){" + directive + "return 1}")
+for declaration in ("var x", "let x", "const x=1", "function x(){}"):
+    for start, stop in (("let x;", ""), ("var x;", ""), ("{let x; {", "}}"),
+                        ("function f(x){", "}"), ("for(let x of xs){", "}"),
+                        ("switch(x){case 1:let x;default:", "}")):
+        statements.add(start + declaration + stop)
+statements.update(("do{}while(x) y()", "do x()\nwhile(y)", "do{}while(0)if(x);", "if(x)\nelse y",
+                   "if(x)if(y)z();else w()", "while(x)\n", "if(x) let a=1", "x: x: ;", "a:;a:;",
+                   "try{}catch{}", "try{}finally{}", "try{}catch(e){}finally{}", "try{}",
+                   "try{}catch(e){let e}", "switch(x){default: default:}", "switch(x){case 1: case 2:}",
+                   "for (let of of xs){}", "for (let in obj){}", "for (let of xs){}",
+                   "for(let.x of xs);", "for(let.x in xs);", "for(async.x of xs);",
+                   "if (x) let\ny=1", "if(x) let y", "while(x) let\ny", "function f(){let\nx=1}",
+                   "function f(){'use strict';} with(x){}", "function f(a,b){return\n{a:b}}",
+                   "function f(){'use strict'; function g(){with(x){}}}", "throw;", "({x=1})"))
+compare_syntax("statement", statements)
+
 # Inspect actual code units, including the difference between empty text and
 # an absent cooked value. The reference runs only these generated literals.
 text_rng = random.Random(207)

@@ -1,0 +1,135 @@
+mod:declarations;
+
+use "../contracts.npk".*;
+use "./tokens.npk".*;
+use "./scan.npk".*;
+use "./tree.npk".*;
+
+// Only the static name conflicts of the supported grammar. Runtime
+// environments and binding layouts belong to the resolver.
+#[derive(Copy)]
+struct:Declared = { int64:id; int64:owner; bool:lexical; };
+
+struct:Scopes = { List<int64>:parents; List<Declared>:names; };
+
+func:scope = int64(Scopes->:q, int64:parent) never fails {
+    int64:id = q.parents.count;
+    drop list_push(@q.parents, parent);
+    pass id;
+};
+
+func:record_names = NIL(Script->:p, Scopes->:q, int64:first, int64:owner, bool:lexical) never fails {
+    int64:i = first;
+    while (i >= 0i64) decreases p.statements.count - i {
+        drop list_push(@q.names, Declared{ id: i, owner: owner, lexical: lexical });
+        i = p.statements[i].next;
+    }
+    pass NIL;
+};
+
+// Follow statement children only. Lists are iterative, child traversal is
+// bounded by the parser's nesting check. A parent of -1 stops var lookup.
+func:collect = NIL(Script->:p, Scopes->:q, int64:first, int64:owner) never fails {
+    int64:id = first;
+    while (id >= 0i64) decreases p.statements.count - id {
+        Statement:n = p.statements[id];
+        Stmt:k = n.kind;
+        if (k == Stmt.Var || k == Stmt.Let || k == Stmt.Const) {
+            drop record_names(p, q, n.a, owner, k != Stmt.Var);
+        } else if (k == Stmt.Function) {
+            // Block functions are lexical. Script and function declarations
+            // participate in var declarations. Parameters may overlap vars.
+            drop record_names(p, q, n.a, owner, q.parents[owner] >= 0i64);
+            int64:local = raw scope(q, -1i64);
+            drop record_names(p, q, n.b, local, false);
+            if (n.strict && n.b >= 0i64) {
+                // A separate set checks duplicates within strict parameters.
+                int64:args = raw scope(q, -1i64);
+                drop record_names(p, q, n.b, args, true);
+            }
+            drop collect(p, q, p.statements[n.c].a, local);
+        } else if (k == Stmt.Block || k == Stmt.Catch) {
+            int64:local = raw scope(q, owner);
+            if (k == Stmt.Catch) {
+                drop record_names(p, q, n.a, local, true);
+                drop collect(p, q, p.statements[n.b].a, local);
+            } else { drop collect(p, q, n.a, local); }
+        } else if (k == Stmt.For || k == Stmt.ForIn || k == Stmt.ForOf) {
+            int64:local = raw scope(q, owner);
+            if (k == Stmt.For) {
+                drop collect(p, q, p.statements[n.a].a, local);
+                drop collect(p, q, n.b, local);
+            } else {
+                drop collect(p, q, n.a, local);
+                drop collect(p, q, n.c, local);
+            }
+        } else if (k == Stmt.Switch) {
+            // All clauses share one lexical scope.
+            int64:local = raw scope(q, owner);
+            drop collect(p, q, n.b, local);
+        } else if (k == Stmt.If || k == Stmt.With || k == Stmt.While
+            || k == Stmt.DoWhile || k == Stmt.Clause) {
+            drop collect(p, q, n.b, owner);
+            if (k == Stmt.If) { drop collect(p, q, n.c, owner); }
+        } else if (k == Stmt.Label || k == Stmt.Try) {
+            drop collect(p, q, n.a, owner);
+            if (k == Stmt.Try) {
+                drop collect(p, q, n.b, owner);
+                drop collect(p, q, n.c, owner);
+            }
+        }
+        id = n.next;
+    }
+    pass NIL;
+};
+
+func:name_hash = int64(string:w) never fails {
+    int64:h = 0i64;
+    for (int64:i in 0i64...w.len) { h = (h * 257i64 + (w.ptr[i] => int64)) % 2147483647i64; }
+    pass h;
+};
+
+// Only lexical names enter the table. Check every var against the entire
+// path to its enclosing function, including lexical names declared later.
+pub func:check_declarations = NIL(Script->:p, string:s) never fails {
+    Scopes:q = Scopes{
+        parents: raw list_init::<int64>(8i64), names: raw list_init::<Declared>(8i64)
+    };
+    int64:root = raw scope(@q, -1i64);
+    drop collect(p, @q, p.body, root);
+    if (q.names.count == 0i64) { pass NIL; }
+    int64:size = 2i64 * q.names.count + 1i64;
+    List<int64>:slots = raw list_init::<int64>(size);
+    for (int64:i in 0i64...size) { drop list_push(@slots, -1i64); }
+    for (int64:phase in 0i64...2i64) {
+        for (int64:i in 0i64...q.names.count) {
+            Declared:n = q.names[i];
+            if (n.lexical != (phase == 0i64)) { continue; }
+            Token:t = p.statements[n.id].token;
+            string:w = raw name_value(s, t);
+            int64:h = raw name_hash(w);
+            int64:owner = n.owner;
+            while (owner >= 0i64) decreases owner {
+                int64:start = (h + 1000000007i64 * owner) % 2147483647i64;
+                for (int64:j in 0i64...size) {
+                    int64:k = (start + j) % size;
+                    if (slots[k] < 0i64) {
+                        if (n.lexical) { slots[k] = i; }
+                        break;
+                    }
+                    Declared:prior = q.names[slots[k]];
+                    if (prior.owner != owner) { continue; }
+                    Token:other = p.statements[prior.id].token;
+                    if (string_equals(w, raw name_value(s, other))) {
+                        int64:at = is (t.lo > other.lo) : t.lo : other.lo;
+                        drop diagnose(@p.diag, SYNTAX, at, "duplicate binding");
+                        pass NIL;
+                    }
+                }
+                if (n.lexical) { break; }
+                owner = q.parents[owner];
+            }
+        }
+    }
+    pass NIL;
+};
