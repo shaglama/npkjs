@@ -867,3 +867,48 @@ for _ in range(400):
                      "function run(n){console.log(this[1]);this[1]+=n;return this[1]}"
                      "let a=pack(run,3),b=pack(run,5);console.log(" + store + nested + ");a[1]+b[1]")
 compare_effects("receiver", receivers)
+
+arrow_signatures = set()
+for outer in ("", "'use strict';"):
+    for head in ("x", "async", "eval", "arguments", "yield", "let", "await", "(x)", "()", "(x,)", "(x,y)",
+                 "(x,x)", r"(x,\u0078)", "(arguments)", "(eval)", "(x=1)", "(x=1,y=x,)", "(...x)", "(x,...xs)",
+                 "(x=3,...x)", "(...x,)", "(...x=2)", "(...x,y)", "(x+=1)", "((x))", "(x.y)", "(x=()=>x)",
+                 "(x=(a,b)=>a+b)", "(x=(1,2))", "(x='k' in obj)", "(x, ...y)", "(x=(z=>z)(1))"):
+        for body in ("x", "y=>x+y", "x=1", "(x,y)", "x?z=>z:y", "{}", "{return x}", "{let x}", "{var x}",
+                     "{'use strict'}", "{function x(){}}", "{'other';'use strict';return arguments}"):
+            arrow_signatures.add(outer + "let f=" + head + "=>" + body)
+for head in ("x", "()", "(x)", "(x,y)", "(x=1,...r)", "(...x)", "(x,)"):
+    for between in (" ", "\n", "/*x*/", "/*\n*/", "\r\n", "\u2028", "\u2029", "//x\n"):
+        for suffix in ("=>x", "=>{return 1}", "=>\n{}", "=>", "=>{}()"):
+            arrow_signatures.add("let f=" + head + between + suffix)
+for context in ("f({})", "a={}", "1+{}", "void {}", "x&&{}", "1?{}:x", "x?y:{}", "({})()", "x,{}",
+                "for(let f={};;)break", "`a${{}}`"):
+    for arrow in ("x=>x", "()=>x", "(x,y)=>x+y", "(x=>x)", "a=>b=>b", "x=>{}", "x=>({k:x})", "x=>x,y=>y"):
+        arrow_signatures.add(context.replace("{}", arrow))
+compare_syntax("arrow", arrow_signatures)
+
+# A method returns an arrow that is invoked through another object.
+# Strictness, defaults and the second object's identity vary independently.
+arrow_calls = []
+for script in ("", "'use strict';"):
+    for pack in ("function pack(...a){return a}", "function pack(){return arguments}"):
+        for head in ("x", "x=1", "x,...r", "x=arguments[0],...r"):
+            for body in ("arguments[0]", "x", "this[1]", "this===a", "this===b", "arguments.length",
+                         "arguments[0]=v", "x+=v", "this[1]+=v", "arguments[0]+=x"):
+                for arrow in ("v=>" + body, "(v=2)=>{return " + body + "}", "()=>v=>" + body):
+                    for args in ("3", "undefined,5", "null,6"):
+                        make = "function make(" + head + "){get=()=>x;arg=()=>arguments[0];return " + arrow + "}"
+                        invoke = "b[0]()(4)" if arrow.startswith("()=>") else "b[0](4)"
+                        arrow_calls.append(script + pack + "let get,arg;" + make + "let a=pack(make,7);"
+                                           "let b=pack(a[0](" + args + "),8);console.log(" + invoke + ");"
+                                           "console.log(get());console.log(arg());a[1]")
+
+# Resolve arguments through intervening arrows, parameters and body vars.
+for script in ("", "'use strict';"):
+    for prefix in ("", "let arguments=5;", "var arguments;", "function arguments(){return 1}"):
+        for head in ("", "x", "arguments", "x=arguments", "arguments=3,y=arguments"):
+            for body in ("", "let arguments=6;", "var arguments;", "var arguments=7;"):
+                for expr in ("typeof arguments", "arguments===x", "arguments===a"):
+                    arrow_calls.append(script + "function make(x){let a=arguments;" + prefix +
+                                       "return (" + head + ")=>{" + body + "return ()=>" + expr + "}}make(1)()()")
+compare_effects("arrow", arrow_calls)

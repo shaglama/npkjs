@@ -1,0 +1,112 @@
+mod:arrows;
+
+use "./compile.npk".*;
+use "../../src/contracts.npk".*;
+use "../../src/work.npk".*;
+use "../../src/code/chunk.npk".*;
+use "../../src/resolve/layout.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/vm/run.npk".*;
+
+// The script and the enclosing method supply different receivers. The
+// default and the innermost body must both reach the method's cell.
+func:check_lexical_this = int32() never fails {
+    string:s = "let root=()=>this;function outer(x=()=>this){return ()=>()=>this===arguments[0]}";
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    Chunk:c = raw compile(@h, s);
+    int64:height = raw verify(@c, @h, s.len);
+    if (height == 0i64) { pass 1i32; }
+    int64:global = c.plan.scopes[GLOBAL_OBJECT].receiver;
+    int64:owner = -1i64;
+    int64:arrows = 0i64;
+    for (int64:i in 2i64...c.plan.scopes.count) {
+        Layout:l = c.plan.scopes[i];
+        if (l.arrow) {
+            if (l.arguments != -1i64 || l.receiver != -1i64
+                || l.kind != RecordKind.Function) { pass 2i32; }
+            arrows += 1i64;
+        } else if (l.kind == RecordKind.Function) { owner = i; }
+    }
+    if (owner < 0i64 || global < 0i64 || arrows != 4i64) { pass 3i32; }
+    int64:receiver = c.plan.scopes[owner].receiver;
+    int64:args = c.plan.scopes[owner].arguments;
+    if (receiver < 0i64 || args < 0i64 || c.plan.bindings[receiver].cell < 0i64
+        || c.plan.bindings[args].cell < 0i64 || c.plan.bindings[args].next != receiver) { pass 4i32; }
+    int64:pc = -1i64;
+    int64:reads = 0i64;
+    for (int64:i in 0i64...c.instructions.count) {
+        if (c.instructions[i].op == Op.Load && c.instructions[i].operand == receiver) {
+            reads += 1i64;
+            pc = i;
+        }
+    }
+    if (reads != 2i64) { pass 5i32; }
+    c.plan.scopes[owner].receiver = args;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 6i32; }
+    c.plan.scopes[owner].receiver = receiver;
+    c.plan.scopes[owner].arrow = true;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 7i32; }
+    c.plan.scopes[owner].arrow = false;
+    // A visible receiver from a more distant scope cannot substitute.
+    c.instructions[pc].operand = global;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 8i32; }
+    c.instructions[pc].operand = receiver;
+    if ((raw verify(@c, @h, s.len)) != height) { pass 9i32; }
+    // Dynamic this has the same stack effect as a captured read.
+    c.instructions[pc].op = Op.This;
+    c.instructions[pc].operand = 0i64;
+    Diagnostic:d = raw no_error();
+    discard(raw execute(@c, @h, s.len, false, @d));
+    if (d.code != INTERNAL || h.work.instructions != 0i64 || h.alloc.requests != 0i64) { pass 10i32; }
+    pass 0i32;
+};
+
+func:reclaimed = bool(Heap->:h) never fails {
+    pass h.records.count == 0i64 && h.roots.count == 0i64 && !(raw scope_active(h))
+        && raw verify_heap(h) && raw collect_heap(h, NO_ROOTS) && h.live == 0i64 && h.aux_bytes == 0i64;
+};
+
+// Two arrows outlive a method called through a temporary array. Keep
+// its receiver, mapped arguments and parameter live across every GC.
+func:exercise_arrow = int32(bool:stress, int64:budget, int64:refusal) never fails {
+    string:s = "function pack(...a){return a}let f=pack(function(x){return ()=>()=>"
+        + "this[1]+arguments[0]+(++x)},7)[0](4);f()()";
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    h.alloc.stress = stress;
+    Chunk:c = raw compile(@h, s);
+    if (h.work.used != 5i64 || h.alloc.requests != 0i64) { pass 11i32; }
+    h.work = raw new_work(budget);
+    h.alloc.fail_at = refusal;
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute(@c, @h, s.len, false, @d);
+    if (budget < 61i64 || refusal != 0i64) {
+        if (d.code != LIMIT_ERROR || v.kind != ValueKind.Empty || !(raw reclaimed(@h))
+            || (refusal != 0i64 && h.alloc.requests != refusal)) { pass 12i32; }
+        h.work = raw new_work(61i64);
+        h.alloc.fail_at = 0i64;
+        d = raw no_error();
+        v = raw execute(@c, @h, s.len, false, @d);
+    } else if (h.alloc.requests != 20i64) { pass 13i32; }
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 16.0f64 || h.work.used != 61i64
+        || h.work.instructions != 35i64 || !(raw reclaimed(@h))) { pass 14i32; }
+    pass 0i32;
+};
+
+pub func:check_arrows = int32() never fails {
+    int32:status = raw check_lexical_this();
+    if (status != 0i32) { pass status; }
+    for (int64:mode in 0i64...2i64) {
+        for (int64:j in 0i64...63i64) {
+            status = raw exercise_arrow(mode != 0i64, j, 0i64);
+            if (status != 0i32) { pass status; }
+        }
+        for (int64:j in 1i64...21i64) {
+            status = raw exercise_arrow(mode != 0i64, 61i64, j);
+            if (status != 0i32) { pass status; }
+        }
+    }
+    pass 0i32;
+};

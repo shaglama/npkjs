@@ -15,7 +15,7 @@ pub enum:RecordKind = { GlobalObject; Function; Variables; FunctionName; Declara
 
 #[derive(Copy)]
 pub enum:BindingKind = {
-    Var; Let; Const; Parameter; Arguments; Function; FunctionName; Catch;
+    Var; Let; Const; Parameter; Arguments; Receiver; Function; FunctionName; Catch;
     Implicit; GlobalThis; Undefined; NaN; Infinity;
 };
 
@@ -33,6 +33,11 @@ pub struct:Layout = {
     int64:outer;
     int64:cells;
     bool:strict;
+    // Arrow functions have their own activation but inherit this and
+    // do not supply an implicit arguments object.
+    bool:arrow;
+    // Hidden binding in a script or ordinary function for lexical this.
+    int64:receiver;
     // First actual collected by the final rest parameter, or -1.
     int64:rest;
     // Binding ID of a referenced implicit arguments object.
@@ -78,7 +83,8 @@ pub func:add_layout = int64(Plan->:q, RecordKind:kind, int64:parent, bool:strict
     if (kind != RecordKind.GlobalObject && kind != RecordKind.Function && kind != RecordKind.Variables) {
         variable = q.scopes[parent].variable;
     }
-    drop list_push(@q.scopes, Layout{ kind: kind, parent: parent, variable: variable, strict: strict, rest: -1i64, arguments: -1i64,
+    drop list_push(@q.scopes, Layout{ kind: kind, parent: parent, variable: variable, strict: strict,
+        arrow: false, receiver: -1i64, rest: -1i64, arguments: -1i64,
         outer: -1i64, cells: 0i64, first: -1i64, last: -1i64, count: 0i64 });
     pass id;
 };
@@ -92,12 +98,21 @@ pub func:separate_vars = bool(Plan->:q, int64:fn) never fails {
 
 pub func:mapped_arguments = bool(Plan->:q, int64:fn) never fails {
     Layout:l = q.scopes[fn];
-    pass l.arguments >= 0i64 && !l.strict && l.rest < 0i64 && !(raw separate_vars(q, fn));
+    pass l.arguments >= 0i64 && !l.arrow && !l.strict && l.rest < 0i64 && !(raw separate_vars(q, fn));
 };
 
 pub func:activation = int64(Plan->:q, int64:scope) never fails {
     int64:id = q.scopes[scope].variable;
     pass is (q.scopes[id].kind == RecordKind.Variables) : q.scopes[id].parent : id;
+};
+
+// The first enclosing ordinary call or the script supplies lexical this.
+pub func:receiver_owner = int64(Plan->:q, int64:scope) never fails {
+    int64:fn = raw activation(q, scope);
+    while (q.scopes[fn].arrow) decreases fn {
+        fn = raw activation(q, q.scopes[fn].parent);
+    }
+    pass fn;
 };
 
 // Return the closure's entry layout for a validated body or -1 for

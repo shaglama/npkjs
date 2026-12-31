@@ -8,6 +8,7 @@ use "./operators.npk".*;
 use "./tree.npk".*;
 use "./early.npk".*;
 use "./parse.npk".*;
+use "./arrows.npk".*;
 
 pub func:advance = NIL(Script->:p, string:s, Goal:goal) never fails {
     drop accept_token(p, raw scan_token(s, p.look.hi, goal));
@@ -31,8 +32,7 @@ pub func:accept_token = NIL(Script->:p, Token:t) never fails {
     if (t.kind == Kind.Invalid) { drop diagnose(@p.diag, SYNTAX, t.lo, "unexpected NUL"); }
     // Keep unfinished productions distinct from bad syntax.
     Kind:k = t.kind;
-    if (k == Kind.Unsupported || k == Kind.PrivateName || k == Kind.RegExp
-        || k == Kind.Arrow) {
+    if (k == Kind.Unsupported || k == Kind.PrivateName || k == Kind.RegExp) {
         drop diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token");
     }
     pass NIL;
@@ -198,12 +198,7 @@ func:primary = int64(Script->:p, string:s, int64:depth, Goal:after) never fails 
     if (t.kind == Kind.Quoted || raw template_start(t.kind)) {
         pass raw text_literal(p, s, -1i64, depth, after);
     }
-    if (t.kind == Kind.LParen) {
-        drop advance(p, s, Goal.RegExp);
-        int64:child = raw parse_expr(p, s, SEQUENCE, depth + 1i64, Goal.Div, true);
-        if (!(raw expect(p, s, Kind.RParen, after, "expected ')'"))) { pass -1i64; }
-        pass raw node(p, Expr.Group, t, child, -1i64);
-    }
+    if (t.kind == Kind.LParen) { pass raw parenthesized(p, s, depth, after); }
     if (t.kind == Kind.LBrace) { pass raw object_literal(p, s, depth, after); }
     if (t.kind == Kind.LBracket) {
         int64:last = raw items(p, s, depth, after, true);
@@ -242,12 +237,6 @@ func:primary = int64(Script->:p, string:s, int64:depth, Goal:after) never fails 
             pass -1i64;
         }
         pass raw node(p, Expr.Reference, t, -1i64, -1i64);
-    }
-    // Empty or trailing-comma arrow parameters can reach this position
-    // before the normal lookahead encounters the arrow.
-    if (t.kind == Kind.RParen && (raw scan_token(s, t.hi, Goal.Div)).kind == Kind.Arrow) {
-        drop diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported arrow parameters");
-        pass -1i64;
     }
     drop diagnose(@p.diag, SYNTAX, t.lo, "expected expression");
     pass -1i64;
@@ -351,7 +340,18 @@ func:operand = int64(Script->:p, string:s, int64:depth, Goal:after) never fails 
 // The next minimum rises on left-associative operators. Every edge that
 // can reset or retain it consumes depth instead, including both arms of ?:.
 pub func:parse_expr = int64(Script->:p, string:s, int64:minimum, int64:depth, Goal:after, bool:allow_in) never fails {
+    int64:start = p.nodes.count;
     int64:left = raw operand(p, s, depth, after);
+    if (p.diag.code == OK && p.look.kind == Kind.Arrow) {
+        if (minimum > ASSIGNMENT) {
+            drop diagnose(@p.diag, SYNTAX, p.look.lo, "invalid arrow parameters");
+            pass -1i64;
+        }
+        left = raw arrow_expression(p, s, start, left, depth, after, allow_in);
+        // An ungrouped arrow is an AssignmentExpression. Only a comma
+        // can continue here, including after a closing block brace.
+        if (p.look.kind != Kind.Comma) { pass left; }
+    }
     while (p.diag.code == OK) decreases s.len - p.look.lo {
         Token:op = p.look;
         if (!allow_in && raw is_word(s, op, "in")) { break; }

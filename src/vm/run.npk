@@ -78,14 +78,23 @@ func:install_global_this = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm) never 
     int64:id = c.plan.scopes[GLOBAL_OBJECT].first;
     while (id >= 0i64) decreases c.plan.bindings.count - id {
         Binding:b = c.plan.bindings[id];
-        if (b.kind == BindingKind.GlobalThis) {
+        if (b.kind == BindingKind.GlobalThis || b.kind == BindingKind.Receiver) {
             ValueResult:r = raw global_receiver(h, c, vm);
             if (r.status != ValueStatus.Ok) { pass r.status; }
-            pass raw write_binding(h, @c.plan, id, r.value, true);
+            ValueStatus:status = raw write_binding(h, @c.plan, id, r.value, true);
+            if (status != ValueStatus.Ok) { pass status; }
         }
         id = b.next;
     }
     pass ValueStatus.Ok;
+};
+
+// Direct reads and the cell shared by arrows select the same receiver.
+// A method's value is still rooted below the callee during entry.
+func:call_receiver = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Frame:frame, int64:body) never fails {
+    if (frame.destination < frame.callee) { pass raw value_ok(vm.operands[frame.destination]); }
+    if (c.plan.scopes[body].strict) { pass raw value_ok(UNDEFINED); }
+    pass raw global_receiver(h, c, vm);
 };
 
 func:failure = NIL(Heap->:h, Diagnostic->:d, Instruction:ins, ValueStatus:status) never fails {
@@ -384,20 +393,10 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
         int64:before = h.gc.cycles;
         int64:requests = h.alloc.requests;
         if (op == Op.This) {
-            if (frames.count > 0i64) {
-                Frame:frame = frames[frames.count - 1i64];
-                if (frame.destination < frame.callee) {
-                    Value:receiver = vm.operands[frame.destination];
-                    drop list_push(@vm.operands, receiver);
-                    continue;
-                }
-                if (c.plan.scopes[maps[at].body].strict) {
-                    drop list_push(@vm.operands, UNDEFINED);
-                    continue;
-                }
-            }
             // Script code uses the global receiver even in strict mode.
-            ValueResult:r = raw global_receiver(h, c, @vm);
+            ValueResult:r;
+            if (frames.count == 0i64) { r = raw global_receiver(h, c, @vm); }
+            else { r = raw call_receiver(h, c, @vm, frames[frames.count - 1i64], maps[at].body); }
             if (r.status != ValueStatus.Ok) {
                 drop failure(h, d, ins, r.status);
                 pass EMPTY_COMPLETION;
@@ -450,12 +449,40 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
             }
             int64:body = (fn ??! Unreachable).body;
             int64:records = h.records.count;
+            int64:destination = slot;
+            if (op == Op.CallMethod) {
+                Target:method = raw list_pop(@targets);
+                pick (method) {
+                    (Target.Element(ref)) { destination = ref.slot; },
+                    (*) { !!! Unreachable; }
+                }
+            }
+            Frame:frame = Frame{ resume: pc, callee: slot, destination: destination, base: base,
+                targets: targets.count, records: records };
+            int64:entry = raw closure_entry(@c.plan, body);
+            if (entry < 0i64) {
+                drop failure(h, d, ins, ValueStatus.Invalid);
+                pass EMPTY_COMPLETION;
+            }
+            int64:binding = c.plan.scopes[entry].receiver;
+            Value:receiver = UNDEFINED;
+            if (binding >= 0i64) {
+                ValueResult:r = raw call_receiver(h, c, @vm, frame, body);
+                if (r.status != ValueStatus.Ok) {
+                    drop failure(h, d, ins, r.status);
+                    pass EMPTY_COMPLETION;
+                }
+                receiver = r.value;
+            }
             bool:split = false;
             ValueStatus:status;
             {
                 RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                     operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
                 status = raw enter_closure(h, views, @c.plan, callee);
+                if (status == ValueStatus.Ok && binding >= 0i64) {
+                    status = raw write_binding(h, @c.plan, binding, receiver, true);
+                }
                 if (status == ValueStatus.Ok) {
                     int64:vars = c.plan.scopes[body].variable;
                     split = c.plan.scopes[vars].kind == RecordKind.Variables;
@@ -469,16 +496,7 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
                 drop failure(h, d, ins, status);
                 pass EMPTY_COMPLETION;
             }
-            int64:destination = slot;
-            if (op == Op.CallMethod) {
-                Target:method = raw list_pop(@targets);
-                pick (method) {
-                    (Target.Element(ref)) { destination = ref.slot; },
-                    (*) { !!! Unreachable; }
-                }
-            }
-            drop list_push(@frames, Frame{ resume: pc, callee: slot, destination: destination, base: base,
-                targets: targets.count, records: records });
+            drop list_push(@frames, frame);
             if (!split) { drop list_truncate(@vm.operands, slot); }
             base = vm.operands.count;
             pc = c.bodies[body].pc;

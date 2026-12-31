@@ -86,6 +86,12 @@ func:body_parent = int64(Plan->:q, int64:body) never fails {
 
 func:valid_layout = bool(Plan->:q, int64:i) never fails {
     Layout:l = q.scopes[i];
+    if (l.arrow && (l.kind != RecordKind.Function || l.arguments != -1i64)) { pass false; }
+    if (l.receiver != -1i64) {
+        if (l.arrow || (i != GLOBAL_OBJECT && (l.kind != RecordKind.Function || l.last != l.receiver))
+            || l.receiver < 0i64 || l.receiver >= q.bindings.count
+            || q.bindings[l.receiver].kind != BindingKind.Receiver || q.bindings[l.receiver].owner != i) { pass false; }
+    }
     if (l.arguments != -1i64) {
         if (l.kind != RecordKind.Function || l.arguments < 0i64 || l.arguments >= q.bindings.count
             || q.bindings[l.arguments].kind != BindingKind.Arguments || q.bindings[l.arguments].owner != i) { pass false; }
@@ -100,7 +106,7 @@ func:valid_layout = bool(Plan->:q, int64:i) never fails {
     bool:site = p.kind == RecordKind.Block || p.kind == RecordKind.Declarative || raw separate_vars(q, l.parent);
     if (l.kind == RecordKind.Function) {
         int64:body = is (raw separate_vars(q, i)) : i + 2i64 : i + 1i64;
-        pass l.variable == i && (site || (p.kind == RecordKind.FunctionName && l.parent == i - 1i64
+        pass l.variable == i && (site || (!l.arrow && p.kind == RecordKind.FunctionName && l.parent == i - 1i64
             && p.strict == l.strict)) && (raw closure_entry(q, body)) == i;
     }
     if (l.kind == RecordKind.Variables) {
@@ -130,11 +136,14 @@ func:valid_binding = bool(Plan->:q, Binding:b, Layout:l, int64:parameters) never
     if (b.argument != -1i64) {
         if (l.kind != RecordKind.Function || b.argument < b.slot || b.argument >= parameters
             || (b.kind != BindingKind.Parameter && b.kind != BindingKind.Function)) { pass false; }
-        if ((split || l.strict || l.rest >= 0i64) && b.argument != b.slot) { pass false; }
+        if ((split || l.strict || l.arrow || l.rest >= 0i64) && b.argument != b.slot) { pass false; }
         if (raw mapped_arguments(q, b.owner) && b.cell < 0i64) { pass false; }
-    } else if (l.kind == RecordKind.Function && (split || l.strict || l.rest >= 0i64)
+    } else if (l.kind == RecordKind.Function && (split || l.strict || l.arrow || l.rest >= 0i64)
         && b.slot < parameters) { pass false; }
     if (b.kind == BindingKind.Parameter) { pass b.function == -1i64 && b.argument >= 0i64; }
+    if (b.kind == BindingKind.Receiver) {
+        pass l.receiver >= 0i64 && b.cell >= 0i64 && b.function == -1i64;
+    }
     if (b.kind == BindingKind.Arguments) {
         pass l.kind == RecordKind.Function && l.arguments >= 0i64 && b.function == -1i64
             && (!split || b.slot == parameters);
@@ -146,7 +155,9 @@ func:valid_binding = bool(Plan->:q, Binding:b, Layout:l, int64:parameters) never
     bool:variable = l.kind == RecordKind.GlobalObject || l.kind == RecordKind.Function || l.kind == RecordKind.Variables;
     if (b.kind == BindingKind.Function) {
         int64:site = is (variable) : b.owner + 1i64 : b.owner;
-        pass (variable || l.kind == RecordKind.Block) && (raw body_parent(q, b.function)) == site;
+        int64:fn = raw closure_entry(q, b.function);
+        pass (variable || l.kind == RecordKind.Block) && fn >= 0i64
+            && q.scopes[fn].parent == site && !q.scopes[fn].arrow;
     }
     if (b.function != -1i64) { pass false; }
     if (b.kind == BindingKind.Var) { pass variable; }
@@ -178,8 +189,9 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
             int64:body = is (split) : i + 2i64 : i + 1i64;
             BodyCode:code = c.bodies[body];
             int64:ordinary = l.count - (is (l.arguments >= 0i64) : 1i64 : 0i64);
+            if (l.receiver >= 0i64) { ordinary -= 1i64; }
             if (split && (code.parameters != ordinary || ordinary == 0i64)) { pass false; }
-            if ((l.strict || l.rest >= 0i64) && code.parameters > ordinary) { pass false; }
+            if ((l.strict || l.arrow || l.rest >= 0i64) && code.parameters > ordinary) { pass false; }
             if (code.pc <= 0i64 || code.pc >= c.instructions.count || c.instructions[code.pc].op != Op.Body
                 || c.instructions[code.pc].operand != body || code.parameters < 0i64
                 || code.parameters > source_len || code.parameters > remaining) { pass false; }
@@ -202,6 +214,7 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
             if (b.slot != j || b.owner != i || b.cell < -1i64 || b.cell >= l.cells
                 || b.token.lo < 0i64 || b.token.hi <= b.token.lo || b.token.hi > source_len
                 || !(raw valid_binding(q, b, l, parameters))) { pass false; }
+            if (b.kind == BindingKind.Receiver && l.receiver != id) { pass false; }
             if (b.kind == BindingKind.Arguments && l.arguments != id) { pass false; }
             if (b.kind == BindingKind.GlobalThis) {
                 if (global_this) { pass false; }
@@ -380,6 +393,10 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             scope = body;
             last_init = -1i64;
             region += 1i64;
+        } else if (op == Op.This) {
+            if (arg != 0i64 || (body != SCRIPT_SCOPE && c.plan.scopes[raw activation(@c.plan, scope)].arrow)) {
+                pass false;
+            }
         } else if (op == Op.Closure) {
             int64:parent = raw body_parent(@c.plan, arg);
             if (parent < SCRIPT_SCOPE) { pass false; }
@@ -418,6 +435,11 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             region += 1i64;
         } else if (op == Op.Load || op == Op.LoadType || op == Op.Target || op == Op.Init) {
             if (!(raw visible(@c.plan, scope, arg))) { pass false; }
+            if (c.plan.bindings[arg].kind == BindingKind.Receiver) {
+                // An arrow can only read its nearest lexical receiver.
+                if (op != Op.Load || !c.plan.scopes[raw activation(@c.plan, scope)].arrow
+                    || (raw receiver_owner(@c.plan, scope)) != c.plan.bindings[arg].owner) { pass false; }
+            }
             if (op == Op.LoadType && (pc + 1i64 >= count || c.instructions[pc + 1i64].op != Op.TypeOf)) {
                 pass false;
             }
@@ -426,8 +448,9 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
                 if (b.owner != scope || initialized[arg] != 0u8) { pass false; }
                 if (params) {
                     if (!loading || arg != formal || b.kind != BindingKind.Parameter) { pass false; }
-                    // The trailing implicit slot was installed by Call.
-                    formal = is (b.next == c.plan.scopes[scope].arguments) : -1i64 : b.next;
+                    // Call already installed trailing hidden slots.
+                    Layout:l = c.plan.scopes[scope];
+                    formal = is (b.next == l.arguments || b.next == l.receiver) : -1i64 : b.next;
                     loading = false;
                 } else if (b.kind != BindingKind.Let && b.kind != BindingKind.Const) { pass false; }
                 initialized[arg] = 1u8;

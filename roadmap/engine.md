@@ -12,6 +12,10 @@ These are implementation decisions to test. Use [ECMA-262, edition 17](https://2
 * Resolve the complete script or module before any user effect. Early errors have precise spans. Model script global object and declarative records separately. Prebuild function and block layouts, with TDZ sentinels and mutability. Captures point to shared binding cells. Per-iteration environments copy bindings, not shared cells. Mark dynamic scopes for direct eval and `with`. The slow lookup must still produce a Reference with base, name, receiver and strictness.
 * Parser output owns indices into its arena. No stored interior pointers into growable lists. A compiled function owns constants, child function IDs, captures, strictness, formal length, bytecode, exception ranges and a PC-to-span map. Retain source slices needed for function text and diagnostics as long as a function or frame refers to them. Release transient parse state after compilation.
 
+The [arrow parser](../src/syntax/arrows.npk) reads each parenthesized prefix once. Without `=>` it keeps a group around a left-associated comma expression. An empty list, trailing comma or rest requires an arrow. On `=>`, walk the comma spine iteratively, then install bindings in source order. Only plain names, defaults with `=` and a final rest name can become parameters today. Mark absorbed nodes as `Cover` so they never become references. Keep each default's expression range separate. The first node becomes a function leaf whose end skips the entire head and body during enclosing expression walks.
+
+A concise body parses at assignment precedence with the surrounding `In` flag. Emit a synthetic `Return` inside a block. A block body uses the ordinary function's rules for labels, strict directives and statement depth. In either case the function statement carries the arrow token. After an ungrouped arrow only a comma can continue the expression at that level.
+
 ## Binding layouts and active records
 
 The [declaration walk](../src/syntax/declarations.npk) builds a [plan](../src/resolve/layout.npk) on each successfully parsed `Script`. Use the original source with `resolve_name` and supply a decoded spelling. Hash probes compare the complete name, including escaped identifiers. The result is a binding ID, `UNRESOLVED` for no binding or `DYNAMIC_NAME` for a lookup that reaches `with`. Dynamic lookup itself is deferred to 04.09.
@@ -37,9 +41,11 @@ A final `Stmt.Rest` makes the parameter list non-simple even with no default exp
 
 After installing source declarations, [resolve each use](../src/syntax/declarations.npk) of `arguments` in the nearest ordinary function. A formal or local lexical binding of that name wins. A top-level function declaration in the body wins there, but a default still sees the implicit object. A plain `var arguments` shares the implicit slot unless the body has its own variable record. In that case `copy_from` takes the current value at body entry. An outer binding or a function expression's private name cannot suppress the implicit object.
 
+An arrow's function layout has `arrow` set. Resolve `arguments` across any number of arrow activations, returning a matching local binding as soon as one intervenes. Only an ordinary function can introduce the implicit binding. A use from an escaping arrow shares the resolved cell, including later reassignment of `arguments` itself.
+
 `Layout.arguments` holds a binding ID only if a reference needs it. Keep it at −1 for unused or shadowed bindings. This optimization relies on static lookup. Revisit it for direct eval in 04.09. For a split entry the implicit slot follows the formal parameters. `Call` initializes it before the first `Argument` and the [verifier](../src/code/chunk.npk) excludes it from the `Argument` and `Init` pairs. A default assignment to an entry cannot change the saved actuals on the operand stack.
 
-[`mapped_arguments`](../src/resolve/layout.npk) requires a non-strict function with a simple parameter list. For each distinct parameter, preserve `Binding.argument` through hoisting and assign one shared cell. Validate distinct positions and require a cell for every mapped formal. [`install_arguments`](../src/vm/environment.npk) builds the object from the saved actuals. Only positions present in that call and selected by a binding hold cell handles. Earlier occurrences of repeated names, extra actuals and all unmapped entries hold copied values.
+[`mapped_arguments`](../src/resolve/layout.npk) requires a non-strict ordinary function with a simple parameter list. For each distinct parameter, preserve `Binding.argument` through hoisting and assign one shared cell. Validate distinct positions and require a cell for every mapped formal. [`install_arguments`](../src/vm/environment.npk) builds the object from the saved actuals. Only positions present in that call and selected by a binding hold cell handles. Earlier occurrences of repeated names, extra actuals and all unmapped entries hold copied values.
 
 ### Function bodies and captures
 
@@ -143,9 +149,15 @@ Each case test has its own expression root in `Clause.a`. Emit all case tests be
 
 ### Script and function receivers
 
-A single execution has one global receiver. [`global_receiver`](../src/vm/run.npk) allocates an ordinary object slot on demand and holds it in `vm.realms[0]`. With a `GlobalThis` binding, script entry initializes it before guest code. Otherwise the first top-level or sloppy plain-call `This` requests the object. An untaken `this` expression alone costs no allocation. A top-level `var globalThis` reuses the writable binding. A function declaration can replace it, and lexical declarations can shadow it. The realm table keeps the original object alive independently of the binding.
+A single execution has one global receiver. [`global_receiver`](../src/vm/run.npk) allocates an ordinary object slot on demand and holds it in `vm.realms[0]`. Script entry initializes any `GlobalThis` binding and any hidden script receiver before guest code. Otherwise the first direct read or capture of the global receiver requests the object. A top-level `var globalThis` reuses the writable binding. A function declaration can replace it, and lexical declarations can shadow it. The realm table keeps the original object alive independently of the binding.
 
 An ordinary method call uses the object immediately below the callee. This applies to both rest arrays and arguments objects and to both strict and sloppy code. A plain call reads `undefined` when the callee's body layout is strict and the global receiver otherwise. The body layout also identifies the function during parameter evaluation. A strict script still uses the global object at top level. General properties and primitive receivers follow in 05.
+
+### Lexical receivers
+
+For `this` in an arrow, [declaration analysis](../src/syntax/declarations.npk) finds the nearest ordinary activation or script, skipping all intervening arrows. Give that owner one hidden `Receiver` binding, outside the spelling index, and share it through the existing captured context. `Layout.receiver` remains −1 in layouts that need no such cell. A script's receiver cell is independent of the writable `globalThis` binding.
+
+[Call entry](../src/vm/run.npk) selects the same value as a direct `This` read. The method operand or realm table roots it while the VM enters the closure. Initialize the cell before running any default. A split parameter list excludes both implicit arguments and the trailing receiver from its `Argument` and `Init` sequence. Inside an arrow emit `Load` for the receiver. The [verifier](../src/code/chunk.npk) rejects direct `This` reads there, writes to the hidden cell and loads from a more distant receiver. An indexed call to an arrow still protects and consumes the method pair.
 
 ### Frames and completions
 

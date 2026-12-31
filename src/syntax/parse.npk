@@ -67,6 +67,38 @@ pub func:ordinary_function = int64(Script->:p, string:s, int64:depth, bool:decla
     pass fn;
 };
 
+// Keep the enclosing lexical goal and In flag for a concise body.
+// A block, like any function body, starts fresh label and loop state.
+pub func:arrow_body = int64(Script->:p, string:s, int64:params, int64:depth, Goal:after, bool:allow_in) never fails {
+    Token:t = p.look;
+    drop advance(p, s, Goal.RegExp);
+    bool:inherited = p.strict;
+    int64:body = -1i64;
+    if (p.look.kind == Kind.LBrace) {
+        Control:local = raw context(p, true);
+        Formals:list = raw formals(p, params);
+        local.non_simple = list.has_default || list.rest >= 0i64;
+        Diagnostic:pending = raw no_error();
+        if (p.cover.code != OK) {
+            drop diagnose(@pending, p.cover.code, p.cover.offset, p.cover.message);
+            p.cover = raw no_error();
+        }
+        body = raw block(p, s, local, p.statement_depth + depth, true, after);
+        p.cover = move(pending);
+    } else {
+        int64:start = p.nodes.count;
+        int64:value = raw parse_expr(p, s, ASSIGNMENT, depth + 1i64, after, allow_in);
+        if (p.diag.code != OK) { pass -1i64; }
+        p.nodes[value].start = start;
+        int64:id = raw statement_node(p, Stmt.Return, t, value, -1i64, -1i64);
+        body = raw statement_node(p, Stmt.Block, t, id, -1i64, -1i64);
+    }
+    if (p.diag.code == OK && p.strict) { drop strict_signature(p, s, t, params); }
+    int64:fn = raw statement_node(p, Stmt.Function, t, -1i64, params, body);
+    p.strict = inherited;
+    pass fn;
+};
+
 func:branch = int64(Script->:p, string:s, Control:ctx, int64:depth) never fails {
     Token:t = p.look;
     bool:scope = raw is_word(s, t, "with");
