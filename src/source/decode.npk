@@ -28,19 +28,35 @@ pub func:from_utf8 = Point(string:s, int64:pos) never fails
     pass Point{ value: cp, width: n };
 };
 
+pub func:append_utf16 = NIL(List<uint16>->:units, int64:cp) never fails
+    requires cp >= 0i64 && cp <= 1114111i64 {
+    if (cp <= 65535i64) {
+        drop list_push(units, cp =>! uint16);
+    } else {
+        int64:n = cp - 65536i64;
+        drop list_push(units, (55296i64 + n / 1024i64) =>! uint16);
+        drop list_push(units, (56320i64 + n % 1024i64) =>! uint16);
+    }
+    pass NIL;
+};
+
 // Guest strings can contain unpaired surrogates. Observe the slice boundary
 // even if a matching low surrogate exists just past the end of the slice.
 pub func:from_utf16 = Point(List<uint16>->:s, int64:pos, int64:stop) never fails
     requires pos >= 0i64
     requires stop <= s.count {
     if (pos >= stop) { pass END_SOURCE; }
-    int64:hi = (<-s)[pos] => int64;
-    if (hi >= 55296i64 && hi <= 56319i64 && pos + 1i64 < stop) {
-        int64:lo = (<-s)[pos + 1i64] => int64;
-        if (lo >= 56320i64 && lo <= 57343i64) {
-            int64:value = 65536i64 + (hi - 55296i64) * 1024i64 + lo - 56320i64;
-            pass Point{ value: value, width: 2i64 };
-        }
+    int64:lo = -1i64;
+    if (pos + 1i64 < stop) { lo = (<-s)[pos + 1i64] => int64; }
+    pass raw utf16_point((<-s)[pos] => int64, lo);
+};
+
+// Shared by parser-owned units and heap strings. A missing second
+// unit is -1. Only an adjacent high/low pair consumes two positions.
+pub func:utf16_point = Point(int64:hi, int64:lo) never fails {
+    if (hi >= 55296i64 && hi <= 56319i64 && lo >= 56320i64 && lo <= 57343i64) {
+        int64:value = 65536i64 + (hi - 55296i64) * 1024i64 + lo - 56320i64;
+        pass Point{ value: value, width: 2i64 };
     }
     pass Point{ value: hi, width: 1i64 };
 };

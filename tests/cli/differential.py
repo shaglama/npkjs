@@ -275,6 +275,29 @@ for binary in BINARIES:
     print(mode, len(snippets), "raw and cooked UTF-16 values agree")
 
 
+# Exercise the entire execution path. Compare the byte stream directly
+# because the strings contain newlines, NULs, and unpaired surrogates.
+quoted = snippets[:600]
+joins = [f"{a} + {b}" for a, b in zip(quoted, reversed(quoted))]
+joins += [f"{a} + ({x})" for a, x in zip(quoted, ["1/3", "-0", "0/0", "1/-0", "1e20"] * 120)]
+joins += [rf"'\u{hi:04x}' + '\u{lo:04x}'" for hi in (0xd800, 0xd83c, 0xdbff, 0xdc00)
+          for lo in (0xd800, 0xdc00, 0xdf0d, 0xdfff)]
+templates = ["`" + body + "`" for body in literal_bodies(["x", r"\`", r"\${", "\\\n", "\r\n",
+                                                            r"\n", r"\uD800", r"\uDF0D", "🌍", r"\0"])]
+string_cases = quoted + joins + templates
+program = ";\n".join("console.log(" + case + ")" for case in string_cases).encode()
+status, expected, error = run("node", program)
+if status or error:
+    raise AssertionError((status, error[:200]))
+for binary in BINARIES:
+    status, actual, error = run(binary, program)
+    if status or error or actual != expected:
+        i = next((j for j, (a, b) in enumerate(zip(actual, expected)) if a != b),
+                 min(len(actual), len(expected)))
+        raise AssertionError((binary, status, error[:200], i, expected[i:i+32], actual[i:i+32]))
+    print(binary, len(string_cases), "executed string expressions agree byte for byte")
+
+
 def radix_text(bits, base, decimal):
     """Try the nearest integers on each exact radix grid, shortest first."""
     value = struct.unpack(">d", bits.to_bytes(8, "big"))[0]

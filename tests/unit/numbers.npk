@@ -5,6 +5,7 @@ use "../../src/syntax/tokens.npk".*;
 use "../../src/syntax/scan.npk".*;
 use "../../src/syntax/tree.npk".*;
 use "../../src/syntax/parse.npk".*;
+use "../../src/heap/slots.npk".*;
 use "../../src/code/chunk.npk".*;
 use "../../src/code/lower.npk".*;
 
@@ -53,8 +54,9 @@ pub func:check_numbers = int32() never fails {
     Token:t = p.nodes[p.roots[1i64]].token;
     string:spelled = string_slice(source, t.lo, t.hi) ?| "";
     if (t.kind != Kind.BigInt || !t.line_before || !string_equals(spelled, "0Xf_Fn")) { pass 82i32; }
+    Heap:h = (raw new_heap(DEFAULT_HEAP_BYTES)) ??! Unreachable;
     Chunk:c = raw new_chunk();
-    drop lower_script(@p, @c, source);
+    drop lower_script(@p, @c, @h, source);
     if (p.diag.code != UNSUPPORTED || p.diag.offset != 4i64) { pass 82i32; }
     pass 0i32;
 };

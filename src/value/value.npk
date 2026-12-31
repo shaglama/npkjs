@@ -66,6 +66,10 @@ pub func:is_reference_kind = bool(ValueKind:k) never fails {
         || k == ValueKind.Object || k == ValueKind.PrivateName;
 };
 
+pub func:absent_handle = bool(HeapHandle:h) never fails {
+    pass h.slot.index == 0u32 && h.generation.serial == 0u32 && h.kind == ValueKind.Empty;
+};
+
 // Check representation here. Only a lookup in the owning heap proves liveness.
 pub func:reference_value = Value?(ValueKind:k, HeapHandle:h) never fails {
     if (h.slot.index == 0u32 || h.generation.serial == 0u32 || h.kind != k

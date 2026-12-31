@@ -50,7 +50,7 @@ func:check_reuse = int32() never fails {
 };
 
 func:check_budget = int32() never fails {
-    int64:initial = #size_of<Cell>() + #size_of<HeapHandle>();
+    int64:initial = #size_of<Cell>() + #size_of<HeapHandle>() + #size_of<HeapSlot>();
     if ((raw new_heap(initial - 1i64)) != NIL || (raw new_heap(0i64)) != NIL) { pass 189i32; }
     Heap:small = (raw new_heap(initial)) ??! Unreachable;
     if ((raw allocate_slot(@small, ValueKind.String, 1i64)) != NIL
@@ -165,7 +165,7 @@ func:check_growth = int32() never fails {
     }
     // 256 complete runs of 0..15 plus a zero. The odd entries in each
     // run account for 64 of its 120 reserved bytes.
-    int64:capacity_bytes = 8192i64 * (#size_of<Cell>() + #size_of<HeapHandle>());
+    int64:capacity_bytes = 8192i64 * (#size_of<Cell>() + #size_of<HeapHandle>()) + #size_of<HeapSlot>();
     int64:payload = 256i64 * 120i64;
     if (h.roots.count != n || h.live != n || h.aux_bytes != payload
         || (raw heap_bytes(@h)) != capacity_bytes + h.aux_bytes || h.peak_bytes != (raw heap_bytes(@h))) {

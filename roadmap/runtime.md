@@ -40,7 +40,7 @@ As of 02.05 the parser chooses a [lexical goal](https://262.ecma-international.o
 
 As of 02.06, scan [numeric literals](https://262.ecma-international.org/17.0/#sec-literals-numeric-literals) before conversion. Preserve the raw span, base, decimal point or exponent marker and legacy flag. The scanner accepts decimal fractions, exponents, prefixed integers and BigInts, with separators between digits. Non-strict scripts also allow legacy leading-zero forms. A digit 8 or 9 after the leading zero selects decimal interpretation. The directive check below enforces strict-mode restrictions.
 
-As of 02.07, `--check` accepts [quoted strings](https://262.ecma-international.org/17.0/#sec-literals-string-literals), bare name references, and [templates](https://262.ecma-international.org/17.0/#sec-template-literal-lexical-components) with substitutions drawn from the current expression grammar. A bare identifier can be a tag. The original bytes remain available through the token span. Template raw values normalize source CRLF and CR to LF. Cooked values decode escapes once, preserving UTF-16 surrogates. An invalid escape leaves a tagged chunk without a cooked value and fails an untagged template. The parser recognizes an unescaped, standalone `"use strict"` or `'use strict'` in the [directive prologue](https://262.ecma-international.org/17.0/#sec-directive-prologues-and-the-use-strict-directive) and checks legacy literals, escapes and strict reserved identifiers throughout the script. Lowering rejects strings, templates and variable references before any VM effects.
+As of 02.07, `--check` accepts [quoted strings](https://262.ecma-international.org/17.0/#sec-literals-string-literals), bare name references, and [templates](https://262.ecma-international.org/17.0/#sec-template-literal-lexical-components) with substitutions drawn from the current expression grammar. A bare identifier can be a tag. The original bytes remain available through the token span. Template raw values normalize source CRLF and CR to LF. Cooked values decode escapes once, preserving UTF-16 surrogates. An invalid escape leaves a tagged chunk without a cooked value and fails an untagged template. The parser recognizes an unescaped, standalone `"use strict"` or `'use strict'` in the [directive prologue](https://262.ecma-international.org/17.0/#sec-directive-prologues-and-the-use-strict-directive) and checks legacy literals, escapes and strict reserved identifiers throughout the script. Lowering rejects tagged templates, templates with substitutions and variable references before any VM effects.
 
 As of 02.08, `--check` parses [expressions](https://262.ecma-international.org/17.0/#sec-ecmascript-language-expressions) from member access through the comma operator. It accepts calls, construction, member tags, array holes, object data properties, computed keys, shorthand and spread. A leading brace is reserved for a statement block. Parentheses allow an object literal there. A line break forbids a postfix update. Parenthesize a unary left operand of `**` and group expressions that mix `??` with `&&` or `||`.
 
@@ -54,7 +54,11 @@ Only empty and expression statements can reach the current interpreter. For exam
 
 As of 03.02, convert Number literals to binary64 in lowering. BigInt literals still stop lowering before the first effect. The VM executes `+`, `-`, `*`, `/` and `%` on Numbers. Preserve the sign of zero through underflow, negation, division and remainder. Overflow, division by zero and invalid arithmetic can produce infinities and NaN. Both `-p` and `console.log` use decimal [Number formatting](engine.md) with a special case to display `-0`. The conversion used for JavaScript strings maps either zero to `"0"`.
 
-Limit expression depth to 128 and input to 1 MiB. Treat use of undefined in arithmetic as unsupported until Number coercions land. Reject execution of increments and decrements until the VM has references.
+As of 03.04, evaluate quoted strings and untagged templates without substitutions. If either operand of `+` is a String, concatenate in source order. Convert Numbers with `number_text` and the return value of `console.log` to `"undefined"`. The shell displays strings without quotes, preserving embedded NULs and adding one LF. Replace each isolated surrogate with U+FFFD only when encoding for output. A high and low surrogate can pair across a concatenation boundary.
+
+The current [heap budget](engine.md#heap-contracts) is 64 MiB. String storage stays live until the run ends. If a reservation fails, report `LimitError` at the literal or addition operator and exit 6. A compile-time refusal produces no output. A runtime refusal preserves effects of already executed instructions.
+
+Limit expression depth to 128 and input to 1 MiB. Reject numeric conversions of known strings during lowering. Numeric arithmetic on undefined remains unsupported until Number coercions land. Reject execution of increments and decrements until the VM has references.
 
 | Invocation or input | Observable result |
 | --- | --- |
@@ -63,6 +67,9 @@ Limit expression depth to 128 and input to 1 MiB. Treat use of undefined in arit
 | `-p 'console.log(7)'` | Two lines containing `7` and `undefined`. |
 | `-e 'console.log(1); 2 + '` | Exit 1, no stdout, syntax diagnostic at EOF. |
 | `--check` on `console.log(1)` | Exit 0, empty stdout and stderr. |
+| `-p '"x" + -0'` | `x0` and LF, exit 0. |
+| `-p '"\uD83C" + "\uDF0D"'` | `🌍` and LF, exit 0. |
+| `-e 'console.log(7); +"3"'` | Exit 4 with no stdout. |
 | `-p '1/2'` | `0.5` and LF, exit 0. |
 | `-p '2147483647 + 1'` | `2147483648` and LF, exit 0. |
 | `-p '1 / (-4 % 2)'` | `-Infinity` and LF, exit 0. |

@@ -16,17 +16,6 @@ pub struct:TextValue = {
     int64:legacy_at;
 };
 
-func:append_point = NIL(List<uint16>->:units, int64:cp) never fails {
-    if (cp <= 65535i64) {
-        drop list_push(units, cp =>! uint16);
-    } else {
-        int64:n = cp - 65536i64;
-        drop list_push(units, (55296i64 + n / 1024i64) =>! uint16);
-        drop list_push(units, (56320i64 + n % 1024i64) =>! uint16);
-    }
-    pass NIL;
-};
-
 // Template raw and cooked forms both normalize source CR and CRLF to LF.
 // Escaped carriage returns are values, so they bypass this operation.
 func:normalized = Point(string:s, int64:i, int64:stop) never fails {
@@ -48,7 +37,7 @@ pub func:decode_text = TextValue(string:s, Token:t, List<uint16>->:units) never 
     int64:i = start;
     while (i < stop) decreases stop - i {
         Point:cp = raw normalized(s, i, stop);
-        drop append_point(units, cp.value);
+        drop append_utf16(units, cp.value);
         i += cp.width;
     }
     TextValue:v = TextValue{
@@ -69,7 +58,7 @@ pub func:decode_text = TextValue(string:s, Token:t, List<uint16>->:units) never 
             v.cooked_hi = -1i64;
             pass v;
         }
-        if (cp.value >= 0i64) { drop append_point(units, cp.value); }
+        if (cp.value >= 0i64) { drop append_utf16(units, cp.value); }
         i += cp.width;
     }
     v.cooked_hi = units.count;

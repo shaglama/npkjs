@@ -9,6 +9,7 @@ use "./syntax/tokens.npk".*;
 use "./syntax/scan.npk".*;
 use "./syntax/tree.npk".*;
 use "./syntax/parse.npk".*;
+use "./heap/slots.npk".*;
 use "./code/chunk.npk".*;
 use "./code/lower.npk".*;
 use "./vm/run.npk".*;
@@ -22,9 +23,10 @@ func:run_input = int32(Input->:input) never fails {
     drop index_source(input.body, @starts, @p.diag);
     if (p.diag.code == OK) { drop parse_script(@p, input.body); }
     if (p.diag.code == OK && input.mode != Mode.Check) {
+        Heap:h = (raw new_heap(DEFAULT_HEAP_BYTES)) ??! Unreachable;
         Chunk:c = raw new_chunk();
-        drop lower_script(@p, @c, input.body);
-        if (p.diag.code == OK) { drop execute(@c, input.body.len, input.mode == Mode.Print, @p.diag); }
+        drop lower_script(@p, @c, @h, input.body);
+        if (p.diag.code == OK) { drop execute(@c, @h, input.body.len, input.mode == Mode.Print, @p.diag); }
     }
     if (p.diag.code == OK) { pass OK; }
     string:category = "InternalError";
