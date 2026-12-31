@@ -359,6 +359,63 @@ func:statement_list = int64(Script->:p, SourceView->:s, Control:ctx, int64:depth
     pass body.first;
 };
 
+// CreateDynamicFunction has two independent parse goals. Bound the
+// scanner at each EOF, keeping offsets in the complete UTF-16 source.
+// Joining the two trees before resolving declarations also applies
+// signature and body early errors that need both halves.
+pub func:parse_dynamic = NIL(Script->:p, List<uint16>->:units, int64:cut) never fails {
+    SourceView:full = raw unit_view(units);
+    SourceView->:s = @full;
+    SourceView:head = SourceView{ bytes: s.bytes, units: (<-units)[0i64...cut], len: cut };
+    drop advance(p, @head, Goal.Div);
+    Token:keyword = p.look;
+    int64:root = raw node(p, Expr.Function, keyword, -1i64, -1i64);
+    drop advance(p, @head, Goal.Div);
+    Token:name = p.look;
+    drop advance(p, @head, Goal.Div);
+    if (!(raw expect(p, @head, Kind.LParen, Goal.Div, "expected '('"))) { pass NIL; }
+    p.statement_depth = 1i64;
+    int64:params = raw parameter_list(p, @head, Kind.Eof);
+    p.statement_depth = 0i64;
+    if (p.diag.code != OK) { pass NIL; }
+    if (p.look.kind != Kind.Eof) {
+        pass raw diagnose(@p.diag, SYNTAX, p.look.lo, "expected end of parameter list");
+    }
+
+    int64:boundary = s.len - 1i64;
+    SourceView:tail = SourceView{ bytes: s.bytes, units: (<-units)[0i64...boundary], len: boundary };
+    drop advance(p, @tail, Goal.Div);
+    if (!(raw expect(p, @tail, Kind.RParen, Goal.RegExp, "expected ')'"))) { pass NIL; }
+    Token:brace = p.look;
+    if (!(raw expect(p, @tail, Kind.LBrace, Goal.RegExp, "expected '{'"))) { pass NIL; }
+    Control:local = raw context(p, true);
+    Formals:list = raw formals(p, params);
+    local.non_simple = list.has_default || list.rest >= 0i64;
+    int64:first = raw statement_list(p, @tail, local, 1i64, true, false);
+    if (p.diag.code != OK) { pass NIL; }
+    if (p.look.kind != Kind.Eof) {
+        pass raw diagnose(@p.diag, SYNTAX, p.look.lo, "unexpected '}'");
+    }
+    if (p.strict) { drop strict_signature(p, s, name, params); }
+    if (p.diag.code != OK) { pass NIL; }
+    int64:block_id = raw statement_node(p, Stmt.Block, brace, first, -1i64, -1i64);
+    int64:fn = raw statement_node(p, Stmt.Function, keyword, -1i64, params, block_id);
+    p.strict = false;
+    p.nodes[root].start = root;
+    p.nodes[root].left = fn;
+    p.nodes[root].right = p.nodes.count;
+    p.body = raw statement_node(p, Stmt.Expression, keyword, root, -1i64, -1i64);
+    drop list_push(@p.roots, root);
+    drop check_declarations(p, s);
+    // "anonymous" supplies the display name only. No private name
+    // environment may hide an outer binding with that spelling.
+    if (p.diag.code == OK) {
+        int64:display = raw statement_node(p, Stmt.Binding, name, -1i64, -1i64, -1i64);
+        p.statements[fn].a = display;
+    }
+    pass NIL;
+};
+
 pub func:parse_source = NIL(Script->:p, SourceView->:s) never fails {
     // A direct eval can enter already strict. No surrounding parse
     // will check its legacy literals and reserved names on return.

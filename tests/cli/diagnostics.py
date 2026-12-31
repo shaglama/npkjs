@@ -99,6 +99,21 @@ def check_diagnostics(check, fail, work):
 
     # Generated positions count UTF-16 units, entry positions count bytes.
     # Each frame gets its own label if any source differs from the entry.
+    dynamic = "<Function:1>"
+    for source, message, location, call in (
+        ('Function("/*","*/ ) {")', "unterminated block comment", (19, 1, 20), 8),
+        ('Function("a","return }")', "unexpected '}'", (32, 3, 8), 8),
+        ('try{Function(")")}catch(e){eval("0");throw e}', "expected expression", (24, 3, 1), 12),
+    ):
+        offset, line, col = location
+        frames = [("<generated>", offset, offset, line, col), (script, call, call + 1, 1, call + 1)]
+        check([option, "--gc-stress", "-p", source], code=1,
+              error=record("SyntaxError", message, frames, label=dynamic, sources=[dynamic, "<eval>"]))
+    source = 'let f=Function("x","\'🌍\';return eval(x)");f("missing")'
+    frames = [("<generated>", 0, 7, 1, 1), ("anonymous", 41, 42, 3, 17), (script, 45, 46, 1, 44)]
+    check([option, "--gc-stress", "-p", source], code=1,
+          error=record("ReferenceError", ref, frames, label="<eval:2>", sources=["<eval:2>", dynamic, "<eval>"]))
+
     generated = "<eval:1>"
     frames = [("<generated>", 4, 4, 1, 5), ("f", 25, 26, 1, 26), (script, 36, 37, 1, 37)]
     check([option, "--gc-stress", "-p", 'function f(){let x=3;eval("var x")}f()'], code=1,

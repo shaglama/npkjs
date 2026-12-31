@@ -1178,3 +1178,29 @@ for body in ("var x", "var x=42", "var y=42", "function x(){return 3}", "var z=4
                       "function f(x,y){" + call + ";", "let f=(x=2,y=" + call + ")=>{"):
             declaration_cases.append(setup + "return typeof " + place + "};f()")
 compare_effects("eval declarations", declaration_cases)
+
+# Each constructor call gets a fresh realm. Vary the caller's own
+# strictness and local names independently of the generated body.
+constructor_cases = []
+for mode in ("", "'use strict';"):
+    for callee in ("Function", "(Function)", "F", "a[0]", "(0,F)", "new Function", "new F", "new a[0]"):
+        for params in ([], ["x"], ["x", "y"], ["x,y"], ["x=41", "y=1"], ["x", "...y"]):
+            for body in (
+                "return typeof x", "return typeof y", "return this===globalThis",
+                "'use strict';return this===undefined", "return 010", "return outer",
+                "return eval('outer')", "return (0,eval)('outer')", "return typeof local",
+                "return typeof anonymous", "arguments[0]=3;return x", "return arguments.length",
+                "return Function('return outer')()", "return (()=>outer+1)()", "let x;return x",
+                "eval('var z=42');return z",
+            ):
+                args = ",".join(map(json.dumps, [*params, body]))
+                constructor_cases.append(mode + "let x=8,y=9,outer=41,anonymous=1,F=Function;"
+                                         + "function make(...a){let outer=1,local=2;return " + callee
+                                         + "(" + args + ")}let g=make(F);console.log(typeof g);g(40,2)")
+for callee in ("Function", "new Function"):
+    for params in ("", "a", "a,", "a//", "a/*", "/*", "a)", "a,a", "a=1", "...a", "a=(", "a=()=>1",
+                   r"\u0061", "a/*x*/", "a/*\n*/", "eval", "arguments", "let", "yield", "a,,b"):
+        for body in ("", "return 42//", "*/ ) {return 1", "'use strict';return 2", "let a", "return )", "}", "/*"):
+            constructor_cases.append("let n=0;try{" + callee + "((n++," + json.dumps(params) + "),(n++,"
+                                     + json.dumps(body) + "))()}finally{console.log(n)}")
+compare_effects("Function constructor", constructor_cases)

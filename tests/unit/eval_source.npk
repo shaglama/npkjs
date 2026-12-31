@@ -17,7 +17,7 @@ func:entry = bool(Program->:p, string:s, Diagnostic->:d) never fails {
     List<int64>:starts = raw list_init::<int64>(4i64);
     drop index_source(s, @starts, d);
     Chunk:c = raw compile(@p.heap, s);
-    if (!(raw needs_eval(@c.plan))) { pass false; }
+    if (!(raw needs_compiler(@c.plan))) { pass false; }
     pass (raw register_entry(p, "eval.js", s, @starts, move(c), d)) == 0i64 && d.code == OK;
 };
 
@@ -119,11 +119,10 @@ struct:Cost = { int64:work; int64:requests; int64:bytes; };
 // Measure a successful run, then refuse each allocation, work charge
 // and the last byte of code. Retry on the same heap when the refused
 // resource can be restored. Already published pools must stay valid.
-func:retry = int32(bool:stress, Cost->:cost, int64:budget, int64:refusal, int64:space) never fails {
+func:retry = int32(string:s, bool:stress, Cost->:cost, int64:budget, int64:refusal, int64:space) never fails {
     Program:p = (raw limited_program(65536i64, space)) ??! Unreachable;
     p.heap.alloc.stress = stress;
     Diagnostic:d = raw no_error();
-    string:s = "function f(...a){return a}let a=f(function(n){return eval('var data=n,read=()=>data;added=read();()=>this[1]+added',0)},40);a[0](2)()";
     if (!(raw entry(@p, s, @d))) { pass 7i32; }
     int64:start = p.heap.alloc.requests;
     int64:before = p.code.used;
@@ -156,10 +155,79 @@ func:retry = int32(bool:stress, Cost->:cost, int64:budget, int64:refusal, int64:
     pass 0i32;
 };
 
+// A failed parse publishes only its source. An ordinary constructor
+// then returns a function pinned by the entry while more code arrives.
+// Opting into the shell does not grant the following native entry.
+func:constructor_policy = int32(bool:stress) never fails {
+    Program:p = (raw new_program(131072i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    string:s = "try{Function('/*','*/ ) {')}catch{}let x=40,F=Function;"
+        + "function make(x){return new F('n','return x+n')}let g=make(1);"
+        + "for(let i=0;i<20;i++){void Function('return 0')}g(2)";
+    if (!(raw entry(@p, s, @d))) { pass 22i32; }
+    Value:v = raw execute_shell(@p, false, @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64
+        || p.sources.count != 23i64 || p.code.units.count != 22i64
+        || !string_equals(p.sources[1i64].label, "<Function:1>")
+        || !string_equals(p.sources[2i64].label, "<Function:2>")
+        || p.sources[2i64].id != p.code.units[1i64].chunk.plan.owner
+        || !(raw collect_heap(@p.heap, NO_ROOTS))) { pass 23i32; }
+    Value:ctor = p.builtins.constructor;
+    if ((raw builtin_of(@p.heap, ctor)) != Builtin.Function || p.builtins.evaluator.kind != ValueKind.Undefined) {
+        pass 24i32;
+    }
+    discard(raw execute_program(@p, 0i64, "", @d));
+    if (d.code != UNSUPPORTED || !string_equals(d.message, "unsupported Function source")
+        || p.sources.count != 23i64 || ctor.handle.slot.index != p.builtins.constructor.handle.slot.index
+        || !(raw clean(@p)) || p.builtins.constructor.kind != ValueKind.Undefined) { pass 25i32; }
+    pass 0i32;
+};
+
+// A constructor call consumes an ordinary value and its arguments.
+// It cannot consume more arguments than were pushed.
+func:constructor_stack = int32() never fails {
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    string:s = "new Function('return 42')";
+    Chunk:c = raw compile(@h, s);
+    if ((raw verify(@c, @h, s.len)) == 0i64) { pass 26i32; }
+    for (int64:i in 0i64...c.instructions.count) {
+        if (c.instructions[i].op != Op.Construct) { continue; }
+        c.instructions[i].operand += 1i64;
+        if ((raw verify(@c, @h, s.len)) != 0i64) { pass 27i32; }
+        pass 0i32;
+    }
+    pass 28i32;
+};
+
+func:sweep = int32(string:s) never fails {
+    Cost:cost = Cost{ work: 0i64, requests: 0i64, bytes: 0i64 };
+    for (int64:mode in 0i64...2i64) {
+        bool:stress = mode != 0i64;
+        int32:status = raw retry(s, stress, @cost, DEFAULT_WORK_LIMIT, 0i64, DEFAULT_CODE_BYTES);
+        if (status != 0i32) { pass status; }
+        int64:work = cost.work;
+        int64:n = cost.requests;
+        int64:bytes = cost.bytes;
+        for (int64:i in 0i64...(work + 2i64)) {
+            status = raw retry(s, stress, @cost, i, 0i64, DEFAULT_CODE_BYTES);
+            if (status != 0i32) { pass status; }
+        }
+        for (int64:i in 1i64...(n + 1i64)) {
+            status = raw retry(s, stress, @cost, DEFAULT_WORK_LIMIT, i, DEFAULT_CODE_BYTES);
+            if (status != 0i32) { pass status; }
+        }
+        for (int64:i in (bytes - 1i64)...(bytes + 2i64)) {
+            status = raw retry(s, stress, @cost, DEFAULT_WORK_LIMIT, 0i64, i);
+            if (status != 0i32) { pass status; }
+        }
+    }
+    pass 0i32;
+};
+
 pub func:check_eval_source = int32() never fails {
     int32:status = raw staging();
     if (status != 0i32) { pass status; }
-    Cost:cost = Cost{ work: 0i64, requests: 0i64, bytes: 0i64 };
     for (int64:mode in 0i64...2i64) {
         bool:stress = mode != 0i64;
         status = raw policy(stress);
@@ -170,23 +238,15 @@ pub func:check_eval_source = int32() never fails {
         if (status != 0i32) { pass status; }
         status = raw declarations(stress);
         if (status != 0i32) { pass status; }
-        status = raw retry(stress, @cost, DEFAULT_WORK_LIMIT, 0i64, DEFAULT_CODE_BYTES);
+        status = raw constructor_policy(stress);
         if (status != 0i32) { pass status; }
-        int64:work = cost.work;
-        int64:n = cost.requests;
-        int64:bytes = cost.bytes;
-        for (int64:i in 0i64...(work + 2i64)) {
-            status = raw retry(stress, @cost, i, 0i64, DEFAULT_CODE_BYTES);
-            if (status != 0i32) { pass status; }
-        }
-        for (int64:i in 1i64...(n + 1i64)) {
-            status = raw retry(stress, @cost, DEFAULT_WORK_LIMIT, i, DEFAULT_CODE_BYTES);
-            if (status != 0i32) { pass status; }
-        }
-        for (int64:i in (bytes - 1i64)...(bytes + 2i64)) {
-            status = raw retry(stress, @cost, DEFAULT_WORK_LIMIT, 0i64, i);
-            if (status != 0i32) { pass status; }
-        }
     }
-    pass 0i32;
+    status = raw constructor_stack();
+    if (status != 0i32) { pass status; }
+    string:s = "function f(...a){return a}let a=f(function(n){return eval('var data=n,read=()=>data;added=read();()=>this[1]+added',0)},40);a[0](2)()";
+    status = raw sweep(s);
+    if (status != 0i32) { pass status; }
+    status = raw sweep("let x=40;let f=new Function('y=2','return ()=>x+y');f()()");
+    if (status != 0i32) { pass status; }
+    pass raw sweep("Function(42n)()===undefined?42:0");
 };

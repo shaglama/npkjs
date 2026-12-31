@@ -159,7 +159,7 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
                 bool:pair = raw crosses_with(@p.plan, base.left, base.right);
                 if (base.right == UNRESOLVED) {
                     string:w = raw name_value(s, base.token);
-                    if (string_equals(w, "Symbol") || string_equals(w, "Function")) {
+                    if (string_equals(w, "Symbol")) {
                         e.roles[id] = Role.Unsupported;
                     } else if (p.plan.eval_code || string_equals(w, "eval")) { pair = true; }
                 } else if (p.plan.bindings[base.right].eval_name
@@ -176,8 +176,7 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
                 && (raw global_kind(raw name_value(s, base.token))) == BindingKind.Implicit) {
                 e.roles[n.left] = Role.Unsupported;
             }
-        } else if (n.kind == Expr.Member || n.kind == Expr.Index || n.kind == Expr.Call
-            || n.kind == Expr.New || n.kind == Expr.Construct) {
+        } else if (n.kind == Expr.Member || n.kind == Expr.Index || n.kind == Expr.Call) {
             if (p.nodes[n.left].kind == Expr.Reference) { e.roles[n.left] = Role.Unsupported; }
         } else if (n.kind == Expr.Assignment || n.kind == Expr.Prefix || n.kind == Expr.Postfix
             || (n.kind == Expr.Unary && raw is_word(s, n.token, "typeof"))) {
@@ -193,6 +192,7 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
 
 func:global_kind = BindingKind(string:w) never fails {
     if (string_equals(w, "eval")) { pass BindingKind.Eval; }
+    if (string_equals(w, "Function")) { pass BindingKind.Constructor; }
     if (string_equals(w, "globalThis")) { pass BindingKind.GlobalThis; }
     if (string_equals(w, "undefined")) { pass BindingKind.Undefined; }
     if (string_equals(w, "NaN")) { pass BindingKind.NaN; }
@@ -227,7 +227,9 @@ func:copy_layouts = NIL(Script->:p, Chunk->:c, SourceView->:s) never fails {
             BindingKind:k = raw global_kind(raw name_value(s, b.token));
             // A global var redeclares the writable property. Lexical
             // declarations shadow it and a hoisted function replaces it.
-            if (k == BindingKind.GlobalThis && b.owner == GLOBAL_OBJECT && b.kind == BindingKind.Var) {
+            if (k == BindingKind.Constructor && b.owner == GLOBAL_OBJECT && b.kind == BindingKind.Var) {
+                b.kind = BindingKind.ConstructorVar;
+            } else if (k == BindingKind.GlobalThis && b.owner == GLOBAL_OBJECT && b.kind == BindingKind.Var) {
                 b.kind = k;
             } else if (raw fixed_global(k)) {
                 if (b.owner == SCRIPT_SCOPE) {
@@ -427,8 +429,9 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission-
         } else if (n.kind == Expr.Function) {
             op = Op.Closure;
             arg = p.statements[p.statements[n.left].c].scope;
-        } else if (n.kind == Expr.Call && !n.chain) {
+        } else if ((n.kind == Expr.Call && !n.chain) || n.kind == Expr.Construct || n.kind == Expr.New) {
             op = is (role == Role.Method) : Op.CallMethod : Op.Call;
+            if (n.kind != Expr.Call) { op = Op.Construct; }
             int64:item = n.right;
             while (item >= 0i64) decreases item {
                 arg += 1i64;

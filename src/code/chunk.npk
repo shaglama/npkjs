@@ -11,7 +11,7 @@ use "../heap/utf16.npk".*;
 #[derive(Copy)]
 pub enum:Op = {
     Const; Undefined; This; Log; Pop; End;
-    Body; Argument; IfDefined; StartBody; Closure; Call; Return; NextIteration;
+    Body; Argument; IfDefined; StartBody; Closure; Call; Construct; Return; NextIteration;
     Try; Catch; Throw; Finally; Resume;
     Jump; JumpFalse; And; Or; Coalesce; AndAssign; OrAssign; CoalesceAssign;
     Begin; Clear; Complete; Mark; Clause; Go; Unless; Transfer; Case; NoMatch;
@@ -181,12 +181,12 @@ func:valid_binding = bool(Plan->:q, Binding:b, Layout:l, int64:parameters) never
     }
     if (b.function != -1i64) { pass false; }
     if (b.kind == BindingKind.Var) { pass variable; }
+    if (b.kind == BindingKind.ConstructorVar) { pass b.owner == GLOBAL_OBJECT && !q.eval_code; }
     if (b.kind == BindingKind.Catch) { pass l.kind == RecordKind.Block && b.slot == 0i64; }
     if (b.kind == BindingKind.Let || b.kind == BindingKind.Const) {
         pass l.kind == RecordKind.Block || l.kind == RecordKind.Declarative;
     }
-    pass b.owner == GLOBAL_OBJECT && (b.kind == BindingKind.Implicit
-        || b.kind == BindingKind.GlobalThis || b.kind == BindingKind.Eval || raw fixed_global(b.kind));
+    pass b.owner == GLOBAL_OBJECT && (raw writable_global(b.kind) || raw fixed_global(b.kind));
 };
 
 func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
@@ -200,6 +200,7 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
     int64:remaining = MAX_SOURCE;
     bool:global_this = false;
     bool:evaluator = false;
+    bool:constructor = false;
     for (int64:i in 0i64...q.scopes.count) {
         Layout:l = q.scopes[i];
         if (!(raw valid_layout(q, i)) || l.count < 0i64 || l.count > q.bindings.count - total
@@ -245,6 +246,10 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
             if (raw free_eval_name(q, b) && b.cell < 0i64) { pass false; }
             if (raw eval_declaration(q, b) && (b.cell < 0i64 || b.eval_name)) { pass false; }
             if (b.kind == BindingKind.Eval && !b.eval_name) { pass false; }
+            if (raw constructor_binding(b)) {
+                if (constructor || b.eval_name) { pass false; }
+                constructor = true;
+            }
             if (b.eval_name) {
                 if (b.kind == BindingKind.WithBase || b.kind == BindingKind.Arguments
                     || b.kind == BindingKind.Receiver || b.kind == BindingKind.GlobalThis
@@ -470,7 +475,7 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             if (scope != parent) { pass false; }
         } else if (op == Op.GetElement || op == Op.ElementTarget || op == Op.GetMethod) {
             if (arg != 1i64 && arg != 2i64) { pass false; }
-        } else if (op == Op.Call || op == Op.CallMethod) {
+        } else if (op == Op.Call || op == Op.CallMethod || op == Op.Construct) {
             if (arg < 0i64 || arg >= count) { pass false; }
         } else if (op == Op.NextIteration) {
             if (arg != scope || entry < 0i64 || c.instructions[entry].op != Op.Enter
@@ -707,7 +712,7 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
         } else if (op == Op.Argument) {
             if (height != 1i64 || target >= 0i64) { pass 0i64; }
             height += 1i64;
-        } else if (op == Op.Call) {
+        } else if (op == Op.Call || op == Op.Construct) {
             if (height - base <= ins.operand) { pass 0i64; }
             height -= ins.operand;
         } else if (op == Op.CallMethod) {

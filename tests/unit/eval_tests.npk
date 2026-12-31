@@ -87,17 +87,24 @@ func:registered = int32(bool:stress) never fails {
     int64:a = raw add_script(@p, "first", "eval=0", @d);
     if ((raw input_binding(@p, a, "eval")) >= 0i64) { pass 9i32; }
     discard(raw execute_program(@p, a, "", @d));
-    Value:original = p.evaluator;
+    Value:original = p.builtins.evaluator;
     if (d.code != OK || !(raw collect_heap(@p.heap, NO_ROOTS))
         || (raw builtin_of(@p.heap, original)) != Builtin.Eval) { pass 10i32; }
     int64:b = raw add_script(@p, "second", "var run;run('eval')===eval && run!==eval", @d);
     Value:v = raw execute_with_runner(@p, b, "run", @d);
     if (d.code != OK || v.kind != ValueKind.Boolean || !v.boolean
-        || original.handle.slot.index != p.evaluator.handle.slot.index) { pass 11i32; }
+        || original.handle.slot.index != p.builtins.evaluator.handle.slot.index) { pass 11i32; }
     // A runner injected into a var named eval still runs fresh scripts.
     int64:c = raw add_script(@p, "third", "var eval;eval('40+2')", @d);
     v = raw execute_with_runner(@p, c, "eval", @d);
     if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64) { pass 12i32; }
+    // Explicit var declarations still accept a host-supplied value.
+    // Merely reading the global constructor must not open an input.
+    int64:implicit = raw add_script(@p, "implicit", "Function", @d);
+    int64:declared = raw add_script(@p, "declared", "var Function;Function('40+2')", @d);
+    if (d.code != OK || (raw input_binding(@p, implicit, "Function")) >= 0i64) { pass 19i32; }
+    v = raw execute_with_runner(@p, declared, "Function", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64) { pass 20i32; }
     // Supply another function with the same builtin tag. Its identity
     // differs, so the identifier call must be indirect.
     ValueResult:other = raw allocate_builtin(@p.heap, NO_ROOTS, Builtin.Eval);
@@ -106,7 +113,7 @@ func:registered = int32(bool:stress) never fails {
     p.exported = other.value;
     discard(raw execute_program(@p, c, "eval", @d));
     if (d.code != UNSUPPORTED || !string_equals(d.message, "unsupported indirect eval source")
-        || !(raw close_program(@p)) || p.evaluator.kind != ValueKind.Undefined || !(raw empty(@p.heap))) { pass 14i32; }
+        || !(raw close_program(@p)) || p.builtins.evaluator.kind != ValueKind.Undefined || !(raw empty(@p.heap))) { pass 14i32; }
     pass 0i32;
 };
 
@@ -117,7 +124,7 @@ func:retry = int32(bool:stress, int64:refusal, int64->:total) never fails {
     p.heap.alloc.stress = stress;
     Diagnostic:d = raw no_error();
     int64:a = raw add_script(@p, "entry", "var eval;eval(41+1)", @d);
-    if (a != 0i64 || d.code != OK || p.evaluator.kind != ValueKind.Undefined) { pass 15i32; }
+    if (a != 0i64 || d.code != OK || p.builtins.evaluator.kind != ValueKind.Undefined) { pass 15i32; }
     int64:start = p.heap.alloc.requests;
     if (refusal > 0i64) { p.heap.alloc.fail_at = start + refusal; }
     Value:v = raw execute_program(@p, a, "", @d);
@@ -126,7 +133,7 @@ func:retry = int32(bool:stress, int64:refusal, int64->:total) never fails {
         if (v.kind != ValueKind.Empty || d.code != LIMIT_ERROR || d.trace.sites.count != 0i64
             || p.heap.alloc.requests != start + refusal || !(raw program_ready(@p))
             || !(raw collect_heap(@p.heap, NO_ROOTS)) || !(raw verify_heap(@p.heap))
-            || !(raw valid_value(@p.heap, p.evaluator))) { pass 16i32; }
+            || !(raw valid_value(@p.heap, p.builtins.evaluator))) { pass 16i32; }
         p.heap.alloc.fail_at = 0i64;
         d = raw no_error();
         v = raw execute_program(@p, a, "", @d);

@@ -5,7 +5,7 @@
 
 **npkjs is an experimental JavaScript engine and command-line runtime written in [Nitpick](https://github.com/alternative-intelligence-cp/nitpick).** The goal is a single static executable for x86-64 Linux that can run a script, start a REPL, load modules and serve HTTP. The parser, bytecode interpreter, garbage collector and event loop will all exercise the Nitpick compiler.
 
-**Status** · The [shell](roadmap/runtime.md) runs small JavaScript programs with `var`, `let` and `const` declarations, nested blocks, assignments, `typeof`, `++` and `--`. You can calculate with Numbers and BigInts, compare values, use bitwise operators, build strings and choose a result with `?:`, `&&`, `||` or `??`. It executes `if`, `while`, `do…while`, classic `for`, `switch`, labels, `break` and `continue`. You can [throw and catch values](tests/cli/exceptions.py), [run cleanup with `finally`](tests/cli/finalizers.py), [call functions](tests/cli/functions.py), write [arrows](tests/cli/arrows.py), pass callbacks, recurse and return closures. Non-strict `with` works on [rest arrays and arguments objects](tests/cli/with_scope.py). You can [evaluate JavaScript strings](roadmap/runtime.md#eval-calls) that read and update live variables, then call the functions they return. The engine parses the whole script, verifies its bytecode and executes it without another JavaScript runtime.
+**Status** · The [shell](roadmap/runtime.md) runs small JavaScript programs with `var`, `let` and `const` declarations, nested blocks, assignments, `typeof`, `++` and `--`. You can calculate with Numbers and BigInts, compare values, use bitwise operators, build strings and choose a result with `?:`, `&&`, `||` or `??`. It executes `if`, `while`, `do…while`, classic `for`, `switch`, labels, `break` and `continue`. You can [throw and catch values](tests/cli/exceptions.py), [run cleanup with `finally`](tests/cli/finalizers.py), [call functions](tests/cli/functions.py), write [arrows](tests/cli/arrows.py), pass callbacks, recurse and return closures. Non-strict `with` works on [rest arrays and arguments objects](tests/cli/with_scope.py). You can [evaluate JavaScript strings](roadmap/runtime.md#eval-calls) that read and update live variables, or [build a function](roadmap/runtime.md#function-constructor) from parameters and a body. The engine parses the whole script, verifies its bytecode and executes it without another JavaScript runtime.
 
 The shell accepts a leading hashbang, comments, Unicode whitespace and escaped identifiers. For example, `\u0063onsole.l\u{6f}g(42)` prints `42`. The shell supplies a single-argument `console.log` intrinsic. Declaring a local `console` hides it.
 
@@ -137,7 +137,26 @@ build/O2/npkjs -p 'function make(n){let read=()=>value; eval("var value=n"); ret
 
 Direct `eval` sees the caller's local variables, strictness and `this`. Indirect calls such as `(0,eval)("x")` or `let e=eval; e("x")` see the script globals. Non-string arguments pass through unchanged.
 
-In `make`, each call adds its own `value` binding. Even the function created before `eval` can read it. Non-strict `eval` can declare `var` and functions in the caller or, for an indirect call, in the global scope. Conflicts with intervening lexical bindings throw `SyntaxError` before the string runs. Strict declarations, `let` and `const` stay local to the string. The shell's special `console.log` form in strings, non-strict eval declarations that would introduce `console` into the caller or globals, and the `Function` constructor still exit 4.
+In `make`, each call adds its own `value` binding. Even the function created before `eval` can read it. Non-strict `eval` can declare `var` and functions in the caller or, for an indirect call, in the global scope. Conflicts with intervening lexical bindings throw `SyntaxError` before the string runs. Strict declarations, `let` and `const` stay local to the string. The shell's special `console.log` form in strings and non-strict eval declarations that could shadow that shortcut still exit 4.
+
+Use `Function` or `new Function` to compile a function from strings. The last argument is the body. Earlier arguments supply the parameters. The function sees the script's globals and gets its own parameters, locals and strictness.
+
+```sh
+build/O2/npkjs -p 'let offset=2; function make(offset){return Function("x","return x+offset")} make(9)(40)'
+# 42
+build/O2/npkjs examples/differences.js
+```
+
+The [finite differences demo](examples/differences.js) compiles `n ** 3` once and samples it at six consecutive integers. Subtracting neighboring values three times gives a row of sixes.
+
+```text
+0  1  8  27  64  125
+1  7  19  37  61
+6  12  18  24
+6  6  6
+```
+
+The shell accepts primitive arguments to `Function`. Object conversion and using `new` with user-defined constructors await the object model. Only compile trusted input.
 
 A missing argument supplies `undefined`. [Default parameters](tests/cli/parameters.py) run from left to right whenever an argument is missing or explicitly `undefined`. For example, `area(7)` above uses the width for both dimensions, while `area(7, 0)` gives zero. A default can use an earlier parameter. Reading a later one throws `ReferenceError`, even when the caller supplied its value.
 
@@ -220,11 +239,11 @@ Pass `--diagnostic-json` before the input to get [one JSON record](roadmap/runti
 build/O2/npkjs --diagnostic-json -p 'function read(){return missing} read()'
 ```
 
-The command exits 1. The `ReferenceError` points to `missing` at column 24. The first frame names `read` and the second points to the script's call at column 37. The record includes UTF-16 columns and byte spans. For a failure in generated code, look for a source label such as `<eval:1>`. Generated spans use UTF-16 code units and each frame identifies its own source. The shell keeps up to 16 frames, innermost first, and sets `truncated` when it omits callers. With `--stats` the counters follow on a separate line.
+The command exits 1. The `ReferenceError` points to `missing` at column 24. The first frame names `read` and the second points to the script's call at column 37. The record includes UTF-16 columns and byte spans. For a failure in generated code, look for a source label such as `<eval:1>` or `<Function:2>`. Generated spans use UTF-16 code units and each frame identifies its own source. The shell keeps up to 16 frames, innermost first, and sets `truncated` when it omits callers. With `--stats` the counters follow on a separate line.
 
 ## Limit a run
 
-Set options before the input. The defaults are **64 MiB of guest heap** and **67,108,864 work units**. Work includes literal conversions, bytecode and the cost of operations such as copying strings. Calls share these budgets. Scripts that can use `eval` also have a 64 MiB limit on retained sources and compiled code. The current VM allows 256 active JavaScript calls and 1,048,576 combined operand and reference slots. Exceeding a limit reports `LimitError` and exits 6. Earlier output is preserved.
+Set options before the input. The defaults are **64 MiB of guest heap** and **67,108,864 work units**. Work includes literal conversions, bytecode and the cost of operations such as copying strings. Calls share these budgets. Scripts that can use `eval` or `Function` also have a 64 MiB limit on retained sources and compiled code. The current VM allows 256 active JavaScript calls and 1,048,576 combined operand and reference slots. Exceeding a limit reports `LimitError` and exits 6. Earlier output is preserved.
 
 ```sh
 build/O2/npkjs --heap-bytes 4096 --work-limit 7 -p '1+2'
@@ -256,7 +275,7 @@ Run `python3 -B tests/unit/bigint_model.py` for an optional [comparison with Pyt
 
 With Node.js installed, `python3 -B tests/unit/coercion_model.py` compares 14 [conversion results](tests/unit/coerceprobe.npk) per input for 3,540 UTF-16 strings. These include every midpoint for clamping a byte, strings containing unpaired surrogates and large signed numbers.
 
-After the suite passes, `python3 tests/cli/differential.py` optionally compares both builds with a locally installed Node.js. It checks 1,101 binding cases, 1,280 expression branches, 1,255 statement cases, 1,020 call cases, 1,000 defaults, 1,000 rest cases, 384 nested assignments, 1,177 `arguments` cases, 2,088 receiver cases, 1,920 arrow cases, 1,312 exception cases, 1,920 `finally` cases, 2,000 `with` cases, 1,216 non-string `eval` cases, 1,024 string `eval` cases, 1,288 name lookups and 1,608 declaration cases under forced collection for matching results, output order and error classes. Six results differ from Node.js v22.22.1. The comparison checks [two finalizers](roadmap/verification.md#finalizer-results), [one strict assignment](roadmap/verification.md#eval-name-lookup) and [three declaration cases](roadmap/verification.md#eval-declarations) separately against ECMAScript. The suite covers primitive comparisons, shifts, BigInt operations and special powers, plus 3,000 arithmetic expressions, 94 identifier cases, 322 numeric spellings, 289 string and template cases, 1,017 expression syntax cases, 1,040 function expression syntax cases, 480 default parameter syntax cases, 512 rest signatures, 1,136 arrow syntax cases and 577 statement syntax cases. A [test-only reader](tests/unit/textprobe.npk) compares 1,200 raw and cooked UTF-16 values with Node.js. The script also compares the exact output bytes of 2,416 string expressions.
+After the suite passes, `python3 tests/cli/differential.py` optionally compares both builds with a locally installed Node.js. It checks 1,101 binding cases, 1,280 expression branches, 1,255 statement cases, 1,020 call cases, 1,000 defaults, 1,000 rest cases, 384 nested assignments, 1,177 `arguments` cases, 2,088 receiver cases, 1,920 arrow cases, 1,312 exception cases, 1,920 `finally` cases, 2,000 `with` cases, 1,216 non-string `eval` cases, 1,024 string `eval` cases, 1,288 name lookups, 1,608 declaration cases and 1,856 `Function` constructor cases under forced collection for matching results, output order and error classes. Six results differ from Node.js v22.22.1. The comparison checks [two finalizers](roadmap/verification.md#finalizer-results), [one strict assignment](roadmap/verification.md#eval-name-lookup) and [three declaration cases](roadmap/verification.md#eval-declarations) separately against ECMAScript. The suite covers primitive comparisons, shifts, BigInt operations and special powers, plus 3,000 arithmetic expressions, 94 identifier cases, 322 numeric spellings, 289 string and template cases, 1,017 expression syntax cases, 1,040 function expression syntax cases, 480 default parameter syntax cases, 512 rest signatures, 1,136 arrow syntax cases and 577 statement syntax cases. A [test-only reader](tests/unit/textprobe.npk) compares 1,200 raw and cooked UTF-16 values with Node.js. The script also compares the exact output bytes of 2,416 string expressions.
 
 The same script checks decimal output on both sides of every positive, representable power of two. A [Number probe](tests/unit/numberprobe.npk) compares arithmetic, equality and decimal round trips on 2,624 pairs of binary64 values, including subnormals, infinities and NaNs. An independent rational model checks nondecimal output. The script also checks agreement between builds on 1,000 byte inputs.
 

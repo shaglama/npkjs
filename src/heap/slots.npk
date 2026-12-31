@@ -49,7 +49,7 @@ pub struct:SavedError = {
 };
 
 #[derive(Copy)]
-pub enum:Builtin = { None; ScriptRunner; Eval; };
+pub enum:Builtin = { None; ScriptRunner; Eval; Function; };
 
 // A non-strict eval can extend one invocation's variable record.
 // The name belongs to a published declaration and its cell is traced

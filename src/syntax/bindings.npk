@@ -51,9 +51,17 @@ func:restricted_binding = bool(string:w) never fails {
 // An initializer is an AssignmentExpression with In enabled, even
 // when the surrounding function expression is in a for header.
 pub func:parameters = int64(Script->:p, SourceView->:s) never fails {
-    Chain:args = raw new_chain();
     if (!(raw expect(p, s, Kind.LParen, Goal.Div, "expected '('"))) { pass -1i64; }
-    while (p.diag.code == OK && p.look.kind != Kind.RParen) decreases s.len - p.look.lo {
+    int64:first = raw parameter_list(p, s, Kind.RParen);
+    if (!(raw expect(p, s, Kind.RParen, Goal.RegExp, "expected ')'"))) { pass -1i64; }
+    pass first;
+};
+
+// A Function constructor supplies just FormalParameters, ending at
+// EOF. Its synthetic closing parenthesis is outside this lexical goal.
+pub func:parameter_list = int64(Script->:p, SourceView->:s, Kind:stop_kind) never fails {
+    Chain:args = raw new_chain();
+    while (p.diag.code == OK && p.look.kind != stop_kind) decreases s.len - p.look.lo {
         bool:rest = p.look.kind == Kind.Ellipsis;
         if (rest) {
             drop advance(p, s, Goal.Div);
@@ -88,7 +96,6 @@ pub func:parameters = int64(Script->:p, SourceView->:s) never fails {
         }
         drop advance(p, s, Goal.Div);
     }
-    if (!(raw expect(p, s, Kind.RParen, Goal.RegExp, "expected ')'"))) { pass -1i64; }
     pass args.first;
 };
 

@@ -92,7 +92,7 @@ A native [Program](../src/code/program.npk) owns a heap, a table of verified chu
 
 On a local call the VM checks the active code ID first. On a foreign call it uses binary search to find the owning chunk. Use that chunk for strictness, parameter and variable layouts, body entry, instructions and constants. Returns and throws restore the caller's code index before any further instruction or handler lookup. A saved completion keeps its original code index even if a different script runs the finalizer.
 
-`close_program` drops the chunks and releases the program's root scope. The scope keeps all pools, the receiver, the eval intrinsic and all exported results alive until then, including across registration and collection. Publication requires the program scope to be current. The source list stays with the host for reporting. This internal API assumes trusted host calls.
+`close_program` drops the chunks and releases the program's root scope. The scope keeps all pools, the receiver, the eval and Function intrinsics and all exported results alive until then, including across registration and collection. Publication requires the program scope to be current. The source list stays with the host for reporting. This internal API assumes trusted host calls.
 
 ### Compilation during execution
 
@@ -122,6 +122,7 @@ The current instruction record contains an opcode, one signed operand and a span
 | `StartBody b` | unchanged | Release the argument list and enter the variable and declarative records for b. |
 | `Closure b` | empty → function | Allocate a fresh closure over the active lexical context. Initialize the private name if present. |
 | `Call n` | callee and n arguments → value | Enter the closure with the last n operands as arguments. Resume at the next PC with one result. |
+| `Construct n` | callee and n arguments → value | Consume an ordinary value and its arguments. The Function intrinsic returns a fresh closure. General object construction remains pending. |
 | `LoadMethod b` | empty → receiver, callee | Keep a name reference for object environment lookup or a possible direct eval. Save its receiver or undefined. |
 | `GetMethod n` | n operands → receiver, callee | Read the indexed property once and protect the pair through argument evaluation. |
 | `CallMethod n` | receiver, callee and n arguments → value | Consume the matching method reference. Keep the receiver live through entry, defaults and execution. |
@@ -208,7 +209,7 @@ Apply the [direct eval test](https://262.ecma-international.org/17.0/#sec-functi
 
 ### Executing eval source
 
-The [CLI](../src/npkjs.npk) uses `needs_eval` after lowering. Scripts with an implicit intrinsic or a global `var eval` use [register_entry](../src/code/program.npk) to publish their existing chunk, label and line index. Other scripts use the single-chunk VM entry. Both paths parse the entry once. Only `execute_shell` enables string eval during dispatch. The ordinary native program and standalone execution paths still refuse strings. The shell grants no runner and only prints the outer completion for `-p`.
+The [CLI](../src/npkjs.npk) uses `needs_compiler` after lowering. Scripts with an implicit `eval` or `Function` binding or a global `var` redeclaration of either use [register_entry](../src/code/program.npk) to publish their existing chunk, label and line index. Other scripts use the single-chunk VM entry. Both paths parse the entry once. Only `execute_shell` enables string compilation through these intrinsics during dispatch. The ordinary native program and standalone execution paths still refuse strings. The shell grants no runner and only prints the outer completion for `-p`.
 
 The [VM](../src/vm/run.npk) suspends the call after argument effects. It records a compilation goal and copies the instruction. The next iteration calls the [guest compiler](#compilation-during-execution) after the caller's code view expires. A strict direct call starts the parser in strict mode, including the final check of literals and identifiers. The string can also supply a strict directive. Indirect calls start with no inherited strictness. See [PerformEval](https://262.ecma-international.org/17.0/#sec-performeval).
 
@@ -224,7 +225,7 @@ A generated global context has a parent link when the script needs outside stora
 
 [Lookup](../src/vm/lookup.npk) starts with the static fallback and checks any nearer `with` records. For a free eval name, follow the parent links, checking object environments and probing the index of each captured scope. Decode identifiers from their own source, using owner IDs to find sources even after failed compilations. A saved target keeps the selected code index, cell location and use-site strictness across RHS calls. Reacquire its plan before reading or writing. This also preserves the receiver for a call through a `with` property.
 
-An absent global falls back to the generated slot. A non-strict assignment target for a new name or a write to an otherwise unmentioned `globalThis` gives that cell a root in `VmRoots.realms` after the receiver. The execution keeps the source index, spelling token and hash for each added name. Only the cell survives independently of the generating context. A failed RHS leaves an implicit slot absent. A strict assignment to an unresolved name keeps an unresolvable reference through RHS effects. See the [lookup tests](verification.md#eval-name-lookup).
+An absent global falls back to the generated slot. A non-strict assignment target for a new name or a write to an otherwise unmentioned `globalThis`, `eval` or `Function` gives that cell a root in `VmRoots.realms` after the receiver. The execution keeps the source index, spelling token and hash for each added name. Only the cell survives independently of the generating context. A failed RHS leaves an implicit slot absent. A strict assignment to an unresolved name keeps an unresolvable reference through RHS effects. See the [lookup tests](verification.md#eval-name-lookup).
 
 ### Eval declarations
 
@@ -237,6 +238,16 @@ For a function with default expressions, [FunctionDeclarationInstantiation](http
 A variable layout with a possible non-strict direct call reserves one hidden captured cell per invocation. Normal script entry creates the hoisted functions with their lexical context. Reuse existing cells for redeclarations, preserving the value for a plain `var`. For a new local, [insert](../src/heap/allocate.npk) the staged cell into the invocation's table in hash order. Reserve both vectors during replacement. Each entry refers to a published declaration by owner and binding index. The collector traces each cell, including cycles through functions. The shell uses its existing added-name table for new globals absent from the entry plan.
 
 [Reference lookup](../src/vm/lookup.npk) searches nearer variable tables and `with` records in lexical order before using the static binding. Binary search locates the first matching hash. Compare decoded names to distinguish collisions. A closure created before the eval holds the same context link as one created later. A saved assignment target still names the cell selected before evaluating the right operand. See [verification](verification.md#eval-declarations).
+
+### Function constructor
+
+[CreateDynamicFunction](https://262.ecma-international.org/17.0/#sec-createdynamicfunction) specifies separate parameters and body inputs for the ordinary constructor. The [dispatcher](../src/vm/run.npk) recognizes the loaded builtin, including an alias, indexed method or `new` target. Both intrinsics are rooted lazily per program. A global `var Function` remains eligible for native input injection. An implicit read of `Function` does not open an input.
+
+The call suspends before the registry can grow. Convert each primitive argument on the operand stack, replacing one slot at a time so earlier strings remain rooted across collections. The [compiler](../src/code/program.npk) sizes the complete source before copying. Include the commas, the ASCII wrapper and its line breaks in both the 524,288-unit bound and the work charge. Preserve every UTF-16 unit, including lone surrogates. A failed guest parse retains a numbered source without publishing code.
+
+The [parser](../src/syntax/parse.npk) reads two bounded views of the same buffer. The first ends immediately after the last parameter. Resume at that offset to consume the generated closing parenthesis and opening brace. The body ends before the synthetic closing brace. Require EOF for each input. This preserves diagnostic offsets while keeping comments, tokens and statements from consuming the next delimiter. Join the parsed nodes as one function expression before declaration analysis. Apply strict signature, duplicate parameter and lexical conflict checks. Attach the display name only after resolution.
+
+The wrapper runs as a generated script linked to the entry script's lexical context, like indirect eval. Its only result is a closure. Defaults, body code and nested direct eval run later through the normal call path. Refer to [verification](verification.md#function-constructor) for ownership, source limits, scope faults and retry coverage.
 
 ### Lexical receivers
 
