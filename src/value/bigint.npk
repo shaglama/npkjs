@@ -1,5 +1,6 @@
 mod:bigint;
 
+use "../work.npk".*;
 use "./value.npk".*;
 use "./limbs.npk".*;
 use "./big_arithmetic.npk".*;
@@ -60,6 +61,9 @@ pub func:big_compare = int64?(Heap->:h, Value:x, Value:y) never fails {
 // From here to publication no guest allocation or callback is permitted.
 pub func:reserve_integer = HeapHandle(Heap->:h, RootViews:views, int64:n, int64:scratch) never fails {
     if (n < 1i64 || n > MAX_WORDS || scratch < 0i64 || scratch > MAX_WORDS) { pass NO_HANDLE; }
+    // Charge initialization of output and scratch limbs once, before
+    // storage can grow or a pressure collection can retry the request.
+    if (!(raw charge_work(@h.work, n + scratch))) { pass NO_HANDLE; }
     pass (raw allocate_slot(h, views, ValueKind.BigInt, (n + scratch) * #size_of<int64>())) ?? NO_HANDLE;
 };
 
@@ -108,13 +112,13 @@ pub func:big_binary = ValueResult(Heap->:h, RootViews:views, BigOp:op, Value:x, 
             n = is (op == BigOp.Divide) : a.used - b.used + 1i64 : b.used;
             if (b.used > 1i64) {
                 scratch = b.used + 1i64;
-                if (!(raw fits_big_work(a.bits, scratch))) { pass VALUE_LIMIT; }
+                if (!(raw charge_product(@h.work, a.bits, scratch))) { pass VALUE_LIMIT; }
             }
         }
     } else if (op == BigOp.Multiply) {
         if (a.used == 0i64) { pass raw value_ok(x); }
         if (b.used == 0i64) { pass raw value_ok(y); }
-        if (!(raw fits_big_work(a.used, b.used))) { pass VALUE_LIMIT; }
+        if (!(raw charge_product(@h.work, a.used, b.used))) { pass VALUE_LIMIT; }
         n = (a.bits + b.bits + 29i64) / 30i64;
     } else if (op == BigOp.Power) {
         if (b.negative) { pass RANGE_ERROR; }
@@ -125,7 +129,7 @@ pub func:big_binary = ValueResult(Heap->:h, RootViews:views, BigOp:op, Value:x, 
             if (b.count > MAX_WORDS * 30i64 / a.bits) { pass VALUE_LIMIT; }
             n = (a.bits * b.count + 29i64) / 30i64;
             if (b.count > 1i64) {
-                if (!(raw fits_big_work(n, n))) { pass VALUE_LIMIT; }
+                if (!(raw charge_product(@h.work, n, n))) { pass VALUE_LIMIT; }
                 scratch = n;
             }
         }
@@ -137,6 +141,8 @@ pub func:big_binary = ValueResult(Heap->:h, RootViews:views, BigOp:op, Value:x, 
             n = is (b.count >= a.bits) : 1i64 : a.used - b.count / 30i64 + 1i64;
         }
     }
+    if (n > MAX_WORDS || scratch > MAX_WORDS) { pass VALUE_LIMIT; }
+    if (!(raw charge_work(@h.work, a.used + b.used))) { pass VALUE_LIMIT; }
     RootScope:scope = raw begin_roots(h);
     defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
     Value[2]:args = [x, y];

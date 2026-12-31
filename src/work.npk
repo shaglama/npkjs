@@ -1,0 +1,39 @@
+mod:work;
+
+// A run owns a single meter from literal conversion through the last
+// instruction. These are deterministic units, independent of collection,
+// allocator retries, optimization level and elapsed time.
+pub fixed int64:DEFAULT_WORK_LIMIT = 67108864i64;
+
+pub struct:Work = {
+    sealed int64:budget;
+    sealed int64:used;
+    sealed int64:instructions;
+    sealed bool:denied;
+};
+
+pub func:new_work = Work(int64:budget) never fails
+    requires budget >= 0i64 {
+    pass Work{ budget: budget, used: 0i64, instructions: 0i64, denied: false };
+};
+
+// A failed charge consumes nothing. Test the factors before forming a
+// product so even the largest permitted allowance cannot wrap.
+pub func:charge_product = bool(Work->:w, int64:rows, int64:columns) never fails
+    requires rows >= 0i64 && columns >= 0i64 {
+    int64:remaining = w.budget - w.used;
+    w.denied = rows != 0i64 && columns > remaining / rows;
+    if (w.denied) { pass false; }
+    w.used += rows * columns;
+    pass true;
+};
+
+pub func:charge_work = bool(Work->:w, int64:amount) never fails {
+    pass raw charge_product(w, 1i64, amount);
+};
+
+pub func:begin_instruction = bool(Work->:w) never fails {
+    if (!(raw charge_work(w, 1i64))) { pass false; }
+    w.instructions += 1i64;
+    pass true;
+};

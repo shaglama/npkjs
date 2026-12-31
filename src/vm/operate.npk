@@ -1,5 +1,6 @@
 mod:operate;
 
+use "../work.npk".*;
 use "../code/chunk.npk".*;
 use "../heap/slots.npk".*;
 use "../heap/collect.npk".*;
@@ -111,7 +112,11 @@ func:numeric = ValueResult(Heap->:h, RootViews:views, Op:op, Value:a, Value:b) n
         (Op.Mul) { r = raw number_multiply(x, y); },
         (Op.Div) { r = raw number_divide(x, y); },
         (Op.Rem) { r = raw number_remainder(x, y); },
-        (Op.Power) { r = raw number_power(x, y); },
+        (Op.Power) {
+            // A fixed charge for the bounded binary64 power kernel.
+            if (!(raw charge_work(@h.work, 64i64))) { pass VALUE_LIMIT; }
+            r = raw number_power(x, y);
+        },
         (*) { r = raw bits(op, x, y); }
     }
     pass raw value_ok(raw number_value(r));

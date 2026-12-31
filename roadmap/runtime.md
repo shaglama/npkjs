@@ -30,6 +30,23 @@ Implement options incrementally. Before an option or goal is available, reject i
 
 A guest's explicit exit code supersedes normal completion. Keep test results on a separate channel. Print diagnostics on stderr in the form `<source>:<line>:<column>: <category>: <message>` for located errors, or `npkjs: <message>` otherwise. Use `<eval>` and `<stdin>` for virtual sources. Escape control bytes in labels. Add frames only for executed code. Preserve the original line, offset, phase, error class and stable code in structured output. Never log a guest object by invoking its accessors while reporting a fault.
 
+## Resource limits
+
+Before `-e`, `-p`, `--check`, `--`, a filename or `-`, the [driver](../src/driver/cli.npk) accepts the following options in any order. Each can appear once. For either numeric limit supply a separate argument of ASCII decimal digits between 0 and 9,223,372,036,854,775,807 inclusive. Missing arguments, duplicates, signs, separators and overflow are usage errors. A limit-looking token after the input selector is handled by that selector or left as a script argument.
+
+| Option | Effect |
+| --- | --- |
+| `--heap-bytes N` | Set the guest storage budget, default 67,108,864 bytes. A value below the initial footprint gives a located limit error before lowering. |
+| `--work-limit N` | Set the cumulative [work allowance](engine.md#work-accounting), default 67,108,864 units. The first unaffordable charge stops the run. |
+| `--stats` | Append one JSON line to stderr after diagnostics for a loaded input. No extra stdout. |
+| `--gc-stress` | Collect before every logical guest reservation. Omit the usual post-instruction threshold collection and the redundant retry. Verify the heap at teardown. |
+
+Work accumulates from lowering through the last instruction. A series of BigInt operations can exceed the new default even if each operation fit the previous per-operation allowance.
+
+Parsing precedes both guest budgets. `--check` validates the options and parses without creating a guest heap. Source size and nesting limits still apply. Successful syntax checks and parse errors report zero counters when requested. Usage, help, version and failures to load the input produce no counter record.
+
+The [counter record](../src/driver/stats.npk) contains integer fields. `work` counts accepted charges. `instructions` counts instructions that began, including one that throws or fails a later charge. `peakBytes` measures guest storage. `requests` counts logical reservations, `retries` counts second attempts and `collections` counts cycles through the end of execution. With statistics or stress enabled, drop the completion and constant pool, verify the heap, collect without external roots and verify again. `liveAfterGC` counts remaining live cells after this extra cycle, which is excluded from `collections`. Ordinary runs emit no counters.
+
 ## Initial vertical slice
 
 For 01, accept a sequence of expression statements separated by semicolons, with optional final semicolon. Allow decimal integers without leading zeros, whitespace, grouping, unary plus and minus, binary addition, subtraction and multiplication, and `console.log(expression)`. Recognize maximal operators so `1++2` never becomes `1 + +2`. Bind multiplication more tightly than left-associative addition and subtraction. Parse the entire script before printing anything. As of 02.03, recognize line and block comments, ECMAScript whitespace, all line terminators and an initial hashbang. External input must be valid UTF-8. Print decimal values without decoration. `console.log` appends LF and returns undefined.
@@ -56,7 +73,7 @@ The VM executes Number, BigInt, String, Boolean and null literals. `void` evalua
 
 Display Numbers with the [decimal formatter](engine.md#number-conversion) and preserve `-0`. Append `n` to the decimal output of BigInts. In JavaScript string addition the same values use `"0"` for either zero sign and omit the BigInt suffix. Concatenation of quoted strings and untagged templates without substitutions preserves all UTF-16 units. The shell displays strings without quotes, preserving embedded NULs and adding one LF. Replace each isolated surrogate with U+FFFD only when encoding for output. A high and low surrogate can pair across a concatenation boundary.
 
-The [heap budget](engine.md#heap-contracts) is 64 MiB. After an allocating instruction publishes its result, the VM checks the collection threshold. It starts at 32 MiB. Each [collection](engine.md#garbage-collection) moves it halfway from retained bytes to the limit. If a reservation would exceed the budget, [collect and retry](engine.md#allocation-and-recovery) the reservation once. A collection during an instruction also satisfies the threshold check at its end. A stale traced handle gives `InternalError`. Exhausting the heap or the BigInt work allowance reports `LimitError` and exits 6. A compile-time refusal produces no output. A runtime refusal preserves effects of already executed instructions.
+The [heap budget](engine.md#heap-contracts) defaults to 64 MiB. After an allocating instruction publishes its result, the VM checks the collection threshold. It starts at half the configured byte limit. Each [collection](engine.md#garbage-collection) moves it halfway from retained bytes to the limit. If a reservation would exceed the budget, [collect and retry](engine.md#allocation-and-recovery) the reservation once. A collection during an instruction also satisfies the threshold check at its end. A stale traced handle gives `InternalError`. Exhausting the heap or work allowance reports `LimitError` and exits 6. A compile-time refusal produces no output. A runtime refusal preserves effects of already executed instructions.
 
 Limit expression depth to 128 and input to 1 MiB. Reject execution of short-circuit operators, conditionals, increments and decrements before the first effect.
 

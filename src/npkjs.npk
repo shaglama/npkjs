@@ -2,6 +2,8 @@ mod:npkjs;
 
 use "../.tools/npk/lib/nio.npk".*;
 use "./contracts.npk".*;
+use "./work.npk".*;
+use "./driver/stats.npk".*;
 use "./source/lines.npk".*;
 use "./source/decode.npk".*;
 use "./syntax/identifier.npk".*;
@@ -16,17 +18,30 @@ use "./vm/run.npk".*;
 use "./driver/io.npk".*;
 use "./driver/cli.npk".*;
 
-func:run_input = int32(Input->:input) never fails {
+func:run_input = int32(Input->:input, Stats->:stats) never fails {
     if (input.body.len > MAX_SOURCE) { pass raw report(LIMIT_ERROR, "source exceeds 1048576 bytes"); }
     List<int64>:starts = raw list_init::<int64>(32i64);
     Script:p = raw new_script();
     drop index_source(input.body, @starts, @p.diag);
     if (p.diag.code == OK) { drop parse_script(@p, input.body); }
     if (p.diag.code == OK && input.mode != Mode.Check) {
-        Heap:h = (raw new_heap(DEFAULT_HEAP_BYTES)) ??! Unreachable;
-        Chunk:c = raw new_chunk();
-        drop lower_script(@p, @c, @h, input.body);
-        if (p.diag.code == OK) { discard(raw execute(@c, @h, input.body.len, input.mode == Mode.Print, @p.diag)); }
+        if (input.heap_bytes < (raw minimum_heap_bytes())) {
+            drop diagnose(@p.diag, LIMIT_ERROR, 0i64, "heap limit below initial footprint");
+        } else {
+            Heap:h = (raw new_heap(input.heap_bytes)) ??! Unreachable;
+            h.work = raw new_work(input.work_limit);
+            h.alloc.stress = input.stress;
+            {
+                Chunk:c = raw new_chunk();
+                drop lower_script(@p, @c, @h, input.body);
+                if (p.diag.code == OK) {
+                    discard(raw execute(@c, @h, input.body.len, input.mode == Mode.Print, @p.diag));
+                }
+            }
+            if ((input.stats || input.stress) && !(raw finish_stats(@h, stats))) {
+                pass raw report(INTERNAL, "invalid heap at teardown");
+            }
+        }
     }
     if (p.diag.code == OK) { pass OK; }
     string:category = "InternalError";
@@ -47,10 +62,13 @@ func:run_input = int32(Input->:input) never fails {
 };
 
 func:main = int32(cstring[]:argv) {
-    Input:input = Input{ mode: Mode.Run, label: "", body: "", ready: false };
+    Input:input = raw new_input();
     int32:status = raw read_args(argv, @input);
     if (status != OK || !input.ready) { exit status; }
-    exit raw run_input(@input);
+    Stats:stats = NO_STATS;
+    status = raw run_input(@input, @stats);
+    if (input.stats && !(raw send_text(raw nio_stderr_fd(), raw stats_line(stats)))) { exit IO_ERROR; }
+    exit status;
 };
 
 func:failsafe = int32(Error:e) {

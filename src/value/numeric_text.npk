@@ -1,5 +1,6 @@
 mod:numeric_text;
 
+use "../work.npk".*;
 use "./value.npk".*;
 use "./print_number.npk".*;
 use "./read_number.npk".*;
@@ -85,7 +86,10 @@ func:valid_digits = bool(Heap->:h, HeapHandle:ref, NumericSpan:d) never fails {
 };
 
 pub func:string_to_number = ValueResult(Heap->:h, Value:v) never fails {
-    if (v.kind != ValueKind.String || (raw unit_count(h, v.handle)) < 0i64) { pass INVALID_VALUE; }
+    if (v.kind != ValueKind.String) { pass INVALID_VALUE; }
+    int64:n = raw unit_count(h, v.handle);
+    if (n < 0i64) { pass INVALID_VALUE; }
+    if (!(raw charge_work(@h.work, n))) { pass VALUE_LIMIT; }
     NumericSpan?:span = raw numeric_span(h, v.handle);
     if (span == NIL) { pass raw value_ok(raw number_value(0.0f64 / 0.0f64)); }
     NumericSpan:d = span ??! Unreachable;

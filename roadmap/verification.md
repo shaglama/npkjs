@@ -42,6 +42,10 @@ The [workflow](../.github/workflows/ci.yml) runs on hosted Ubuntu for every PR a
 
 For every new CI stage prove the assertion can fail. Plant one behavior-changing error on a disposable branch built on the candidate. Open a draft against that branch's clean base. Confirm the intended stage failed for the intended reason on GitHub. Record the URL, offending edit and assertion in the real PR. Close without merge and delete the proof branch. Do not accept build failures as proof of semantic checks. A new case in an existing stage can use a local mutation and a retained regression fixture.
 
+## Values and heap checkpoint
+
+Run `python3 -B tests/limits/replay.py` immediately after `scripts/test.sh` to capture the [milestone 03 results](../research/values.md). The [CLI cases](../tests/cli/limits.py) enforce exact counters, positions, exit codes and output around both boundaries. The [Nitpick checks](../tests/limits/budgets.npk) exercise each intermediate work cutoff, verify constant and result types, force reclamation during evaluation and check that a final collection removes every cell. Refusing one charge must leave the accepted total unchanged. The [allocation checks](../tests/unit/allocation.npk) ensure that a retry never repeats a work charge.
+
 ## Heap teardown
 
 The optional [drop probe](../tests/unit/dropprobe.npk) checks whether host storage is actually returned or reused. Each of 384 iterations creates a heap with a 1 MiB text buffer, a 1 MiB BigInt magnitude and a vector of 32,768 values. Rotate between leaving all three owners live at scope exit, releasing them explicitly and sweeping them. Limit the process address space separately from the guest budget. A trap, timeout or nonzero exit is a failure.

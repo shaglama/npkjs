@@ -1,5 +1,6 @@
 mod:compare;
 
+use "../work.npk".*;
 use "./value.npk".*;
 use "./number.npk".*;
 use "./integer.npk".*;
@@ -74,6 +75,8 @@ func:mixed = ValueResult(Heap->:h, Comparison:op, Value:big, flt64:x, bool:rever
     if (c == NumberClass.NegativeInfinity) { d = 1i64; }
     else if (c == NumberClass.PositiveInfinity) { d = -1i64; }
     else {
+        // At most 35 exact 30-bit digits in a finite binary64.
+        if (!(raw charge_work(@h.work, 35i64))) { pass VALUE_LIMIT; }
         int64:i = raw slot_index(h, big.handle, ValueKind.BigInt);
         pick (h.cells[i].fields) {
             (Fields.BigInt(a)) { d = raw mixed_diff(a, x); },
@@ -81,6 +84,19 @@ func:mixed = ValueResult(Heap->:h, Comparison:op, Value:big, flt64:x, bool:rever
         }
     }
     pass raw ordered(op, is (reverse) : -d : d);
+};
+
+func:charge_comparison = bool(Heap->:h, Value:x, Value:y) never fails {
+    int64:a;
+    int64:b;
+    if (x.kind == ValueKind.String) {
+        a = raw unit_count(h, x.handle);
+        b = raw unit_count(h, y.handle);
+    } else if (x.kind == ValueKind.BigInt) {
+        a = ((raw big_shape(h, x)) ??! Unreachable).used;
+        b = ((raw big_shape(h, y)) ??! Unreachable).used;
+    } else { pass true; }
+    pass raw charge_work(@h.work, is (a < b) : a : b);
 };
 
 func:big_string = ValueResult(Heap->:h, RootViews:views, Comparison:op,
@@ -92,6 +108,7 @@ func:big_string = ValueResult(Heap->:h, RootViews:views, Comparison:op,
     ValueResult:r = raw big_from_string(h, views, s);
     if (r.status != ValueStatus.Ok) { pass r; }
     if (r.value.kind == ValueKind.Undefined) { pass raw answer(false); }
+    if (!(raw charge_comparison(h, big, r.value))) { pass VALUE_LIMIT; }
     int64:d = (raw big_compare(h, big, r.value)) ??! Unreachable;
     pass raw ordered(op, is (reverse) : -d : d);
 };
@@ -105,6 +122,7 @@ func:nullish = bool(Value:v) never fails {
 // unordered pair makes every relational predicate (even <= and >=) false.
 pub func:compare_values = ValueResult(Heap->:h, RootViews:views, Comparison:op, Value:x, Value:y) never fails {
     if (!(raw ready_value(h, x)) || !(raw ready_value(h, y))) { pass INVALID_VALUE; }
+    if (x.kind == y.kind && !(raw charge_comparison(h, x, y))) { pass VALUE_LIMIT; }
     bool:loose = op == Comparison.Loose;
     if (loose || op == Comparison.Strict || op == Comparison.SameValue || op == Comparison.SameValueZero) {
         if (x.kind == y.kind) { pass raw answer(raw same_kind(h, op, x, y)); }

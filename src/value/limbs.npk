@@ -6,12 +6,6 @@ mod:limbs;
 pub fixed int64:BASE = 1073741824i64;
 pub fixed int64:MAX_WORDS = 4294967295i64;
 
-// Temporary guard for quadratic work until the VM supplies fuel (03.11).
-// Bound the product before multiplying two potentially large counts.
-pub func:fits_big_work = bool(int64:rows, int64:columns) never fails {
-    pass rows == 0i64 || columns <= 67108864i64 / rows;
-};
-
 pub struct:Integer = {
     List<int64>:words;
     int64:used;

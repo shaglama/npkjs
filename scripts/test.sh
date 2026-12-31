@@ -32,7 +32,7 @@ for mode in O0 O2; do
 
     scripts/build.sh "-$mode" src/npkjs.npk
     python3 tests/cli/arithmetic.py "build/$mode/npkjs"
-    python3 tests/cli/check.py "build/$mode/npkjs"
+    python3 -B tests/cli/check.py "build/$mode/npkjs"
 done
 
 for mode in O0 O2; do

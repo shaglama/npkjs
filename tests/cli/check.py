@@ -1,23 +1,40 @@
 """Black-box script contract. No JavaScript runtime is needed to run the suite."""
 
+import json
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+
+from limits import check_demo, check_limits
 
 binary = Path(sys.argv[1]).resolve()
 example = Path("examples/first.js").resolve()
 checks = 0
 
 
-def check(args, output=b"", code=0, error=b"", data=b""):
+def check(args, output=b"", code=0, error=b"", data=b"", stats=None):
     global checks
     run = subprocess.run([binary, *args], cwd=work, input=data, capture_output=True, timeout=5)
-    actual = (run.returncode, run.stdout, run.stderr)
+    stderr = run.stderr
+    counters = None
+    if stats is not None:
+        fields = {"work", "instructions", "peakBytes", "requests", "retries", "collections", "liveAfterGC"}
+        if not stderr.endswith(b"\n"):
+            raise AssertionError(("missing stats", args, run))
+        prefix, sep, record = stderr[:-1].rpartition(b"\n")
+        stderr = prefix + sep
+        counters = json.loads(record)
+        if (counters.keys() != fields or any(type(v) is not int or v < 0 for v in counters.values())
+                or counters["liveAfterGC"] or counters["instructions"] > counters["work"]
+                or any(counters[k] != v for k, v in stats.items())):
+            raise AssertionError((args, stats, counters))
+    actual = (run.returncode, run.stdout, stderr)
     expected = (code, output, error)
     if actual != expected:
         raise AssertionError(f"{str(args)[:200]}: expected {expected!r}, got {actual!r}")
     checks += 1
+    return counters
 
 
 def fail(source, col, reason, code=1, category="SyntaxError", output=b""):
@@ -27,6 +44,9 @@ def fail(source, col, reason, code=1, category="SyntaxError", output=b""):
 
 with tempfile.TemporaryDirectory(dir="build") as directory:
     work = Path(directory).resolve()
+    check_limits(check)
+    (work / "--stats").write_bytes(b"console.log(42)")
+    check(["--", "--stats"], b"42\n")
     usage = b"npkjs: expected -e SOURCE, -p SOURCE, --check FILE, FILE or -\n"
     for args in ([], ["-e"], ["-p"], ["--"], ["--check"], ["--unknown"]):
         check(args, code=2, error=usage)
@@ -330,8 +350,10 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check([strings], "Hello, 🌍!\n6 × 7 = 42\nDigits 23\nSum 5\nTwo lines,\none string.\n".encode())
     operators = example.with_name("operators.js")
     check(["--check", operators])
-    check([operators], ("9007199254740992\n9007199254740993n\ntrue\nOne above 2⁶⁴ = 18446744073709551617\n"
-                        "Top byte = 202\ntrue\nfalse\n").encode())
+    operator_output = ("9007199254740992\n9007199254740993n\ntrue\nOne above 2⁶⁴ = 18446744073709551617\n"
+                       "Top byte = 202\ntrue\nfalse\n").encode()
+    check([operators], operator_output)
+    check_demo(check, operators, operator_output)
     numbers = example.with_name("numbers.js")
     check(["--check", numbers])
     check([numbers], b"0.30000000000000004\n0.3333333333333333\n9007199254740992\n"
@@ -431,7 +453,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     fail("console.log(7); +1n; 0&&1", 23, "unsupported token", 4, "Unsupported")
     fail("console.log(7); +1n; 0+", 24, "expected expression")
     fail("console.log(7); this", 17, "unsupported token", 4, "Unsupported")
-    fail("console.log(7); " + "9" * 73729 + "n", 17, "BigInt literal exceeds budget", 6, "LimitError")
+    fail("console.log(7); " + "9" * 73729 + "n", 17, "work limit exceeded", 6, "LimitError")
     for source in ("0n", "1_000n", "0xAn", "0b1_0n", "0O7n", "9" * 300 + "n"):
         check(["--check", "-"], data=source.encode())
         check(["-p", source], (str(int(source[:-1], 0)) + "n\n").encode())
@@ -492,5 +514,9 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
                              stderr=subprocess.PIPE, timeout=5)
         if run.returncode != 3 or b"cannot write standard output" not in run.stderr:
             raise AssertionError("output failure did not propagate")
+        run = subprocess.run([binary, "--stats", "-e", "1"], cwd=work, stdout=subprocess.PIPE,
+                             stderr=full, timeout=5)
+        if run.returncode != 3 or run.stdout:
+            raise AssertionError("statistics write failure did not propagate")
 
 print(f"{binary}: {checks} CLI cases, nonblocking help and failed write passed")

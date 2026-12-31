@@ -1,10 +1,12 @@
 mod:run;
 
+use "../work.npk".*;
 use "../../.tools/npk/lib/nio.npk".*;
 use "../contracts.npk".*;
 use "../driver/io.npk".*;
 use "../code/chunk.npk".*;
 use "../heap/slots.npk".*;
+use "../heap/allocate.npk".*;
 use "../heap/collect.npk".*;
 use "./operate.npk".*;
 use "../value/big_text.npk".*;
@@ -30,9 +32,9 @@ pub func:collect_vm = bool(Heap->:h, Chunk->:c, VmRoots->:vm) never fails {
     pass raw collect_heap(h, views);
 };
 
-func:failure = NIL(Diagnostic->:d, Instruction:ins, ValueStatus:status) never fails {
+func:failure = NIL(Heap->:h, Diagnostic->:d, Instruction:ins, ValueStatus:status) never fails {
     if (status == ValueStatus.Limit) {
-        drop diagnose(d, LIMIT_ERROR, ins.lo, "operation exceeds budget");
+        drop diagnose_limit(h, d, ins.lo, "operation exceeds budget");
     } else if (status == ValueStatus.TypeError) {
         if (ins.op == Op.Pos) { drop uncaught(d, GuestError.Type, ins.lo, "cannot convert BigInt to Number"); }
         else if (ins.op == Op.UnsignedShiftRight) {
@@ -48,24 +50,38 @@ func:failure = NIL(Diagnostic->:d, Instruction:ins, ValueStatus:status) never fa
 // Display preserves -0 and the BigInt suffix. JavaScript ToString uses
 // different spellings for both. The caller keeps v on the operand stack.
 func:show = NIL(Heap->:h, RootViews:views, Value:v, Instruction:ins, Diagnostic->:d) never fails {
-    string:line = "undefined\n";
-    if (v.kind == ValueKind.String) {
-        line = ((raw to_utf8(h, v.handle, Utf8Policy.Replace)) ??! Unreachable) + "\n";
-    } else if (v.kind == ValueKind.BigInt) {
+    bool:suffix = v.kind == ValueKind.BigInt;
+    if (suffix) {
         ValueResult:r = raw big_to_string(h, views, v, 10i64);
-        if (r.status != ValueStatus.Ok) { pass raw failure(d, ins, r.status); }
-        line = ((raw to_utf8(h, r.value.handle, Utf8Policy.Strict)) ??! Unreachable) + "n\n";
-    } else if (v.kind == ValueKind.Number) {
-        if ((raw number_class(v.number)) == NumberClass.NegativeZero) { line = "-0\n"; }
-        else { line = (raw number_text(v.number, 10i64)) + "\n"; }
-    } else if (v.kind == ValueKind.Boolean) {
-        line = is (v.boolean) : "true\n" : "false\n";
-    } else if (v.kind == ValueKind.Null) { line = "null\n"; }
-    else if (v.kind != ValueKind.Undefined) {
-        drop diagnose(d, INTERNAL, ins.lo, "unexpected completion value");
-        pass NIL;
+        if (r.status != ValueStatus.Ok) { pass raw failure(h, d, ins, r.status); }
+        v = r.value;
     }
-    if (!(raw send_text(raw nio_stdout_fd(), line))) { drop diagnose(d, IO_ERROR, ins.lo, "cannot write standard output"); }
+    string:line = "undefined";
+    if (v.kind == ValueKind.String) {
+        // Charge before encoding. No allocation in the guest heap
+        // intervenes between BigInt formatting and reading the text.
+        int64:n = raw unit_count(h, v.handle);
+        if (n < 0i64) { pass raw diagnose(d, INTERNAL, ins.lo, "invalid string for display"); }
+        if (!(raw charge_work(@h.work, n + (is (suffix) : 1i64 : 0i64)))) {
+            pass raw diagnose(d, LIMIT_ERROR, ins.lo, "work limit exceeded");
+        }
+        line = (raw to_utf8(h, v.handle, Utf8Policy.Replace)) ??! Unreachable;
+        if (suffix) { line = line + "n"; }
+    } else {
+        if (v.kind == ValueKind.Number) {
+            if ((raw number_class(v.number)) == NumberClass.NegativeZero) { line = "-0"; }
+            else { line = raw number_text(v.number, 10i64); }
+        } else if (v.kind == ValueKind.Boolean) {
+            line = is (v.boolean) : "true" : "false";
+        } else if (v.kind == ValueKind.Null) { line = "null"; }
+        else if (v.kind != ValueKind.Undefined) {
+            pass raw diagnose(d, INTERNAL, ins.lo, "unexpected completion value");
+        }
+        if (!(raw charge_work(@h.work, line.len))) {
+            pass raw diagnose(d, LIMIT_ERROR, ins.lo, "work limit exceeded");
+        }
+    }
+    if (!(raw send_text(raw nio_stdout_fd(), line + "\n"))) { drop diagnose(d, IO_ERROR, ins.lo, "cannot write standard output"); }
     pass NIL;
 };
 
@@ -81,6 +97,10 @@ pub func:execute = Value(Chunk->:c, Heap->:h, int64:source_len, bool:print_resul
     int64:next_gc = h.byte_limit / 2i64;
     for (int64:pc in 0i64...c.instructions.count) {
         Instruction:ins = c.instructions[pc];
+        if (!(raw begin_instruction(@h.work))) {
+            drop diagnose(d, LIMIT_ERROR, ins.lo, "work limit exceeded");
+            pass EMPTY_COMPLETION;
+        }
         Op:op = ins.op;
         if (op == Op.Const) {
             drop list_push(@vm.operands, c.constants[ins.operand]);
@@ -113,7 +133,7 @@ pub func:execute = Value(Chunk->:c, Heap->:h, int64:source_len, bool:print_resul
                 else { r = raw unary(h, views, op, b); }
             }
             if (r.status != ValueStatus.Ok) {
-                drop failure(d, ins, r.status);
+                drop failure(h, d, ins, r.status);
                 pass EMPTY_COMPLETION;
             }
             drop list_push(@vm.operands, r.value);

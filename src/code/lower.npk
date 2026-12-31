@@ -1,11 +1,13 @@
 mod:lower;
 
+use "../work.npk".*;
 use "../contracts.npk".*;
 use "../value/read_number.npk".*;
 use "../value/value.npk".*;
 use "../value/big_text.npk".*;
 use "../heap/slots.npk".*;
 use "../heap/collect.npk".*;
+use "../heap/allocate.npk".*;
 use "../heap/utf16.npk".*;
 use "../syntax/text.npk".*;
 use "../syntax/tokens.npk".*;
@@ -105,13 +107,17 @@ pub func:lower_script = NIL(Script->:p, Chunk->:c, Heap->:h, string:s) never fai
                 r = raw big_from_literal(h, views, s, t);
             }
             if (r.status != ValueStatus.Ok || r.value.kind != ValueKind.BigInt) {
-                if (r.status == ValueStatus.Limit) { drop diagnose(@p.diag, LIMIT_ERROR, t.lo, "BigInt literal exceeds budget"); }
+                if (r.status == ValueStatus.Limit) { drop diagnose_limit(h, @p.diag, t.lo, "BigInt literal exceeds budget"); }
                 else { drop diagnose(@p.diag, INTERNAL, t.lo, "invalid BigInt literal"); }
                 pass NIL;
             }
             arg = c.constants.count;
             drop list_push(@c.constants, r.value);
         } else if (n.kind == Expr.Numeric) {
+            if (!(raw charge_work(@h.work, t.hi - t.lo))) {
+                drop diagnose(@p.diag, LIMIT_ERROR, t.lo, "work limit exceeded");
+                pass NIL;
+            }
             int64:start = t.lo;
             if (t.radix != 10i64 && !t.legacy) { start += 2i64; }
             flt64:value = raw number_from_digits(s, start, t.hi, t.radix);
@@ -130,7 +136,7 @@ pub func:lower_script = NIL(Script->:p, Chunk->:c, Heap->:h, string:s) never fai
             }
             if (ref.slot.index == 0u32) {
                 if (h.alloc.invalid) { drop diagnose(@p.diag, INTERNAL, t.lo, "invalid heap reference"); }
-                else { drop diagnose(@p.diag, LIMIT_ERROR, t.lo, "string heap exhausted"); }
+                else { drop diagnose_limit(h, @p.diag, t.lo, "string length exceeds budget"); }
                 pass NIL;
             }
             arg = c.constants.count;
