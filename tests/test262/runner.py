@@ -61,12 +61,16 @@ def verdict(case, seen):
     return "pass"
 
 
-def run_variant(adapter, case, variant, source):
-    """Adapters allocate and tear down one realm per call, including on failure."""
+def variant_source(case, variant, source):
+    """Apply the same byte-preserving transformation in both runners."""
     if variant not in case["variants"]:
         raise ValueError("unknown variant")
-    if variant == "strict":
-        source = STRICT_PREFIX + source
+    return STRICT_PREFIX + source if variant == "strict" else source
+
+
+def run_variant(adapter, case, variant, source):
+    """Adapters allocate and tear down one realm per call, including on failure."""
+    source = variant_source(case, variant, source)
     files = harness(case["flags"], case["includes"])
     goal = "module" if variant == "module" else "script"
     with adapter.realm(case, variant) as realm:

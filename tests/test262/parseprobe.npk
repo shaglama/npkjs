@@ -1,0 +1,67 @@
+// Test-only script parser. No CLI, bytecode emitter, VM or guest output.
+// One fresh process per source. A recognized status must agree with the
+// single protocol record on stdout. Other failures cannot report a throw.
+mod:parseprobe;
+
+use "../../.tools/npk/lib/nio.npk".*;
+use "../../src/contracts.npk".*;
+use "../../src/driver/io.npk".*;
+use "../../src/source/decode.npk".*;
+use "../../src/source/lines.npk".*;
+use "../../src/syntax/tree.npk".*;
+use "../../src/syntax/parse.npk".*;
+
+func:main = int32(cstring[]:_~argv) {
+    string:s = "";
+    int32:status = raw load_bytes(0i32 =>! fd, @s);
+    if (status != OK) { exit status; }
+    Script:p = raw new_script();
+    List<int64>:starts = raw list_init::<int64>(8i64);
+    drop index_source(s, @starts, @p.diag);
+    if (p.diag.code != OK) { exit p.diag.code; }
+    drop parse_script(@p, s);
+
+    string:kind = "OK";
+    int64:lo = 0i64;
+    int64:hi = s.len;
+    if (p.diag.code != OK) {
+        if (p.diag.code == SYNTAX) { kind = "SyntaxError"; }
+        else if (p.diag.code == UNSUPPORTED) { kind = "Unsupported"; }
+        else { exit p.diag.code; }
+        // Diagnostics point at one Unicode scalar or a zero-width EOF.
+        lo = p.diag.offset;
+        if (lo < 0i64 || lo > s.len) { exit INTERNAL; }
+        hi = lo;
+        if (lo < s.len) {
+            Point:cp = raw from_utf8(s, lo);
+            if (cp.width < 1i64) { exit INTERNAL; }
+            hi += cp.width;
+        }
+    }
+    string:line = "npkjs-parse-v1\tparse\t" + kind + "\t" + int_to_string(lo)
+        + "\t" + int_to_string(hi) + "\n";
+    if (!(raw send_text(raw nio_stdout_fd(), line))) { exit IO_ERROR; }
+    exit p.diag.code;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (RequiresViolated)  { exit 83i32; },
+        (IntOverflow)       { exit 84i32; },
+        (CastRange)         { exit 91i32; },
+        (LimitViolated)     { exit 90i32; },
+        (OutOfBounds)       { exit 85i32; },
+        (DecreasesViolated) { exit 86i32; },
+        (ShiftRange)        { exit 87i32; },
+        (DivByZero)         { exit 88i32; },
+        (DivOverflow)       { exit 89i32; },
+        (HeapOom)           { exit 92i32; },
+        (HeapBadRequest)    { exit 93i32; },
+        (Unreachable)       { exit 94i32; },
+        (WildLeak)          { exit 95i32; },
+        (StackExhausted)    { exit 96i32; },
+        (MachineFault)      { exit 97i32; },
+        (*)                 { exit 99i32; }
+    }
+    exit 99i32;
+};

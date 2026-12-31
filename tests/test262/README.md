@@ -1,4 +1,4 @@
-# Test262 discovery
+# Test262 discovery and parser checks
 
 `scripts/test262.sh` verifies the archive and the selected PyYAML wheel, checks the runner with synthetic outcomes, builds `build/test262.jsonl` and compares its digest and counts with [the baseline](baseline.json). It never executes upstream JavaScript. Production `npkjs` does not use Python or Test262.
 
@@ -11,8 +11,56 @@ One line is one path relative to the [pinned repository](https://github.com/tc39
 * The original [.js census](../../research/baseline.md) counted 54,111 candidates. Discovery adds one extensionless file ending in `forofstatementjs` with valid test metadata and the `explicit-resource-management` feature. Keep it visible under its actual name. No claim about edition eligibility follows from discovery.
 * The archive includes 314 fixtures, including JSON, binary and extensionless dependencies. The filename marker `_FIXTURE` takes precedence over the suffix. Fixtures never become standalone passes.
 * Two module cases also carry `raw`. They run once with the module goal, unchanged source and no harness. Other raw inputs get one unchanged script variant. Ordinary scripts expand to two variants unless restricted by their flags.
-* All 103,972 variants are pending. Before running a shard, classify features against the selected edition and host. The adapter must provide a fresh realm and return an observation distinguishing test exceptions, harness errors, timeouts, unsupported features and process failures. The synthetic host in [check.py](check.py) can test these rules but cannot award an engine pass.
+* All 103,972 variants remain pending for execution. The [synthetic host](check.py) exercises realm and verdict rules independently. See [04.12](../../roadmap/steps/04-execution.md) for the first execution adapter.
+
+## Parse-only checks
+
+Run `scripts/test.sh` at the repository root. The [selection](lexical.py) lists exact paths and the allowed Test262 feature tags for each production. The [shard runner](parse_shard.py) verifies the inventory and archive digests and reads the original bytes directly from the archive. It accepts only standalone Script cases with ordinary, `onlyStrict`, `noStrict` or `raw` flags. It preserves line endings and metadata. Strict variants prepend `"use strict";\n`. Raw variants keep the original bytes.
+
+The [Nitpick probe](parseprobe.npk) parses one source per process with the same source indexer and Script parser as the CLI. It loads no harness and cannot execute the test. Its private output is one tab-separated record containing `npkjs-parse-v1`, `parse`, the outcome and two decimal byte offsets. The half-open span covers the input for `OK` (exit 0), or one Unicode scalar for `SyntaxError` (1) and `Unsupported` (4). Errors at EOF have an empty span. The [decoder](parse_adapter.py) checks the status, record, bounds and empty stderr. Unsupported syntax, timeouts, crashes, invalid UTF-8 and malformed results always fail a selected case.
+
+An upstream negative must specify `parse` and `SyntaxError`. The expected byte location is a local regression check. Each negative in the selection names a source fragment, a replacement and a byte offset within the fragment. The runner locates the last occurrence, adjusts for the strict prefix and checks the exact span. It also parses a separate copy with the fragment repaired. That control must succeed. The original stays intact and the control earns no additional Test262 count.
+
+### Edition 17 coverage by production
+
+These are sampled productions in the [ECMA-262 edition 17 lexical grammar](https://262.ecma-international.org/17.0/#sec-ecmascript-language-lexical-grammar). Counts are variants per build. Feature tags narrow the allowed metadata for the named files. Untagged files still need explicit review.
+
+| Clause | Sample | Allowed feature tags | Accepted | Syntax errors |
+| --- | --- | --- | --- | --- |
+| 12.2 | Whitespace and the Mongolian vowel separator | `u180e` | 2 | 2 |
+| 12.3 | CR, LF, LS and PS in comments and strings | — | 2 | 8 |
+| 12.4 | Comment termination | — | 4 | 2 |
+| 12.5 | Initial hashbang and line boundaries | `hashbang` | 4 | 3 |
+| 12.7 | Identifier starts, parts, escapes and reserved words | `numeric-separator-literal` | 6 | 10 |
+| 12.8 | Punctuators and invalid escapes | — | 2 | 6 |
+| 12.9.3 | Radix prefixes, separators, BigInts and strict leading zeros | `BigInt`, `numeric-separator-literal` | 12 | 20 |
+| 12.9.4 | String delimiters, escapes and strict directives | — | 5 | 4 |
+| 12.9.6 | Template substitutions, division and escapes | — | 6 | 6 |
+| 12.10 | Semicolon insertion, `for` headers and `throw` | — | 6 | 6 |
+| Total | 65 files | | 49 | 67 |
+
+The [parse baseline](parse-baseline.json) reconciles 55 ordinary, 54 strict and 7 raw variants with 103,856 pending variants. The 314 fixtures are separate. All pending paths can be recovered by subtracting the selected paths from `build/test262.jsonl`. No variants are waived. Cases outside this small reviewed set need a production and goal review as support lands. For example, `test/language/expressions/template-literal/division-after-template-tail.js` also uses regular expressions, which await [milestone 07](../../roadmap/steps/07-patterns.md). Module cases await [09.07](../../roadmap/steps/09-modules.md). The [13.01 audit](../../roadmap/steps/13-quality.md) covers unmapped clauses, optional features and later proposals.
+
+### Replaying the selection
+
+After `scripts/test.sh` builds the probes and generates the manifest, rerun just the checks with
+
+```sh
+for mode in O0 O2; do
+    PYTHONPATH="$PWD" python3 -B tests/test262/check_parse.py "build/$mode/parseprobe"
+done
+PYTHONPATH="$PWD" python3 -B tests/test262/parse_shard.py
+diff -u tests/test262/parse-baseline.json build/test262-parse.json
+```
+
+Inspect `build/O0/test262-parse.jsonl` and `build/O2/test262-parse.jsonl` for the exact path, variant, expected and observed results, local control, elapsed nanoseconds and hashes. The seed is null because selection and repairs are deterministic. Each probe has a five-second deadline. The summary excludes timings and compiler output hashes. Its selection digest covers the ordered IDs, section, transformed inputs, expected outcomes, spans and repairs. A changed digest needs review even when counts match.
+
+## Milestone 02 reproduction
+
+The [pins](../../.github/ci/pins.env) record the digests for Nitpick `2ab8d2c4`, LLVM 20.1.8, Unicode 18.0.0 and Test262 `3bdf15a6`. The [wheel hashes](../../.github/ci/requirements.txt) cover the metadata reader. With verified caches present, `scripts/test.sh` regenerated the identifier tables, manifest and parser summary offline. Both builds matched all selected cases and all 67 controls, with zero failures. The [source limits](../../src/contracts.npk) are 1 MiB and 128 levels of nesting for statements and expressions separately.
+
+In each mode `npkjs -p '2 + 3 * 4'` produced 14, `npkjs examples/first.js` printed 14, −10 and 42 on separate lines, and `npkjs --check examples/first.js` returned silently. The [CLI suite](../cli/check.py) exercises the current grammar including semicolon insertion. The optional `python3 tests/cli/differential.py` comparison passed with Node.js v22.22.1. See the [handoff](../../roadmap/STATUS.md) for the per-step checks.
 
 ## Updating pins
 
-Review the upstream guide and changes to features, flags, supported Python wheels and licenses. Update the pins, run `scripts/test262.sh` and inspect its diff. Reconcile every added and removed path with the previous manifest, including fixtures and nonstandard suffixes. Review any change to variant expansion or expected phases. Commit a new baseline only after accounting for the differences. Never derive the expected digest during a normal CI run.
+Review the upstream guide and changes to features, flags, supported Python wheels and licenses. Update the pins, run `scripts/test262.sh` and inspect its diff. Reconcile every added and removed path with the previous manifest, including fixtures and nonstandard suffixes. Review any change to variant expansion or expected phases. Rerun the parser checks against the updated inventory and review selected source changes, locations and controls. Commit new baselines only after accounting for the differences. Never derive the expected digest during a normal CI run.

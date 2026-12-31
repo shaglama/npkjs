@@ -1,0 +1,82 @@
+{
+  "by_section_per_mode": {
+    "12.10": {
+      "negative": 6,
+      "positive": 6
+    },
+    "12.2": {
+      "negative": 2,
+      "positive": 2
+    },
+    "12.3": {
+      "negative": 8,
+      "positive": 2
+    },
+    "12.4": {
+      "negative": 2,
+      "positive": 4
+    },
+    "12.5": {
+      "negative": 3,
+      "positive": 4
+    },
+    "12.7": {
+      "negative": 10,
+      "positive": 6
+    },
+    "12.8": {
+      "negative": 6,
+      "positive": 2
+    },
+    "12.9.3": {
+      "negative": 20,
+      "positive": 12
+    },
+    "12.9.4": {
+      "negative": 4,
+      "positive": 5
+    },
+    "12.9.6": {
+      "negative": 6,
+      "positive": 6
+    }
+  },
+  "by_variant": {
+    "raw": 7,
+    "sloppy": 55,
+    "strict": 54
+  },
+  "controls_per_mode": 67,
+  "discovered_paths": 54112,
+  "discovered_variants": 103972,
+  "executed": 0,
+  "fixtures": 314,
+  "manifest_sha256": "152a93c469e272ced6f2cf7caa3a9d8b46e46e34bba6f324e0682bdbaf9b2922",
+  "matched_per_mode": {
+    "negative": 67,
+    "positive": 49
+  },
+  "modes": [
+    "O0",
+    "O2"
+  ],
+  "parse_variants_per_mode": 116,
+  "pending_by_directory": {
+    "annexB": 1353,
+    "built-ins": 47703,
+    "harness": 236,
+    "intl402": 6872,
+    "language": 44901,
+    "staging": 2791
+  },
+  "pending_by_variant": {
+    "module": 847,
+    "raw": 23,
+    "sloppy": 52497,
+    "strict": 50489
+  },
+  "pending_parse": 103856,
+  "revision": "3bdf15a6e251c469fea90cc613486b84272785a7",
+  "selected_paths": 65,
+  "selection_sha256": "c323bb58b4a6fe3a762c1cfd25745e7be84f1cae76440774dcbeeecd0d960988"
+}
