@@ -8,6 +8,7 @@ use "./lexical.npk".*;
 use "./numbers.npk".*;
 use "./strings.npk".*;
 use "./expressions.npk".*;
+use "./statements.npk".*;
 use "../../src/syntax/tokens.npk".*;
 use "../../src/syntax/scan.npk".*;
 use "../../src/syntax/tree.npk".*;
@@ -27,6 +28,8 @@ func:main = int32(cstring[]:_~argv) {
     if (strings != 0i32) { exit strings; }
     int32:expressions = raw check_expressions();
     if (expressions != 0i32) { exit expressions; }
+    int32:statements = raw check_statements();
+    if (statements != 0i32) { exit statements; }
     // Neither a CRLF nor an astral character advances the column by its byte length.
     string:s = "a\r\n🌍\r1";
     List<int64>:starts = raw list_init::<int64>(1i64);

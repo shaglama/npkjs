@@ -37,11 +37,45 @@ pub struct:TextPart = {
     int64:substitution;
 };
 
+#[derive(Copy)]
+pub enum:Stmt = {
+    Empty; Expression; Block; If; While; DoWhile; For; Header; ForIn; ForOf; With;
+    Switch; Clause; Label; Break; Continue; Return; Throw; Try; Catch; Debugger;
+    Var; Let; Const; Binding; Function;
+};
+
+// Lists of statements, bindings and switch clauses use next in source order.
+// Child indices refer to statements except for expression slots. -1 is absent.
+// Expression, Return, Throw, Binding and Clause hold their expression in a.
+// If/While/With/Switch use a for the test and b for the body, c for else.
+// For pairs a Header with a body. Header has initializer statement, test
+// and step. ForIn/ForOf carry the initializer, RHS expression and body.
+// Function has name, parameter chain and block. A labelled jump keeps
+// its target label's source offset in a even after the label stack unwinds.
+#[derive(Copy)]
+pub struct:Statement = {
+    Stmt:kind;
+    Token:token;
+    int64:a;
+    int64:b;
+    int64:c;
+    int64:next;
+    bool:strict;
+};
+
+#[derive(Copy)]
+pub struct:Label = { Token:name; bool:iteration; };
+
 pub struct:Script = {
     Token:look;
     bool:strict;
     List<Node>:nodes;
+    // Top-level expression roots for the provisional arithmetic emitter.
     List<int64>:roots;
+    List<Statement>:statements;
+    int64:body;
+    List<Label>:labels;
+    Diagnostic:cover;
     List<TextPart>:parts;
     List<uint16>:units;
     Diagnostic:diag;
@@ -50,7 +84,8 @@ pub struct:Script = {
 pub func:new_script = Script() never fails {
     pass Script{
         look: raw token(Kind.Eof, 0i64, 0i64),
-        strict: false,
+        strict: false, body: -1i64, cover: raw no_error(),
+        labels: raw list_init::<Label>(4i64), statements: raw list_init::<Statement>(16i64),
         nodes: raw list_init::<Node>(32i64), roots: raw list_init::<int64>(8i64),
         parts: raw list_init::<TextPart>(4i64), units: raw list_init::<uint16>(16i64),
         diag: raw no_error()
@@ -74,4 +109,27 @@ pub func:ungroup = Node(Script->:p, int64:id) never fails {
     int64:i = id;
     while (p.nodes[i].kind == Expr.Group) decreases i { i = p.nodes[i].left; }
     pass p.nodes[i];
+};
+
+pub func:statement_node = int64(Script->:p, Stmt:kind, Token:t, int64:a, int64:b, int64:c) never fails {
+    if (p.diag.code != OK) { pass -1i64; }
+    int64:id = p.statements.count;
+    drop list_push(@p.statements, Statement{
+        kind: kind, token: t, a: a, b: b, c: c, next: -1i64, strict: p.strict
+    });
+    pass id;
+};
+
+pub struct:Chain = { int64:first; int64:last; };
+
+pub func:new_chain = Chain() never fails {
+    pass Chain{ first: -1i64, last: -1i64 };
+};
+
+pub func:append_stmt = NIL(Script->:p, Chain->:chain, int64:id) never fails {
+    if (id < 0i64) { pass NIL; }
+    if (chain.last < 0i64) { chain.first = id; }
+    else { p.statements[chain.last].next = id; }
+    chain.last = id;
+    pass NIL;
 };

@@ -52,7 +52,8 @@ pub func:target = bool(Script->:p, string:s, int64:id, Token:op) never fails {
         pass true;
     }
     if ((n.kind == Expr.Member || n.kind == Expr.Index) && !n.chain) { pass true; }
-    if (op.kind == Kind.Assign && (p.nodes[id].kind == Expr.Array || p.nodes[id].kind == Expr.Object)) {
+    if ((op.kind == Kind.Assign || raw is_word(s, op, "in") || raw is_word(s, op, "of"))
+        && (p.nodes[id].kind == Expr.Array || p.nodes[id].kind == Expr.Object)) {
         drop diagnose(@p.diag, UNSUPPORTED, op.lo, "unsupported assignment pattern");
         pass false;
     }
@@ -60,17 +61,16 @@ pub func:target = bool(Script->:p, string:s, int64:id, Token:op) never fails {
     pass false;
 };
 
-func:strict_reserved = bool(string:w) never fails {
+pub func:strict_reserved = bool(string:w) never fails {
     pass string_equals(w, "implements") || string_equals(w, "interface")
         || string_equals(w, "let") || string_equals(w, "package")
         || string_equals(w, "private") || string_equals(w, "protected")
         || string_equals(w, "public") || string_equals(w, "static") || string_equals(w, "yield");
 };
 
-// Check the whole script, including directives preceding "use strict".
-// Function bodies will need their own scope when statement parsing lands.
-pub func:strict_script = NIL(Script->:p, string:s) never fails {
-    for (int64:i in 0i64...p.nodes.count) {
+// Check a strict body, including directives preceding "use strict".
+pub func:strict_body = NIL(Script->:p, string:s, int64:start) never fails {
+    for (int64:i in start...p.nodes.count) {
         Node:n = p.nodes[i];
         if (n.kind == Expr.Numeric && n.token.legacy) {
             drop diagnose(@p.diag, SYNTAX, n.token.lo, "legacy number in strict mode");

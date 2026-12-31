@@ -33,8 +33,8 @@ func:integer_constant = int64(string:s, Token:t, Diagnostic->:diag) never fails 
 };
 
 // Recognize only the original shell intrinsic. The parser sees a normal
-// call. Suppress its callee and argument wrapper during postorder emission,
-// leaving the argument expression to emit its own instructions.
+// call. Suppress its callee during postorder emission, leaving the
+// argument expression to emit its own instructions.
 func:console_call = bool(Script->:p, string:s, Node:n) never fails {
     if (n.kind != Expr.Call || n.chain || n.right < 0i64) { pass false; }
     Node:arg = p.nodes[n.right];
@@ -48,6 +48,16 @@ func:console_call = bool(Script->:p, string:s, Node:n) never fails {
 // Node IDs increase in postorder, including for long left-associated
 // expressions. Root IDs delimit statements and hence the Pop instructions.
 pub func:lower_script = NIL(Script->:p, Chunk->:c, string:s) never fails {
+    // Child expressions inside a statement must never run as a flat script.
+    int64:id = p.body;
+    while (id >= 0i64) decreases p.statements.count - id {
+        Statement:stmt = p.statements[id];
+        if (stmt.kind != Stmt.Expression && stmt.kind != Stmt.Empty) {
+            drop diagnose(@p.diag, UNSUPPORTED, stmt.token.lo, "unsupported statement");
+            pass NIL;
+        }
+        id = stmt.next;
+    }
     buffer:intrinsic = buffer_new(p.nodes.count);
     for (int64:i in 0i64...p.nodes.count) {
         intrinsic[i] = 0u8;
@@ -56,14 +66,13 @@ pub func:lower_script = NIL(Script->:p, Chunk->:c, string:s) never fails {
             Node:member = p.nodes[n.left];
             intrinsic[member.left] = 1u8;
             intrinsic[n.left] = 1u8;
-            intrinsic[n.right] = 1u8;
             intrinsic[i] = 1u8;
         }
     }
     int64:statement = 0i64;
     for (int64:i in 0i64...p.nodes.count) {
         Node:n = p.nodes[i];
-        if (n.kind == Expr.Property || n.kind == Expr.Branches) { continue; }
+        if (n.kind == Expr.Property || n.kind == Expr.Branches || n.kind == Expr.Item) { continue; }
         Token:t = n.token;
         Op:op = Op.Const;
         int64:arg = 0i64;

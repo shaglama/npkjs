@@ -1,0 +1,82 @@
+mod:statements;
+
+use "../../src/contracts.npk".*;
+use "../../src/syntax/tree.npk".*;
+use "../../src/syntax/parse.npk".*;
+
+pub func:check_statements = int32() never fails {
+    // Both functions parse. A line break after return changes the tree.
+    Script:a = raw new_script();
+    drop parse_script(@a, "function f(){return/*\n*/42} function g(){return (42)}");
+    if (a.diag.code != OK || a.body < 0i64 || a.roots.count != 0i64) { pass 133i32; }
+    Statement:f = a.statements[a.body];
+    Statement:g = a.statements[f.next];
+    if (f.kind != Stmt.Function || g.kind != Stmt.Function || g.next != -1i64) { pass 134i32; }
+    Statement:bare = a.statements[a.statements[f.c].a];
+    Statement:valued = a.statements[a.statements[g.c].a];
+    if (bare.kind != Stmt.Return || bare.a >= 0i64 || bare.next < 0i64
+        || a.statements[bare.next].kind != Stmt.Expression) { pass 135i32; }
+    if (valued.kind != Stmt.Return || valued.next >= 0i64
+        || a.nodes[valued.a].kind != Expr.Group) { pass 136i32; }
+
+    Script:bad = raw new_script();
+    drop parse_script(@bad, "throw\nx");
+    if (bad.diag.code != SYNTAX || bad.diag.offset != 6i64
+        || !string_equals(bad.diag.message, "line break after throw")) { pass 137i32; }
+
+    Script:mode = raw new_script();
+    drop parse_script(@mode, "function f(){'use strict'\nfunction g(){}} function h(){'use\\x20strict'; with(o){}}");
+    if (mode.diag.code != OK || mode.strict) { pass 138i32; }
+    Statement:outer = mode.statements[mode.body];
+    Statement:directive = mode.statements[mode.statements[outer.c].a];
+    if (!outer.strict || !mode.statements[directive.next].strict
+        || mode.statements[outer.next].strict) { pass 139i32; }
+
+    Script:loops = raw new_script();
+    drop parse_script(@loops, "a:b:for(let i=0;i<3;i++){switch(i){case 1:continue a;default:break}}");
+    if (loops.diag.code != OK || loops.labels.count != 0i64) { pass 140i32; }
+    Statement:label = loops.statements[loops.body];
+    Statement:iteration = loops.statements[loops.statements[label.a].a];
+    Statement:header = loops.statements[iteration.a];
+    if (label.kind != Stmt.Label || iteration.kind != Stmt.For || header.kind != Stmt.Header
+        || loops.statements[header.a].kind != Stmt.Let
+        || loops.nodes[header.b].kind != Expr.Binary || loops.nodes[header.c].kind != Expr.Postfix) {
+        pass 141i32;
+    }
+    Statement:selection = loops.statements[loops.statements[iteration.b].a];
+    Statement:first = loops.statements[selection.b];
+    Statement:jump = loops.statements[first.b];
+    if (selection.kind != Stmt.Switch || first.kind != Stmt.Clause || first.a < 0i64
+        || loops.statements[first.next].a >= 0i64 || jump.kind != Stmt.Continue
+        || jump.a != label.token.lo) { pass 142i32; }
+
+    Script:steps = raw new_script();
+    drop parse_script(@steps, "for(x in a,b); for(const y of f()){} do x++; while (x) y()");
+    if (steps.diag.code != OK || steps.roots.count != 1i64) { pass 143i32; }
+    Statement:keys = steps.statements[steps.body];
+    Statement:values = steps.statements[keys.next];
+    Statement:post = steps.statements[values.next];
+    if (keys.kind != Stmt.ForIn || steps.nodes[keys.b].kind != Expr.Sequence
+        || values.kind != Stmt.ForOf || steps.statements[values.a].kind != Stmt.Const
+        || post.kind != Stmt.DoWhile || steps.statements[post.next].kind != Stmt.Expression) {
+        pass 144i32;
+    }
+
+    Script:split = raw new_script();
+    drop parse_script(@split, "x\n++y; f\n(z)\n[0]; 1\n+2");
+    if (split.diag.code != OK || split.roots.count != 4i64
+        || split.nodes[split.roots[1i64]].kind != Expr.Prefix
+        || split.nodes[split.roots[2i64]].kind != Expr.Index
+        || split.nodes[split.roots[3i64]].kind != Expr.Binary) { pass 145i32; }
+
+    Script:nested = raw new_script();
+    drop parse_script(@nested, "if(x) if(y) try{throw e} catch(e){} finally {} else debugger");
+    if (nested.diag.code != OK) { pass 146i32; }
+    Statement:test = nested.statements[nested.body];
+    Statement:inner = nested.statements[test.b];
+    Statement:handler = nested.statements[inner.b];
+    if (test.kind != Stmt.If || test.c >= 0i64 || inner.kind != Stmt.If
+        || nested.statements[inner.c].kind != Stmt.Debugger || handler.kind != Stmt.Try
+        || nested.statements[handler.b].kind != Stmt.Catch || handler.c < 0i64) { pass 147i32; }
+    pass 0i32;
+};

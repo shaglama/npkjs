@@ -1,0 +1,139 @@
+mod:control;
+
+use "../contracts.npk".*;
+use "./tokens.npk".*;
+use "./scan.npk".*;
+use "./tree.npk".*;
+use "./early.npk".*;
+use "./operators.npk".*;
+use "./expression.npk".*;
+
+// Recursive calls carry a copy. A new function starts with no active
+// loops or switches and cannot reach labels below its label_base.
+#[derive(Copy)]
+pub struct:Control = {
+    int64:loops;
+    int64:switches;
+    int64:label_base;
+    bool:can_return;
+};
+
+pub func:context = Control(Script->:p, bool:can_return) never fails {
+    pass Control{ loops: 0i64, switches: 0i64, label_base: p.labels.count, can_return: can_return };
+};
+
+pub func:can_end = bool(Token:t) never fails {
+    pass t.kind == Kind.Semi || t.kind == Kind.RBrace || t.kind == Kind.Eof || t.line_before;
+};
+
+// Call only after a complete production with a terminating semicolon.
+// Empty statements and the two separators in a for header require real tokens.
+pub func:terminate = NIL(Script->:p, string:s) never fails {
+    if (p.diag.code != OK) { pass NIL; }
+    if (p.look.kind == Kind.Semi) { drop advance(p, s, Goal.RegExp); }
+    else if (p.look.line_before && (p.look.kind == Kind.Slash || p.look.kind == Kind.SlashAssign)) {
+        // After an uninitialized binding, a slash following ASI starts
+        // the next statement. An expression would have consumed division.
+        Token:t = raw scan_token(s, p.look.lo, Goal.RegExp);
+        t.line_before = true;
+        drop accept_token(p, t);
+    }
+    else if (!(raw can_end(p.look))) {
+        drop diagnose(@p.diag, SYNTAX, p.look.lo, "expected ';' between statements");
+    }
+    pass NIL;
+};
+
+pub func:loop_start = bool(string:s, Token:t) never fails {
+    pass raw is_word(s, t, "while") || raw is_word(s, t, "do") || raw is_word(s, t, "for");
+};
+
+pub func:label_start = bool(string:s, Token:t) never fails {
+    pass t.kind == Kind.Name && (raw scan_token(s, t.hi, Goal.Div)).kind == Kind.Colon;
+};
+
+func:find_label = int64(Script->:p, string:s, Control:ctx, Token:t) never fails {
+    string:w = raw name_value(s, t);
+    if (raw always_reserved(w) || (p.strict && raw strict_reserved(w))) {
+        drop diagnose(@p.diag, SYNTAX, t.lo, "invalid label");
+        pass -1i64;
+    }
+    for (int64:i in ctx.label_base...p.labels.count) {
+        if (string_equals(w, raw name_value(s, p.labels[i].name))) { pass i; }
+    }
+    pass -1i64;
+};
+
+// In outer: inner: while (...) both labels denote the loop. A block,
+// conditional or other intervening statement breaks that relationship.
+pub func:push_labels = NIL(Script->:p, string:s, Control:ctx, int64:depth) never fails {
+    int64:base = p.labels.count;
+    while (p.diag.code == OK && raw label_start(s, p.look)) decreases s.len - p.look.lo {
+        Token:t = p.look;
+        if (depth + p.labels.count - base >= MAX_DEPTH) {
+            drop diagnose(@p.diag, LIMIT_ERROR, t.lo, "statement nesting exceeds 128");
+            pass NIL;
+        }
+        if ((raw find_label(p, s, ctx, t)) >= 0i64) {
+            drop diagnose(@p.diag, SYNTAX, t.lo, "duplicate label");
+            pass NIL;
+        }
+        if (p.diag.code != OK) { pass NIL; }
+        drop list_push(@p.labels, Label{ name: t, iteration: false });
+        drop advance(p, s, Goal.Div);
+        drop advance(p, s, Goal.RegExp);
+    }
+    if (raw loop_start(s, p.look)) {
+        for (int64:i in base...p.labels.count) { p.labels[i].iteration = true; }
+    }
+    pass NIL;
+};
+
+pub func:jump = int64(Script->:p, string:s, Control:ctx) never fails {
+    Token:t = p.look;
+    bool:again = raw is_word(s, t, "continue");
+    Stmt:kind = is (again) : Stmt.Continue : Stmt.Break;
+    drop advance(p, s, Goal.RegExp);
+    int64:name = -1i64;
+    if (p.look.kind == Kind.Name && !p.look.line_before) {
+        int64:id = raw find_label(p, s, ctx, p.look);
+        if (id < 0i64) {
+            drop diagnose(@p.diag, SYNTAX, p.look.lo, "unknown label");
+            pass -1i64;
+        }
+        if (again && !p.labels[id].iteration) {
+            drop diagnose(@p.diag, SYNTAX, p.look.lo, "continue label must name a loop");
+            pass -1i64;
+        }
+        name = p.labels[id].name.lo;
+        drop advance(p, s, Goal.RegExp);
+    } else if (ctx.loops == 0i64 && (again || ctx.switches == 0i64)) {
+        string:message = is (again) : "continue outside loop" : "break outside loop or switch";
+        drop diagnose(@p.diag, SYNTAX, t.lo, message);
+        pass -1i64;
+    }
+    drop terminate(p, s);
+    pass raw statement_node(p, kind, t, name, -1i64, -1i64);
+};
+
+pub func:abrupt = int64(Script->:p, string:s, Control:ctx) never fails {
+    Token:t = p.look;
+    bool:throwing = raw is_word(s, t, "throw");
+    if (!throwing && !ctx.can_return) {
+        drop diagnose(@p.diag, SYNTAX, t.lo, "return outside function");
+        pass -1i64;
+    }
+    // Check the restricted boundary even if the next expression would
+    // start with unsupported syntax, such as a RegExp literal.
+    Token:next = raw scan_token(s, t.hi, Goal.RegExp);
+    if (throwing && next.line_before) {
+        drop diagnose(@p.diag, SYNTAX, next.lo, "line break after throw");
+        pass -1i64;
+    }
+    drop accept_token(p, next);
+    int64:value = -1i64;
+    if (throwing || !(raw can_end(p.look))) { value = raw value_expr(p, s, SEQUENCE, true); }
+    drop terminate(p, s);
+    Stmt:kind = is (throwing) : Stmt.Throw : Stmt.Return;
+    pass raw statement_node(p, kind, t, value, -1i64, -1i64);
+};
