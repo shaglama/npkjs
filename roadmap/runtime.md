@@ -28,7 +28,7 @@ Implement options incrementally. Before an option or goal is available, reject i
 | 6 | Configured engine resource limit. |
 | 70 | Internal engine or verifier fault. Unexpected Nitpick trap codes and signals also fail the harness. |
 
-A guest's explicit exit code supersedes normal completion. Keep test results on a separate channel. Print diagnostics on stderr in the form `<source>:<line>:<column>: <category>: <message>` for located errors, or `npkjs: <message>` otherwise. Use `<eval>` and `<stdin>` for virtual sources. Escape control bytes in labels. Add frames only for executed code. Preserve the original line, offset, phase, error class and stable code in structured output. Never log a guest object by invoking its accessors while reporting a fault.
+A guest's explicit exit code supersedes normal completion. Keep test results on a separate channel. Print diagnostics on stderr in the form `<source>:<line>:<column>: <category>: <message>` for located errors, or `npkjs: <message>` otherwise. Use `<eval>` and `<stdin>` for virtual inputs and numbered `<eval:1>` labels for generated sources. Escape control bytes in labels. A failed eval parse can contribute a frame at the syntax error. Preserve the original line, offset, phase, error class and stable code in structured output. Never log a guest object by invoking its accessors while reporting a fault.
 
 ## Structured diagnostics
 
@@ -38,12 +38,12 @@ A guest's explicit exit code supersedes normal completion. Keep test results on 
 | --- | --- |
 | `phase` | `decode` for source encoding, `parse` for syntax and early checks, `compile` for lowering and initial budget checks, or `runtime` for execution. |
 | `code`, `category`, `message` | Numeric exit status, diagnostic class and display text. Explicit thrown values use `Uncaught`. JSON escaping preserves controls in the decoded message. |
-| `source` | `<eval>`, `<stdin>` or the supplied filename. Each invalid UTF-8 byte in a filename becomes U+FFFD. |
-| `offset`, `line`, `column` | Zero-based byte offset and one-based line and UTF-16 code-unit column. |
-| `frames` | Innermost first, up to 16 entries for an uncaught guest exception. Empty before execution and for host refusals. Each entry adds `function` and an exclusive byte `end` to the three location fields. |
+| `source` | `<eval>`, `<stdin>`, a supplied filename or the generated source label. Each invalid UTF-8 byte in a filename becomes U+FFFD. |
+| `offset`, `line`, `column` | Zero-based offset in bytes for external input or UTF-16 units for generated code. Lines and UTF-16 columns start at one. |
+| `frames` | Innermost first, up to 16 entries for an uncaught guest exception. Empty before execution and for host refusals. Each entry adds `function` and an exclusive `end` in the same units as its offset. If a generated source appears, each frame also gets `source`. |
 | `truncated` | True if the frame limit omitted at least one caller. |
 
-[Function names](../src/driver/diagnostics.npk) come from the decoded declaration or expression identifier. An identifier longer than 128 source bytes displays as `<long name>`. Other labels are `<script>`, `<anonymous>` and `<arrow>`. The top span is the failing token. Each caller points to the opening parenthesis of its call. A rethrown runtime error preserves its creation sites, while throwing a caught primitive starts a fresh trace. No guest method runs to obtain a name or message.
+[Function names](../src/driver/diagnostics.npk) come from the decoded declaration or expression identifier. An identifier longer than 128 source bytes displays as `<long name>`. Other labels are `<script>`, `<generated>`, `<anonymous>` and `<arrow>`. The top span is the failing token. Each caller points to the opening parenthesis of its call. A rethrown runtime error preserves its creation sites, while throwing a caught primitive starts a fresh trace. No guest method runs to obtain a name or message.
 
 ## Resource limits
 
@@ -59,7 +59,7 @@ Before `-e`, `-p`, `--check`, `--`, a filename or `-`, the [driver](../src/drive
 
 Work accumulates from lowering through the last instruction. A series of BigInt operations can exceed the new default even if each operation fit the previous per-operation allowance.
 
-Parsing precedes both guest budgets. `--check` validates the options and parses without creating a guest heap. Source size and nesting limits still apply. Successful syntax checks and parse errors report zero counters when requested. Usage, help, version and failures to load the input produce no counter record.
+Parsing the entry script precedes both guest budgets. A later `eval` shares the running budgets and charges one work unit per UTF-16 unit before copying source. The guest source limit is 524,288 units. The [registry](engine.md#compilation-during-execution) limits retained code and source storage to 64 MiB including the entry. `--check` validates the options and parses without creating a guest heap. Source size and nesting limits still apply. Successful syntax checks and parse errors report zero counters when requested. Usage, help, version and failures to load the input produce no counter record.
 
 The [counter record](../src/driver/stats.npk) contains integer fields. `work` counts accepted charges. `instructions` counts instructions that began, including one that throws or fails a later charge. `peakBytes` measures guest storage. `requests` counts logical reservations, `retries` counts second attempts and `collections` counts cycles through the end of execution. With statistics or stress enabled, drop the completion and constant pool, verify the heap, collect without external roots and verify again. `liveAfterGC` counts remaining live cells after this extra cycle, which is excluded from `collections`. Ordinary runs emit no counters.
 
@@ -135,7 +135,11 @@ The global `eval` binding is writable. A plain global `var eval` keeps the intri
 
 The caller evaluates every argument from left to right before invoking the built-in. With no arguments it returns `undefined`. It returns a non-string first argument unchanged, including the sign of zero and the identity of an object. A thrown argument prevents the call. See [PerformEval](https://262.ecma-international.org/17.0/#sec-performeval).
 
-For a String, the shell currently reports `Unsupported` at the call parenthesis and exits 4. The message distinguishes a direct reference such as `(eval)("1")` from an indirect call such as `(0,eval)("1")`. An unexecuted call has no effect. A user function named `eval` accepts strings under the usual call rules. The native [script runner](engine.md#compilation-during-execution) remains an explicit host facility.
+For a string, the shell compiles the source when the call executes. Direct eval such as `(eval)("this")` inherits the caller's strictness and receiver. An indirect call such as `(0,eval)("this")` starts with the global receiver and the default Script grammar. A `"use strict"` directive in the string applies in either case. Syntax errors and guest throws can be caught by the caller. The last nonempty completion becomes the result, or `undefined` for an empty script.
+
+The current scope check accepts self-contained code. A string can declare `let` and `const`, call functions, return closures and use its own arguments objects. Strict eval can also declare its own `var` and functions. For example, `'use strict';eval("var x=7;x")+":"+typeof x` produces `7:undefined`. See [string execution](engine.md#executing-eval-source).
+
+A free name anywhere in the string, including a reference to the caller's `arguments`, a global such as `console` or a name in an uncalled closure, currently gives `Unsupported` at the call parenthesis. Non-strict declarations targeting the enclosing variable environment also exit 4. These refusals preserve argument effects and prevent the generated script from running. The native [script runner](engine.md#compilation-during-execution) remains an explicit host facility.
 
 ### Exceptions and cleanup
 
@@ -175,7 +179,7 @@ Limit expression depth to 128 and input to 1 MiB. Async arrows, spread arguments
 | `-e 'console.log(7); 1n+1; console.log(8)'` | Print `7` and LF. TypeError at the plus sign, exit 1. |
 | `-p '2n ** -1n'` | RangeError at the exponentiation operator, exit 1. |
 | `-p 'console.log(1); 0 && eval("2")'` | Print `1` and `0` on separate lines, exit 0. |
-| `-p 'eval("2", console.log(1))'` | Print `1`, then report unsupported direct eval at the call, exit 4. |
+| `-p 'eval("2", console.log(1))'` | Print `1` and `2` on separate lines, exit 0. |
 | `-e` without an operand | Exit 2. Empty source supplied explicitly succeeds. |
 
 ## Object environments

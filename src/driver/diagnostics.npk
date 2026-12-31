@@ -6,6 +6,34 @@ use "../source/lines.npk".*;
 use "../source/view.npk".*;
 use "../syntax/identifier.npk".*;
 
+// Escape controls in filenames and uncaught values in one bounded pass
+// over the output. Repeated string concatenation would copy long prefixes.
+pub func:diagnostic_text = string(string:name) never fails {
+    int64:n = name.len;
+    for (int64:i in 0i64...name.len) {
+        if (name.ptr[i] < 32u8 || name.ptr[i] == 127u8) { n += 3i64; }
+    }
+    if (n == name.len) { pass name + ""; }
+    string:hex = "0123456789abcdef";
+    buffer:out = buffer_new(n);
+    int64:k = 0i64;
+    for (int64:i in 0i64...name.len) {
+        uint8:b = name.ptr[i];
+        if (b < 32u8 || b == 127u8) {
+            out[k] = 92u8;
+            out[k + 1i64] = 120u8;
+            out[k + 2i64] = hex.ptr[(b => int64) / 16i64];
+            out[k + 3i64] = hex.ptr[(b => int64) % 16i64];
+            k += 4i64;
+        } else {
+            out[k] = b;
+            k += 1i64;
+        }
+    }
+    string:view = string_from_bytes(out.ptr, out.len);
+    pass string_slice(view, 0i64, n) ?! Unreachable;
+};
+
 // The renderer has no heap, bytecode or guest-call interface.
 // File names may contain non-UTF-8 bytes even for a valid script.
 // Preserve valid sequences and replace each invalid byte with U+FFFD.
@@ -102,6 +130,31 @@ pub func:diagnostic_json = string(string:s, List<int64>->:starts, string:label,
         frames = frames + (raw frame_json(@input, starts, d.trace.sites[i], ""));
     }
     pass raw render(@input, starts, label, phase, category, d, frames);
+};
+
+// Keep the original shell schema if only the entry appears, even
+// when it caught an earlier generated error.
+pub func:generated_site = bool(List<Source>->:sources, Diagnostic->:d) never fails {
+    if (sources.count == 0i64 || d.source == 0i32) { pass false; }
+    int32:entry = (<-sources)[0i64].id;
+    if (d.source != entry) { pass true; }
+    for (int64:i in 0i64...d.trace.sites.count) {
+        if (d.trace.sites[i].source != entry) { pass true; }
+    }
+    pass false;
+};
+
+pub func:program_diagnostic = string?(List<Source>->:sources, string:category, Diagnostic->:d, bool:json) never fails {
+    if (json) { pass raw program_json(sources, category, d); }
+    int64:index = raw source_index(sources, d.source);
+    if (index < 0i64) { pass NIL; }
+    Source->:src = @(<-sources)[index];
+    SourceView:input = raw source_view(src);
+    if (d.offset < 0i64 || d.offset > input.len) { pass NIL; }
+    Position:p = raw source_position(@input, @src.starts, d.offset);
+    string:message = is (d.guest == GuestError.Thrown) : (raw diagnostic_text(d.message)) : (d.message + "");
+    pass (raw diagnostic_text(src.label)) + ":" + int_to_string(p.line) + ":" + int_to_string(p.column)
+        + ": " + category + ": " + message + "\n";
 };
 
 // Never decode an identifier or walk line starts against an unrelated

@@ -69,6 +69,50 @@ pub func:close_program = bool(Program->:p) never fails {
     pass true;
 };
 
+// Keep the single-chunk path and its allocation costs for scripts
+// with no way to obtain the intrinsic.
+pub func:needs_eval = bool(Plan->:q) never fails {
+    int64:id = q.scopes[GLOBAL_OBJECT].first;
+    while (id >= 0i64) decreases q.bindings.count - id {
+        Binding:b = q.bindings[id];
+        if (raw eval_binding(b)) { pass true; }
+        id = b.next;
+    }
+    pass false;
+};
+
+#[derive(Copy)]
+pub enum:SourceKind = { Script; Runner; Direct; Indirect; };
+
+#[derive(Copy)]
+pub struct:Compilation = { SourceKind:kind; bool:strict; };
+
+pub fixed Compilation:SCRIPT_INPUT = Compilation{ kind: SourceKind.Script, strict: false };
+pub fixed Compilation:RUNNER_INPUT = Compilation{ kind: SourceKind.Runner, strict: false };
+
+// A closed eval can return a closure, but it must never use a fresh
+// script's globals in place of the caller's lexical or global bindings.
+// Check every body before the first generated instruction.
+func:check_eval_scope = NIL(Script->:p, Compilation:goal) never fails {
+    int64:id = p.plan.scopes[GLOBAL_OBJECT].first;
+    while (id >= 0i64) decreases p.plan.bindings.count - id {
+        Binding:b = p.plan.bindings[id];
+        if (!p.strict && (b.kind == BindingKind.Var || b.kind == BindingKind.Function)) {
+            pass raw diagnose(@p.diag, UNSUPPORTED, b.token.lo, "unsupported non-strict eval declaration");
+        }
+        id = b.next;
+    }
+    for (int64:i in 0i64...p.nodes.count) {
+        Node:n = p.nodes[i];
+        if (n.kind == Expr.Reference && n.right == UNRESOLVED) {
+            string:message = is (goal.kind == SourceKind.Direct)
+                : "unsupported direct eval lookup" : "unsupported indirect eval lookup";
+            pass raw diagnose(@p.diag, UNSUPPORTED, n.token.lo, message);
+        }
+    }
+    pass NIL;
+};
+
 // The host may pass a previous completion to a declared global var.
 // Entry initializes fresh script records, leaving other scripts' globals
 // reachable only through their own closures.
@@ -114,7 +158,7 @@ pub func:add_script = int64(Program->:p, string:label, string:s, Diagnostic->:d)
     if (d.code != OK) { pass -1i64; }
     Source:src = Source{ id: 0i32, label: label + "", text: s + "", units: raw list_init::<uint16>(1i64),
         guest: false, starts: move(starts) };
-    pass raw publish_script(@p.code, @p.sources, @p.heap, NO_ROOTS, move(src), false, d);
+    pass raw publish_script(@p.code, @p.sources, @p.heap, NO_ROOTS, move(src), SCRIPT_INPUT, d);
 };
 
 // Copy before the first guest allocation. The source may be the only
@@ -122,11 +166,11 @@ pub func:add_script = int64(Program->:p, string:label, string:s, Diagnostic->:d)
 // without disturbing bytecode, line starts or future diagnostics.
 pub func:add_guest_script = int64(Program->:p, string:label, Value:input, Diagnostic->:d) never fails {
     if (!(raw begin_script(p, d))) { pass -1i64; }
-    pass raw compile_guest(@p.code, @p.sources, @p.heap, NO_ROOTS, label, input, false, d);
+    pass raw compile_guest(@p.code, @p.sources, @p.heap, NO_ROOTS, label, input, SCRIPT_INPUT, d);
 };
 
 func:compile_guest = int64(CodeTable->:table, List<Source>->:sources, Heap->:h, RootViews:live,
-    string:label, Value:input, bool:active, Diagnostic->:d) never fails {
+    string:label, Value:input, Compilation:goal, Diagnostic->:d) never fails {
     if (!(raw current_roots(h, table.scope))) {
         drop diagnose(d, INTERNAL, 0i64, "inactive program scope");
         pass -1i64;
@@ -146,7 +190,7 @@ func:compile_guest = int64(CodeTable->:table, List<Source>->:sources, Heap->:h, 
     drop index_units(@units, @starts);
     Source:src = Source{ id: 0i32, label: label + "", text: "", units: move(units),
         guest: true, starts: move(starts) };
-    pass raw publish_script(table, sources, h, live, move(src), active, d);
+    pass raw publish_script(table, sources, h, live, move(src), goal, d);
 };
 
 // Reserve two headers per entry to cover the slack of doubling lists.
@@ -171,24 +215,25 @@ func:fits = bool(CodeTable->:table, int64:bytes, Diagnostic->:d) never fails {
 };
 
 func:publish_script = int64(CodeTable->:table, List<Source>->:sources, Heap->:h, RootViews:live,
-    move Source:src, bool:active, Diagnostic->:d) never fails {
+    move Source:src, Compilation:goal, Diagnostic->:d) never fails {
     int64:bytes = raw source_bytes(@src);
     if (!(raw fits(table, bytes, d))) { pass -1i64; }
     Chunk:c = raw new_chunk();
-    int64:length;
     Diagnostic:problem = raw no_error();
     {
         SourceView:s = raw source_view(@src);
-        length = s.len;
         Script:tree = raw new_script();
+        tree.eval_code = goal.kind == SourceKind.Direct || goal.kind == SourceKind.Indirect;
+        tree.strict = goal.strict;
         drop parse_source(@tree, @s);
+        if (tree.diag.code == OK && tree.eval_code) { drop check_eval_scope(@tree, goal); }
         if (tree.diag.code == OK) { drop lower_with_roots(@tree, @c, h, @s, live); }
         problem = move(tree.diag);
     }
     if (problem.code != OK) {
         // A guest error during compilation can be rethrown after any
         // number of registrations. Keep the source without publishing code.
-        if (active && problem.code == UNCAUGHT) {
+        if (goal.kind != SourceKind.Script && problem.code == UNCAUGHT) {
             src.id = raw issue_code(h);
             if (src.id == 0i32) { drop diagnose(d, LIMIT_ERROR, 0i64, "code identity limit exceeded"); pass -1i64; }
             problem.source = src.id;
@@ -198,6 +243,28 @@ func:publish_script = int64(CodeTable->:table, List<Source>->:sources, Heap->:h,
         <-d = move(problem);
         pass -1i64;
     }
+    pass raw publish_chunk(table, sources, h, live, move(src), move(c), d);
+};
+
+// The shell has already decoded, parsed and lowered its first script.
+// Reuse that chunk and its line index without repeating any work charge.
+pub func:register_entry = int64(Program->:p, string:label, string:text, List<int64>->:starts,
+    move Chunk:c, Diagnostic->:d) never fails {
+    if (!(raw begin_script(p, d))) { pass -1i64; }
+    if (p.sources.count != 0i64 || c.plan.owner != p.heap.last_code || c.plan.owner <= 0i32) {
+        drop diagnose(d, INTERNAL, 0i64, "invalid program entry");
+        pass -1i64;
+    }
+    List<int64>:lines = raw list_init::<int64>(starts.count);
+    for (int64:i in 0i64...starts.count) { drop list_push(@lines, (<-starts)[i]); }
+    Source:src = Source{ id: 0i32, label: label + "", text: text + "", units: raw list_init::<uint16>(1i64),
+        guest: false, starts: move(lines) };
+    pass raw publish_chunk(@p.code, @p.sources, @p.heap, NO_ROOTS, move(src), move(c), d);
+};
+
+func:publish_chunk = int64(CodeTable->:table, List<Source>->:sources, Heap->:h, RootViews:live,
+    move Source:src, move Chunk:c, Diagnostic->:d) never fails {
+    int64:length = is (src.guest) : src.units.count : src.text.len;
     // Lowering can add implicit globals after capture analysis. A foreign
     // call cannot fall back to the caller's record zero for these names.
     int64:id = c.plan.scopes[GLOBAL_OBJECT].first;
@@ -209,7 +276,7 @@ func:publish_script = int64(CodeTable->:table, List<Source>->:sources, Heap->:h,
     List<StackMap>:maps = raw list_init::<StackMap>(c.instructions.count);
     int64:peak = raw verify_maps(@c, h, length, @maps);
     if (peak == 0i64) { drop diagnose(d, INTERNAL, 0i64, "invalid bytecode"); pass -1i64; }
-    bytes += raw code_bytes(@c, @maps);
+    int64:bytes = (raw source_bytes(@src)) + (raw code_bytes(@c, @maps));
     if (!(raw fits(table, bytes, d))) { pass -1i64; }
     if (!(raw pin_values(h, live, c.constants[0i64...c.constants.count], d))) { pass -1i64; }
     table.used += bytes;
@@ -221,9 +288,9 @@ func:publish_script = int64(CodeTable->:table, List<Source>->:sources, Heap->:h,
 };
 
 // A dispatch borrows the table itself. Take a view of one unit only
-// inside an operation that cannot append code. The CLI borrows its
-// single chunk and maps directly and never creates a registry.
-pub struct:Registry = { CodeTable->:code; List<Source>->:sources; };
+// inside an operation that cannot append code. Hosts must explicitly
+// enable eval sources, independently of granting a script runner.
+pub struct:Registry = { CodeTable->:code; List<Source>->:sources; bool:allow_eval; };
 pub struct:CodeView = { Chunk->:chunk; List<StackMap>->:maps; };
 pub struct:Dispatch = { Registry->?:program; CodeView?:single; };
 
@@ -243,11 +310,19 @@ pub func:code_count = int64(Dispatch->:code) never fails {
     pass r.code.units.count;
 };
 
-pub func:compile_active = int64(Dispatch->:code, Heap->:h, RootViews:live, Value:input, Diagnostic->:d) never fails {
+pub func:compile_active = int64(Dispatch->:code, Heap->:h, RootViews:live, Value:input, Compilation:goal, Diagnostic->:d) never fails {
     if (code.program == NIL) {
         drop diagnose(d, INTERNAL, 0i64, "missing code registry");
         pass -1i64;
     }
     Registry->:r = code.program ??! Unreachable;
-    pass raw compile_guest(r.code, r.sources, h, live, "<generated>", input, true, d);
+    string:label = "<generated>";
+    if (goal.kind != SourceKind.Runner) {
+        if (!r.allow_eval || goal.kind == SourceKind.Script) {
+            drop diagnose(d, INTERNAL, 0i64, "invalid compilation request");
+            pass -1i64;
+        }
+        label = "<eval:" + int_to_string(r.sources.count) + ">";
+    }
+    pass raw compile_guest(r.code, r.sources, h, live, label, input, goal, d);
 };

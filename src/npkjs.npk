@@ -14,6 +14,7 @@ use "./syntax/tree.npk".*;
 use "./syntax/parse.npk".*;
 use "./heap/slots.npk".*;
 use "./code/chunk.npk".*;
+use "./code/program.npk".*;
 use "./code/lower.npk".*;
 use "./vm/run.npk".*;
 use "./driver/io.npk".*;
@@ -22,6 +23,7 @@ use "./driver/cli.npk".*;
 func:run_input = int32(Input->:input, Stats->:stats) never fails {
     if (input.body.len > MAX_SOURCE) { pass raw report(LIMIT_ERROR, "source exceeds 1048576 bytes"); }
     List<int64>:starts = raw list_init::<int64>(32i64);
+    List<Source>:sources = raw list_init::<Source>(1i64);
     Script:p = raw new_script();
     string:phase = "decode";
     drop index_source(input.body, @starts, @p.diag);
@@ -34,20 +36,30 @@ func:run_input = int32(Input->:input, Stats->:stats) never fails {
         if (input.heap_bytes < (raw minimum_heap_bytes())) {
             drop diagnose(@p.diag, LIMIT_ERROR, 0i64, "heap limit below initial footprint");
         } else {
-            Heap:h = (raw new_heap(input.heap_bytes)) ??! Unreachable;
-            h.work = raw new_work(input.work_limit);
-            h.alloc.stress = input.stress;
+            Program:program = (raw new_program(input.heap_bytes)) ??! Unreachable;
+            program.heap.work = raw new_work(input.work_limit);
+            program.heap.alloc.stress = input.stress;
             {
                 Chunk:c = raw new_chunk();
-                drop lower_script(@p, @c, @h, input.body);
+                drop lower_script(@p, @c, @program.heap, input.body);
                 if (p.diag.code == OK) {
-                    phase = "runtime";
-                    discard(raw execute(@c, @h, input.body.len, input.mode == Mode.Print, @p.diag));
+                    bool:print_result = input.mode == Mode.Print;
+                    if (raw needs_eval(@c.plan)) {
+                        if ((raw register_entry(@program, input.label, input.body, @starts, move(c), @p.diag)) >= 0i64) {
+                            phase = "runtime";
+                            discard(raw execute_shell(@program, print_result, @p.diag));
+                        }
+                    } else {
+                        phase = "runtime";
+                        discard(raw execute(@c, @program.heap, input.body.len, print_result, @p.diag));
+                    }
                 }
             }
-            if ((input.stats || input.stress) && !(raw finish_stats(@h, stats))) {
+            if (!(raw close_program(@program))) { pass raw report(INTERNAL, "invalid program at teardown"); }
+            if ((input.stats || input.stress) && !(raw finish_stats(@program.heap, stats))) {
                 pass raw report(INTERNAL, "invalid heap at teardown");
             }
+            sources = move(program.sources);
         }
     }
     if (p.diag.code == OK) { pass OK; }
@@ -59,7 +71,11 @@ func:run_input = int32(Input->:input, Stats->:stats) never fails {
     if (p.diag.code == LIMIT_ERROR) { category = "LimitError"; }
     if (p.diag.code == IO_ERROR) { category = "InputOutputError"; }
     string:msg;
-    if (input.json) {
+    if (raw generated_site(@sources, @p.diag)) {
+        string?:rendered = raw program_diagnostic(@sources, category, @p.diag, input.json);
+        if (rendered == NIL) { pass raw report(INTERNAL, "invalid diagnostic source"); }
+        msg = move(rendered) ??! Unreachable;
+    } else if (input.json) {
         msg = raw diagnostic_json(input.body, @starts, input.label, phase, category, @p.diag);
     } else {
         if (p.diag.guest == GuestError.Thrown) { p.diag.message = raw diagnostic_text(p.diag.message); }

@@ -500,7 +500,7 @@ console.log(JSON.stringify(inputs.map(source => {
     const context = { console: { log(x) { out.push(show(x)); } } };
     let error = null;
     try { out.push(show(new Script(source).runInNewContext(context))); }
-    catch (e) { error = e.name; }
+    catch (e) { error = e?.name ?? 'Uncaught'; }
     return [out.map(x => x + '\\n').join(''), error];
 })));
 """
@@ -1086,3 +1086,28 @@ for callee in ("eval", "(eval)", "e", "a[0]"):
                               + ");console.log(typeof eval);console.log(x);return "
                               + ("r===" + arg if arg in ("e", "a") else "r") + "}f(eval)")
 compare_effects("eval", eval_cases)
+
+# String eval runs in a fresh context for each comparison. Include
+# syntax errors, completions and argument effects before compilation.
+string_cases = []
+for strict in ("", "'use strict';"):
+    for callee in ("eval", "(eval)", r"\u0065val", "(0,eval)", "e", "a[0]"):
+        for body in (
+            "", "1;let a=3", "null", "-0", "2n**65n", "let x=40;x+2", "let undefined=3;undefined",
+            "let g=n=>n?n*g(n-1):1;g(6)", "let x=0;for(;x<20;x++);x", "throw 4", "let x=x",
+            "try{throw 2}catch(e){e+5}", "1n+1", ")", "010", "'use strict';010", "return 3",
+            "'use strict';var x=42;x", "'use strict';function f(n){return n+1}f(41)", "'🌍';\r\n'雪'",
+        ):
+            for effect in ("", ",console.log(1)", ",missing", ",a[0]=0"):
+                call = f"{callee}({json.dumps(body)}{effect})"
+                string_cases.append(strict + "function f(...a){let e=eval;try{return " + call
+                                    + "}finally{console.log(2)}}f(eval)")
+
+for strict in ("", "'use strict';"):
+    for callee in ("eval", "((eval))", "e", "(0,eval)"):
+        for body in ("this", "(()=>this)()", "let a=this;a", "(function(){return this})()"):
+            for call in ("f()", "a[0]()"):
+                string_cases.append(strict + "function pack(...a){return a}function f(){let e=eval;return "
+                                    + callee + "(" + json.dumps(body) + ")}let a=pack(f),r=" + call
+                                    + ";r===a?1:r===this?2:r===undefined?3:4")
+compare_effects("eval source", string_cases)

@@ -1,0 +1,136 @@
+mod:eval_source;
+
+use "./compile.npk".*;
+use "../../src/contracts.npk".*;
+use "../../src/work.npk".*;
+use "../../src/source/lines.npk".*;
+use "../../src/code/chunk.npk".*;
+use "../../src/code/program.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/vm/run.npk".*;
+
+func:entry = bool(Program->:p, string:s, Diagnostic->:d) never fails {
+    List<int64>:starts = raw list_init::<int64>(4i64);
+    drop index_source(s, @starts, d);
+    Chunk:c = raw compile(@p.heap, s);
+    if (!(raw needs_eval(@c.plan))) { pass false; }
+    pass (raw register_entry(p, "eval.js", s, @starts, move(c), d)) == 0i64 && d.code == OK;
+};
+
+func:clean = bool(Program->:p) never fails {
+    pass raw program_ready(p) && raw verify_heap(@p.heap) && raw close_program(p)
+        && p.heap.roots.count == 0i64 && !(raw scope_active(@p.heap)) && !p.heap.alloc.invalid
+        && raw collect_heap(@p.heap, NO_ROOTS) && p.heap.live == 0i64 && p.heap.aux_bytes == 0i64
+        && raw verify_heap(@p.heap);
+};
+
+// The first call must inherit strictness. The second starts a new
+// Script grammar. A syntax error consumes a source ID but no code slot.
+func:policy = int32(bool:stress) never fails {
+    Program:p = (raw new_program(65536i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    string:s = "'use strict';let n=0;try{eval('010')}catch{n=34}n+(0,eval)('010')";
+    if (!(raw entry(@p, s, @d))) { pass 1i32; }
+    Value:v = raw execute_shell(@p, false, @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64) { pass 2i32; }
+    if (p.sources.count != 3i64 || p.code.units.count != 2i64
+        || !string_equals(p.sources[1i64].label, "<eval:1>") || !string_equals(p.sources[2i64].label, "<eval:2>")
+        || p.sources[2i64].id != p.code.units[1i64].chunk.plan.owner) { pass 3i32; }
+    // Enabling eval for the shell must not grant the next native entry
+    // permission to compile strings, even in the same registered program.
+    discard(raw execute_program(@p, 0i64, "", @d));
+    if (d.code != UNSUPPORTED || !string_equals(d.message, "unsupported direct eval source")
+        || p.sources.count != 3i64 || !(raw clean(@p))) { pass 4i32; }
+    pass 0i32;
+};
+
+// Only the escaped arrow owns the method receiver after the assignment.
+// Keep an element target and a computed BigInt live across every growth.
+func:growth = int32(bool:stress) never fails {
+    Program:p = (raw new_program(131072i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    string:s = "function pack(...a){return a}function f(){return ()=>eval('()=>this')}"
+        + "let a=pack(f,42),g=a[0]();a=0;let read=g(),b=pack(eval);"
+        + "for(let i=0;i<20;i++){b[1]=(1n+2n)+b[0]('4n',i);if(b[1]!==7n)throw 0}read()[1]";
+    if (!(raw entry(@p, s, @d))) { pass 5i32; }
+    Value:v = raw execute_shell(@p, false, @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64 || p.code.units.count != 22i64
+        || p.sources.count != 22i64 || !(raw clean(@p))) { pass 6i32; }
+    pass 0i32;
+};
+
+struct:Cost = { int64:work; int64:requests; int64:bytes; };
+
+// Measure a successful run, then refuse each allocation, work charge
+// and the last byte of code. Retry on the same heap when the refused
+// resource can be restored. Already published pools must stay valid.
+func:retry = int32(bool:stress, Cost->:cost, int64:budget, int64:refusal, int64:space) never fails {
+    Program:p = (raw limited_program(65536i64, space)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    string:s = "function f(...a){return a}let a=f(function(){return eval('let n=2;()=>this[1]+n',0)},40);a[0]()()";
+    if (!(raw entry(@p, s, @d))) { pass 7i32; }
+    int64:start = p.heap.alloc.requests;
+    int64:before = p.code.used;
+    p.heap.work = raw new_work(budget);
+    if (refusal > 0i64) { p.heap.alloc.fail_at = start + refusal; }
+    Value:v = raw execute_shell(@p, false, @d);
+    if (cost.work == 0i64) {
+        cost.work = p.heap.work.used;
+        cost.requests = p.heap.alloc.requests - start;
+        cost.bytes = p.code.used;
+        if (cost.work <= 0i64 || cost.requests < 8i64 || cost.bytes <= before) { pass 8i32; }
+    } else if (budget < cost.work || refusal > 0i64 || space < cost.bytes) {
+        if (d.code != LIMIT_ERROR || d.trace.sites.count != 0i64 || v.kind != ValueKind.Empty
+            || !(raw program_ready(@p)) || p.sources.count != p.code.units.count
+            || !(raw collect_heap(@p.heap, NO_ROOTS)) || !(raw verify_heap(@p.heap))) { pass 9i32; }
+        if (refusal > 0i64 && p.heap.alloc.requests != start + refusal) { pass 10i32; }
+        if (budget < cost.work && !p.heap.work.denied) { pass 11i32; }
+        if (space < cost.bytes) {
+            if (p.code.used != before || !string_equals(d.message, "program code limit exceeded")
+                || d.source != p.sources[0i64].id || !(raw clean(@p))) { pass 12i32; }
+            pass 0i32;
+        }
+        p.heap.alloc.fail_at = 0i64;
+        p.heap.work = raw new_work(DEFAULT_WORK_LIMIT);
+        d = raw no_error();
+        v = raw execute_shell(@p, false, @d);
+    } else if (p.heap.work.used != cost.work || p.heap.alloc.requests != start + cost.requests
+        || p.code.used != cost.bytes) { pass 13i32; }
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64 || !(raw clean(@p))) { pass 14i32; }
+    pass 0i32;
+};
+
+pub func:check_eval_source = int32() never fails {
+    Cost:cost = Cost{ work: 0i64, requests: 0i64, bytes: 0i64 };
+    for (int64:mode in 0i64...2i64) {
+        bool:stress = mode != 0i64;
+        int32:status = raw policy(stress);
+        if (status != 0i32) { pass status; }
+        status = raw growth(stress);
+        if (status != 0i32) { pass status; }
+        status = raw retry(stress, @cost, DEFAULT_WORK_LIMIT, 0i64, DEFAULT_CODE_BYTES);
+        if (status != 0i32) { pass status; }
+        int64:work = cost.work;
+        int64:n = cost.requests;
+        int64:bytes = cost.bytes;
+        for (int64:i in 0i64...(work + 2i64)) {
+            status = raw retry(stress, @cost, i, 0i64, DEFAULT_CODE_BYTES);
+            if (status != 0i32) { pass status; }
+        }
+        for (int64:i in 1i64...(n + 1i64)) {
+            status = raw retry(stress, @cost, DEFAULT_WORK_LIMIT, i, DEFAULT_CODE_BYTES);
+            if (status != 0i32) { pass status; }
+        }
+        for (int64:i in (bytes - 1i64)...(bytes + 2i64)) {
+            status = raw retry(stress, @cost, DEFAULT_WORK_LIMIT, 0i64, i);
+            if (status != 0i32) { pass status; }
+        }
+    }
+    pass 0i32;
+};

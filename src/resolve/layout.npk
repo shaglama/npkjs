@@ -77,6 +77,10 @@ pub struct:Binding = {
     int64:cell;
 };
 
+pub func:eval_binding = bool(Binding:b) never fails {
+    pass b.kind == BindingKind.Eval || (b.kind == BindingKind.Var && b.eval_name);
+};
+
 pub struct:Plan = {
     // Issued once by the owning heap. Zero denotes an unbound plan.
     int32:owner;

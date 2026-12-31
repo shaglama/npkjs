@@ -104,16 +104,18 @@ func:eval_function = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Value->:eval
     pass r;
 };
 
-func:install_globals = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Value->:evaluator) never fails {
+func:install_globals = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Value->:evaluator, Value:inherited) never fails {
     int64:id = c.plan.scopes[GLOBAL_OBJECT].first;
     while (id >= 0i64) decreases c.plan.bindings.count - id {
         Binding:b = c.plan.bindings[id];
         int64:binding = id;
         id = b.next;
         ValueResult:r;
-        if (b.kind == BindingKind.GlobalThis || b.kind == BindingKind.Receiver) {
+        if (b.kind == BindingKind.Receiver && inherited.kind != ValueKind.Empty) {
+            r = raw value_ok(inherited);
+        } else if (b.kind == BindingKind.GlobalThis || b.kind == BindingKind.Receiver) {
             r = raw global_receiver(h, c, vm);
-        } else if (b.kind == BindingKind.Eval || (b.kind == BindingKind.Var && b.eval_name)) {
+        } else if (raw eval_binding(b)) {
             r = raw eval_function(h, c, vm, evaluator);
         } else { continue; }
         if (r.status != ValueStatus.Ok) { pass r.status; }
@@ -272,9 +274,9 @@ func:find_code = int64(Dispatch->:code, int64:active, int32:owner) never fails {
 };
 
 #[derive(Copy)]
-struct:Entry = { int64:binding; Value:input; bool:runner; };
+struct:Entry = { int64:binding; Value:input; bool:runner; Value:inherited; };
 
-fixed Entry:PLAIN_ENTRY = Entry{ binding: -1i64, input: UNDEFINED, runner: false };
+fixed Entry:PLAIN_ENTRY = Entry{ binding: -1i64, input: UNDEFINED, runner: false, inherited: EMPTY_COMPLETION };
 
 func:start_script = bool(Heap->:h, Chunk->:script, VmRoots->:vm, Entry:init, Value->:evaluator, Diagnostic->:d) never fails {
     d.source = script.plan.owner;
@@ -286,7 +288,7 @@ func:start_script = bool(Heap->:h, Chunk->:script, VmRoots->:vm, Entry:init, Val
         status = raw enter_body(h, views, @script.plan, SCRIPT_SCOPE);
         if (status == ValueStatus.Ok) { status = raw instantiate(h, views, @script.plan, GLOBAL_OBJECT, 0i64); }
     }
-    if (status == ValueStatus.Ok) { status = raw install_globals(h, script, vm, evaluator); }
+    if (status == ValueStatus.Ok) { status = raw install_globals(h, script, vm, evaluator, init.inherited); }
     if (status == ValueStatus.Ok && init.binding >= 0i64) {
         Value:v = init.input;
         if (init.runner) {
@@ -318,13 +320,8 @@ func:call_frame = Frame(int64:active, int64:pc, int64:slot, int64:base, List<Tar
 
 // Arguments have all run, including any stores to the eval binding.
 // Non-strings return by identity without conversion or a guest frame.
-func:call_eval = NIL(VmRoots->:vm, List<Target>->:targets, int64:slot, Instruction:ins,
-    bool:direct, Diagnostic->:d) never fails {
+func:return_eval = NIL(VmRoots->:vm, List<Target>->:targets, int64:slot, Instruction:ins) never fails {
     Value:first = is (ins.operand == 0i64) : UNDEFINED : vm.operands[slot + 1i64];
-    if (first.kind == ValueKind.String) {
-        string:message = is (direct) : "unsupported direct eval source" : "unsupported indirect eval source";
-        pass raw diagnose(d, UNSUPPORTED, ins.lo, message);
-    }
     if (ins.op == Op.CallMethod) {
         discard(raw list_pop(targets));
         slot -= 1i64;
@@ -334,19 +331,35 @@ func:call_eval = NIL(VmRoots->:vm, List<Target>->:targets, int64:slot, Instructi
     pass NIL;
 };
 
+// After compilation the caller's context roots the defining receiver
+// through script entry. Empty requests the realm's global object. A
+// strict call can instead supply an actual undefined receiver.
+func:eval_receiver = Value(Heap->:h, Plan->:parent, Instruction:call, Diagnostic->:d) never fails {
+    int64:site = h.records[h.records.count - 1i64].layout;
+    int64:owner = raw receiver_owner(parent, site);
+    int64:id = parent.scopes[owner].receiver;
+    if (id >= 0i64) {
+        ValueResult:r = raw read_binding(h, parent, id, false);
+        if (r.status == ValueStatus.Ok) { pass r.value; }
+    } else if (owner == GLOBAL_OBJECT) { pass EMPTY_COMPLETION; }
+    drop diagnose(d, INTERNAL, call.lo, "missing eval receiver");
+    pass EMPTY_COMPLETION;
+};
+
 // At this boundary the instruction is a copy and no CodeView is live.
 // The table can move. The operand stack still owns all arguments and
 // pending completions. Every previously registered pool is pinned.
 func:generated_script = int64(Dispatch->:code, Heap->:h, VmRoots->:vm, Instruction:ins,
-    int64:slot, Diagnostic->:d) never fails {
-    if (ins.operand != 1i64 || vm.operands[slot + 1i64].kind != ValueKind.String) {
+    int64:slot, Compilation:goal, Diagnostic->:d) never fails {
+    if (ins.operand == 0i64 || (goal.kind == SourceKind.Runner && ins.operand != 1i64)
+        || vm.operands[slot + 1i64].kind != ValueKind.String) {
         drop uncaught(d, GuestError.Type, ins.lo, "script runner requires one string");
         pass -1i64;
     }
     RootViews:live = RootViews{ constants: NIL, operands: vm.operands[0i64...vm.operands.count],
         realms: vm.realms[0i64...vm.realms.count] };
     int32:caller = d.source;
-    int64:index = raw compile_active(code, h, live, vm.operands[slot + 1i64], d);
+    int64:index = raw compile_active(code, h, live, vm.operands[slot + 1i64], goal, d);
     if (index < 0i64 && d.code != UNCAUGHT) {
         // Unpublished sources have no entry for host diagnostics.
         d.source = caller;
@@ -502,6 +515,23 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
     pass raw dispatch(@code, 0i64, peak, PLAIN_ENTRY, UNDEFINED, @evaluator, h, print_result, d, trace);
 };
 
+// A CLI entry uses the same registry and dispatch loop as the native
+// runner. It prints only the outer completion and exports no result.
+pub func:execute_shell = Value(Program->:p, bool:print_result, Diagnostic->:d) never fails {
+    if (d.code != OK) { pass EMPTY_COMPLETION; }
+    if (!(raw program_ready(p)) || p.code.units.count == 0i64) {
+        drop diagnose(d, INTERNAL, 0i64, "missing shell entry");
+        pass EMPTY_COMPLETION;
+    }
+    pass raw run_registered(@p.code, @p.sources, @p.heap, 0i64, PLAIN_ENTRY, @p.receiver, @p.evaluator, true, print_result, d);
+};
+
+func:allows_eval = bool(Dispatch->:code) never fails {
+    if (code.program == NIL) { pass false; }
+    Registry->:r = code.program ??! Unreachable;
+    pass r.allow_eval;
+};
+
 func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Value:receiver,
     Value->:evaluator, Heap->:h, bool:print_result, Diagnostic->:d, BranchTrace->:trace) never fails {
     int64:depth = h.records.count;
@@ -524,6 +554,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
     List<SavedCompletion>:pending = raw list_init::<SavedCompletion>(1i64);
     Completion:flow = NORMAL;
     Instruction?:request = NIL;
+    Compilation:goal = RUNNER_INPUT;
     while (true) decreases h.work.budget - h.work.used {
         // Handle a paid call after the previous instruction's code view
         // expires. On failure route the diagnostic at that same call.
@@ -531,15 +562,22 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             Instruction:call = request ??! Unreachable;
             request = NIL;
             int64:slot = vm.operands.count - call.operand - 1i64;
-            int64:index = raw generated_script(code, h, @vm, call, slot, d);
+            int64:index = raw generated_script(code, h, @vm, call, slot, goal, d);
             if (index >= 0i64) {
+                Entry:child = PLAIN_ENTRY;
+                Chunk->:script = (raw view_code(code, index)).chunk;
+                if (goal.kind == SourceKind.Direct && script.plan.scopes[GLOBAL_OBJECT].receiver >= 0i64) {
+                    Chunk->:source = (raw view_code(code, active)).chunk;
+                    child.inherited = raw eval_receiver(h, @source.plan, call, d);
+                    if (d.code != OK) { pass EMPTY_COMPLETION; }
+                }
                 Frame:caller = raw call_frame(active, pc, slot, base, @targets, h.records.count, call.op);
                 drop list_push(@frames, caller);
                 drop list_truncate(@vm.operands, slot);
                 base = slot;
                 active = index;
                 pc = 0i64;
-                if (!(raw start_script(h, (raw view_code(code, active)).chunk, @vm, PLAIN_ENTRY, evaluator, d))) {
+                if (!(raw start_script(h, script, @vm, child, evaluator, d))) {
                     pass EMPTY_COMPLETION;
                 }
             }
@@ -728,10 +766,12 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         int64:before = h.gc.cycles;
         int64:requests = h.alloc.requests;
         if (op == Op.This) {
-            // Script code uses the global receiver even in strict mode.
+            // Direct eval may have inherited a lexical receiver.
             ValueResult:r;
             int64:body = (<-view.maps)[at].body;
-            if (body == SCRIPT_SCOPE) { r = raw global_receiver(h, c, @vm); }
+            int64:receiver = is (c.plan.scopes.count > 0i64) : c.plan.scopes[GLOBAL_OBJECT].receiver : -1i64;
+            if (body == SCRIPT_SCOPE && receiver >= 0i64) { r = raw read_binding(h, @c.plan, receiver, false); }
+            else if (body == SCRIPT_SCOPE) { r = raw global_receiver(h, c, @vm); }
             else { r = raw call_receiver(h, c, @vm, frames[frames.count - 1i64], body); }
             if (r.status != ValueStatus.Ok) {
                 drop failure(h, d, ins, r.status);
@@ -777,16 +817,27 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             if (fn == NIL) {
                 Builtin:native = raw builtin_of(h, callee);
                 if (native == Builtin.Eval) {
+                    if (ins.operand == 0i64 || vm.operands[slot + 1i64].kind != ValueKind.String) {
+                        drop return_eval(@vm, @targets, slot, ins);
+                        continue;
+                    }
                     int64:target = (<-view.maps)[at].target;
                     // Both handles are live in the same heap. An outer
                     // pending reference cannot make a plain call direct.
                     bool:direct = op == Op.CallMethod && c.instructions[target].op == Op.LoadMethod
                         && c.plan.bindings[c.instructions[target].operand].eval_name
                         && callee.handle.slot.index == (<-evaluator).handle.slot.index;
-                    drop call_eval(@vm, @targets, slot, ins, direct, d);
-                    continue;
-                }
-                if (native == Builtin.None) {
+                    if (!(raw allows_eval(code))) {
+                        string:message = is (direct) : "unsupported direct eval source" : "unsupported indirect eval source";
+                        drop diagnose(d, UNSUPPORTED, ins.lo, message);
+                        continue;
+                    }
+                    int64:scope = h.records[h.records.count - 1i64].layout;
+                    goal = Compilation{ kind: is (direct) : SourceKind.Direct : SourceKind.Indirect,
+                        strict: direct && c.plan.scopes[scope].strict };
+                } else if (native == Builtin.ScriptRunner) {
+                    goal = RUNNER_INPUT;
+                } else {
                     ValueStatus:why = is (raw ready_value(h, callee)) : ValueStatus.TypeError : ValueStatus.Invalid;
                     drop failure(h, d, ins, why);
                     continue;
@@ -1055,8 +1106,8 @@ func:run_program = Value(Program->:p, int64:index, string:input, bool:runner, Di
             pass EMPTY_COMPLETION;
         }
     }
-    Entry:init = Entry{ binding: binding, input: p.exported, runner: runner };
-    Value:v = raw run_registered(@p.code, @p.sources, @p.heap, index, init, @p.receiver, @p.evaluator, d);
+    Entry:init = Entry{ binding: binding, input: p.exported, runner: runner, inherited: EMPTY_COMPLETION };
+    Value:v = raw run_registered(@p.code, @p.sources, @p.heap, index, init, @p.receiver, @p.evaluator, false, false, d);
     if (d.code != OK) { pass EMPTY_COMPLETION; }
     Value[1]:exported = [v];
     if (!(raw pin_values(@p.heap, NO_ROOTS, exported[0i64...1i64], d))) { pass EMPTY_COMPLETION; }
@@ -1065,8 +1116,8 @@ func:run_program = Value(Program->:p, int64:index, string:input, bool:runner, Di
 };
 
 func:run_registered = Value(CodeTable->:units, List<Source>->:sources, Heap->:h, int64:index,
-    Entry:init, Value->:receiver, Value->:evaluator, Diagnostic->:d) never fails {
-    Registry:table = Registry{ code: units, sources: sources };
+    Entry:init, Value->:receiver, Value->:evaluator, bool:shell, bool:print_result, Diagnostic->:d) never fails {
+    Registry:table = Registry{ code: units, sources: sources, allow_eval: shell };
     Dispatch:code = Dispatch{ program: @table, single: NIL };
     if ((<-receiver).kind == ValueKind.Undefined) {
         VmRoots:vm = raw new_vm_roots(1i64);
@@ -1080,5 +1131,5 @@ func:run_registered = Value(CodeTable->:units, List<Source>->:sources, Heap->:h,
         <-receiver = r.value;
     }
     BranchTrace:trace = raw branch_trace(0i64);
-    pass raw dispatch(@code, index, units.peak, init, <-receiver, evaluator, h, false, d, @trace);
+    pass raw dispatch(@code, index, units.peak, init, <-receiver, evaluator, h, print_result, d, @trace);
 };
