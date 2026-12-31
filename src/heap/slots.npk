@@ -4,6 +4,7 @@ use "../work.npk".*;
 use "../contracts.npk".*;
 use "../value/value.npk".*;
 use "../value/limbs.npk".*;
+use "../object/property.npk".*;
 
 // Symbol and private name descriptions are single strong edges. Store
 // the handle inline, including NO_HANDLE for an absent description.
@@ -58,6 +59,7 @@ pub enum:Builtin = { None; ScriptRunner; Eval; Function; };
 pub struct:Extension = { int32:owner; int32:binding; int64:hash; Value:cell; };
 
 pub enum:Fields = {
+    EmptyObject(ObjectHeader); Ordinary(PropertyTable);
     Extensions(List<Extension>);
     Indexed(Elements); Builtin(Builtin);
     None; Strong(List<Value>); Name(Identity); BigInt(Integer);
@@ -384,6 +386,8 @@ func:reserve_aux = bool(Heap->:h, int64:i, int64:extra) never fails {
 
 pub func:field_count = int64(Fields:f) never fails {
     pick (f) {
+        (Fields.EmptyObject(header)) { pass 1i64; },
+        (Fields.Ordinary(table)) { pass 1i64 + 3i64 * table.items.count; },
         (Fields.Indexed(a)) { pass a.items.count; },
         (Fields.Exception(info)) { pass 0i64; },
         (Fields.Closure(fn)) { pass 1i64; },
@@ -400,6 +404,11 @@ pub func:field_count = int64(Fields:f) never fails {
 
 pub func:field_at = Value(Fields:f, int64:i) never fails {
     pick (f) {
+        (Fields.EmptyObject(header)) { pass raw prototype_value(header); },
+        (Fields.Ordinary(table)) {
+            if (i == 0i64) { pass raw prototype_value(table.header); }
+            pass raw entry_edge(table.items[(i - 1i64) / 3i64], (i - 1i64) % 3i64);
+        },
         (Fields.Indexed(a)) { pass a.items[i].value; },
         (Fields.Exception(info)) { !!! Unreachable; },
         (Fields.Closure(fn)) { pass fn.outer; },
@@ -551,10 +560,12 @@ pub func:try_extension_bytes = bool(Heap->:h, HeapHandle:ref, int64:bytes) never
 
 // Account for both vectors during a replacement. Only the old vector
 // is published until the caller commits and releases its charge.
-pub func:try_element_bytes = bool(Heap->:h, HeapHandle:ref, int64:bytes) never fails {
+pub func:try_table_bytes = bool(Heap->:h, HeapHandle:ref, int64:bytes) never fails {
     int64:i = raw slot_index(h, ref, ValueKind.Object);
     if (i < 0i64 || bytes < 0i64) { pass false; }
     pick (h.cells[i].fields) {
+        (Fields.EmptyObject(header)) { pass raw reserve_aux(h, i, bytes); },
+        (Fields.Ordinary(table)) { pass raw reserve_aux(h, i, bytes); },
         (Fields.Indexed(a)) { pass raw reserve_aux(h, i, bytes); },
         (*) { pass false; }
     }

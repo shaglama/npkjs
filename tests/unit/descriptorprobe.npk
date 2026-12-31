@@ -8,10 +8,12 @@ use "../../src/value/value.npk".*;
 use "../../src/value/number.npk".*;
 use "../../src/object/property.npk".*;
 use "../../src/object/descriptor.npk".*;
+use "../../src/object/ordinary.npk".*;
 use "../../src/heap/slots.npk".*;
 use "../../src/heap/collect.npk".*;
 use "../../src/heap/allocate.npk".*;
 use "../../src/heap/verify.npk".*;
+use "../../src/heap/utf16.npk".*;
 
 func:flag = bool?(uint8:b) never fails {
     if (b == 48u8) { pass NIL; }
@@ -63,6 +65,29 @@ func:encode = string(Definition:r, fixed Value[]:values) never fails {
         + (raw show_flag(d.enumerable)) + (raw show_flag(d.configurable));
 };
 
+// Repeat the operation on a real object. Include the final state even
+// after false or a throw, so a partially committed update is visible.
+func:stored = string(Heap->:h, RootViews:views, Value:key, Property?:current,
+    bool:extensible, Descriptor:update, fixed Value[]:values) never fails {
+    Value:o = (raw ordinary_object(h, views, JS_NULL)).value;
+    if (current != NIL) {
+        ValueResult:init = raw define_own(h, views, o, key, raw describe_property(current ??! Unreachable));
+        if (init.status != ValueStatus.Ok || !init.value.boolean) { !!! Unreachable; }
+    }
+    if (!extensible && !(raw prevent_extensions(h, views, o)).value.boolean) { !!! Unreachable; }
+    ValueResult:r = raw define_own(h, views, o, key, update);
+    OwnResult:after = raw get_own(h, o, key);
+    if (after.status != ValueStatus.Ok || !(raw verify_heap(h))) { !!! Unreachable; }
+    string:state = "000000";
+    if (after.property != NIL) {
+        state = raw encode(Definition{ status: ValueStatus.Ok, property: after.property }, values);
+    }
+    if (r.status == ValueStatus.TypeError) { pass "TypeError " + state; }
+    if (r.status != ValueStatus.Ok || r.value.kind != ValueKind.Boolean) { !!! Unreachable; }
+    if (!r.value.boolean) { pass "false " + state; }
+    pass "true " + state;
+};
+
 func:main = int32(cstring[]:_~argv) {
     string:s = "";
     int32:status = raw load_bytes(0i32 =>! fd, @s);
@@ -75,8 +100,12 @@ func:main = int32(cstring[]:_~argv) {
     fixed Value[10]:values = [ABSENT_FIELD, raw boolean_value(false), raw boolean_value(true),
         UNDEFINED, JS_NULL, f, g, raw number_value(0.0f64), raw number_value(-0.0f64),
         raw number_value(0.0f64 / 0.0f64)];
-    int64:requests = h.alloc.requests;
+    Value:key = (raw reference_value(ValueKind.String, (raw intern_utf8(@h, NO_ROOTS, "p")) ??! Unreachable)) ??! Unreachable;
+    Value[3]:inputs = [f, g, key];
+    RootViews:views = RootViews{ constants: NIL, operands: inputs[0i64...3i64], realms: NIL };
+    h.alloc.stress = true;
     for (int64:k in 0i64...(s.len / 13i64)) {
+        int64:requests = h.alloc.requests;
         int64:i = k * 13i64;
         if (s.ptr[i] != 48u8 && s.ptr[i] != 49u8) { exit 2i32; }
         Descriptor?:start = raw decode(s, i + 1i64, values[0i64...10i64]);
@@ -91,12 +120,16 @@ func:main = int32(cstring[]:_~argv) {
             if (r.property == NIL || !string_equals(prior, raw encode(r, values[0i64...10i64]))) { exit 2i32; }
             current = r.property;
         }
-        Definition:outcome = raw validate_descriptor(@h, current, s.ptr[i] == 49u8, update ??! Unreachable);
-        string:line = raw encode(outcome, values[0i64...10i64]);
-        if (!(raw send_text(raw nio_stdout_fd(), line + "\n"))) { exit IO_ERROR; }
+        bool:extensible = s.ptr[i] == 49u8;
+        Definition:outcome = raw validate_descriptor(@h, current, extensible, update ??! Unreachable);
+        string:direct = raw encode(outcome, values[0i64...10i64]);
+        if (h.alloc.requests != requests) { exit INTERNAL; }
+        string:line = raw stored(@h, views, key, current, extensible, update ??! Unreachable, values[0i64...10i64]);
+        if (!(raw send_text(raw nio_stdout_fd(), direct + " " + line + "\n"))) { exit IO_ERROR; }
     }
-    if (h.alloc.requests != requests || !(raw verify_heap(@h))
-        || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64) { exit INTERNAL; }
+    if (!(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64 || h.aux_bytes != 0i64 || !(raw verify_heap(@h))) {
+        exit INTERNAL;
+    }
     exit OK;
 };
 

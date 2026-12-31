@@ -384,6 +384,7 @@ Each execution has a [work counter](../src/work.npk) on its heap. Check a charge
 | Eval name lookup | One per source byte or UTF-16 unit in the queried spelling, one per probed bucket or added global and one per source byte or unit in each candidate spelling decoded. |
 | Eval declaration storage | Charge the extra captured cell at record entry. Charge one per entry copied or inserted into a local table. |
 | Object environment lookup | One per captured context visited while searching for a visible property. Saving a target pays for the search once. |
+| Ordinary objects | One per own lookup, per table entry visited or written, and per prototype examined during a cycle check. Comparing distinct equal-length strings of the same key rank adds one per UTF-16 unit. Index recognition examines at most ten units. |
 | Rest arrays and arguments | One per entry when building or replacing the vector, including `length` for arguments. Creating a mapped object also charges one per binding in the function record. Writing through an existing alias only updates its cell. |
 | Tail call | One per operand moved, including the callee and any method receiver, before dropping the current frame. |
 | Iteration copy | One plus the number of captured cells in the header, or zero for an uncaptured header. |
@@ -436,7 +437,7 @@ The [VM](../src/vm/run.npk) lends the [collector](../src/heap/collect.npk) a `Ro
 
 An array write or an unmapped entry write builds a replacement vector. Charge work for each output entry and reserve both vectors until publication. During reservation the old owner and incoming value are pending roots. Failure preserves all old entries and the old length. A write costs linear time in the number of stored entries. Revisit this representation with the general array methods and property descriptors in 05.
 
-Object cells can own an exact-size vector of strong `Value` fields. `set_fields` checks every edge and the byte budget before replacing the vector. A callable object has a dedicated closure payload. Ordinary field replacement refuses it. The same field walker traces a closure’s context, the context’s parent and cell handles, and each cell’s current value. Guest property descriptors and internal methods follow in milestone 05.
+The collector fixtures use an exact-size vector of strong `Value` fields. `set_fields` checks every edge and the byte budget before replacing the vector. It refuses ordinary objects and closures. The same field walker traces a closure’s context, the context’s parent and cell handles, each cell’s current value and [ordinary property edges](#ordinary-objects).
 
 1. Mark on discovery and push the slot onto the gray stack. Live cells lend their unused `next_free` link, so marking needs no separate allocation even when the heap is full. Pop a slot, reset its link and visit its fields. Each reachable cell enters the stack once. An invalid root or traversed edge cancels collection, clears pending links and marks, and leaves all cells and counters intact.
 2. Sweep once in slot order, clearing survivor marks and releasing unmarked cells through `release_slot`. The weak atom chains have links in both directions for constant-time removal. Release drops owned buffers and vectors, returns their auxiliary charges and recycles or retires each slot. Table capacity stays charged.
@@ -463,6 +464,18 @@ Call `validate_descriptor` with a snapshot of the current property and the owner
 Only `Ok` with a property permits publication. `Ok` with `NIL` means the definition returned false. Mixed data and accessor fields or non-callable endpoints other than `undefined` give `TypeError`. Invalid handles and internal values give `Invalid`. A failed comparison charge gives `Limit`. Validation makes no guest reservations and invokes no guest code. Its inputs and result are borrowed. A caller that may collect before publication must protect the owner, key and new edges.
 
 For [ToPropertyDescriptor](https://262.ecma-international.org/17.0/#sec-topropertydescriptor) in 05.06, perform the observable presence checks and reads in order. Check each endpoint as soon as it is read. A bad getter must stop the operation before the setter is read. Acquire the current property after those guest effects.
+
+### Ordinary objects
+
+The [global receiver](../src/vm/run.npk) starts as an empty ordinary object with a null prototype until realm bootstrap supplies the intrinsic prototype. Global bindings still live in their environment records. [Ordinary operations](../src/object/ordinary.npk) accept only the empty and populated ordinary slot variants. Keep indexed storage, closures, built-ins and saved exceptions intact when extending dispatch to those objects.
+
+Both variants carry the prototype handle and extensibility flag. Only a nonempty object owns a vector of [complete entries](../src/object/property.npk). Store entries in [OrdinaryOwnPropertyKeys](https://262.ecma-international.org/17.0/#sec-ordinaryownpropertykeys) order. Index strings sort numerically through 4294967294. Other strings share the next rank and Symbols the last. Scan for an equal key by UTF-16 content or Symbol identity. Insert after peers. Replacement keeps the original key and position. Deletion removes the entry, so recreation gets a new position. Borrow positions only until the next edit. Snapshot and root keys before calling guest code.
+
+[Define](https://262.ecma-international.org/17.0/#sec-ordinarydefineownproperty) validates before reserving storage. [Delete](https://262.ecma-international.org/17.0/#sec-ordinarydelete) succeeds for a missing key and refuses a non-configurable entry. Publishing a nonempty table copies the vector, including for header changes. This costs linear time and requires room for both vectors. The allocator protects the owner, incoming prototype, key, value or both accessor functions. The collector traces the same edges after publication. Failure leaves the old table and header intact. Removing the last entry releases the entire vector.
+
+[Prototype changes](https://262.ecma-international.org/17.0/#sec-ordinarysetprototypeof) accept an unchanged link before checking extensibility. Refuse a chain that reaches the owner. Bound walks by the number of live cells. The [verifier](../src/heap/verify.npk) checks keys, descriptors and charges, then reuses the pin counters to detect prototype cycles in linear time. Cycles through data values are legal.
+
+[OrdinaryGet](https://262.ecma-international.org/17.0/#sec-ordinaryget) walks the chain iteratively. A present undefined value or an accessor with no getter ends the search. A [getter request](../src/object/property_read.npk) roots the selected function and original receiver together. Complete it exactly once with `finish_getter`, including on abrupt return. The native tests simulate the call. Connecting the request to VM dispatch belongs to 05.02.
 
 ### Further heap work
 

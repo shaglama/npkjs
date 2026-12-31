@@ -1,0 +1,208 @@
+mod:ordinary;
+
+use "./property.npk".*;
+use "./descriptor.npk".*;
+use "../work.npk".*;
+use "../value/value.npk".*;
+use "../value/symbol.npk".*;
+use "../value/numeric_text.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/allocate.npk".*;
+use "../heap/utf16.npk".*;
+
+// Only ordinary objects participate here. A closure, indexed object or
+// saved exception needs its own dispatch, even when its property is absent.
+pub func:object_header = ObjectHeader?(Heap->:h, Value:owner) never fails {
+    if (owner.kind != ValueKind.Object) { pass NIL; }
+    int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
+    if (i < 0i64) { pass NIL; }
+    pick (h.cells[i].fields) {
+        (Fields.EmptyObject(header)) { pass header; },
+        (Fields.Ordinary(table)) { pass table.header; },
+        (*) { pass NIL; }
+    }
+};
+
+func:valid_prototype = bool(Heap->:h, Value:v) never fails {
+    if (v.kind == ValueKind.Null) { pass raw absent_handle(v.handle); }
+    pass (raw object_header(h, v)) != NIL;
+};
+
+pub func:ordinary_object = ValueResult(Heap->:h, RootViews:views, Value:proto) never fails {
+    if (!(raw valid_prototype(h, proto))) { pass INVALID_VALUE; }
+    Value[1]:args = [proto];
+    HeapHandle:ref = (raw reserve_object_slot(h, views, args[0i64...1i64], 0i64)) ?? NO_HANDLE;
+    if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
+    int64:i = raw slot_index(h, ref, ValueKind.Object);
+    h.cells[i].fields = Fields.EmptyObject(ObjectHeader{ prototype: proto.handle, extensible: true });
+    pass raw value_ok((raw reference_value(ValueKind.Object, ref)) ??! Unreachable);
+};
+
+// Read positions only while the table is stable. A caller crossing into
+// guest code must snapshot the keys it needs and recheck each property.
+pub func:own_count = int64(Heap->:h, Value:owner) never fails {
+    if (owner.kind != ValueKind.Object) { pass -1i64; }
+    int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
+    if (i < 0i64) { pass -1i64; }
+    pick (h.cells[i].fields) {
+        (Fields.EmptyObject(header)) { pass 0i64; },
+        (Fields.Ordinary(table)) { pass table.items.count; },
+        (*) { pass -1i64; }
+    }
+};
+
+func:entry_at = OwnEntry(Fields:f, int64:at) never fails {
+    pick (f) {
+        (Fields.Ordinary(table)) { pass table.items[at]; },
+        (*) { !!! Unreachable; }
+    }
+};
+
+pub func:own_key = Value(Heap->:h, Value:owner, int64:at) never fails {
+    if (at < 0i64 || at >= (raw own_count(h, owner))) { pass MISSING; }
+    int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
+    pass (raw entry_at(h.cells[i].fields, at)).key;
+};
+
+// Array indices end at 2^32-2. The two remaining ranks group strings
+// and symbols. Insert after all peers so creation order breaks ties.
+pub func:key_rank = int64(Heap->:h, Value:key) never fails {
+    if (key.kind == ValueKind.Symbol) { pass 4294967296i64; }
+    pass (raw array_index(h, key)) ?? 4294967295i64;
+};
+
+pub struct:OwnResult = { ValueStatus:status; int64:at; Property?:property; };
+fixed OwnResult:BAD_LOOKUP = OwnResult{ status: ValueStatus.Invalid, at: -1i64, property: NIL };
+fixed OwnResult:LOOKUP_LIMIT = OwnResult{ status: ValueStatus.Limit, at: -1i64, property: NIL };
+
+// A miss supplies the insertion point. Count the lookup, every visited
+// entry and each potential full string comparison before doing the work.
+pub func:get_own = OwnResult(Heap->:h, Value:owner, Value:key) never fails {
+    int64:names = raw own_count(h, owner);
+    if (names < 0i64 || !(raw is_property_key(h, key))) { pass BAD_LOOKUP; }
+    if (!(raw charge_work(@h.work, 1i64))) { pass LOOKUP_LIMIT; }
+    int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
+    int64:rank = raw key_rank(h, key);
+    int64:at = 0i64;
+    for (int64:j in 0i64...names) {
+        if (!(raw charge_work(@h.work, 1i64))) { pass LOOKUP_LIMIT; }
+        OwnEntry:entry = raw entry_at(h.cells[i].fields, j);
+        if (!(raw is_property_key(h, entry.key))) { pass BAD_LOOKUP; }
+        int64:other = raw key_rank(h, entry.key);
+        if (other > rank) { break; }
+        at = j + 1i64;
+        if (other != rank) { continue; }
+        if (key.kind == ValueKind.String && key.handle.slot.index != entry.key.handle.slot.index) {
+            int64:n = raw unit_count(h, key.handle);
+            if (n != (raw unit_count(h, entry.key.handle))) { continue; }
+            if (!(raw charge_work(@h.work, n))) { pass LOOKUP_LIMIT; }
+        }
+        if (raw same_property_key(h, key, entry.key)) {
+            if (!(raw valid_property(h, entry.property))) { pass BAD_LOOKUP; }
+            pass OwnResult{ status: ValueStatus.Ok, at: j, property: entry.property };
+        }
+    }
+    pass OwnResult{ status: ValueStatus.Ok, at: at, property: NIL };
+};
+
+// Replace zero or one entries at a known position. The published vector
+// and header stay intact until both the work and the full copy fit.
+func:publish = ValueResult(Heap->:h, RootViews:views, Value:owner, ObjectHeader:header,
+    int64:at, int64:removed, OwnEntry?:incoming) never fails {
+    int64:count = (raw own_count(h, owner)) - removed;
+    Value[4]:edges = [raw prototype_value(header), UNDEFINED, UNDEFINED, UNDEFINED];
+    if (incoming != NIL) {
+        count += 1i64;
+        for (int64:j in 0i64...3i64) { edges[j + 1i64] = raw entry_edge(incoming ??! Unreachable, j); }
+    }
+    if (count > 4294967295i64 || !(raw charge_work(@h.work, count))) { pass VALUE_LIMIT; }
+    int64:bytes = count * #size_of<OwnEntry>();
+    if (count > 0i64 && !(raw reserve_table_edit(h, views, owner.handle, edges[0i64...4i64], bytes))) {
+        pass raw allocation_refusal(h);
+    }
+    int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
+    if (count == 0i64) {
+        h.cells[i].fields = Fields.EmptyObject(header);
+    } else {
+        List<OwnEntry>:items = raw list_init::<OwnEntry>(count);
+        int64:source = 0i64;
+        for (int64:j in 0i64...count) {
+            if (j == at) {
+                source += removed;
+                if (incoming != NIL) { drop list_push(@items, incoming ??! Unreachable); continue; }
+            }
+            drop list_push(@items, raw entry_at(h.cells[i].fields, source));
+            source += 1i64;
+        }
+        h.cells[i].fields = Fields.Ordinary(PropertyTable{ header: header, items: move(items) });
+    }
+    if (!(raw try_table_bytes(h, owner.handle, bytes))) { !!! Unreachable; }
+    pass raw value_ok(raw boolean_value(true));
+};
+
+pub func:define_own = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:key, Descriptor:d) never fails {
+    OwnResult:found = raw get_own(h, owner, key);
+    if (found.status != ValueStatus.Ok) { pass ValueResult{ status: found.status, value: EMPTY_COMPLETION }; }
+    ObjectHeader:header = (raw object_header(h, owner)) ??! Unreachable;
+    Definition:r = raw validate_descriptor(h, found.property, header.extensible, d);
+    if (r.status != ValueStatus.Ok) { pass ValueResult{ status: r.status, value: EMPTY_COMPLETION }; }
+    if (r.property == NIL) { pass raw value_ok(raw boolean_value(false)); }
+    int64:removed = 0i64;
+    if (found.property != NIL) {
+        // A compatible proposal cannot change a locked accessor or a
+        // frozen value. Even a completely full heap can accept it.
+        Property:p = found.property ??! Unreachable;
+        if (!p.configurable) {
+            pick (p.body) {
+                (PropertyBody.Accessor(pair)) { pass raw value_ok(raw boolean_value(true)); },
+                (PropertyBody.Data(data)) { if (!data.writable) { pass raw value_ok(raw boolean_value(true)); } }
+            }
+        }
+        removed = 1i64;
+        key = raw own_key(h, owner, found.at);
+    }
+    OwnEntry:entry = OwnEntry{ key: key, property: r.property ??! Unreachable };
+    pass raw publish(h, views, owner, header, found.at, removed, entry);
+};
+
+pub func:delete_own = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:key) never fails {
+    OwnResult:found = raw get_own(h, owner, key);
+    if (found.status != ValueStatus.Ok) { pass ValueResult{ status: found.status, value: EMPTY_COMPLETION }; }
+    if (found.property == NIL) { pass raw value_ok(raw boolean_value(true)); }
+    if (!(found.property ??! Unreachable).configurable) { pass raw value_ok(raw boolean_value(false)); }
+    ObjectHeader:header = (raw object_header(h, owner)) ??! Unreachable;
+    pass raw publish(h, views, owner, header, found.at, 1i64, NIL);
+};
+
+pub func:prevent_extensions = ValueResult(Heap->:h, RootViews:views, Value:owner) never fails {
+    ObjectHeader?:state = raw object_header(h, owner);
+    if (state == NIL) { pass INVALID_VALUE; }
+    ObjectHeader:header = state ??! Unreachable;
+    if (!header.extensible) { pass raw value_ok(raw boolean_value(true)); }
+    header.extensible = false;
+    pass raw publish(h, views, owner, header, 0i64, 0i64, NIL);
+};
+
+pub func:set_prototype = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:proto) never fails {
+    ObjectHeader?:state = raw object_header(h, owner);
+    if (state == NIL || !(raw valid_prototype(h, proto))) { pass INVALID_VALUE; }
+    ObjectHeader:header = state ??! Unreachable;
+    if (!(raw valid_prototype(h, raw prototype_value(header)))) { pass INVALID_VALUE; }
+    // Both handles are live in this heap, or the null sentinel.
+    if (header.prototype.slot.index == proto.handle.slot.index) { pass raw value_ok(raw boolean_value(true)); }
+    if (!header.extensible) { pass raw value_ok(raw boolean_value(false)); }
+    Value:cursor = proto;
+    int64:left = h.live;
+    while (cursor.kind != ValueKind.Null) decreases left {
+        if (left == 0i64) { pass INVALID_VALUE; }
+        if (!(raw charge_work(@h.work, 1i64))) { pass VALUE_LIMIT; }
+        ObjectHeader?:parent = raw object_header(h, cursor);
+        if (parent == NIL) { pass INVALID_VALUE; }
+        if (owner.handle.slot.index == cursor.handle.slot.index) { pass raw value_ok(raw boolean_value(false)); }
+        cursor = raw prototype_value(parent ??! Unreachable);
+        left -= 1i64;
+    }
+    header.prototype = proto.handle;
+    pass raw publish(h, views, owner, header, 0i64, 0i64, NIL);
+};

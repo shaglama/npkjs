@@ -22,7 +22,7 @@ pub func:reserve_elements = ValueResult(Heap->:h, RootViews:views, fixed Value[]
     for (int64:j in 0i64...values.len) {
         if (!(raw is_guest(values[j])) || !(raw valid_value(h, values[j]))) { pass INVALID_VALUE; }
     }
-    HeapHandle:ref = (raw reserve_element_slot(h, views, values, raw element_bytes(count))) ?? NO_HANDLE;
+    HeapHandle:ref = (raw reserve_object_slot(h, views, values, raw element_bytes(count))) ?? NO_HANDLE;
     if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
     pass raw value_ok((raw reference_value(ValueKind.Object, ref)) ??! Unreachable);
 };
@@ -143,7 +143,10 @@ pub func:indexed_set = ValueStatus(Heap->:h, RootViews:views, Value:owner, int64
     }
     if (!(raw charge_work(@h.work, count))) { pass ValueStatus.Limit; }
     int64:bytes = raw element_bytes(count);
-    if (!(raw reserve_element_edit(h, views, owner.handle, v, bytes))) { pass (raw allocation_refusal(h)).status; }
+    Value[1]:incoming = [v];
+    if (!(raw reserve_table_edit(h, views, owner.handle, incoming[0i64...1i64], bytes))) {
+        pass (raw allocation_refusal(h)).status;
+    }
     i = raw slot_index(h, owner.handle, ValueKind.Object);
     List<Element>:items = raw list_init::<Element>(count);
     pick (h.cells[i].fields) {
@@ -156,6 +159,6 @@ pub func:indexed_set = ValueStatus(Heap->:h, RootViews:views, Value:owner, int64
         (*) { !!! Unreachable; }
     }
     h.cells[i].fields = Fields.Indexed(Elements{ kind: kind, length: length, items: move(items) });
-    if (!(raw try_element_bytes(h, owner.handle, bytes))) { !!! Unreachable; }
+    if (!(raw try_table_bytes(h, owner.handle, bytes))) { !!! Unreachable; }
     pass ValueStatus.Ok;
 };

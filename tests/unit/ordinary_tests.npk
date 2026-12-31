@@ -1,0 +1,396 @@
+mod:ordinary_tests;
+
+use "../../src/value/value.npk".*;
+use "../../src/object/property.npk".*;
+use "../../src/object/descriptor.npk".*;
+use "../../src/object/ordinary.npk".*;
+use "../../src/object/property_read.npk".*;
+use "../../src/value/symbol.npk".*;
+use "../../src/work.npk".*;
+use "../../src/heap/allocate.npk".*;
+use "../../src/heap/indexed.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/utf16.npk".*;
+use "../../src/heap/verify.npk".*;
+
+func:key = Value(Heap->:h, string:name) never fails {
+    HeapHandle:ref = (raw intern_utf8(h, NO_ROOTS, name)) ??! Unreachable;
+    pass (raw reference_value(ValueKind.String, ref)) ??! Unreachable;
+};
+
+func:answer = bool(ValueResult:r, bool:expected) never fails {
+    pass r.status == ValueStatus.Ok && r.value.kind == ValueKind.Boolean && r.value.boolean == expected;
+};
+
+func:has_number = bool(Heap->:h, Value:owner, Value:k, flt64:n) never fails {
+    OwnResult:r = raw get_own(h, owner, k);
+    if (r.status != ValueStatus.Ok || r.property == NIL) { pass false; }
+    Descriptor:d = raw describe_property(r.property ??! Unreachable);
+    pass d.value.kind == ValueKind.Number && d.value.number == n;
+};
+
+func:check_frozen = int32() never fails {
+    Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
+    Value:o = (raw ordinary_object(@h, NO_ROOTS, JS_NULL)).value;
+    Value:k = raw key(@h, "answer");
+    Descriptor:d = EMPTY_DESCRIPTOR;
+    d.value = raw number_value(42.0f64);
+    if (!(raw answer(raw define_own(@h, NO_ROOTS, o, k, d), true))
+        || !(raw has_number(@h, o, k, 42.0f64))) { pass 1i32; }
+    int64:requests = h.alloc.requests;
+    if (!(raw answer(raw define_own(@h, NO_ROOTS, o, k, d), true))) { pass 3i32; }
+    d.value = raw number_value(7.0f64);
+    if (!(raw answer(raw define_own(@h, NO_ROOTS, o, k, d), false))
+        || !(raw answer(raw delete_own(@h, NO_ROOTS, o, k), false))
+        || h.alloc.requests != requests || !(raw has_number(@h, o, k, 42.0f64)) || !(raw verify_heap(@h))) {
+        pass 2i32;
+    }
+    pass 0i32;
+};
+
+func:ordered = bool(Heap->:h, Value:o, fixed Value[]:keys) never fails {
+    if ((raw own_count(h, o)) != keys.len || (raw own_key(h, o, keys.len)).kind != ValueKind.Missing) { pass false; }
+    for (int64:j in 0i64...keys.len) {
+        Value:actual = raw own_key(h, o, j);
+        if (!(raw same_property_key(h, actual, keys[j])) || actual.handle.slot.index != keys[j].handle.slot.index) {
+            pass false;
+        }
+    }
+    pass raw verify_heap(h);
+};
+
+func:check_order = int32() never fails {
+    Heap:h = (raw new_heap(65536i64)) ??! Unreachable;
+    Value:o = (raw ordinary_object(@h, NO_ROOTS, JS_NULL)).value;
+    Value:a = raw key(@h, "a");
+    Value:s = (raw new_symbol(@h, NO_ROOTS, a)).value;
+    Value:t = (raw new_symbol(@h, NO_ROOTS, a)).value;
+    Value:z = raw key(@h, "0");
+    Value:two = raw key(@h, "2");
+    Value:ten = raw key(@h, "10");
+    Value:last = raw key(@h, "4294967294");
+    Value:large = raw key(@h, "4294967295");
+    Value:minus = raw key(@h, "-0");
+    Value:leading = raw key(@h, "02");
+    fixed Value[10]:keys = [s, ten, a, large, last, t, minus, two, leading, z];
+    fixed Value[10]:expected = [z, two, ten, last, a, large, minus, leading, s, t];
+    Descriptor:d = EMPTY_DESCRIPTOR;
+    d.configurable = true;
+    d.writable = true;
+    for (int64:i in 0i64...keys.len) {
+        d.value = raw number_value(i =>! flt64);
+        if (!(raw answer(raw define_own(@h, NO_ROOTS, o, keys[i], d), true))) { pass 11i32; }
+    }
+    if (!(raw ordered(@h, o, expected[0i64...10i64]))) { pass 12i32; }
+    HeapHandle:copy = (raw slice_string(@h, NO_ROOTS, a.handle, 0i64, 1i64)) ??! Unreachable;
+    Value:alias = (raw reference_value(ValueKind.String, copy)) ??! Unreachable;
+    h.work = raw new_work(6i64);
+    if ((raw get_own(@h, o, alias)).status != ValueStatus.Limit || !h.work.denied) { pass 19i32; }
+    h.work = raw new_work(DEFAULT_WORK_LIMIT);
+    Descriptor:edit = EMPTY_DESCRIPTOR;
+    edit.value = raw number_value(42.0f64);
+    if (!(raw answer(raw define_own(@h, NO_ROOTS, o, alias, edit), true))
+        || !(raw ordered(@h, o, expected[0i64...10i64])) || !(raw has_number(@h, o, a, 42.0f64))) { pass 13i32; }
+    if (!(raw answer(raw delete_own(@h, NO_ROOTS, o, alias), true))
+        || !(raw answer(raw delete_own(@h, NO_ROOTS, o, a), true))
+        || !(raw answer(raw delete_own(@h, NO_ROOTS, o, s), true))
+        || !(raw answer(raw delete_own(@h, NO_ROOTS, o, two), true))) { pass 14i32; }
+    if (!(raw answer(raw define_own(@h, NO_ROOTS, o, two, d), true))
+        || !(raw answer(raw define_own(@h, NO_ROOTS, o, s, d), true))
+        || !(raw answer(raw define_own(@h, NO_ROOTS, o, alias, d), true))) { pass 15i32; }
+    fixed Value[10]:again = [z, two, ten, last, large, minus, leading, alias, t, s];
+    if (!(raw ordered(@h, o, again[0i64...10i64]))) { pass 16i32; }
+    if ((raw define_own(@h, NO_ROOTS, o, d.value, d)).status != ValueStatus.Invalid
+        || (raw get_own(@h, o, (raw new_private_name(@h, NO_ROOTS, a)).value)).status != ValueStatus.Invalid) {
+        pass 17i32;
+    }
+    if (!(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64 || h.aux_bytes != 0i64) { pass 18i32; }
+    pass 0i32;
+};
+
+func:done = ValueResult(ReadStep:step) never fails {
+    pick (step) {
+        (ReadStep.Done(r)) { pass r; },
+        (*) { !!! Unreachable; }
+    }
+};
+
+func:check_chain = int32() never fails {
+    Heap:h = (raw new_heap(65536i64)) ??! Unreachable;
+    Value:base = (raw ordinary_object(@h, NO_ROOTS, JS_NULL)).value;
+    Value:middle = (raw ordinary_object(@h, NO_ROOTS, base)).value;
+    Value:child = (raw ordinary_object(@h, NO_ROOTS, middle)).value;
+    Value:k = raw key(@h, "name");
+    if (!(raw answer(raw set_prototype(@h, NO_ROOTS, base, child), false))
+        || !(raw answer(raw set_prototype(@h, NO_ROOTS, child, child), false))) { pass 21i32; }
+    Descriptor:d = EMPTY_DESCRIPTOR;
+    d.value = raw number_value(11.0f64);
+    if (!(raw answer(raw define_own(@h, NO_ROOTS, base, k, d), true))) { pass 22i32; }
+    ValueResult:r = raw done(raw ordinary_get(@h, NO_ROOTS, child, k, child));
+    if (r.status != ValueStatus.Ok || r.value.number != 11.0f64 || (raw get_own(@h, child, k)).property != NIL
+        || !(raw answer(raw delete_own(@h, NO_ROOTS, child, k), true))) { pass 23i32; }
+    d.value = UNDEFINED;
+    d.configurable = true;
+    d.writable = true;
+    if (!(raw answer(raw define_own(@h, NO_ROOTS, child, k, d), true))) { pass 24i32; }
+    r = raw done(raw ordinary_get(@h, NO_ROOTS, child, k, child));
+    if (r.status != ValueStatus.Ok || r.value.kind != ValueKind.Undefined) { pass 25i32; }
+    if (!(raw answer(raw prevent_extensions(@h, NO_ROOTS, child), true))
+        || !(raw answer(raw set_prototype(@h, NO_ROOTS, child, middle), true))
+        || !(raw answer(raw set_prototype(@h, NO_ROOTS, child, JS_NULL), false))) { pass 26i32; }
+    d.value = raw number_value(12.0f64);
+    if (!(raw answer(raw define_own(@h, NO_ROOTS, child, k, d), true))
+        || !(raw has_number(@h, child, k, 12.0f64))
+        || !(raw answer(raw delete_own(@h, NO_ROOTS, child, k), true))
+        || !(raw answer(raw define_own(@h, NO_ROOTS, child, k, d), false))) { pass 27i32; }
+    r = raw done(raw ordinary_get(@h, NO_ROOTS, child, k, child));
+    if (r.value.number != 11.0f64 || !(raw answer(raw set_prototype(@h, NO_ROOTS, middle, JS_NULL), true))) {
+        pass 28i32;
+    }
+    r = raw done(raw ordinary_get(@h, NO_ROOTS, child, k, child));
+    if (r.status != ValueStatus.Ok || r.value.kind != ValueKind.Undefined || !(raw verify_heap(@h))) { pass 29i32; }
+    pass 0i32;
+};
+
+// Simulate a getter that severs its own prototype chain, then collects
+// before returning the receiver. Only the outstanding call pins the pair.
+func:check_getter = int32() never fails {
+    Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
+    Value:base = (raw ordinary_object(@h, NO_ROOTS, JS_NULL)).value;
+    Value:child = (raw ordinary_object(@h, NO_ROOTS, base)).value;
+    Value:k = raw key(@h, "access");
+    Value:get = (raw allocate_builtin(@h, NO_ROOTS, Builtin.Eval)).value;
+    Value:set = (raw allocate_builtin(@h, NO_ROOTS, Builtin.Function)).value;
+    Descriptor:d = EMPTY_DESCRIPTOR;
+    d.getter = get;
+    d.setter = set;
+    Value[1]:roots = [child];
+    RootViews:views = RootViews{ constants: NIL, operands: roots[0i64...1i64], realms: NIL };
+    h.alloc.stress = true;
+    if (!(raw answer(raw define_own(@h, views, base, k, d), true))
+        || !(raw collect_heap(@h, views)) || h.live != 5i64 || !(raw verify_heap(@h))) { pass 31i32; }
+    h.alloc.fail_at = h.alloc.requests + 1i64;
+    ValueResult:r = raw done(raw ordinary_get(@h, NO_ROOTS, child, k, child));
+    if (r.status != ValueStatus.Limit || raw scope_active(@h) || h.roots.count != 0i64
+        || !(raw verify_heap(@h))) { pass 32i32; }
+    ReadStep:step = raw ordinary_get(@h, NO_ROOTS, child, k, child);
+    pick (step) {
+        (ReadStep.Call(call)) {
+            if (call.receiver.handle.slot.index != child.handle.slot.index
+                || call.callee.handle.slot.index != get.handle.slot.index || h.roots.count != 2i64) { pass 33i32; }
+            if (!(raw answer(raw set_prototype(@h, NO_ROOTS, child, JS_NULL), true))
+                || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 2i64 || !(raw verify_heap(@h))) { pass 34i32; }
+            RootScope:inner = raw begin_roots(@h);
+            if ((raw finish_getter(@h, call, TYPE_ERROR)).status != ValueStatus.Invalid
+                || !(raw end_roots(@h, inner))) { pass 35i32; }
+            r = raw finish_getter(@h, call, raw value_ok(call.receiver));
+            if (r.status != ValueStatus.Ok || r.value.handle.slot.index != child.handle.slot.index
+                || (raw finish_getter(@h, call, TYPE_ERROR)).status != ValueStatus.Invalid) { pass 36i32; }
+        },
+        (*) { pass 37i32; }
+    }
+    if (raw scope_active(@h) || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64) { pass 38i32; }
+    pass 0i32;
+};
+
+func:check_relink = int32() never fails {
+    Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
+    Value:child = (raw ordinary_object(@h, NO_ROOTS, JS_NULL)).value;
+    Value:base = (raw ordinary_object(@h, NO_ROOTS, JS_NULL)).value;
+    Value:x = raw key(@h, "x");
+    Value:y = raw key(@h, "y");
+    Value:f = (raw allocate_builtin(@h, NO_ROOTS, Builtin.Eval)).value;
+    Descriptor:d = EMPTY_DESCRIPTOR;
+    d.setter = f;
+    d.configurable = true;
+    if (!(raw answer(raw define_own(@h, NO_ROOTS, child, x, EMPTY_DESCRIPTOR), true))
+        || !(raw answer(raw define_own(@h, NO_ROOTS, base, y, d), true))) { pass 81i32; }
+    h.alloc.stress = true;
+    if (!(raw answer(raw set_prototype(@h, NO_ROOTS, child, base), true)) || h.live != 5i64
+        || (raw get_own(@h, child, x)).property == NIL) { pass 82i32; }
+    ValueResult:r = raw done(raw ordinary_get(@h, NO_ROOTS, child, y, child));
+    if (r.status != ValueStatus.Ok || r.value.kind != ValueKind.Undefined) { pass 83i32; }
+    Value[1]:roots = [child];
+    RootViews:views = RootViews{ operands: roots[0i64...1i64], constants: NIL, realms: NIL };
+    d.getter = f;
+    if (!(raw answer(raw define_own(@h, views, base, y, d), true))) { pass 84i32; }
+    // Lookup can start at a different object from the receiver.
+    pick (raw ordinary_get(@h, NO_ROOTS, base, y, child)) {
+        (ReadStep.Call(call)) {
+            if (call.receiver.handle.slot.index != child.handle.slot.index
+                || (raw finish_getter(@h, call, TYPE_ERROR)).status != ValueStatus.TypeError) { pass 85i32; }
+        },
+        (*) { pass 86i32; }
+    }
+    if (raw scope_active(@h) || !(raw verify_heap(@h))) { pass 87i32; }
+    pass 0i32;
+};
+
+func:original = bool(Heap->:h, Value:o, Value:a, Value:b, int64:bytes) never fails {
+    ObjectHeader:header = (raw object_header(h, o)) ??! Unreachable;
+    if (!header.extensible || !(raw absent_handle(header.prototype)) || (raw heap_bytes(h)) != bytes) { pass false; }
+    fixed Value[2]:keys = [a, b];
+    if (!(raw ordered(h, o, keys[0i64...2i64]))) { pass false; }
+    for (int64:j in 0i64...2i64) {
+        OwnResult:r = raw get_own(h, o, keys[j]);
+        if (r.status != ValueStatus.Ok || r.property == NIL) { pass false; }
+        Descriptor:d = raw describe_property(r.property ??! Unreachable);
+        if (d.value.kind != ValueKind.Number || d.value.number != (j =>! flt64)
+            || !(d.writable ??! Unreachable) || !(d.configurable ??! Unreachable)
+            || (d.enumerable ??! Unreachable)) { pass false; }
+    }
+    pass true;
+};
+
+func:check_pressure = int32() never fails {
+    Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
+    Value:o = (raw ordinary_object(@h, NO_ROOTS, JS_NULL)).value;
+    Value:a = raw key(@h, "a");
+    Value:b = raw key(@h, "bb");
+    Value:c = raw key(@h, "ccc");
+    Value:target = (raw ordinary_object(@h, NO_ROOTS, JS_NULL)).value;
+    Descriptor:d = EMPTY_DESCRIPTOR;
+    d.value = raw number_value(0.0f64);
+    d.configurable = true;
+    d.writable = true;
+    if (!(raw answer(raw define_own(@h, NO_ROOTS, o, a, d), true))) { pass 41i32; }
+    d.value = raw number_value(1.0f64);
+    if (!(raw answer(raw define_own(@h, NO_ROOTS, o, b, d), true))) { pass 42i32; }
+    d.value = target;
+    int64:bytes = raw heap_bytes(@h);
+    int64:requests = h.alloc.requests;
+    // A lookup, two visited entries, then three copied entries.
+    for (int64:budget in 0i64...6i64) {
+        h.work = raw new_work(budget);
+        ValueResult:r = raw define_own(@h, NO_ROOTS, o, c, d);
+        if (r.status != ValueStatus.Limit || !h.work.denied || h.alloc.requests != requests) { pass 43i32; }
+        h.work = raw new_work(DEFAULT_WORK_LIMIT);
+        if (!(raw original(@h, o, a, b, bytes))) { pass 44i32; }
+    }
+    h.alloc.stress = true;
+    Value[2]:future = [target, c];
+    RootViews:views = RootViews{ constants: NIL, operands: future[0i64...2i64], realms: NIL };
+    for (int64:j in 0i64...5i64) {
+        h.alloc.fail_at = h.alloc.requests + 1i64;
+        ValueResult:r;
+        if (j == 0i64) { r = raw define_own(@h, NO_ROOTS, o, c, d); }
+        else if (j == 1i64) { r = raw define_own(@h, views, o, a, d); }
+        else if (j == 2i64) { r = raw delete_own(@h, views, o, b); }
+        else if (j == 3i64) { r = raw set_prototype(@h, views, o, target); }
+        else { r = raw prevent_extensions(@h, views, o); }
+        if (r.status != ValueStatus.Limit || r.value.kind != ValueKind.Empty || h.alloc.requests != h.alloc.fail_at
+            || !(raw original(@h, o, a, b, bytes)) || !(raw valid_value(@h, c))
+            || !(raw valid_value(@h, target))) { pass 45i32; }
+    }
+    h.work = raw new_work(6i64);
+    if (!(raw answer(raw define_own(@h, NO_ROOTS, o, c, d), true)) || h.work.used != 6i64) { pass 46i32; }
+    h.work = raw new_work(DEFAULT_WORK_LIMIT);
+    // The published reference is the only path to target. Close a data
+    // cycle and collect it first with, then without, the owner's root.
+    d.value = o;
+    if (!(raw answer(raw define_own(@h, NO_ROOTS, target, a, d), true))) { pass 47i32; }
+    Value[1]:roots = [o];
+    RootViews:live = RootViews{ constants: NIL, operands: roots[0i64...1i64], realms: NIL };
+    if (!(raw collect_heap(@h, live)) || h.live != 5i64 || !(raw verify_heap(@h))
+        || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64 || h.aux_bytes != 0i64) { pass 48i32; }
+    pass 0i32;
+};
+
+// Two slots, a one-unit key and both old and new vectors at the peak.
+func:check_bytes = int32() never fails {
+    int64:peak = (raw minimum_heap_bytes()) + #size_of<Cell>() + 2i64 + 2i64 * #size_of<OwnEntry>();
+    for (int64:shortfall in 0i64...2i64) {
+        Heap:h = (raw new_heap(peak - shortfall)) ??! Unreachable;
+        Value:o = (raw ordinary_object(@h, NO_ROOTS, JS_NULL)).value;
+        Value:k = raw key(@h, "x");
+        Descriptor:d = EMPTY_DESCRIPTOR;
+        d.writable = true;
+        d.configurable = true;
+        d.value = raw number_value(3.0f64);
+        if (!(raw answer(raw define_own(@h, NO_ROOTS, o, k, d), true))) { pass 51i32; }
+        d = EMPTY_DESCRIPTOR;
+        d.value = raw number_value(4.0f64);
+        ValueResult:r = raw define_own(@h, NO_ROOTS, o, k, d);
+        if (shortfall == 0i64) {
+            if (!(raw answer(r, true)) || h.peak_bytes != peak || !(raw has_number(@h, o, k, 4.0f64))) { pass 52i32; }
+        } else {
+            if (r.status != ValueStatus.Limit || h.alloc.retries != 1i64 || !h.alloc.denied
+                || !(raw has_number(@h, o, k, 3.0f64))) { pass 53i32; }
+        }
+        if ((raw heap_bytes(@h)) != peak - #size_of<OwnEntry>() || !(raw verify_heap(@h))) { pass 54i32; }
+        if (!(raw answer(raw delete_own(@h, NO_ROOTS, o, k), true))
+            || h.aux_bytes != 2i64 || !(raw verify_heap(@h))) { pass 55i32; }
+    }
+    pass 0i32;
+};
+
+func:check_integrity = int32() never fails {
+    Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
+    Value:o = (raw ordinary_object(@h, NO_ROOTS, JS_NULL)).value;
+    Value:k = raw key(@h, "k");
+    Value:f = (raw allocate_builtin(@h, NO_ROOTS, Builtin.Eval)).value;
+    Value[1]:values = [f];
+    Value:a = (raw rest_array(@h, NO_ROOTS, values[0i64...1i64])).value;
+    if ((raw define_own(@h, NO_ROOTS, f, k, EMPTY_DESCRIPTOR)).status != ValueStatus.Invalid
+        || (raw delete_own(@h, NO_ROOTS, a, k)).status != ValueStatus.Invalid
+        || !(raw callable(@h, f)) || (raw array_length(@h, a)) != 1i64) { pass 61i32; }
+    if (!(raw answer(raw define_own(@h, NO_ROOTS, o, k, EMPTY_DESCRIPTOR), true))
+        || raw set_fields(@h, NO_ROOTS, o.handle, values[0i64...1i64])
+        || raw resize_aux(@h, NO_ROOTS, o.handle, 0i64)) { pass 62i32; }
+    if (!(raw release_slot(@h, k.handle))) { pass 63i32; }
+    Value:replacement = raw key(@h, "k");
+    if (replacement.handle.slot.index != k.handle.slot.index || raw verify_heap(@h)
+        || (raw get_own(@h, o, replacement)).status != ValueStatus.Invalid) { pass 64i32; }
+    values[0i64] = o;
+    RootViews:views = RootViews{ constants: NIL, operands: values[0i64...1i64], realms: NIL };
+    if (raw collect_heap(@h, views) || h.live != 4i64 || !(raw collect_heap(@h, NO_ROOTS))
+        || !(raw verify_heap(@h))) { pass 65i32; }
+    pass 0i32;
+};
+
+func:check_depth = int32() never fails {
+    Heap:h = (raw new_heap(4194304i64)) ??! Unreachable;
+    Value:k = raw key(@h, "x");
+    Value:base = (raw ordinary_object(@h, NO_ROOTS, JS_NULL)).value;
+    Value:top = base;
+    for (int64:j in 0i64...4096i64) {
+        top = (raw ordinary_object(@h, NO_ROOTS, top)).value;
+    }
+    if (!(raw verify_heap(@h))) { pass 71i32; }
+    h.work = raw new_work(4096i64);
+    if ((raw set_prototype(@h, NO_ROOTS, base, top)).status != ValueStatus.Limit) { pass 72i32; }
+    h.work = raw new_work(4097i64);
+    if (!(raw answer(raw set_prototype(@h, NO_ROOTS, base, top), false)) || h.work.used != 4097i64) { pass 73i32; }
+    h.work = raw new_work(4096i64);
+    if ((raw done(raw ordinary_get(@h, NO_ROOTS, top, k, top))).status != ValueStatus.Limit) { pass 74i32; }
+    h.work = raw new_work(4097i64);
+    if ((raw done(raw ordinary_get(@h, NO_ROOTS, top, k, top))).status != ValueStatus.Ok
+        || !(raw verify_heap(@h))) { pass 75i32; }
+    int64:i = raw slot_index(@h, base.handle, ValueKind.Object);
+    h.cells[i].fields = Fields.EmptyObject(ObjectHeader{ prototype: top.handle, extensible: true });
+    h.work = raw new_work(DEFAULT_WORK_LIMIT);
+    if (raw verify_heap(@h) || (raw done(raw ordinary_get(@h, NO_ROOTS, top, k, top))).status != ValueStatus.Invalid
+        || !(raw collect_heap(@h, NO_ROOTS)) || !(raw verify_heap(@h))) { pass 76i32; }
+    pass 0i32;
+};
+
+pub func:check_ordinary = int32() never fails {
+    int32:status = raw check_frozen();
+    if (status != 0i32) { pass status; }
+    status = raw check_order();
+    if (status != 0i32) { pass status; }
+    status = raw check_chain();
+    if (status != 0i32) { pass status; }
+    status = raw check_getter();
+    if (status != 0i32) { pass status; }
+    status = raw check_relink();
+    if (status != 0i32) { pass status; }
+    status = raw check_pressure();
+    if (status != 0i32) { pass status; }
+    status = raw check_bytes();
+    if (status != 0i32) { pass status; }
+    status = raw check_integrity();
+    if (status != 0i32) { pass status; }
+    pass raw check_depth();
+};
