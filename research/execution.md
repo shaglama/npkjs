@@ -35,3 +35,5 @@ Both builds printed `Duplicate ticket = 42` and `Requests closed = 4`. Repeat wi
 ## Isolation control
 
 Moving session creation before the loop and teardown after it let a later variant see both the lexical and the eval-created global from an earlier one. The [isolation test](../tests/test262/check_execute.py) reported four throws in both local builds. Restoring a fresh session for each variant gave the expected single throw followed by three normal completions. The [verification notes](../roadmap/verification.md#script-adapter-checks) give the reproduction steps.
+
+[Draft #63](https://github.com/shaglama/npkjs/pull/63) applied only that change to the test host at `6999521`. The [hosted job](https://github.com/shaglama/npkjs/actions/runs/53051327058/job/164274184548) passed the existing CLI and parser checks, built the O0 execution probe and failed exactly one of its nine checks. In `test_isolation_in_one_process` all four variants threw. CI stopped at O0. Both builds caught the fault locally. We closed the draft without merging and deleted its branch.
