@@ -59,6 +59,19 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
                 && h.cells[i].kind != ValueKind.BigInt && h.cells[i].kind != ValueKind.Captured
                 && h.cells[i].kind != ValueKind.Context;
         },
+        (Fields.Array(a)) {
+            if (h.cells[i].kind != ValueKind.Object || a.length < 0i64 || a.length > 4294967295i64
+                || a.items.cap != (is (a.items.count == 0i64) : 1i64 : a.items.count)
+                || h.cells[i].aux_bytes != a.items.cap * #size_of<Element>()) { pass false; }
+            int64:previous = -1i64;
+            for (int64:j in 0i64...a.items.count) {
+                Element:item = a.items[j];
+                if (item.index <= previous || item.index >= a.length
+                    || !(raw is_guest(item.value)) || !(raw valid_value(h, item.value))) { pass false; }
+                previous = item.index;
+            }
+            pass true;
+        },
         (Fields.Closure(fn)) {
             pass h.cells[i].kind == ValueKind.Object && fn.body >= 0i64 && h.cells[i].aux_bytes == 0i64
                 && (raw context_layout(h, fn.outer)) >= -1i64;

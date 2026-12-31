@@ -47,7 +47,7 @@ pub struct:TextPart = {
 pub enum:Stmt = {
     Empty; Expression; Block; If; While; DoWhile; For; Header; ForIn; ForOf; With;
     Switch; Clause; Label; Break; Continue; Return; Throw; Try; Catch; Debugger;
-    Var; Let; Const; Binding; Function;
+    Var; Let; Const; Binding; Rest; Function;
 };
 
 // Lists of statements, bindings and switch clauses use next in source order.
@@ -140,12 +140,21 @@ pub func:statement_node = int64(Script->:p, Stmt:kind, Token:t, int64:a, int64:b
 
 pub struct:Chain = { int64:first; int64:last; };
 
-pub func:has_defaults = bool(Script->:p, int64:id) never fails {
+// Rest alone makes the signature non-simple. Only expressions need
+// a separate variable environment for the body.
+#[derive(Copy)]
+pub struct:Formals = { bool:has_default; int64:rest; };
+
+pub func:formals = Formals(Script->:p, int64:id) never fails {
+    Formals:f = Formals{ has_default: false, rest: -1i64 };
+    int64:index = 0i64;
     while (id >= 0i64) decreases p.statements.count - id {
-        if (p.statements[id].a >= 0i64) { pass true; }
+        if (p.statements[id].a >= 0i64) { f.has_default = true; }
+        if (p.statements[id].kind == Stmt.Rest) { f.rest = index; }
         id = p.statements[id].next;
+        index += 1i64;
     }
-    pass false;
+    pass f;
 };
 
 pub func:new_chain = Chain() never fails {

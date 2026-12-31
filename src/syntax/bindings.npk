@@ -53,10 +53,22 @@ pub func:parameters = int64(Script->:p, string:s) never fails {
     Chain:args = raw new_chain();
     if (!(raw expect(p, s, Kind.LParen, Goal.Div, "expected '('"))) { pass -1i64; }
     while (p.diag.code == OK && p.look.kind != Kind.RParen) decreases s.len - p.look.lo {
+        bool:rest = p.look.kind == Kind.Ellipsis;
+        if (rest) {
+            drop advance(p, s, Goal.Div);
+            if (p.look.kind == Kind.Ellipsis) {
+                drop diagnose(@p.diag, SYNTAX, p.look.lo, "expected binding identifier");
+                pass -1i64;
+            }
+        }
         Token:t = p.look;
         if (!(raw binding_name(p, s, false))) { pass -1i64; }
         int64:init = -1i64;
         if (p.look.kind == Kind.Assign) {
+            if (rest) {
+                drop diagnose(@p.diag, SYNTAX, p.look.lo, "rest parameter cannot have a default");
+                pass -1i64;
+            }
             if (p.statement_depth > MAX_DEPTH) {
                 drop diagnose(@p.diag, LIMIT_ERROR, p.look.lo, "statement nesting exceeds 128");
                 pass -1i64;
@@ -65,9 +77,14 @@ pub func:parameters = int64(Script->:p, string:s) never fails {
             init = raw value_expr(p, s, ASSIGNMENT, true);
             if (p.diag.code != OK) { pass -1i64; }
         }
-        int64:id = raw statement_node(p, Stmt.Binding, t, init, -1i64, -1i64);
+        Stmt:kind = is (rest) : Stmt.Rest : Stmt.Binding;
+        int64:id = raw statement_node(p, kind, t, init, -1i64, -1i64);
         drop append_stmt(p, @args, id);
         if (p.look.kind != Kind.Comma) { break; }
+        if (rest) {
+            drop diagnose(@p.diag, SYNTAX, p.look.lo, "rest parameter must be last");
+            pass -1i64;
+        }
         drop advance(p, s, Goal.Div);
     }
     if (!(raw expect(p, s, Kind.RParen, Goal.RegExp, "expected ')'"))) { pass -1i64; }

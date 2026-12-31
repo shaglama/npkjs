@@ -103,6 +103,14 @@ struct:Emission = {
     List<Destination>:destinations;
 };
 
+// The only executable named property so far is length. Keep optional
+// chains and unrelated members on the lowering diagnostic path.
+func:indexed_access = bool(Script->:p, string:s, Node:n) never fails {
+    if (n.chain) { pass false; }
+    if (n.kind == Expr.Index) { pass true; }
+    pass n.kind == Expr.Member && string_equals(raw name_value(s, p.nodes[n.right].token), "length");
+};
+
 // Parent nodes determine whether an identifier yields a value or a
 // reference. Classify first to keep emission iterative on long spines.
 func:classify = Emission(Script->:p, string:s) never fails {
@@ -144,6 +152,9 @@ func:classify = Emission(Script->:p, string:s) never fails {
                     e.roles[id] = Role.Unsupported;
                 }
             }
+        } else if (raw indexed_access(p, s, n)) {
+            Node:base = p.nodes[n.left];
+            if (base.kind == Expr.Reference && base.right == UNRESOLVED) { e.roles[n.left] = Role.Unsupported; }
         } else if (n.kind == Expr.Member || n.kind == Expr.Index || n.kind == Expr.Call
             || n.kind == Expr.New || n.kind == Expr.Construct) {
             if (p.nodes[n.left].kind == Expr.Reference) { e.roles[n.left] = Role.Unsupported; }
@@ -151,7 +162,7 @@ func:classify = Emission(Script->:p, string:s) never fails {
             || (n.kind == Expr.Unary && raw is_word(s, n.token, "typeof"))) {
             int64:id = n.left;
             while (p.nodes[id].kind == Expr.Group) decreases id { id = p.nodes[id].left; }
-            if (p.nodes[id].kind != Expr.Reference) { continue; }
+            if (p.nodes[id].kind != Expr.Reference && !(raw indexed_access(p, s, p.nodes[id]))) { continue; }
             if (n.kind == Expr.Unary) { e.roles[id] = Role.Query; }
             else { e.roles[id] = is (n.token.kind == Kind.Assign) : Role.Assign : Role.Modify; }
         }
@@ -326,6 +337,13 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e,
             drop emit_name(p, c, s, t, n.right, role);
             if (p.diag.code != OK) { pass NIL; }
             output = false;
+        } else if (raw indexed_access(p, s, n)) {
+            arg = is (n.kind == Expr.Member) : 1i64 : 2i64;
+            if (role == Role.Assign || role == Role.Modify) {
+                drop emit(c, Op.ElementTarget, arg, t.lo, t.hi);
+                if (role == Role.Modify) { drop emit(c, Op.Read, 0i64, t.lo, t.hi); }
+                output = false;
+            } else { op = Op.GetElement; }
         } else if (role == Role.Branch) {
             if (n.kind == Expr.Assignment) { drop emit(c, Op.Store, 0i64, t.lo, t.hi); }
             drop patch_end(c, e);

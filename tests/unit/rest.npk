@@ -1,0 +1,128 @@
+mod:rest;
+
+use "./compile.npk".*;
+use "../../src/contracts.npk".*;
+use "../../src/work.npk".*;
+use "../../src/code/chunk.npk".*;
+use "../../src/resolve/layout.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/heap/indexed.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/vm/run.npk".*;
+
+func:check_metadata = int32() never fails {
+    string:s = "function f(x=1,...a){a[0] ||= x;return a.length}";
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    Chunk:c = raw compile(@h, s);
+    int64:body = c.plan.bindings[c.plan.scopes[GLOBAL_OBJECT].first].function;
+    int64:fn = raw closure_entry(@c.plan, body);
+    int64:peak = raw verify(@c, @h, s.len);
+    if (peak != 4i64 || c.plan.scopes[fn].rest != 1i64 || !(raw separate_vars(@c.plan, fn))) { pass 225i32; }
+    c.plan.scopes[fn].rest = 0i64;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 226i32; }
+    c.plan.scopes[fn].rest = 1i64;
+    c.plan.scopes[body].rest = 1i64;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 227i32; }
+    c.plan.scopes[body].rest = -1i64;
+    int64:target = -1i64;
+    int64:load = -1i64;
+    for (int64:i in 0i64...c.instructions.count) {
+        if (c.instructions[i].op == Op.ElementTarget) { target = i; }
+        if (c.instructions[i].op == Op.GetElement) { load = i; }
+    }
+    if (target < 0i64 || load < 0i64) { pass 228i32; }
+    c.instructions[load].operand = 2i64;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 229i32; }
+    c.instructions[load].operand = 1i64;
+    c.instructions[target].operand = 0i64;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 230i32; }
+    c.instructions[target].operand = 2i64;
+    if ((raw verify(@c, @h, s.len)) != peak) { pass 231i32; }
+    // The RHS must not consume the receiver or key saved for the store.
+    c.instructions[target + 3i64].op = Op.Pop;
+    c.instructions[target + 3i64].operand = 0i64;
+    Diagnostic:d = raw no_error();
+    discard(raw execute(@c, @h, s.len, false, @d));
+    if (d.code != INTERNAL || h.work.instructions != 0i64 || h.alloc.requests != 0i64) { pass 232i32; }
+    pass 0i32;
+};
+
+func:clean = bool(Heap->:h) never fails {
+    pass h.records.count == 0i64 && h.roots.count == 0i64 && !(raw scope_active(h))
+        && raw verify_heap(h) && raw collect_heap(h, NO_ROOTS) && h.live == 0i64 && h.aux_bytes == 0i64;
+};
+
+// No VM roots. Construction, replacement and collection must keep the
+// inputs alive on their own. Preserve the difference between a hole and
+// a present undefined even though an ordinary read returns the same value.
+func:check_storage = int32() never fails {
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    h.alloc.stress = true;
+    Value[1]:args = [UNDEFINED];
+    ValueResult:child = raw rest_array(@h, NO_ROOTS, args[0i64...1i64]);
+    if (child.status != ValueStatus.Ok) { pass 233i32; }
+    args[0i64] = child.value;
+    ValueResult:outer = raw rest_array(@h, NO_ROOTS, args[0i64...1i64]);
+    Value:a = outer.value;
+    if (outer.status != ValueStatus.Ok || raw can_set_fields(@h, a.handle)
+        || (raw array_get(@h, child.value, 0i64)).kind != ValueKind.Undefined) { pass 234i32; }
+    if ((raw array_set(@h, NO_ROOTS, a, MAX_LENGTH - 1i64, a)) != ValueStatus.Ok
+        || (raw array_length(@h, a)) != MAX_LENGTH || (raw array_get(@h, a, 2i64)).kind != ValueKind.Missing
+        || (raw array_get(@h, a, 0i64)).kind != ValueKind.Object || !(raw verify_heap(@h))) { pass 235i32; }
+    int64:prior = h.aux_bytes;
+    h.alloc.fail_at = h.alloc.requests + 1i64;
+    if ((raw array_set(@h, NO_ROOTS, a, LENGTH_KEY, raw number_value(0.0f64))) != ValueStatus.Limit
+        || h.aux_bytes != prior || (raw array_length(@h, a)) != MAX_LENGTH
+        || !(raw valid_value(@h, child.value)) || !(raw verify_heap(@h))) { pass 236i32; }
+    if ((raw array_set(@h, NO_ROOTS, a, 0i64, MISSING)) != ValueStatus.Invalid
+        || (raw array_set(@h, NO_ROOTS, a, LENGTH_KEY, raw number_value(0.0f64))) != ValueStatus.Ok
+        || (raw array_length(@h, a)) != 0i64 || !(raw clean(@h))) { pass 237i32; }
+    if ((raw rest_array(@h, NO_ROOTS, args[0i64...1i64])).status != ValueStatus.Invalid) { pass 238i32; }
+    pass 0i32;
+};
+
+// A closure in a default captures the later rest binding, then escapes
+// inside that very array. A second call suspends a compound assignment.
+func:exercise_rest = int32(bool:stress, int64:budget, int64:refusal) never fails {
+    string:s = "function make(g=function(){return a},...a){a[3]=g;return a} function f(...a){return a[0]}"
+        + " let r=make(undefined,7);r[0]+=f(2);r[3]()[0]*10+r.length";
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    h.alloc.stress = stress;
+    Chunk:c = raw compile(@h, s);
+    if (h.work.used != 9i64 || h.alloc.requests != 0i64) { pass 239i32; }
+    h.work = raw new_work(budget);
+    h.alloc.fail_at = refusal;
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute(@c, @h, s.len, false, @d);
+    if (budget < 74i64 || refusal != 0i64) {
+        if (d.code != LIMIT_ERROR || v.kind != ValueKind.Empty || !(raw clean(@h))) { pass 240i32; }
+        if (refusal != 0i64 && h.alloc.requests != refusal) { pass 241i32; }
+        h.work = raw new_work(74i64);
+        h.alloc.fail_at = 0i64;
+        d = raw no_error();
+        v = raw execute(@c, @h, s.len, false, @d);
+    } else if (h.alloc.requests != 18i64) { pass 242i32; }
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 94.0f64 || h.work.used != 74i64
+        || h.work.instructions != 51i64 || !(raw clean(@h))) { pass 243i32; }
+    pass 0i32;
+};
+
+pub func:check_rest = int32() never fails {
+    int32:status = raw check_metadata();
+    if (status != 0i32) { pass status; }
+    status = raw check_storage();
+    if (status != 0i32) { pass status; }
+    for (int64:i in 0i64...2i64) {
+        for (int64:j in 0i64...76i64) {
+            status = raw exercise_rest(i != 0i64, j, 0i64);
+            if (status != 0i32) { pass status; }
+        }
+        for (int64:j in 1i64...19i64) {
+            status = raw exercise_rest(i != 0i64, 74i64, j);
+            if (status != 0i32) { pass status; }
+        }
+    }
+    pass 0i32;
+};

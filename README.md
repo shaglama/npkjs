@@ -11,7 +11,7 @@ The shell accepts a leading hashbang, comments, Unicode whitespace and escaped i
 
 The scanner also recognizes [punctuators and regular expression boundaries](tests/unit/lexical.npk). The syntax checker handles [quoted strings and templates](tests/unit/strings.npk), including nested substitutions. It also checks [expression precedence](tests/unit/expressions.npk), assignment targets, calls, `new`, optional chains and spread in calls, arrays and data objects.
 
-`--check` parses [statements](tests/unit/statements.npk) including blocks, declarations with simple names, conditionals, loops, switches and exception handling. It accepts ordinary function declarations and [named and anonymous function expressions](tests/cli/functions.py) with parameter names and optional [default values](tests/cli/parameters.py). It checks labels, strict directives and conflicting bindings. `for…in`, `for…of`, exception handling and general property access are syntax-only. Destructuring, arrows, classes, regular expression validation, modules and async I/O are ahead. See [progress](roadmap/STATUS.md) and the [implementation plan](roadmap/README.md). Both npkjs and its compiler are experimental. Use trusted inputs.
+`--check` parses [statements](tests/unit/statements.npk) including blocks, declarations with simple names, conditionals, loops, switches and exception handling. It accepts ordinary function declarations and [named and anonymous function expressions](tests/cli/functions.py) with [default values](tests/cli/parameters.py) and a final [rest parameter](tests/cli/rest.py). It checks labels, strict directives and conflicting bindings. `for…in`, `for…of`, exception handling and general property access are syntax-only. Destructuring, arrows, classes, regular expression validation, modules and async I/O are ahead. See [progress](roadmap/STATUS.md) and the [implementation plan](roadmap/README.md). Both npkjs and its compiler are experimental. Use trusted inputs.
 
 ## Build and run
 
@@ -73,6 +73,9 @@ build/O2/npkjs -p 'function counter(n) { return function () { return ++n } } let
 build/O2/npkjs examples/hanoi.js
 build/O2/npkjs -p 'function area(width = 5, height = width) { return width * height } area(7)'
 # 49
+build/O2/npkjs examples/median.js
+# Morning median = 11 ms
+# Evening median = 13 ms
 build/O2/npkjs examples/operators.js
 build/O2/npkjs examples/strings.js
 build/O2/npkjs examples/numbers.js
@@ -108,7 +111,9 @@ The [Tower of Hanoi demo](examples/hanoi.js) solves a three-disk puzzle in seven
 
 A missing argument supplies `undefined`. [Default parameters](tests/cli/parameters.py) run from left to right whenever an argument is missing or explicitly `undefined`. For example, `area(7)` above uses the width for both dimensions, while `area(7, 0)` gives zero. A default can use an earlier parameter. Reading a later one throws `ReferenceError`, even when the caller supplied its value.
 
-A bare `return` and reaching the end of the body both return `undefined`. The shell displays a function as `[Function]`. Receivers (`this`), the implicit `arguments` object, rest parameters, property calls and conversion of functions to primitives are pending.
+A final `...xs` gathers the remaining arguments into a fresh array. For example, `function tail(first, ...xs) { return xs.length } tail(1, 2, 3)` returns 2. The [median demo](examples/median.js) sorts each call's samples using a loop and indexed writes. Rest arrays support reading and updating indices and `length`. The shell prints them as `[Array]`. Array literals, prototype methods and spread at call sites are still pending.
+
+A bare `return` and reaching the end of the body both return `undefined`. The shell displays a function as `[Function]`. Receivers (`this`), the implicit `arguments` object, general method calls and object-to-primitive conversion are pending.
 
 The engine has [internal Symbol operations](src/value/symbol.npk). Two local Symbols with the same description are distinct. Looking up the same string in the registry returns the same Symbol across realm tables in one heap. The [tests](tests/unit/symbols.npk) also check that private names stay out of public property keys. The shell can parse calls such as `Symbol.for("x")` with `--check`. Running them still gives an unsupported-feature diagnostic. The public constructor and prototype are planned for [06.01](roadmap/steps/06-library.md).
 

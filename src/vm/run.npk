@@ -9,6 +9,8 @@ use "../heap/slots.npk".*;
 use "../heap/allocate.npk".*;
 use "../heap/collect.npk".*;
 use "./operate.npk".*;
+use "./elements.npk".*;
+use "../heap/indexed.npk".*;
 use "./environment.npk".*;
 use "../resolve/layout.npk".*;
 use "../value/coerce.npk".*;
@@ -17,6 +19,9 @@ use "../heap/utf16.npk".*;
 use "../value/value.npk".*;
 use "../value/number.npk".*;
 use "../value/print_number.npk".*;
+
+#[derive(Copy)]
+enum:Target = { Name(Reference); Element(ElementRef); };
 
 // All frames share a rooted operand stack. Frames store only indices,
 // so growing a stack never invalidates a caller or roots a dead value.
@@ -97,6 +102,7 @@ func:show = NIL(Heap->:h, RootViews:views, Value:v, Instruction:ins, Diagnostic-
             line = is (v.boolean) : "true" : "false";
         } else if (v.kind == ValueKind.Null) { line = "null"; }
         else if ((raw closure_of(h, v)) != NIL) { line = "[Function]"; }
+        else if ((raw array_length(h, v)) >= 0i64) { line = "[Array]"; }
         else if (v.kind != ValueKind.Undefined) {
             pass raw diagnose(d, INTERNAL, ins.lo, "unexpected completion value");
         }
@@ -176,7 +182,7 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
         }
     }
     VmRoots:vm = raw new_vm_roots(peak);
-    List<Reference>:targets = raw list_init::<Reference>(4i64);
+    List<Target>:targets = raw list_init::<Target>(4i64);
     List<Frame>:frames = raw list_init::<Frame>(4i64);
     int64:base = 0i64;
     int64:next_gc = h.byte_limit / 2i64;
@@ -243,7 +249,16 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
                 // A short circuit returns the original value without
                 // writing. The other edge still owns its saved target.
                 if (op == Op.JumpFalse || op == Op.Unless || !taken) { discard(raw list_pop(@vm.operands)); }
-                if (taken && raw logical_store(op)) { discard(raw list_pop(@targets)); }
+                if (taken && raw logical_store(op)) {
+                    Target:saved = raw list_pop(@targets);
+                    pick (saved) {
+                        (Target.Element(ref)) {
+                            vm.operands[ref.slot] = v;
+                            drop list_truncate(@vm.operands, ref.slot + 1i64);
+                        },
+                        (*) {}
+                    }
+                }
             }
             if (taken) {
                 pc = ins.operand;
@@ -261,14 +276,6 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
             continue;
         }
         if (op == Op.Mark || op == Op.Clause) { continue; }
-        if (op == Op.Argument) {
-            // During parameter evaluation the entire argument list is
-            // below this frame's base, including later actuals.
-            int64:slot = frames[frames.count - 1i64].callee + 1i64 + c.plan.bindings[ins.operand].argument;
-            Value:actual = is (slot < base) : vm.operands[slot] : UNDEFINED;
-            drop list_push(@vm.operands, actual);
-            continue;
-        }
         if (op == Op.Return) {
             Frame:caller = raw list_pop(@frames);
             Value:returned = raw list_pop(@vm.operands);
@@ -300,20 +307,27 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
             continue;
         }
         if (op == Op.Target) {
-            Reference:target = raw resolve_binding(h, @c.plan, ins.operand);
-            drop list_push(@targets, target);
+            drop list_push(@targets, Target.Name(raw resolve_binding(h, @c.plan, ins.operand)));
             continue;
         }
         if (op == Op.Load || op == Op.LoadType || op == Op.Read) {
-            Reference:target;
+            Target:target;
             if (op == Op.Read) { target = targets[targets.count - 1i64]; }
-            else { target = raw resolve_binding(h, @c.plan, ins.operand); }
-            ValueResult:r = raw read_reference(h, @c.plan, target, op == Op.LoadType);
-            if (r.status != ValueStatus.Ok) {
-                drop binding_error(@c.plan, d, ins.lo, target.binding, r.status);
-                pass EMPTY_COMPLETION;
+            else { target = Target.Name(raw resolve_binding(h, @c.plan, ins.operand)); }
+            pick (target) {
+                (Target.Name(name)) {
+                    ValueResult:r = raw read_reference(h, @c.plan, name, op == Op.LoadType);
+                    if (r.status != ValueStatus.Ok) {
+                        drop binding_error(@c.plan, d, ins.lo, name.binding, r.status);
+                        pass EMPTY_COMPLETION;
+                    }
+                    drop list_push(@vm.operands, r.value);
+                },
+                (Target.Element(ref)) {
+                    Value:v = raw read_element(h, vm.operands[ref.slot], ref.key);
+                    drop list_push(@vm.operands, v);
+                }
             }
-            drop list_push(@vm.operands, r.value);
             continue;
         }
         if (op == Op.Init) {
@@ -327,7 +341,33 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
         }
         int64:before = h.gc.cycles;
         int64:requests = h.alloc.requests;
-        if (op == Op.Call) {
+        if (op == Op.Argument) {
+            int64:first = frames[frames.count - 1i64].callee + 1i64;
+            ValueResult:r;
+            {
+                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                r = raw parameter_value(h, views, @c.plan, c.plan.bindings[ins.operand], first, base);
+            }
+            if (r.status != ValueStatus.Ok) {
+                drop failure(h, d, ins, r.status);
+                pass EMPTY_COMPLETION;
+            }
+            drop list_push(@vm.operands, r.value);
+        } else if (op == Op.GetElement || op == Op.ElementTarget) {
+            ElementRef:ref;
+            {
+                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                ref = raw resolve_element(h, views, ins.operand, d, ins.lo);
+            }
+            if (d.code != OK) { pass EMPTY_COMPLETION; }
+            if (op == Op.ElementTarget) { drop list_push(@targets, Target.Element(ref)); }
+            else {
+                vm.operands[ref.slot] = raw read_element(h, vm.operands[ref.slot], ref.key);
+                drop list_truncate(@vm.operands, ref.slot + 1i64);
+            }
+        } else if (op == Op.Call) {
             int64:slot = vm.operands.count - ins.operand - 1i64;
             Value:callee = vm.operands[slot];
             Closure?:fn = raw closure_of(h, callee);
@@ -400,7 +440,7 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
                 pass EMPTY_COMPLETION;
             }
         } else if (op == Op.Store || raw is_update(op)) {
-            Reference:target = raw list_pop(@targets);
+            Target:target = raw list_pop(@targets);
             int64:top = vm.operands.count - 1i64;
             Value:previous = vm.operands[top];
             Value:v = previous;
@@ -418,10 +458,24 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
                 }
                 v = r.value;
             }
-            ValueStatus:status = raw write_reference(h, @c.plan, target, v, false);
-            if (status != ValueStatus.Ok) {
-                drop binding_error(@c.plan, d, ins.lo, target.binding, status);
-                pass EMPTY_COMPLETION;
+            pick (target) {
+                (Target.Name(name)) {
+                    ValueStatus:status = raw write_reference(h, @c.plan, name, v, false);
+                    if (status != ValueStatus.Ok) {
+                        drop binding_error(@c.plan, d, ins.lo, name.binding, status);
+                        pass EMPTY_COMPLETION;
+                    }
+                },
+                (Target.Element(ref)) {
+                    {
+                        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                        drop write_element(h, views, ref, v, d, ins.lo);
+                    }
+                    if (d.code != OK) { pass EMPTY_COMPLETION; }
+                    top = ref.slot;
+                    drop list_truncate(@vm.operands, top + 1i64);
+                }
             }
             vm.operands[top] = is (op == Op.PostInc || op == Op.PostDec) : previous : v;
         } else if (op == Op.Log || op == Op.End) {

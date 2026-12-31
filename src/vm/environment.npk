@@ -5,6 +5,7 @@ use "../work.npk".*;
 use "../value/value.npk".*;
 use "../value/coerce.npk".*;
 use "../heap/slots.npk".*;
+use "../heap/indexed.npk".*;
 use "../heap/collect.npk".*;
 use "../heap/allocate.npk".*;
 
@@ -268,6 +269,19 @@ pub func:enter_closure = ValueStatus(Heap->:h, RootViews:views, Plan->:q, Value:
     pass r;
 };
 
+// Both paths read from the same rooted slice. In a default initializer
+// the saved actuals end below the operands of the new invocation.
+pub func:parameter_value = ValueResult(Heap->:h, RootViews:views, Plan->:q, Binding:b,
+    int64:first, int64:stop) never fails {
+    fixed Value[]:values = views.operands ??! Unreachable;
+    int64:slot = first + b.argument;
+    if (q.scopes[b.owner].rest == b.argument) {
+        if (slot > stop) { slot = stop; }
+        pass raw rest_array(h, views, values[slot...stop]);
+    }
+    pass raw value_ok(is (slot < stop) : values[slot] : UNDEFINED);
+};
+
 // The variable and body records are both active. Read actual arguments
 // from the rooted tail of the caller's stack. Sloppy duplicate names
 // already carry the last position. Overridden slots are Function instead.
@@ -278,9 +292,9 @@ pub func:instantiate = ValueStatus(Heap->:h, RootViews:views, Plan->:q, int64:id
         while (i >= 0i64) decreases q.bindings.count - i {
             Binding:b = q.bindings[i];
             if (b.kind == BindingKind.Parameter) {
-                Value:v = UNDEFINED;
-                if (b.argument < argc) { v = actuals[actuals.len - argc + b.argument]; }
-                ValueStatus:status = raw write_binding(h, q, i, v, true);
+                ValueResult:r = raw parameter_value(h, views, q, b, actuals.len - argc, actuals.len);
+                if (r.status != ValueStatus.Ok) { pass r.status; }
+                ValueStatus:status = raw write_binding(h, q, i, r.value, true);
                 if (status != ValueStatus.Ok) { pass status; }
             }
             i = b.next;

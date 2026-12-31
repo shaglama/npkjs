@@ -726,3 +726,54 @@ for _ in range(400):
                          f"function f(a={init},b={later},read=function(){{return a}}){{{body}"
                          "console.log(a);console.log(b);return read}f(" + args + ")()")
 compare_effects("default parameter", default_calls)
+
+rest_signatures = set()
+for outer in ("", "'use strict';"):
+    for formals in ("...x", "a,...x", "a=1,...x", "x,...x", r"x,...\u0078", "...", "......x", "...x,",
+                    "...x,y", "...x=1", "a,a,...x", "...eval", "...arguments", "...yield", "...\nx", "x=2,...y"):
+        for body in ("", "let x", "var x", "function x(){}", "return x", "'use strict'", "'other';'use strict'",
+                     r"'use\x20strict'"):
+            for start in ("function f", "let f=function"):
+                rest_signatures.add(f"{outer}{start}({formals}){{{body}}}")
+compare_syntax("rest parameter", rest_signatures)
+
+rest_calls = []
+for prefix in ("", "'use strict';"):
+    for formals in ("...xs", "x,...xs", "x,y,...xs", "x=xs,...xs", "x=console.log(3),...xs"):
+        for body in ("", "var xs;", "xs[0]=4;", "xs[1] ??= 2;", "xs[0]++;", "xs.length=0;",
+                     "xs[4]=xs[1];", "xs.length='1';", "xs.length=-2;", "xs[0] ||= console.log(4);"):
+            for args in ("", "1", "undefined,'2',0", "console.log(1),console.log(2),3", "2n,3n,4n"):
+                rest_calls.append(prefix + f"function f({formals}){{{body}console.log(xs.length);"
+                                  "console.log(xs[0]);return xs[1]} f(" + args + ")")
+
+# Operate on one escaped array through two names. Observe both length
+# and a selection of dense and sparse positions after each sequence.
+rest_rng = random.Random(4062)
+for _ in range(500):
+    parts = ["function make(...xs){return xs} let a=make(0,2,undefined),b=a;"]
+    for _ in range(5):
+        base = rest_rng.choice(("a", "b"))
+        key = rest_rng.choice(("0", "'1'", "2n", "3", "7", "1000", "4294967294", "'length'"))
+        op = rest_rng.choice(("=", "+=", "&&=", "||=", "??="))
+        rhs = rest_rng.choice(("0", "4", "-1", "'3'", "a[1]", "b[0]++", "a.length", "console.log(5)"))
+        parts.append(f"console.log({base}[{key}]{op}{rhs});")
+    parts.append("console.log(a.length);console.log(b[0]);console.log(a[1]);b[4294967294]")
+    rest_calls.append("".join(parts))
+compare_effects("rest parameter", rest_calls)
+
+# A nested target may refer to the same array or replace the binding
+# while either reference is live. Check short circuits on both sides.
+nested_rng = random.Random(43)
+nested_updates = []
+for _ in range(384):
+    start = nested_rng.choice(("'abc'", "1", "0", "undefined", "-0", "NaN", "7n", "null"))
+    outer = nested_rng.choice(("+=", "-=", "||=", "&&=", "??=", "=", "*=", "^="))
+    inner = nested_rng.choice(("+=", "-=", "||=", "&&=", "??=", "=", "*=", "^="))
+    rhs = nested_rng.choice(("a[0]--", "++a[1]", "a[i++]=2", "a['length']--", "a.length", "b[0]()", "b[0](a.length++)"))
+    left = nested_rng.choice(("a[0]", "get()[i++]", "get()[0n]", "a.length", "a['length']"))
+    right = nested_rng.choice(("a[1]", "get()[i++]", "a[2]", "get().length", "a['length']"))
+    nested_updates.append("let i=0; function put(...v){return v} function get(){console.log(i);return a} "
+                          f"let a=put({start}, '2', 3);let b=put(function(v=7){{a=put(4,5);return v}});"
+                          f"console.log({left} {outer} {right} {inner} {rhs});console.log(i);"
+                          "console.log(a[0]);console.log(a[1]);a.length")
+compare_effects("nested assignment", nested_updates)
