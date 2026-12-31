@@ -17,7 +17,7 @@ pub enum:RecordKind = { GlobalObject; Function; Variables; FunctionName; Declara
 #[derive(Copy)]
 pub enum:BindingKind = {
     Var; Let; Const; Parameter; Arguments; Receiver; Function; FunctionName; Catch;
-    Implicit; GlobalThis; Undefined; NaN; Infinity; WithBase;
+    Implicit; GlobalThis; Eval; Undefined; NaN; Infinity; WithBase;
 };
 
 // Distinguish the indexed objects' supported own property from names
@@ -66,7 +66,9 @@ pub struct:Binding = {
     int64:owner;
     int64:slot;
     int64:next;
-    int64:declaration;
+    // Retain the decoded name test even for a shadowing declaration.
+    // The caller's source and syntax tree may be gone at call time.
+    bool:eval_name;
     int64:function;
     int64:argument;
     // A body var can take its initial value from a separate parameter.

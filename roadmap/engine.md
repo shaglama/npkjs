@@ -92,7 +92,7 @@ A native [Program](../src/code/program.npk) owns a heap, a table of verified chu
 
 On a local call the VM checks the active code ID first. On a foreign call it uses binary search to find the owning chunk. Use that chunk for strictness, parameter and variable layouts, body entry, instructions and constants. Returns and throws restore the caller's code index before any further instruction or handler lookup. A saved completion keeps its original code index even if a different script runs the finalizer.
 
-`close_program` drops the chunks and releases the program's root scope. The scope keeps all pools, the receiver and all exported results alive until then, including across registration and collection. Publication requires the program scope to be current. The source list stays with the host for reporting. This internal API assumes trusted host calls.
+`close_program` drops the chunks and releases the program's root scope. The scope keeps all pools, the receiver, the eval intrinsic and all exported results alive until then, including across registration and collection. Publication requires the program scope to be current. The source list stays with the host for reporting. This internal API assumes trusted host calls.
 
 ### Compilation during execution
 
@@ -122,7 +122,7 @@ The current instruction record contains an opcode, one signed operand and a span
 | `StartBody b` | unchanged | Release the argument list and enter the variable and declarative records for b. |
 | `Closure b` | empty → function | Allocate a fresh closure over the active lexical context. Initialize the private name if present. |
 | `Call n` | callee and n arguments → value | Enter the closure with the last n operands as arguments. Resume at the next PC with one result. |
-| `LoadMethod b` | empty → receiver, callee | Resolve a name across object environments and save its receiver or undefined. |
+| `LoadMethod b` | empty → receiver, callee | Keep a name reference for object environment lookup or a possible direct eval. Save its receiver or undefined. |
 | `GetMethod n` | n operands → receiver, callee | Read the indexed property once and protect the pair through argument evaluation. |
 | `CallMethod n` | receiver, callee and n arguments → value | Consume the matching method reference. Keep the receiver live through entry, defaults and execution. |
 | `Return` | saved slot and value → value | Run intervening finalizers before publishing the result to the caller. |
@@ -197,6 +197,14 @@ Each case test has its own expression root in `Clause.a`. Emit all case tests be
 A single execution has one global receiver. [`global_receiver`](../src/vm/run.npk) allocates an ordinary object slot on demand and holds it in `vm.realms[0]`. Script entry initializes any `GlobalThis` binding and any hidden script receiver before guest code. Otherwise the first direct read or capture of the global receiver requests the object. A top-level `var globalThis` reuses the writable binding. A function declaration can replace it, and lexical declarations can shadow it. The realm table keeps the original object alive independently of the binding.
 
 An ordinary method call uses the object immediately below the callee. This applies to both rest arrays and arguments objects and to both strict and sloppy code. A plain call reads `undefined` when the callee's body layout is strict and the global receiver otherwise. The body layout also identifies the function during parameter evaluation. A strict script still uses the global object at top level. General properties and primitive receivers follow in 05.
+
+### Eval identity and references
+
+The [declaration pass](../src/syntax/declarations.npk) records whether each decoded name is `eval`. The [lowerer](../src/code/lower.npk) records the same bit on an implicit global. Grouping preserves the reference. A call through that identifier uses `LoadMethod` and `CallMethod`, including for an escaped spelling or a local parameter. The [verifier](../src/code/chunk.npk) allows this pair for a name crossing a `with` scope or a binding named `eval`. It rejects a second global eval binding, a synthetic receiver marked as eval, and a plain call that would consume the pair.
+
+[Script entry](../src/vm/run.npk) installs the function for an implicit global eval binding or its explicit global `var` redeclaration. A local variable or hoisted function keeps its own value. Scripts that need no intrinsic incur no guest allocation for it. A standalone execution roots the object for its own lifetime. In a [Program](../src/code/program.npk) the program scope owns one function shared across entries, including generated scripts. Assigning to a particular script's binding cannot change that identity. The callee and all arguments remain on the operand stack until the call.
+
+Apply the [direct eval test](https://262.ecma-international.org/17.0/#sec-function-calls-runtime-semantics-evaluation) to the loaded function, even when a later argument changes the binding. The call must consume a reference, its stack map must point to `LoadMethod` for the decoded name `eval`, and the function must be this realm's intrinsic. A plain call may have a pending reference from an enclosing expression. An indexed method has a property reference. Both calls are indirect. Calls on non-strings return through the caller's existing stack without entering a new frame. [String evaluation](runtime.md#eval-calls) is pending.
 
 ### Lexical receivers
 

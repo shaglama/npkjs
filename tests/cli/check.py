@@ -11,6 +11,7 @@ from arrows import check_arrows
 from branches import check_branches
 from control import check_control
 from diagnostics import check_diagnostics
+from eval_calls import check_eval
 from exceptions import check_exceptions
 from finalizers import check_finalizers
 from functions import check_functions
@@ -61,6 +62,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check_diagnostics(check, fail, work)
     check_finalizers(check, fail)
     check_exceptions(check, fail)
+    check_eval(check, fail)
     check_arrows(check, fail)
     check_receivers(check, fail)
     check_arguments(check, fail)

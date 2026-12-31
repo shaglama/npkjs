@@ -1,0 +1,158 @@
+mod:eval_tests;
+
+use "./compile.npk".*;
+use "../../src/contracts.npk".*;
+use "../../src/code/chunk.npk".*;
+use "../../src/code/program.npk".*;
+use "../../src/resolve/layout.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/allocate.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/vm/run.npk".*;
+
+func:empty = bool(Heap->:h) never fails {
+    pass !h.alloc.invalid && h.records.count == 0i64 && h.roots.count == 0i64 && !(raw scope_active(h))
+        && raw verify_heap(h) && raw collect_heap(h, NO_ROOTS) && h.live == 0i64 && h.aux_bytes == 0i64
+        && raw verify_heap(h);
+};
+
+// A grouped name keeps its reference. The inner sequence loses it,
+// leaving the outer method pair protected through the inner call.
+func:reference_form = int32() never fails {
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    string:s = "var x;(eval)((0,eval)(5))";
+    Chunk:c = raw compile(@h, s);
+    List<StackMap>:maps = raw list_init::<StackMap>(c.instructions.count);
+    if ((raw verify_maps(@c, @h, s.len, @maps)) == 0i64) { pass 1i32; }
+    int64:load = -1i64;
+    int64:inner = -1i64;
+    int64:outer = -1i64;
+    for (int64:i in 0i64...c.instructions.count) {
+        Op:op = c.instructions[i].op;
+        if (op == Op.LoadMethod) { load = i; }
+        if (op == Op.Call) { inner = i; }
+        if (op == Op.CallMethod) { outer = i; }
+    }
+    if (load < 0i64 || inner <= load || outer <= inner || maps[inner].target != load
+        || maps[outer].target != load || maps[outer].height != 3i64
+        || maps[outer + 1i64].target != -1i64) { pass 2i32; }
+    int64:first = c.plan.scopes[GLOBAL_OBJECT].first;
+    c.plan.bindings[first].eval_name = true;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 3i32; }
+    c.plan.bindings[first].eval_name = false;
+    int64:id = c.instructions[load].operand;
+    c.instructions[load].operand = first;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 4i32; }
+    c.instructions[load].operand = id;
+    c.instructions[outer].op = Op.Call;
+    c.instructions[outer].operand = 2i64;
+    Diagnostic:d = raw no_error();
+    discard(raw execute(@c, @h, s.len, false, @d));
+    if (d.code != INTERNAL || h.work.instructions != 0i64 || h.alloc.requests != 0i64) { pass 5i32; }
+    pass 0i32;
+};
+
+// Two standalone executions in the same heap use distinct intrinsics.
+// Keep the first result pinned while the second entry allocates and
+// collects. The nested VM scope must leave the host scope intact.
+func:standalone = int32(bool:stress) never fails {
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    h.alloc.stress = stress;
+    string:s = "eval";
+    Chunk:c = raw compile(@h, s);
+    Diagnostic:d = raw no_error();
+    if ((raw allocate_builtin(@h, NO_ROOTS, Builtin.None)).status != ValueStatus.Invalid
+        || h.alloc.requests != 0i64) { pass 6i32; }
+    RootScope:scope = raw begin_roots(@h);
+    Value:a = raw execute(@c, @h, s.len, false, @d);
+    Value[1]:keep = [a];
+    if (d.code != OK || (raw builtin_of(@h, a)) != Builtin.Eval || raw can_set_fields(@h, a.handle)
+        || !(raw root_values(@h, NO_ROOTS, keep[0i64...1i64]))) { pass 7i32; }
+    Value:b = raw execute(@c, @h, s.len, false, @d);
+    if (d.code != OK || (raw builtin_of(@h, b)) != Builtin.Eval || a.handle.slot.index == b.handle.slot.index
+        || h.roots.count != 1i64 || !(raw collect_heap(@h, NO_ROOTS)) || raw valid_value(@h, b)
+        || !(raw valid_value(@h, a)) || !(raw end_roots(@h, scope)) || !(raw empty(@h))) { pass 8i32; }
+    pass 0i32;
+};
+
+// The program owns one intrinsic. Overwriting the binding in the first
+// entry drops its last guest reference. A later script and its generated
+// child must both see the same original function.
+func:registered = int32(bool:stress) never fails {
+    Program:p = (raw new_program(65536i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    int64:a = raw add_script(@p, "first", "eval=0", @d);
+    if ((raw input_binding(@p, a, "eval")) >= 0i64) { pass 9i32; }
+    discard(raw execute_program(@p, a, "", @d));
+    Value:original = p.evaluator;
+    if (d.code != OK || !(raw collect_heap(@p.heap, NO_ROOTS))
+        || (raw builtin_of(@p.heap, original)) != Builtin.Eval) { pass 10i32; }
+    int64:b = raw add_script(@p, "second", "var run;run('eval')===eval && run!==eval", @d);
+    Value:v = raw execute_with_runner(@p, b, "run", @d);
+    if (d.code != OK || v.kind != ValueKind.Boolean || !v.boolean
+        || original.handle.slot.index != p.evaluator.handle.slot.index) { pass 11i32; }
+    // A runner injected into a var named eval still runs fresh scripts.
+    int64:c = raw add_script(@p, "third", "var eval;eval('40+2')", @d);
+    v = raw execute_with_runner(@p, c, "eval", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64) { pass 12i32; }
+    // Supply another function with the same builtin tag. Its identity
+    // differs, so the identifier call must be indirect.
+    ValueResult:other = raw allocate_builtin(@p.heap, NO_ROOTS, Builtin.Eval);
+    Value[1]:keep = [other.value];
+    if (other.status != ValueStatus.Ok || !(raw pin_values(@p.heap, NO_ROOTS, keep[0i64...1i64], @d))) { pass 13i32; }
+    p.exported = other.value;
+    discard(raw execute_program(@p, c, "eval", @d));
+    if (d.code != UNSUPPORTED || !string_equals(d.message, "unsupported indirect eval source")
+        || !(raw close_program(@p)) || p.evaluator.kind != ValueKind.Undefined || !(raw empty(@p.heap))) { pass 14i32; }
+    pass 0i32;
+};
+
+// Refuse every request through intrinsic creation, root vector growth
+// and execution. A failed install must not publish an unpinned value.
+func:retry = int32(bool:stress, int64:refusal, int64->:total) never fails {
+    Program:p = (raw new_program(32768i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    int64:a = raw add_script(@p, "entry", "var eval;eval(41+1)", @d);
+    if (a != 0i64 || d.code != OK || p.evaluator.kind != ValueKind.Undefined) { pass 15i32; }
+    int64:start = p.heap.alloc.requests;
+    if (refusal > 0i64) { p.heap.alloc.fail_at = start + refusal; }
+    Value:v = raw execute_program(@p, a, "", @d);
+    if (refusal == 0i64) { <-total = p.heap.alloc.requests - start; }
+    else {
+        if (v.kind != ValueKind.Empty || d.code != LIMIT_ERROR || d.trace.sites.count != 0i64
+            || p.heap.alloc.requests != start + refusal || !(raw program_ready(@p))
+            || !(raw collect_heap(@p.heap, NO_ROOTS)) || !(raw verify_heap(@p.heap))
+            || !(raw valid_value(@p.heap, p.evaluator))) { pass 16i32; }
+        p.heap.alloc.fail_at = 0i64;
+        d = raw no_error();
+        v = raw execute_program(@p, a, "", @d);
+    }
+    if (v.kind != ValueKind.Number || v.number != 42.0f64 || d.code != OK
+        || !(raw close_program(@p)) || !(raw empty(@p.heap))) { pass 17i32; }
+    pass 0i32;
+};
+
+pub func:check_eval = int32() never fails {
+    int32:status = raw reference_form();
+    if (status != 0i32) { pass status; }
+    for (int64:mode in 0i64...2i64) {
+        bool:stress = mode != 0i64;
+        status = raw standalone(stress);
+        if (status != 0i32) { pass status; }
+        status = raw registered(stress);
+        if (status != 0i32) { pass status; }
+        int64:n = 0i64;
+        status = raw retry(stress, 0i64, @n);
+        if (status != 0i32) { pass status; }
+        if (n < 4i64) { pass 18i32; }
+        for (int64:i in 1i64...(n + 1i64)) {
+            status = raw retry(stress, i, @n);
+            if (status != 0i32) { pass status; }
+        }
+    }
+    pass 0i32;
+};

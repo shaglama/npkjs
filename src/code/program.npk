@@ -34,6 +34,7 @@ pub struct:Program = {
     CodeTable:code;
     List<Source>:sources;
     Value:receiver;
+    Value:evaluator;
     Value:exported;
 };
 
@@ -49,7 +50,7 @@ pub func:limited_program = Program?(int64:budget, int64:byte_limit) never fails 
         code: CodeTable{ units: raw list_init::<CodeUnit>(1i64), peak: 0i64, scope: scope,
             used: 0i64, byte_limit: byte_limit },
         sources: raw list_init::<Source>(1i64),
-        receiver: UNDEFINED, exported: UNDEFINED };
+        receiver: UNDEFINED, evaluator: UNDEFINED, exported: UNDEFINED };
 };
 
 // Publishing under a nested temporary scope would silently unpin the
@@ -63,6 +64,7 @@ pub func:close_program = bool(Program->:p) never fails {
     p.open = false;
     drop list_clear(@p.code.units);
     p.receiver = UNDEFINED;
+    p.evaluator = UNDEFINED;
     p.exported = UNDEFINED;
     pass true;
 };

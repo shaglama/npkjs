@@ -181,7 +181,7 @@ func:valid_binding = bool(Plan->:q, Binding:b, Layout:l, int64:parameters) never
         pass l.kind == RecordKind.Block || l.kind == RecordKind.Declarative;
     }
     pass b.owner == GLOBAL_OBJECT && (b.kind == BindingKind.Implicit
-        || b.kind == BindingKind.GlobalThis || raw fixed_global(b.kind));
+        || b.kind == BindingKind.GlobalThis || b.kind == BindingKind.Eval || raw fixed_global(b.kind));
 };
 
 func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
@@ -194,6 +194,7 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
     int64:total = 0i64;
     int64:remaining = MAX_SOURCE;
     bool:global_this = false;
+    bool:evaluator = false;
     for (int64:i in 0i64...q.scopes.count) {
         Layout:l = q.scopes[i];
         if (!(raw valid_layout(q, i)) || l.count < 0i64 || l.count > q.bindings.count - total
@@ -236,6 +237,16 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
                 || !(raw valid_binding(q, b, l, parameters))) { pass false; }
             if (b.kind == BindingKind.Receiver && l.receiver != id) { pass false; }
             if (b.kind == BindingKind.Arguments && l.arguments != id) { pass false; }
+            if (b.kind == BindingKind.Eval && !b.eval_name) { pass false; }
+            if (b.eval_name) {
+                if (b.kind == BindingKind.WithBase || b.kind == BindingKind.Arguments
+                    || b.kind == BindingKind.Receiver || b.kind == BindingKind.GlobalThis
+                    || b.kind == BindingKind.Implicit || raw fixed_global(b.kind)) { pass false; }
+                if (i == GLOBAL_OBJECT) {
+                    if (evaluator) { pass false; }
+                    evaluator = true;
+                }
+            }
             if (b.kind == BindingKind.GlobalThis) {
                 if (global_this) { pass false; }
                 global_this = true;
@@ -527,7 +538,8 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
         } else if (op == Op.Load || op == Op.LoadType || op == Op.LoadMethod || op == Op.Target || op == Op.Init) {
             if (!(raw visible(@c.plan, scope, arg))) { pass false; }
             if (c.plan.bindings[arg].kind == BindingKind.WithBase) { pass false; }
-            if (op == Op.LoadMethod && !(raw crosses_with(@c.plan, scope, arg))) { pass false; }
+            if (op == Op.LoadMethod && !c.plan.bindings[arg].eval_name
+                && !(raw crosses_with(@c.plan, scope, arg))) { pass false; }
             if (c.plan.bindings[arg].kind == BindingKind.Receiver) {
                 // An arrow can only read its nearest lexical receiver.
                 if (op != Op.Load || !c.plan.scopes[raw activation(@c.plan, scope)].arrow
