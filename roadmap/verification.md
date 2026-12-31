@@ -133,6 +133,14 @@ The [CLI cases](../tests/cli/with_scope.py) check all 16 initial array exclusion
 
 For the indexed portion of 04.09, in a disposable copy of [`with_member`](../src/vm/environment.npk) return true immediately after the property presence check. Run `python3 -B tests/cli/check.py` with each mutated binary. The `let at=6` case must now exit 4 at column 44 instead of returning 14. Retain the separate indirect-eval fault for the later part of 04.09. The [optional Node.js comparison](../tests/cli/differential.py) covers 1,040 cases with nested records and escaping arrows, 192 receiver and argument-order cases and 768 programs combining two to nine levels of scopes, calls and handlers with seed 40901.
 
+### Cross-script calls
+
+The [ownership fixture](../tests/unit/ownership.npk) runs in the existing core suite. On one 8 KiB heap, compile functions returning 17 and 29 with identical local body IDs. Entry through the second plan with the first closure must fail before a root reservation or record push. In a disposable copy, remove only `f.owner != q.owner` from [enter_closure](../src/vm/environment.npk). At both optimization levels the fixture must fail with exit 3. For a boundary check, start the disposable heap's `last_code` at 2,147,483,646. Register a script, refuse two further registrations with exit category 6, then run the first script successfully.
+
+In a [program](../src/code/program.npk), run the exported closure from the other script and require 17. Exercise calls in both directions, default arguments, strict, sloppy and method receivers, implicit globals, string and BigInt pools, absent owners and registration after a failed compilation. Alternate scripts on a recursive call, cross eleven finalizers and check the source of every frame in the truncated trace.
+
+The `rethrow` case compiles and runs both scripts on one budget. Exercise allowances 0–65 and all 29 allocation refusals in ordinary and forced collection modes. Successful dispatch reaches a guest `ReferenceError` in 27 instructions and 64 work units. After closing the program and collecting the heap, compare JSON for three frames in two files, including exact UTF-16 columns. A missing source must prevent rendering. Run `python3 -B tests/cli/trace_matrix.py` for the single-source CLI contract. The indirect-eval fault remains part of 04.09.
+
 ### Finalizer results
 
 `python3 -B tests/cli/differential.py` checks 1,920 finalizer cases per build with forced collection. Compare the result, console output and exception class. The generator covers 1,120 combinations of function exits and catch arms, 288 loop exits and 512 nested cleanups using seed 4072.

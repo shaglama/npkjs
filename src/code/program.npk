@@ -1,0 +1,123 @@
+mod:program;
+
+use "../contracts.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/allocate.npk".*;
+use "../value/value.npk".*;
+use "../source/lines.npk".*;
+use "../syntax/parse.npk".*;
+use "../syntax/scan.npk".*;
+use "../syntax/tree.npk".*;
+use "../resolve/layout.npk".*;
+use "./chunk.npk".*;
+use "./lower.npk".*;
+
+// A native program owns one heap. All published chunks, their verified
+// maps and their literal pools survive until the host closes the program.
+// Only source metadata needs to outlive that boundary.
+pub struct:CodeUnit = { Chunk:chunk; List<StackMap>:maps; };
+pub struct:CodeTable = { sealed List<CodeUnit>:units; sealed int64:peak; };
+pub struct:Program = {
+    Heap:heap;
+    hidden RootScope:scope;
+    sealed bool:open;
+    CodeTable:code;
+    List<Source>:sources;
+    Value:receiver;
+    Value:exported;
+};
+
+pub func:new_program = Program?(int64:budget) never fails {
+    if (budget < (raw minimum_heap_bytes())) { pass NIL; }
+    Heap:h = (raw new_heap(budget)) ??! Unreachable;
+    RootScope:scope = raw begin_roots(@h);
+    pass Program{ heap: move(h), scope: scope, open: true,
+        code: CodeTable{ units: raw list_init::<CodeUnit>(1i64), peak: 0i64 }, sources: raw list_init::<Source>(1i64),
+        receiver: UNDEFINED, exported: UNDEFINED };
+};
+
+// Publishing under a nested temporary scope would silently unpin the
+// program's new roots as soon as that scope exits.
+pub func:program_ready = bool(Program->:p) never fails {
+    pass p.open && p.heap.records.count == 0i64 && raw current_roots(@p.heap, p.scope);
+};
+
+pub func:close_program = bool(Program->:p) never fails {
+    if (!p.open || p.heap.records.count != 0i64 || !(raw end_roots(@p.heap, p.scope))) { pass false; }
+    p.open = false;
+    drop list_clear(@p.code.units);
+    p.receiver = UNDEFINED;
+    p.exported = UNDEFINED;
+    pass true;
+};
+
+// The host may pass a previous completion to a declared global var.
+// Entry initializes fresh script records, leaving other scripts' globals
+// reachable only through their own closures.
+pub func:input_binding = int64(Program->:p, int64:index, string:name) never fails {
+    Plan->:q = @p.code.units[index].chunk.plan;
+    int64:id = q.scopes[GLOBAL_OBJECT].first;
+    while (id >= 0i64) decreases q.bindings.count - id {
+        Binding:b = q.bindings[id];
+        if (b.kind == BindingKind.Var && string_equals(raw name_value(p.sources[index].text, b.token), name)) {
+            pass id;
+        }
+        id = b.next;
+    }
+    pass -1i64;
+};
+
+pub func:pin_values = bool(Heap->:h, fixed Value[]:values, Diagnostic->:d) never fails {
+    if (raw root_values(h, NO_ROOTS, values)) { pass true; }
+    if (h.alloc.invalid) { drop diagnose(d, INTERNAL, 0i64, "invalid program root"); }
+    else { drop diagnose_limit(h, d, 0i64, "program roots exceed budget"); }
+    pass false;
+};
+
+// Register only a completely verified script. On failure its literals
+// are collectible and the previously published code remains runnable.
+pub func:add_script = int64(Program->:p, string:label, string:s, Diagnostic->:d) never fails {
+    if (d.code != OK) { pass -1i64; }
+    if (!(raw program_ready(p))) { drop diagnose(d, INTERNAL, 0i64, "inactive program scope"); pass -1i64; }
+    if (s.len > MAX_SOURCE) { drop diagnose(d, LIMIT_ERROR, 0i64, "source exceeds 1048576 bytes"); pass -1i64; }
+    List<int64>:starts = raw list_init::<int64>(32i64);
+    drop index_source(s, @starts, d);
+    if (d.code != OK) { pass -1i64; }
+    Chunk:c = raw new_chunk();
+    {
+        Script:tree = raw new_script();
+        drop parse_script(@tree, s);
+        if (tree.diag.code == OK) { drop lower_script(@tree, @c, @p.heap, s); }
+        if (tree.diag.code != OK) { <-d = move(tree.diag); pass -1i64; }
+    }
+    // Lowering can add implicit globals after capture analysis. A foreign
+    // call cannot fall back to the caller's record zero for these names.
+    int64:id = c.plan.scopes[GLOBAL_OBJECT].first;
+    while (id >= 0i64) decreases c.plan.bindings.count - id {
+        drop share_binding(@c.plan, id);
+        id = c.plan.bindings[id].next;
+    }
+    drop link_captures(@c.plan);
+    List<StackMap>:maps = raw list_init::<StackMap>(c.instructions.count);
+    int64:peak = raw verify_maps(@c, @p.heap, s.len, @maps);
+    if (peak == 0i64) { drop diagnose(d, INTERNAL, 0i64, "invalid bytecode"); pass -1i64; }
+    if (!(raw pin_values(@p.heap, c.constants[0i64...c.constants.count], d))) { pass -1i64; }
+    if (p.code.peak < peak) { p.code.peak = peak; }
+    drop list_push(@p.sources, Source{ id: c.plan.owner, label: label + "", text: s + "", starts: move(starts) });
+    drop list_push(@p.code.units, CodeUnit{ chunk: move(c), maps: move(maps) });
+    pass p.code.units.count - 1i64;
+};
+
+// Borrow verified code only for this run. No table grows while these
+// views exist. Frames and saved completions hold indices, never pointers.
+pub struct:CodeView = { Chunk->:chunk; List<StackMap>->:maps; };
+pub struct:Dispatch = { List<CodeView>:units; int64:peak; };
+
+pub func:borrow_code = Dispatch(CodeTable->:p) never fails {
+    Dispatch:code = Dispatch{ units: raw list_init::<CodeView>(p.units.count), peak: p.peak };
+    for (int64:i in 0i64...p.units.count) {
+        drop list_push(@code.units, CodeView{ chunk: @p.units[i].chunk, maps: @p.units[i].maps });
+    }
+    pass move(code);
+};

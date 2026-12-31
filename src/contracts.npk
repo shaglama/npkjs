@@ -28,8 +28,8 @@ pub func:guest_category = string(GuestError:kind) never fails {
     }
 };
 
-// A trace outlives bytecode and heap teardown. All spans refer to the
-// input retained by the driver, never to a VM stack or a guest value.
+// A trace outlives bytecode and heap teardown. Its source IDs select
+// inputs retained by the host. No frame contains a guest or VM pointer.
 pub fixed int64:MAX_TRACE_FRAMES = 16i64;
 
 #[derive(Copy)]
@@ -45,18 +45,20 @@ pub func:valid_name_span = bool(FrameName:name, int64:size) never fails {
     pass name.lo == 0i64 && name.hi == 0i64;
 };
 
+// The bounded end offset leaves room for the source ID in 40 bytes.
 #[derive(Copy)]
-pub struct:StackSite = { FrameName:name; int64:lo; int64:hi; };
+pub struct:StackSite = { FrameName:name; int64:lo; int32:hi; int32:source; };
 
 // A complete trace ends in one script frame. A truncated trace ends
 // in a function and fills the whole allowance.
-pub func:valid_trace = bool(fixed StackSite[]:sites, bool:truncated, int64:offset) never fails {
+pub func:valid_trace = bool(fixed StackSite[]:sites, bool:truncated, int64:offset, int32:last_code) never fails {
     int64:n = sites.len;
     if (n < 1i64 || n > MAX_TRACE_FRAMES || offset != sites[0i64].lo
         || (truncated && n != MAX_TRACE_FRAMES)) { pass false; }
     for (int64:j in 0i64...n) {
         StackSite:site = sites[j];
-        if (site.lo < 0i64 || site.hi < site.lo || site.hi > MAX_SOURCE
+        if (site.source < 0i32 || site.source > last_code || site.lo < 0i64
+            || (site.hi => int64) < site.lo || (site.hi => int64) > MAX_SOURCE
             || !(raw valid_name_span(site.name, MAX_SOURCE))
             || (site.name.kind == FrameKind.Script) != (j == n - 1i64 && !truncated)) { pass false; }
     }
@@ -86,12 +88,13 @@ pub struct:Diagnostic = {
     StackTrace:trace;
     GuestError:guest;
     int32:code;
+    int32:source;
     int64:offset;
     string:message;
 };
 
 pub func:no_error = Diagnostic() never fails {
-    pass Diagnostic{ trace: raw empty_trace(), guest: GuestError.Syntax, code: OK, offset: 0i64, message: "" };
+    pass Diagnostic{ trace: raw empty_trace(), guest: GuestError.Syntax, code: OK, source: 0i32, offset: 0i64, message: "" };
 };
 
 // Preserve the original failure when unwinding a nested expression.

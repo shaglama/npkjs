@@ -601,7 +601,9 @@ func:join_edge = bool(List<StackMap>->:maps, List<int64>->:queue, int64:pc, int6
 // Zero means invalid. Keep at least one operand slot even for a chunk
 // whose only reachable paths loop until the instruction budget runs out.
 pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMap>->:maps) never fails {
-    if (maps.count != 0i64 || !(raw valid_pool(c, h)) || !(raw valid_plan(c, source_len))
+    if (source_len < 0i64 || source_len > MAX_SOURCE || c.plan.owner < 0i32 || c.plan.owner > h.last_code
+        || (c.plan.scopes.count > 0i64 && c.plan.owner == 0i32)
+        || maps.count != 0i64 || !(raw valid_pool(c, h)) || !(raw valid_plan(c, source_len))
         || !(raw structure(c, source_len, maps))) { pass 0i64; }
     List<int64>:queue = raw list_init::<int64>(c.instructions.count);
     if (!(raw join_edge(maps, @queue, 0i64, 0i64, -1i64))) { pass 0i64; }

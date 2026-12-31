@@ -58,3 +58,24 @@ pub func:location = string(string:s, List<int64>->:starts, int64:offset) never f
     Position:p = raw position(s, starts, offset);
     pass (int_to_string(p.line) + ":" + int_to_string(p.column));
 };
+
+// The host can retire executable code before it prints a diagnostic.
+pub struct:Source = {
+    int32:id;
+    string:label;
+    string:text;
+    List<int64>:starts;
+};
+
+pub func:source_index = int64(List<Source>->:sources, int32:id) never fails {
+    int64:lo = 0i64;
+    int64:hi = sources.count;
+    while (lo < hi) decreases hi - lo {
+        int64:mid = (lo + hi) / 2i64;
+        int32:candidate = (<-sources)[mid].id;
+        if (candidate == id) { pass mid; }
+        if (candidate < id) { lo = mid + 1i64; }
+        else { hi = mid; }
+    }
+    pass -1i64;
+};

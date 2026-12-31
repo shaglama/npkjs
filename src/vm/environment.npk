@@ -316,7 +316,12 @@ pub func:make_closure = ValueResult(Heap->:h, RootViews:views, Plan->:q, int64:b
     defer { if (named && !(raw leave_record(h, parent))) { !!! Unreachable; } }
     Value:ctx = raw current_context(h, q);
     if ((raw context_layout(h, ctx)) != q.scopes[fn].outer) { pass INVALID_VALUE; }
-    ValueResult:r = raw allocate_closure(h, views, body, ctx);
+    // Native callers can also work from a parsed plan without lowering.
+    if (q.owner == 0i32) {
+        q.owner = raw issue_code(h);
+        if (q.owner == 0i32) { pass VALUE_LIMIT; }
+    }
+    ValueResult:r = raw allocate_closure(h, views, q.owner, body, ctx);
     if (named && r.status == ValueStatus.Ok) {
         if ((raw write_binding(h, q, l.first, r.value, true)) != ValueStatus.Ok) { pass INVALID_VALUE; }
     }
@@ -330,7 +335,8 @@ pub func:enter_closure = ValueStatus(Heap->:h, RootViews:views, Plan->:q, Value:
     Closure?:target = raw closure_of(h, callee);
     if (target == NIL) { pass ValueStatus.TypeError; }
     Closure:f = target ??! Unreachable;
-    int64:fn = raw closure_entry(q, f.body);
+    if (f.owner <= 0i32 || f.owner != q.owner || f.owner > h.last_code) { pass ValueStatus.Invalid; }
+    int64:fn = raw closure_entry(q, f.body => int64);
     if (fn < 0i64) { pass ValueStatus.Invalid; }
     RootScope:scope = raw begin_roots(h);
     defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
@@ -340,7 +346,7 @@ pub func:enter_closure = ValueStatus(Heap->:h, RootViews:views, Plan->:q, Value:
     // When initializers run, only the parameters exist. StartBody
     // enters the body records after the last parameter is bound.
     if (r != ValueStatus.Ok || raw separate_vars(q, fn)) { pass r; }
-    r = raw enter_record(h, views, q, f.body);
+    r = raw enter_record(h, views, q, f.body => int64);
     if (r != ValueStatus.Ok && !(raw leave_record(h, fn))) { !!! Unreachable; }
     pass r;
 };

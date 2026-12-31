@@ -42,21 +42,30 @@ func:bad_trace = int32() never fails {
     Diagnostic:d = raw no_error();
     drop uncaught(@d, GuestError.Range, 3i64, "range");
     if ((raw allocate_exception(@h, NO_ROOTS, @d)).status != ValueStatus.Invalid) { pass 14i32; }
-    drop list_push(@d.trace.sites, StackSite{ name: SCRIPT_NAME, lo: 3i64, hi: 4i64 });
+    drop list_push(@d.trace.sites, StackSite{ name: SCRIPT_NAME, lo: 3i64, hi: 4i32, source: 0i32 });
     d.trace.truncated = true;
     if ((raw allocate_exception(@h, NO_ROOTS, @d)).status != ValueStatus.Invalid) { pass 15i32; }
     d.trace.truncated = false;
     d.offset = 2i64;
     if ((raw allocate_exception(@h, NO_ROOTS, @d)).status != ValueStatus.Invalid) { pass 16i32; }
     d.offset = 3i64;
-    d.trace.sites[0i64].hi = 2i64;
+    d.trace.sites[0i64].hi = 2i32;
     if ((raw allocate_exception(@h, NO_ROOTS, @d)).status != ValueStatus.Invalid) { pass 17i32; }
-    d.trace.sites[0i64].hi = 4i64;
+    d.trace.sites[0i64].hi = 4i32;
     d.trace.sites[0i64].name.kind = FrameKind.Anonymous;
     if ((raw allocate_exception(@h, NO_ROOTS, @d)).status != ValueStatus.Invalid || h.alloc.requests != 0i64) {
         pass 18i32;
     }
     d.trace.sites[0i64].name = SCRIPT_NAME;
+    d.trace.sites[0i64].source = 1i32;
+    d.source = 1i32;
+    if ((raw allocate_exception(@h, NO_ROOTS, @d)).status != ValueStatus.Invalid) { pass 21i32; }
+    d.source = raw issue_code(@h);
+    d.trace.sites[0i64].source = 0i32;
+    if ((raw allocate_exception(@h, NO_ROOTS, @d)).status != ValueStatus.Invalid || h.alloc.requests != 0i64) {
+        pass 22i32;
+    }
+    d.trace.sites[0i64].source = d.source;
     ValueResult:r = raw allocate_exception(@h, NO_ROOTS, @d);
     if (r.status != ValueStatus.Ok || !(raw verify_heap(@h))) { pass 19i32; }
     int64:i = raw slot_index(@h, r.value.handle, ValueKind.Object);
@@ -128,7 +137,7 @@ func:retry = int32(bool:stress, int64:budget, int64:refusal) never fails {
             || !(raw clean(@h))) { pass 12i32; }
     }
     if (d.trace.sites.count != 3i64 || d.trace.truncated || !string_equals(d.message, "name is not defined")
-        || d.trace.sites[0i64].lo != 13i64 || d.trace.sites[0i64].hi != 20i64
+        || d.trace.sites[0i64].lo != 13i64 || d.trace.sites[0i64].hi != 20i32
         || d.trace.sites[1i64].lo != 39i64 || d.trace.sites[2i64].lo != 72i64
         || d.trace.sites[2i64].name.kind != FrameKind.Script) { pass 13i32; }
     pass 0i32;

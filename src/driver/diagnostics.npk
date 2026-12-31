@@ -73,21 +73,50 @@ func:coordinates = string(Position:p) never fails {
     pass ",\"line\":" + int_to_string(p.line) + ",\"column\":" + int_to_string(p.column);
 };
 
-pub func:diagnostic_json = string(string:s, List<int64>->:starts, string:label,
-    string:phase, string:category, Diagnostic->:d) never fails {
-    string:frames = "";
-    for (int64:i in 0i64...d.trace.sites.count) {
-        StackSite:site = d.trace.sites[i];
-        string:name = raw frame_name(s, site.name);
-        if (i != 0i64) { frames = frames + ","; }
-        frames = frames + "{\"function\":" + (raw quoted(name))
-            + ",\"offset\":" + int_to_string(site.lo) + ",\"end\":" + int_to_string(site.hi)
-            + (raw coordinates(raw position(s, starts, site.lo))) + "}";
-    }
+func:frame_json = string(string:s, List<int64>->:starts, StackSite:site, string:source) never fails {
+    string:name = raw frame_name(s, site.name);
+    pass "{\"function\":" + (raw quoted(name)) + source
+        + ",\"offset\":" + int_to_string(site.lo) + ",\"end\":" + int_to_string(site.hi => int64)
+        + (raw coordinates(raw position(s, starts, site.lo))) + "}";
+};
+
+func:render = string(string:s, List<int64>->:starts, string:label,
+    string:phase, string:category, Diagnostic->:d, string:frames) never fails {
     string:cut = is (d.trace.truncated) : "true" : "false";
     pass "{\"phase\":" + (raw quoted(phase)) + ",\"code\":" + int_to_string(d.code => int64)
         + ",\"category\":" + (raw quoted(category)) + ",\"message\":" + (raw quoted(d.message))
         + ",\"source\":" + (raw quoted(label)) + ",\"offset\":" + int_to_string(d.offset)
         + (raw coordinates(raw position(s, starts, d.offset)))
         + ",\"frames\":[" + frames + "],\"truncated\":" + cut + "}\n";
+};
+
+// The shell's single-source schema keeps its one top-level label.
+pub func:diagnostic_json = string(string:s, List<int64>->:starts, string:label,
+    string:phase, string:category, Diagnostic->:d) never fails {
+    string:frames = "";
+    for (int64:i in 0i64...d.trace.sites.count) {
+        if (i != 0i64) { frames = frames + ","; }
+        frames = frames + (raw frame_json(s, starts, d.trace.sites[i], ""));
+    }
+    pass raw render(s, starts, label, phase, category, d, frames);
+};
+
+// Never decode an identifier or walk line starts against an unrelated
+// input, even after code and heap teardown.
+pub func:program_json = string?(List<Source>->:sources, string:category, Diagnostic->:d) never fails {
+    int64:main = raw source_index(sources, d.source);
+    if (main < 0i64 || d.offset < 0i64 || d.offset > (<-sources)[main].text.len) { pass NIL; }
+    string:frames = "";
+    for (int64:i in 0i64...d.trace.sites.count) {
+        StackSite:site = d.trace.sites[i];
+        int64:id = raw source_index(sources, site.source);
+        if (id < 0i64) { pass NIL; }
+        Source->:src = @(<-sources)[id];
+        if (site.lo < 0i64 || (site.hi => int64) < site.lo || (site.hi => int64) > src.text.len
+            || !(raw valid_name_span(site.name, src.text.len))) { pass NIL; }
+        if (i != 0i64) { frames = frames + ","; }
+        frames = frames + (raw frame_json(src.text, @src.starts, site, ",\"source\":" + (raw quoted(src.label))));
+    }
+    Source->:primary = @(<-sources)[main];
+    pass raw render(primary.text, @primary.starts, primary.label, "runtime", category, d, frames);
 };

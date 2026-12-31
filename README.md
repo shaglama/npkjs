@@ -121,6 +121,8 @@ The [resolver](src/resolve/layout.npk) checks even unreachable declarations. A `
 
 The [Tower of Hanoi demo](examples/hanoi.js) solves a three-disk puzzle in seven moves. The recursive solver passes each move to a callback that remembers how many moves it has seen. Each call to `reporter()` creates a new counter. Closures from one call can share a binding, and a classic `for (let …)` loop gives each iteration a fresh binding.
 
+The [native VM tests](tests/unit/ownership.npk) pass a closure between separately compiled scripts. The function keeps its original bindings, constants and source location, even when the caller has a function with the same local body ID. The shell still takes one script at a time. Dynamic compilation with `eval` and `Function` is in progress.
+
 A missing argument supplies `undefined`. [Default parameters](tests/cli/parameters.py) run from left to right whenever an argument is missing or explicitly `undefined`. For example, `area(7)` above uses the width for both dimensions, while `area(7, 0)` gives zero. A default can use an earlier parameter. Reading a later one throws `ReferenceError`, even when the caller supplied its value.
 
 A final `...xs` gathers the remaining arguments into a fresh array. For example, `function tail(first, ...xs) { return xs.length } tail(1, 2, 3)` returns 2. The [median demo](examples/median.js) sorts each call's samples using a loop and indexed writes. Rest arrays support reading and updating indices and `length`. The shell prints them as `[Array]`. Array literals, prototype methods and spread at call sites are still pending.

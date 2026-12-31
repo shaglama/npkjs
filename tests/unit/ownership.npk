@@ -1,0 +1,221 @@
+mod:ownership;
+
+use "./compile.npk".*;
+use "../../src/driver/diagnostics.npk".*;
+use "../../src/code/program.npk".*;
+use "../../src/work.npk".*;
+use "../../src/contracts.npk".*;
+use "../../src/code/chunk.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/allocate.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/vm/environment.npk".*;
+use "../../src/vm/run.npk".*;
+
+// Identical layout numbers do not establish ownership. Check the
+// mismatch before reserving roots or entering any callee record.
+func:wrong_plan = int32(bool:stress) never fails {
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    h.alloc.stress = stress;
+    string:s = "function left(){return 17}left";
+    string:t = "function right(){return 29}right";
+    Chunk:a = raw compile(@h, s);
+    Chunk:b = raw compile(@h, t);
+    if ((raw verify(@a, @h, s.len)) == 0i64 || (raw verify(@b, @h, t.len)) == 0i64) { pass 1i32; }
+    Diagnostic:d = raw no_error();
+    Value:fn = raw execute(@a, @h, s.len, false, @d);
+    if (d.code != OK || (raw closure_of(@h, fn)) == NIL) { pass 2i32; }
+    int32:owner = b.plan.owner;
+    b.plan.owner = 0i32;
+    if ((raw verify(@b, @h, t.len)) != 0i64) { pass 74i32; }
+    b.plan.owner = owner;
+    int64:before = h.alloc.requests;
+    if ((raw allocate_closure(@h, NO_ROOTS, 0i32, 3i64, UNDEFINED)).status != ValueStatus.Invalid
+        || (raw allocate_closure(@h, NO_ROOTS, b.plan.owner, 2147483648i64, UNDEFINED)).status != ValueStatus.Invalid
+        || (raw allocate_closure(@h, NO_ROOTS, h.last_code + 1i32, 3i64, UNDEFINED)).status != ValueStatus.Invalid) {
+        pass 71i32;
+    }
+    if ((raw enter_closure(@h, NO_ROOTS, @b.plan, fn)) != ValueStatus.Invalid
+        || h.alloc.requests != before || h.records.count != 0i64 || raw scope_active(@h)) { pass 3i32; }
+    if ((raw enter_closure(@h, NO_ROOTS, @a.plan, fn)) != ValueStatus.Ok
+        || h.records.count != 2i64 || !(raw verify_heap(@h))) { pass 4i32; }
+    if (!(raw leave_record(@h, h.records[1i64].layout)) || !(raw leave_record(@h, h.records[0i64].layout))
+        || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64) { pass 4i32; }
+    pass 0i32;
+};
+
+func:clean = bool(Program->:p) never fails {
+    pass p.heap.records.count == 0i64 && raw verify_heap(@p.heap) && raw close_program(p)
+        && p.heap.roots.count == 0i64 && !(raw scope_active(@p.heap)) && !p.heap.alloc.invalid
+        && raw collect_heap(@p.heap, NO_ROOTS) && p.heap.live == 0i64 && p.heap.aux_bytes == 0i64
+        && raw verify_heap(@p.heap);
+};
+
+func:pair = int32(bool:stress, string:left, string:right, flt64:expected) never fails {
+    Program:p = (raw new_program(65536i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    int64:a = raw add_script(@p, "left.js", left, @d);
+    Value:f = raw execute_program(@p, a, "", @d);
+    if (d.code != OK || (raw closure_of(@p.heap, f)) == NIL) { pass 5i32; }
+    // Grow the table after exporting a function. The first pool is
+    // dormant, even while compiling the next script under stress GC.
+    int64:b = raw add_script(@p, "right.js", right, @d);
+    if (b != 1i64 || p.sources[a].id == p.sources[b].id || !(raw collect_heap(@p.heap, NO_ROOTS))
+        || !(raw verify_heap(@p.heap))) { pass 6i32; }
+    Value:v = raw execute_program(@p, b, "imported", @d);
+    if (d.code != OK) { pass 7i32; }
+    if (v.kind != ValueKind.Number || v.number != expected) { pass 8i32; }
+    if (!(raw clean(@p))) { pass 9i32; }
+    pass 0i32;
+};
+
+// Exercise both sides of the call under a single work budget. A
+// generated error is materialized at the caller's finally. Catch and
+// rethrow it after another throw has used the diagnostic in the interim.
+func:rethrow = int32(bool:stress, int64:budget, int64:refusal) never fails {
+    Program:p = (raw new_program(65536i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    p.heap.alloc.fail_at = refusal;
+    p.heap.work = raw new_work(budget);
+    Diagnostic:d = raw no_error();
+    string:left = "\nfunction left(){\n  'dormant';42n;missing\n}\nleft";
+    string:right = "var imported;\nfunction right(){try{\n  imported()\n}finally{try{throw 1}catch(e){}}}\ntry{right()}catch(e){throw e}";
+    int64:a = raw add_script(@p, "left.js", left, @d);
+    discard(raw execute_program(@p, a, "", @d));
+    int64:b = raw add_script(@p, "right.js", right, @d);
+    Value:v = raw execute_program(@p, b, "imported", @d);
+    if (v.kind != ValueKind.Empty || !(raw clean(@p))) { pass 60i32; }
+    if (budget < 64i64 || refusal > 0i64) {
+        if (d.code != LIMIT_ERROR || d.trace.sites.count != 0i64 || d.trace.truncated
+            || (is (refusal > 0i64) : p.heap.alloc.requests != refusal : !p.heap.work.denied)) { pass 61i32; }
+        pass 0i32;
+    }
+    if (d.code != UNCAUGHT || d.guest != GuestError.Reference || d.trace.sites.count != 3i64
+        || d.source != p.sources[a].id || d.trace.sites[0i64].source != d.source
+        || d.trace.sites[1i64].source != p.sources[b].id || d.trace.sites[2i64].source != p.sources[b].id
+        || p.heap.alloc.requests != 29i64 || p.heap.work.used != 64i64 || p.heap.work.instructions != 27i64) {
+        pass 62i32;
+    }
+    string:category = raw guest_category(d.guest);
+    string:actual = (raw program_json(@p.sources, category, @d)) ?? "";
+    string:expected = "{\"phase\":\"runtime\",\"code\":1,\"category\":\"ReferenceError\","
+        + "\"message\":\"name is not defined\",\"source\":\"left.js\",\"offset\":34,\"line\":3,\"column\":17,"
+        + "\"frames\":[{\"function\":\"left\",\"source\":\"left.js\",\"offset\":34,\"end\":41,\"line\":3,\"column\":17},"
+        + "{\"function\":\"right\",\"source\":\"right.js\",\"offset\":46,\"end\":47,\"line\":3,\"column\":11},"
+        + "{\"function\":\"<script>\",\"source\":\"right.js\",\"offset\":92,\"end\":93,\"line\":5,\"column\":10}],"
+        + "\"truncated\":false}\n";
+    if (!string_equals(actual, expected)) { pass 63i32; }
+    d.trace.sites[1i64].source = 0i32;
+    if ((raw program_json(@p.sources, category, @d)) != NIL) { pass 64i32; }
+    pass 0i32;
+};
+
+// A failed registration leaves a hole in the ID sequence. Lookup must
+// still find later functions and refuse a closure omitted from the table.
+func:registration = int32(bool:stress) never fails {
+    Program:p = (raw new_program(65536i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    int64:b = raw add_script(@p, "user", "var imported;imported(4)", @d);
+    if (b != 0i64 || (raw add_script(@p, "bad", "eval('0')", @d)) != -1i64
+        || d.code != UNSUPPORTED || p.code.units.count != 1i64 || p.sources.count != 1i64) { pass 65i32; }
+    d = raw no_error();
+    int64:a = raw add_script(@p, "after", "function after(x){return x+1}after", @d);
+    if (a != 1i64 || p.sources[a].id != 3i32) { pass 66i32; }
+    RootScope:temporary = raw begin_roots(@p.heap);
+    if ((raw add_script(@p, "nested", "1", @d)) != -1i64 || d.code != INTERNAL || raw close_program(@p)) {
+        pass 80i32;
+    }
+    d = raw no_error();
+    discard(raw execute_program(@p, a, "", @d));
+    if (d.code != INTERNAL || !(raw end_roots(@p.heap, temporary))) { pass 81i32; }
+    d = raw no_error();
+    Value:f = raw execute_program(@p, a, "", @d);
+    int64:before = p.heap.alloc.requests;
+    discard(raw execute_program(@p, b, "other", @d));
+    if (d.code != INTERNAL || p.heap.alloc.requests != before) { pass 67i32; }
+    d = raw no_error();
+    Value:v = raw execute_program(@p, b, "imported", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 5.0f64) { pass 68i32; }
+    // Emulate a corrupt host export. The missing owner must fail before
+    // any attempt to index a body or enter a callee in another script.
+    int64:slot = raw slot_index(@p.heap, f.handle, ValueKind.Object);
+    Closure:fn = (raw closure_of(@p.heap, f)) ??! Unreachable;
+    fn.owner = 2i32;
+    p.heap.cells[slot].fields = Fields.Closure(fn);
+    p.exported = f;
+    discard(raw execute_program(@p, b, "imported", @d));
+    if (d.code != INTERNAL || !string_equals(d.message, "missing closure code") || !(raw clean(@p))) { pass 69i32; }
+    d = raw no_error();
+    discard(raw execute_program(@p, a, "", @d));
+    if (d.code != INTERNAL || raw close_program(@p)) { pass 70i32; }
+    pass 0i32;
+};
+
+// Alternate code on every call, then resume a primitive throw through
+// more caller cleanups than fit in the reported stack.
+func:alternating = int32(bool:stress) never fails {
+    Program:p = (raw new_program(65536i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    int64:a = raw add_script(@p, "left", "function left(n,g){if(!n)throw 88;return g(n-1)}left", @d);
+    discard(raw execute_program(@p, a, "", @d));
+    int64:b = raw add_script(@p, "right",
+        "var imported;function right(n){try{return imported(n,right)}finally{3}}right(10)", @d);
+    discard(raw execute_program(@p, b, "imported", @d));
+    if (d.code != UNCAUGHT || d.guest != GuestError.Thrown || !string_equals(d.message, "88")
+        || !d.trace.truncated || d.trace.sites.count != MAX_TRACE_FRAMES || d.source != p.sources[a].id
+        || !(raw clean(@p))) { pass 72i32; }
+    for (int64:i in 0i64...MAX_TRACE_FRAMES) {
+        if (d.trace.sites[i].source != p.sources[i % 2i64].id) { pass 73i32; }
+    }
+    pass 0i32;
+};
+
+pub func:check_ownership = int32() never fails {
+    for (int64:i in 0i64...2i64) {
+        int32:status = raw wrong_plan(i != 0i64);
+        if (status != 0i32) { pass status; }
+        bool:stress = i != 0i64;
+        status = raw pair(stress, "function left(){return 17}left",
+            "var imported;function right(){return 29}imported()", 17.0f64);
+        if (status != 0i32) { pass status; }
+        status = raw pair(stress, "function make(x){return (g,y=3)=>g(x+y)}make(9)",
+            "var imported;function right(n){return n*2}imported(right)+5", 29.0f64);
+        if (status != 0i32) { pass 10i32 + status; }
+        status = raw pair(stress, "function left(){return 'dormant'=='dormant'&&42n+1n==43n?17:0}left",
+            "var imported;imported()+2", 19.0f64);
+        if (status != 0i32) { pass 20i32 + status; }
+        status = raw pair(stress, "function left(){return absent}left",
+            "var imported;var absent=1;try{imported()}catch(e){42}", 42.0f64);
+        if (status != 0i32) { pass 30i32 + status; }
+        status = raw pair(stress, "function left(){try{throw 11}finally{2}}left",
+            "var imported;var x=1;try{try{imported()}finally{x+=2}}catch(e){x+e}", 14.0f64);
+        if (status != 0i32) { pass 40i32 + status; }
+        status = raw pair(stress, "var saved=globalThis;function left(){return this===saved?5:0}left",
+            "var imported;imported()", 5.0f64);
+        if (status != 0i32) { pass 50i32 + status; }
+        status = raw pair(stress, "function left(){'use strict';return this===undefined?8:0}left",
+            "var imported;imported()", 8.0f64);
+        if (status != 0i32) { pass 70i32 + status; }
+        status = raw pair(stress, "function left(){return this.length}left",
+            "var imported;function call(...a){return a[0]()}call(imported,1,2)", 3.0f64);
+        if (status != 0i32) { pass 80i32 + status; }
+        status = raw alternating(stress);
+        if (status != 0i32) { pass status; }
+        status = raw registration(stress);
+        if (status != 0i32) { pass status; }
+        for (int64:j in 0i64...66i64) {
+            status = raw rethrow(stress, j, 0i64);
+            if (status != 0i32) { pass status; }
+        }
+        for (int64:j in 1i64...30i64) {
+            status = raw rethrow(stress, 64i64, j);
+            if (status != 0i32) { pass status; }
+        }
+    }
+    pass 0i32;
+};
