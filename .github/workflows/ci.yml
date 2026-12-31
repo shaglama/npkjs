@@ -32,6 +32,7 @@ jobs:
           path: |
             .tools/debs
             .tools/npk
+            .tools/test262
           key: npkjs-ubuntu-24.04-${{ steps.pins.outputs.npkc }}-${{ hashFiles('.github/ci/**', 'scripts/common.sh', 'scripts/toolchain.sh') }}
       - name: Set up and verify pinned tools
         run: .github/ci/setup-tools.sh

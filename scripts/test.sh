@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 python3 scripts/check-roadmap.py
+scripts/test262.sh
 mkdir -p build
 printf 'a\r\n\0\xf0\x9f\x8c\x8d' > build/input
 printf '[a\r\n\0\xf0\x9f\x8c\x8d]\n' > build/expected
