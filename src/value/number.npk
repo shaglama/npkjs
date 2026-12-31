@@ -1,0 +1,47 @@
+mod:number;
+
+// ECMA-262 §6.1.6.1. Operations here take Numbers after conversion.
+// Nitpick lowers these to binary64 operations, including fneg and frem.
+#[derive(Copy)]
+pub enum:NumberClass = {
+    NaN; PositiveInfinity; NegativeInfinity;
+    PositiveZero; NegativeZero; Subnormal; Normal;
+};
+
+fixed flt64:MAX_FINITE = 1.7976931348623157e308f64;
+fixed flt64:MIN_NORMAL = 2.2250738585072014e-308f64;
+
+pub func:number_class = NumberClass(flt64:x) never fails {
+    if (x != x) { pass NumberClass.NaN; }
+    if (x > MAX_FINITE) { pass NumberClass.PositiveInfinity; }
+    if (x < -MAX_FINITE) { pass NumberClass.NegativeInfinity; }
+    if (x == 0.0f64) {
+        if (1.0f64 / x < 0.0f64) { pass NumberClass.NegativeZero; }
+        pass NumberClass.PositiveZero;
+    }
+    if (x > -MIN_NORMAL && x < MIN_NORMAL) { pass NumberClass.Subnormal; }
+    pass NumberClass.Normal;
+};
+
+pub func:number_negate = flt64(flt64:x) never fails { pass -x; };
+pub func:number_add = flt64(flt64:x, flt64:y) never fails { pass x + y; };
+pub func:number_subtract = flt64(flt64:x, flt64:y) never fails { pass x - y; };
+pub func:number_multiply = flt64(flt64:x, flt64:y) never fails { pass x * y; };
+pub func:number_divide = flt64(flt64:x, flt64:y) never fails { pass x / y; };
+
+// The remainder retains the dividend's sign even for exact multiples.
+// Computing x - trunc(x / y) * y instead can overflow or round.
+pub func:number_remainder = flt64(flt64:x, flt64:y) never fails { pass x % y; };
+
+// These predicates only accept two Numbers. Abstract equality's conversions
+// and the dispatch on other kinds belong to the later equality algorithms.
+pub func:number_equal = bool(flt64:x, flt64:y) never fails { pass x == y; };
+
+pub func:number_same_value_zero = bool(flt64:x, flt64:y) never fails {
+    pass x == y || (x != x && y != y);
+};
+
+pub func:number_same_value = bool(flt64:x, flt64:y) never fails {
+    if (x == 0.0f64 && y == 0.0f64) { pass 1.0f64 / x == 1.0f64 / y; }
+    pass raw number_same_value_zero(x, y);
+};

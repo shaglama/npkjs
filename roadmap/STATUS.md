@@ -4,13 +4,15 @@ The [CI bootstrap](https://github.com/shaglama/npkjs/pull/1) and [plan](https://
 
 ## In progress
 
-Next is **03.01** in [Values and heap](steps/03-values.md). Start with direct tests for signed zero, subnormals, infinities, NaN and missing values. Replace the temporary `Value.defined` in `src/vm/run.npk` with the [value kinds and nominal handles](engine.md#values-references-and-the-heap). Keep internal sentinels distinct from JavaScript values. Exercise binary64 arithmetic at both optimization levels, check for fast-math flags and confirm the tests catch loss of the sign of zero.
+**03.01** in [Values and heap](steps/03-values.md) is on `feat/value-kinds`. The [value tests](../tests/unit/values.npk) and 601 CLI cases passed in both builds. The [differential suite](../tests/cli/differential.py) matched Node.js v22.22.1 on 2,624 binary64 pairs per build, including 576 boundary pairs. Canonicalizing both zero signs to +0 in `number_value` failed the core test with exit 156 in each mode. Nitpick rejected a `Generation` supplied as a `HeapSlot` with `NITPICK-TYPE-007`. The [LLVM flag check](../scripts/check-fp.awk) rejected `nsz` added to an `fneg` in both original and optimized IR.
+
+Verify the new [flag fixtures](../tests/unit/check-fp.sh) on a disposable draft from this branch. On `proof/allow-nsz` only, remove `nsz` from the forbidden flags. Confirm [hosted CI](verification.md) fails on `fadd nsz`, close the draft without merging and delete the proof branch. Record the run in the completion row and the clean PR. Rerun `scripts/test.sh` on `feat/value-kinds` before opening it against main. Next is 03.02. Keep integer execution bounds until decimal conversion and output are ready.
 
 The statement entry point is `src/syntax/parse.npk`. `Script.body` links statements in source order. `Script.roots` still indexes top-level expressions for the temporary arithmetic emitter. `src/syntax/expression.npk` accepts an In flag. `src/syntax/control.npk` handles restricted productions and function-local label lookup. `src/syntax/declarations.npk` checks static name conflicts before lowering. Reuse these rules in 04.01 when adding environments. `Script.cover` holds the first deferred object-literal error until a complete expression or unsupported pattern is identified. Scope those errors to individual patterns when converting covers in 05.08.
 
 [Milestone 01](https://github.com/shaglama/npkjs/pull/6) passed its hosted gates and three negative controls. [Test262 discovery](https://github.com/shaglama/npkjs/pull/10) counts 54,112 test paths, including one without a .js suffix, and 314 fixtures. The [parse baseline](../tests/test262/parse-baseline.json) covers 116 variants, with 103,856 pending for parsing. All 103,972 remain pending for execution.
 
-The VM began using `flt64` ahead of 03.01 after the [optional differential test](../tests/cli/differential.py) exposed lost negative zero. Keep integer execution bounds until 03.02 replaces formatting and literal conversion.
+The [VM](../src/vm/run.npk) now uses tagged values. Number equality came forward from 03.10 to check this representation. Heap handles currently validate shape only. The slot table and checks for stale references come in 03.03.
 
 ## Completed steps
 

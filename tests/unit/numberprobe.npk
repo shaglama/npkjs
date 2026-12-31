@@ -1,0 +1,78 @@
+// Optional differential check. Each input is two big-endian binary64 words.
+// Use a single aligned eight-byte cell to move bits between floating-point
+// and integer representations. No decimal conversion of Numbers is involved.
+mod:numberprobe;
+
+use "../../.tools/npk/lib/nio.npk".*;
+use "../../src/value/number.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/contracts.npk".*;
+use "../../src/driver/io.npk".*;
+
+func:operand = flt64(string:s, int64:pos, wild int8->:cell) never fails {
+    uint64:word = 0u64;
+    for (int64:i in 0i64...8i64) {
+        word = (word << 8u64) | (s.ptr[pos + i] => uint64);
+    }
+    wild uint64->:bits = cell =>! wild uint64->;
+    <-bits = word;
+    wild flt64->:fp = cell =>! wild flt64->;
+    Value:v = raw number_value(<-fp);
+    pass v.number;
+};
+
+func:result_bits = string(flt64:x, wild int8->:cell) never fails {
+    // NaNs have several encodings but only one ECMAScript Number value.
+    if ((raw number_class(x)) == NumberClass.NaN) { pass "NaN"; }
+    wild flt64->:fp = cell =>! wild flt64->;
+    <-fp = x;
+    wild int64->:bits = cell =>! wild int64->;
+    pass int_to_string(<-bits);
+};
+
+func:main = int32(cstring[]:_~argv) {
+    string:s = "";
+    int32:status = raw load_bytes(0i32 =>! fd, @s);
+    if (status != OK) { exit status; }
+    if (s.len % 16i64 != 0i64) { exit 2i32; }
+    wild int8->:cell = alloc(8i64);
+    for (int64:i in 0i64...s.len / 16i64) {
+        flt64:x = raw operand(s, i * 16i64, cell);
+        flt64:y = raw operand(s, i * 16i64 + 8i64, cell);
+        string:line = (raw result_bits(raw number_negate(x), cell))
+            + " " + (raw result_bits(raw number_divide(1.0f64, x), cell))
+            + " " + (raw result_bits(raw number_add(x, y), cell))
+            + " " + (raw result_bits(raw number_subtract(x, y), cell))
+            + " " + (raw result_bits(raw number_multiply(x, y), cell))
+            + " " + (raw result_bits(raw number_divide(x, y), cell))
+            + " " + (raw result_bits(raw number_remainder(x, y), cell))
+            + (is (raw number_same_value(x, y)) : " 1" : " 0")
+            + (is (raw number_same_value_zero(x, y)) : " 1" : " 0")
+            + (is (raw number_equal(x, y)) : " 1" : " 0");
+        if (!(raw send_text(raw nio_stdout_fd(), line + "\n"))) { status = IO_ERROR; break; }
+    }
+    dalloc(cell);
+    exit status;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (RequiresViolated)  { exit 83i32; },
+        (IntOverflow)       { exit 84i32; },
+        (CastRange)         { exit 91i32; },
+        (LimitViolated)     { exit 90i32; },
+        (OutOfBounds)       { exit 85i32; },
+        (DecreasesViolated) { exit 86i32; },
+        (ShiftRange)        { exit 87i32; },
+        (DivByZero)         { exit 88i32; },
+        (DivOverflow)       { exit 89i32; },
+        (HeapOom)           { exit 92i32; },
+        (HeapBadRequest)    { exit 93i32; },
+        (Unreachable)       { exit 94i32; },
+        (WildLeak)          { exit 95i32; },
+        (StackExhausted)    { exit 96i32; },
+        (MachineFault)      { exit 97i32; },
+        (*)                 { exit 99i32; }
+    }
+    exit 99i32;
+};

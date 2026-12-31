@@ -10,9 +10,11 @@ out="build/${1#-}/$(basename "$2" .npk)"
 mkdir -p "$(dirname "$out")"
 .tools/npk/npkc "$2" --extra-picky=no-wildx -o "$out.ll"
 ir="$out.ll"
+LC_ALL=C awk -f scripts/check-fp.awk "$ir"
 if [[ $1 == -O2 ]]; then
     "$LLVM_BIN/opt" -O2 -S "$ir" -o "$out.opt.ll"
     ir="$out.opt.ll"
+    LC_ALL=C awk -f scripts/check-fp.awk "$ir"
 fi
 "$LLVM_BIN/llc" "$1" -filetype=obj -relocation-model=static "$ir" -o "$out.o"
 "$LLVM_BIN/ld.lld" -static -o "$out" "$out.o" .tools/npk/npkrt.o

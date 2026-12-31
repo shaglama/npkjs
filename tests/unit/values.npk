@@ -1,0 +1,111 @@
+mod:values;
+
+use "../../src/value/value.npk".*;
+use "../../src/value/number.npk".*;
+
+pub func:check_values = int32() never fails {
+    Value:t = raw boolean_value(true);
+    Value:f = raw boolean_value(false);
+    Value:zero = raw number_value(0.0f64);
+    if (!t.boolean || f.boolean || !(raw is_guest(t)) || t.kind != ValueKind.Boolean || f.kind != t.kind
+        || zero.kind != ValueKind.Number || zero.number != 0.0f64) { pass 148i32; }
+
+    // No sentinel can be passed to guest code as undefined, null or false.
+    Value[9]:plain = [UNDEFINED, JS_NULL, f, zero, MISSING, HOLE, UNINITIALIZED,
+        ABSENT_FIELD, EMPTY_COMPLETION];
+    for (int64:i in 0i64...plain.len) {
+        Value:v = plain[i];
+        if ((raw is_guest(v)) != (i < 4i64) || v.handle.slot.index != 0u32) { pass 149i32; }
+        for (int64:j in 0i64...i) {
+            if (plain[j].kind == v.kind) { pass 150i32; }
+        }
+    }
+    if (UNDEFINED.kind != ValueKind.Undefined || JS_NULL.kind != ValueKind.Null
+        || MISSING.kind != ValueKind.Missing || HOLE.kind != ValueKind.Hole
+        || UNINITIALIZED.kind != ValueKind.Uninitialized || ABSENT_FIELD.kind != ValueKind.AbsentField
+        || EMPTY_COMPLETION.kind != ValueKind.Empty) { pass 151i32; }
+
+    HeapHandle:h = HeapHandle{ slot: HeapSlot{ index: 7u32 }, generation: Generation{ serial: 3u32 } };
+    for (int64:i in 0i64...plain.len) {
+        if ((raw reference_value(plain[i].kind, h)) != NIL) { pass 152i32; }
+    }
+    ValueKind[5]:refs = [ValueKind.String, ValueKind.Symbol, ValueKind.BigInt,
+        ValueKind.Object, ValueKind.PrivateName];
+    for (int64:i in 0i64...refs.len) {
+        Value:v = (raw reference_value(refs[i], h)) ?? EMPTY_COMPLETION;
+        if (v.kind != refs[i] || v.handle.slot.index != 7u32 || v.handle.generation.serial != 3u32
+            || (raw is_guest(v)) != (i < 4i64)) { pass 153i32; }
+    }
+    h.slot.index = 0u32;
+    if ((raw reference_value(ValueKind.Object, h)) != NIL) { pass 154i32; }
+    h.slot.index = 7u32;
+    h.generation.serial = 0u32;
+    if ((raw reference_value(ValueKind.Object, h)) != NIL) { pass 155i32; }
+    pass 0i32;
+};
+
+// Take a runtime zero so the optimizer cannot fold the entire test.
+pub func:check_binary64 = int32(flt64:z) never fails {
+    flt64:nz = raw number_negate(z);
+    Value:signed = raw number_value(nz);
+    if ((raw number_class(z)) != NumberClass.PositiveZero
+        || (raw number_class(signed.number)) != NumberClass.NegativeZero
+        || (raw number_class(raw number_negate(nz))) != NumberClass.PositiveZero) { pass 156i32; }
+    flt64:inf = raw number_divide(1.0f64, z);
+    flt64:ninf = raw number_divide(1.0f64, signed.number);
+    if ((raw number_class(inf)) != NumberClass.PositiveInfinity
+        || (raw number_class(ninf)) != NumberClass.NegativeInfinity
+        || ninf != -inf || (raw number_divide(-1.0f64, nz)) != inf) { pass 157i32; }
+    flt64:nan = raw number_divide(z, z);
+    Value:unordered = raw number_value(nan);
+    if (unordered.kind != ValueKind.Number || !(raw is_guest(unordered))
+        || (raw number_class(unordered.number)) != NumberClass.NaN
+        || nan == nan || !(nan != nan) || nan <= z || nan > z) { pass 158i32; }
+    if ((raw number_class(raw number_divide(inf, ninf))) != NumberClass.NaN
+        || (raw number_class(raw number_multiply(inf, z))) != NumberClass.NaN
+        || (raw number_class(raw number_add(inf, ninf))) != NumberClass.NaN
+        || (raw number_class(raw number_subtract(inf, inf))) != NumberClass.NaN) { pass 159i32; }
+
+    flt64:tiny = 5.0e-324f64;
+    flt64:normal = 2.2250738585072014e-308f64;
+    flt64:largest_sub = raw number_subtract(normal, tiny);
+    if ((raw number_class(tiny)) != NumberClass.Subnormal
+        || (raw number_class(-tiny)) != NumberClass.Subnormal
+        || (raw number_class(largest_sub)) != NumberClass.Subnormal
+        || (raw number_class(-largest_sub)) != NumberClass.Subnormal
+        || (raw number_class(normal)) != NumberClass.Normal
+        || (raw number_class(-normal)) != NumberClass.Normal
+        || (raw number_class(1.7976931348623157e308f64)) != NumberClass.Normal) { pass 160i32; }
+    if ((raw number_add(largest_sub, tiny)) != normal
+        || (raw number_divide(-tiny, 2.0f64)) != z
+        || (raw number_class(raw number_divide(-tiny, 2.0f64))) != NumberClass.NegativeZero
+        || (raw number_class(raw number_divide(1.0f64, ninf))) != NumberClass.NegativeZero
+        || (raw number_class(raw number_multiply(-1.0f64, z))) != NumberClass.NegativeZero
+        || (raw number_class(raw number_add(nz, z))) != NumberClass.PositiveZero) { pass 161i32; }
+
+    // Truncate the quotient toward zero. The dividend supplies the sign,
+    // including for an exact multiple and a zero dividend.
+    if ((raw number_remainder(-5.5f64, 2.0f64)) != -1.5f64
+        || (raw number_remainder(5.5f64, -2.0f64)) != 1.5f64
+        || (raw number_remainder(-tiny, inf)) != -tiny
+        || (raw number_remainder(normal, largest_sub)) != tiny
+        || (raw number_class(raw number_remainder(-4.0f64, 2.0f64))) != NumberClass.NegativeZero
+        || (raw number_class(raw number_remainder(nz, -2.0f64))) != NumberClass.NegativeZero) { pass 162i32; }
+    if ((raw number_class(raw number_remainder(1.0f64, nz))) != NumberClass.NaN
+        || (raw number_class(raw number_remainder(inf, 2.0f64))) != NumberClass.NaN
+        || (raw number_class(raw number_remainder(nan, 1.0f64))) != NumberClass.NaN
+        || (raw number_class(raw number_remainder(z, nan))) != NumberClass.NaN) { pass 163i32; }
+    pass 0i32;
+};
+
+// With two Number operands strict and abstract equality share Number::equal.
+pub func:check_number_equality = int32() never fails {
+    flt64:nan = raw number_divide(0.0f64, 0.0f64);
+    if (raw number_equal(nan, nan) || !(raw number_same_value(nan, nan))
+        || !(raw number_same_value_zero(nan, nan))) { pass 164i32; }
+    if (!(raw number_equal(0.0f64, -0.0f64)) || raw number_same_value(0.0f64, -0.0f64)
+        || !(raw number_same_value_zero(0.0f64, -0.0f64))) { pass 165i32; }
+    if (!(raw number_same_value(-0.0f64, -0.0f64)) || raw number_same_value_zero(1.0f64, -1.0f64)
+        || raw number_same_value(nan, 1.0f64) || raw number_same_value_zero(1.0f64, nan)) { pass 166i32; }
+    pass 0i32;
+};

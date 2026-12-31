@@ -245,3 +245,48 @@ for binary in BINARIES:
         if json.loads(line) != want:
             raise AssertionError((mode, snippet, want, line))
     print(mode, len(snippets), "raw and cooked UTF-16 values agree")
+
+# Drive the Number operations directly while the CLI still has its integer cap.
+# Bits include both zero signs, subnormal and normal boundaries, neighbours
+# of 1, the largest finite magnitude, infinities and distinct NaN payloads.
+magnitudes = [
+    0, 1, 0x000fffffffffffff, 0x0010000000000000,
+    0x3fefffffffffffff, 0x3ff0000000000000, 0x3ff0000000000001,
+    0x4000000000000000, 0x7fefffffffffffff, 0x7ff0000000000000,
+    0x7ff0000000000001, 0x7ff8000000000042,
+]
+words = [sign | value for sign in (0, 1 << 63) for value in magnitudes]
+pairs = [(x, y) for x in words for y in words]
+number_seed = 0x640301
+number_rng = random.Random(number_seed)
+pairs.extend((number_rng.getrandbits(64), number_rng.getrandbits(64)) for _ in range(2048))
+operands = b"".join(word.to_bytes(8, "big") for pair in pairs for word in pair)
+number_reference = """
+const input = require('node:fs').readFileSync(0);
+const cell = Buffer.alloc(8);
+function bits(x) {
+    if (Number.isNaN(x)) return "NaN";
+    cell.writeDoubleBE(x);
+    return cell.readBigInt64BE().toString();
+}
+for (let i = 0; i < input.length; i += 16) {
+    const x = input.readDoubleBE(i), y = input.readDoubleBE(i + 8);
+    const results = [-x, 1/x, x+y, x-y, x*y, x/y, x%y];
+    if ((x === y) !== (x == y)) throw Error("unexpected Number equality");
+    console.log(...results.map(bits), +Object.is(x,y), +[x].includes(y), +(x === y));
+}
+"""
+expected_numbers = subprocess.check_output(
+    ["node", "-e", number_reference], input=operands, timeout=10).splitlines()
+for binary in BINARIES:
+    mode = binary.parent.name
+    subprocess.run(["scripts/build.sh", "-" + mode, "tests/unit/numberprobe.npk"], check=True, timeout=120)
+    probe = binary.with_name("numberprobe")
+    refused = subprocess.run([probe], input=operands[:15], capture_output=True, timeout=5)
+    if (refused.returncode, refused.stdout, refused.stderr) != (2, b"", b""):
+        raise AssertionError((mode, "partial binary64 pair", refused))
+    lines = subprocess.check_output([probe], input=operands, timeout=30).splitlines()
+    for (x, y), want, got in zip(pairs, expected_numbers, lines, strict=True):
+        if got != want:
+            raise AssertionError((mode, number_seed, hex(x), hex(y), want, got))
+    print(mode, len(pairs), "binary64 pairs agree on arithmetic and equality, seed", number_seed)
