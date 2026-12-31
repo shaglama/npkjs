@@ -69,7 +69,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     fail(r"a\u{2d}", 2, "invalid identifier escape")
     fail(r"#\u{30}", 2, "invalid identifier escape")
     fail(r"console.log(1); \u0069f", 17, "escaped reserved word")
-    fail(r"console.\u0069f", 9, "unsupported token", 4, "Unsupported")
+    fail(r"console.\u0069f", 1, "unsupported token", 4, "Unsupported")
     fail("1 + /* unterminated", 5, "unterminated block comment")
     fail("/unterminated", 1, "unterminated regular expression")
     fail("console.log(1); /[/", 17, "unterminated regular expression")
@@ -114,8 +114,70 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check(["--check", "-"], data=b"'a\0b'")
     check(["--check", "-"], data=b"`${" * 128 + b"1" + b"}`" * 128)
     fail("`${" * 129 + "1" + "}`" * 129, 388, "expression nesting exceeds 128", 6, "LimitError")
-    for source in ("1/2", "1/=2", "1>>>2", "1>>>=2", "1?.x", "1?.2:3", "1&&=2", "1??=2"):
+    for source in ("1/2", "1>>>2", "1?.x", "1**2", "1%2", "1&&2", "1?2:3", "1,2"):
+        check(["--check", "-"], data=source.encode())
         fail(source, 2, "unsupported token", 4, "Unsupported")
+    for source in ("1?.2:3", "1..x", "a /= b", "a in b instanceof c", "a[b,c] <<= d",
+                   "x = y += z **= 3", "a ? b = c : d = e", "(-x) ** 2 ** -3", "++x ** y--",
+                   "void ~typeof !x", "delete obj?.key", "this.default", "x?.if", r"o.\u0069f",
+                   "true && (false ?? null)", "(a || b) ?? (c && d)", "a ?? b ?? c",
+                   "(x)++", "((x)) = y", "(x?.y)[k]++", "(x?.y).z ||= 3", "a().k = v",
+                   "f(x, ...args, y,)", "f?.(...args)", "new new F", "new A.b(1).c(...d)",
+                   "new (a?.b)(x)", "new A()?.b", "new A`x`(1)", "(x?.y)`ok`",
+                   "a?.[f(x,y)]?.().b", "o.f`x${z?.(1) ? a.b : c[d]}`", "[,,1, ...xs,]",
+                   "({a, 0: true, [x]: 1, ...y, default: false,})", "`a${{x:1}.x}b`",
+                   "({__proto__, __proto__:null, ['__proto__']:1})", "'use strict'; obj.eval++"):
+        check(["--check", "-"], data=source.encode())
+    for op in "= += -= *= /= %= **= <<= >>= >>>= &= |= ^= &&= ||= ??=".split():
+        check(["--check", "-"], data=f"a.b {op} c".encode())
+        fail(f"1{op}2", 2, "invalid assignment target")
+    for source, col in (("1++2", 2), ("1--2", 2), ("x+y=1", 4), ("++(x+y)", 1), ("a?.b++", 5),
+                        ("(a?.b)=x", 7), ("a?.b().c=x", 9), ("(a,b)=x", 6), ("this++", 5),
+                        ("f()=x", 4), ("--f()", 1), ("a?.[x] ||= 2", 8), ("(x++)++", 6)):
+        fail(source, col, "invalid assignment target")
+    for source in ("-2**2", "!x**y", "typeof x**2", "a**-b**c", "void f() ** 2"):
+        fail(source, source.rindex("**") + 1, "parenthesize unary operand before '**'")
+    for source in ("a??b||c", "a??b&&c", "a||b??c", "a&&b??c"):
+        fail(source, 5, "parenthesize '??' mixed with '&&' or '||'")
+    fail("new a?.b()", 6, "optional chain cannot be a constructor")
+    fail("new a?.()", 6, "optional chain cannot be a constructor")
+    fail("a?.b.c`x`", 7, "optional chain cannot tag a template")
+    fail("a?.", 4, "expected property name")
+    fail("f(...,)", 6, "expected expression")
+    fail("f(,x)", 3, "expected expression")
+    fail("f(x, ...)", 9, "expected expression")
+    fail("a?b,c:d", 4, "expected ':'")
+    fail("a[x", 4, "expected ']'")
+    fail("({if})", 3, "invalid shorthand property")
+    fail("({a b})", 5, "expected ':'")
+    fail("x + in", 5, "expected expression")
+    fail("new typeof x", 5, "expected expression")
+    fail("({get x(){}})", 3, "unsupported property definition", 4, "Unsupported")
+    fail("({x} = obj)", 6, "unsupported assignment pattern", 4, "Unsupported")
+    fail("[x] = xs", 5, "unsupported assignment pattern", 4, "Unsupported")
+    fail(r"({__proto__:null, '__pr\x6fto__':1})", 19, "duplicate __proto__ property")
+    fail("'use strict'; (eval)++", 16, "restricted target in strict mode")
+    fail(r"'use strict'; \u0061rguments = 1", 15, "restricted target in strict mode")
+    fail("'use strict'; delete ((x))", 15, "cannot delete a name in strict mode")
+    check(["-p", "(x/*\n*/++)"], code=1, error=b"<eval>:2:3: SyntaxError: expected ')'\n")
+    check(["-p", "(1);(console.log((2),));((3))"], b"2\n3\n")
+    for source in ("console.log()", "console.log(...xs)", "console.log(1,2)", "console?.log(1)",
+                   "console.log?.(1)", "console['log'](1)", "x=2"):
+        fail("console.log(7); " + source, 17, "unsupported token", 4, "Unsupported")
+    fail("console.log(7); new console.log(2)", 21, "unsupported token", 4, "Unsupported")
+    fail("console.log(7); 1**2", 18, "unsupported token", 4, "Unsupported")
+    fail("console.log(7); a?.x=1", 21, "invalid assignment target")
+    for start, stop in (("new ", ""), ("x**", ""), ("x=", ""), ("x?", ":y"),
+                        ("f(", ")"), ("o[", "]"), ("[", "]")):
+        check(["--check", "-"], data=(start * 128 + "x" + stop * 128).encode())
+        fail(start * 129 + "x" + stop * 129, len(start) * 129 + 1,
+             "expression nesting exceeds 128", 6, "LimitError")
+    # The first arm exceeds the limit before entering the last alternative.
+    check(["--check", "-"], data=b"a?b:" * 128 + b"x")
+    fail("a?b:" * 129 + "x", 515, "expression nesting exceeds 128", 6, "LimitError")
+    check(["--check", "-"], data=b"({x:" * 64 + b"1" + b"})" * 64)
+    fail("({x:" * 65 + "1" + "})" * 65, 258, "expression nesting exceeds 128", 6, "LimitError")
+    check(["--check", "-"], data=b"a" + b".x()" * 10000)
     fail("1 + /x/g", 5, "unsupported token", 4, "Unsupported")
     fail("(1)/2", 4, "unsupported token", 4, "Unsupported")
     fail("console.log(1)/2", 15, "unsupported token", 4, "Unsupported")
@@ -157,8 +219,6 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     fail("(1+2", 5, "expected ')'")
     fail("1)", 2, "expected ';' between statements")
     fail("1 + *2", 5, "expected expression")
-    for source in ("1++2", "1--2", "1**2", "1+=2", "1*=2"):
-        fail(source, 2, "unsupported token", 4, "Unsupported")
     for source in ("consoleX.log(3)", "let x = 1"):
         fail(source, 1, "unsupported token", 4, "Unsupported")
     fail("console.log(7)*4", 15, "arithmetic on undefined", 4, "Unsupported", b"7\n")
@@ -176,7 +236,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     fail("console.log(7); 0n", 17, "unsupported numeric literal", 4, "Unsupported")
     fail("console.log(7); 2147483648", 26, "integer literal out of range", 6, "LimitError")
     fail("2147483648 +", 13, "expected expression")
-    fail("1..x", 3, "unsupported token", 4, "Unsupported")
+    fail("1..x", 1, "unsupported numeric literal", 4, "Unsupported")
     fail("1..", 4, "expected property name")
     fail("0xA.1", 4, "expected ';' between statements")
     fail("1n.2", 3, "expected ';' between statements")

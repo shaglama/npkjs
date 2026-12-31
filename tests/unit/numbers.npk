@@ -3,6 +3,7 @@ mod:numbers;
 use "../../src/contracts.npk".*;
 use "../../src/syntax/tokens.npk".*;
 use "../../src/syntax/scan.npk".*;
+use "../../src/syntax/tree.npk".*;
 use "../../src/syntax/parse.npk".*;
 use "../../src/code/chunk.npk".*;
 use "../../src/code/lower.npk".*;

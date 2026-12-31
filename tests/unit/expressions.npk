@@ -1,0 +1,91 @@
+mod:expressions;
+
+use "../../src/contracts.npk".*;
+use "../../src/syntax/tokens.npk".*;
+use "../../src/syntax/tree.npk".*;
+use "../../src/syntax/parse.npk".*;
+
+pub func:check_expressions = int32() never fails {
+    // The two member expressions have different assignment target types.
+    Script:grouped = raw new_script();
+    drop parse_script(@grouped, "(obj?.a).b = value");
+    if (grouped.diag.code != OK || grouped.roots.count != 1i64) { pass 116i32; }
+    Node:store = grouped.nodes[grouped.roots[0i64]];
+    Node:outer = grouped.nodes[store.left];
+    Node:group = grouped.nodes[outer.left];
+    if (store.kind != Expr.Assignment || outer.kind != Expr.Member || outer.chain
+        || group.kind != Expr.Group || !grouped.nodes[group.left].chain) { pass 117i32; }
+    Script:chain = raw new_script();
+    drop parse_script(@chain, "obj?.a.b()[k]");
+    if (chain.diag.code != OK) { pass 118i32; }
+    Node:index = chain.nodes[chain.roots[0i64]];
+    Node:call = chain.nodes[index.left];
+    Node:member = chain.nodes[call.left];
+    if (index.kind != Expr.Index || !index.chain || call.kind != Expr.Call || !call.chain
+        || member.kind != Expr.Member || !member.chain || member.token.kind != Kind.Dot
+        || chain.nodes[member.left].token.kind != Kind.OptionalChain) { pass 119i32; }
+
+    Script:tiers = raw new_script();
+    drop parse_script(@tiers, "a,b=c?d:e||f&&g|h^i&j===k<l>>>m+n*o**p**q");
+    if (tiers.diag.code != OK) { pass 120i32; }
+    Node:seq = tiers.nodes[tiers.roots[0i64]];
+    Node:assign = tiers.nodes[seq.right];
+    Node:choice = tiers.nodes[assign.right];
+    Node:pair = tiers.nodes[choice.right];
+    if (seq.kind != Expr.Sequence || assign.kind != Expr.Assignment || choice.kind != Expr.Conditional
+        || pair.kind != Expr.Branches || tiers.nodes[pair.left].token.lo != 6i64) { pass 121i32; }
+    fixed Kind[12]:ops = [
+        Kind.Or, Kind.And, Kind.BitOr, Kind.BitXor, Kind.BitAnd, Kind.StrictEqual,
+        Kind.Less, Kind.UnsignedShiftRight, Kind.Plus, Kind.Star, Kind.Power, Kind.Power
+    ];
+    int64:id = pair.right;
+    for (int64:i in 0i64...ops.len) {
+        Node:n = tiers.nodes[id];
+        if (n.kind != Expr.Binary || n.token.kind != ops[i]
+            || tiers.nodes[n.left].kind != Expr.Reference) { pass 122i32; }
+        id = n.right;
+    }
+    if (tiers.nodes[id].kind != Expr.Reference) { pass 123i32; }
+
+    Script:binding = raw new_script();
+    drop parse_script(@binding, "a+=b??=c?d=e:f?g:h; x,y,z; ++a ** -b--");
+    if (binding.diag.code != OK || binding.roots.count != 3i64) { pass 124i32; }
+    Node:rhs = binding.nodes[binding.nodes[binding.roots[0i64]].right];
+    Node:arms = binding.nodes[binding.nodes[rhs.right].right];
+    if (rhs.token.kind != Kind.CoalesceAssign || arms.kind != Expr.Branches
+        || binding.nodes[arms.left].kind != Expr.Assignment
+        || binding.nodes[arms.right].kind != Expr.Conditional
+        || binding.nodes[binding.nodes[binding.roots[1i64]].left].kind != Expr.Sequence) { pass 125i32; }
+    Node:power = binding.nodes[binding.roots[2i64]];
+    if (power.token.kind != Kind.Power || binding.nodes[power.left].kind != Expr.Prefix
+        || binding.nodes[power.right].kind != Expr.Unary
+        || binding.nodes[binding.nodes[power.right].left].kind != Expr.Postfix) { pass 126i32; }
+
+    Script:calls = raw new_script();
+    drop parse_script(@calls, "new A.b(x, ...f([,y,]),).c?.(z); new new A()");
+    if (calls.diag.code != OK || calls.roots.count != 2i64) { pass 127i32; }
+    Node:invoke = calls.nodes[calls.roots[0i64]];
+    Node:ctor = calls.nodes[calls.nodes[invoke.left].left];
+    if (invoke.kind != Expr.Call || invoke.token.kind != Kind.OptionalChain
+        || ctor.kind != Expr.Construct || calls.nodes[ctor.left].kind != Expr.Member) { pass 128i32; }
+    Node:spread = calls.nodes[ctor.right];
+    Node:inner = calls.nodes[spread.right];
+    if (spread.kind != Expr.Spread || calls.nodes[spread.left].kind != Expr.Item
+        || calls.nodes[spread.left].left != -1i64 || inner.kind != Expr.Call) { pass 129i32; }
+    Node:arr = calls.nodes[calls.nodes[inner.right].right];
+    Node:nested = calls.nodes[calls.roots[1i64]];
+    if (arr.kind != Expr.Array || calls.nodes[arr.right].kind != Expr.Item
+        || calls.nodes[calls.nodes[arr.right].left].kind != Expr.Hole
+        || nested.kind != Expr.New || calls.nodes[nested.left].kind != Expr.Construct) { pass 130i32; }
+
+    Script:sub = raw new_script();
+    drop parse_script(@sub, "o.tag`a${{...x, [k]:y}.v?.(z) ?? b}c`");
+    if (sub.diag.code != OK || sub.parts.count != 2i64) { pass 131i32; }
+    Node:coalesce = sub.nodes[sub.parts[1i64].substitution];
+    Node:obj = sub.nodes[sub.nodes[sub.nodes[coalesce.left].left].left];
+    if (sub.nodes[sub.nodes[sub.roots[0i64]].left].kind != Expr.Member
+        || coalesce.token.kind != Kind.Coalesce || obj.kind != Expr.Object
+        || sub.nodes[sub.nodes[obj.right].left].kind != Expr.Spread
+        || sub.nodes[sub.nodes[obj.right].right].kind != Expr.Pair) { pass 132i32; }
+    pass 0i32;
+};

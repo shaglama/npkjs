@@ -1,0 +1,77 @@
+mod:tree;
+
+use "../contracts.npk".*;
+use "./tokens.npk".*;
+use "./text.npk".*;
+
+#[derive(Copy)]
+pub enum:Expr = {
+    Numeric; Text; Reference; Keyword; Group;
+    Unary; Prefix; Postfix; Binary; Assignment; Conditional; Branches; Sequence;
+    Property; Member; Index; Call; New; Construct;
+    Array; Object; Computed; Pair; Item; Spread; Hole;
+};
+
+// Most children are earlier node IDs, with -1 for an absent child.
+// Conditional.right points to a Branches pair. Call, Construct, Array and
+// Object use right for the last Item, Spread or Hole. Each entry points
+// left to its predecessor and right to its value. Text uses the parts arena.
+#[derive(Copy)]
+pub struct:Node = {
+    Expr:kind;
+    Token:token;
+    int64:left;
+    int64:right;
+    // A plain suffix still belongs to an earlier ?. until a group ends it.
+    // The token distinguishes optional steps from ordinary continuations.
+    bool:chain;
+};
+
+// A Text node has an optional tag expression in left and the last part
+// in right. Index links keep nested substitutions independent of one another.
+#[derive(Copy)]
+pub struct:TextPart = {
+    Token:token;
+    TextValue:value;
+    int64:previous;
+    int64:substitution;
+};
+
+pub struct:Script = {
+    Token:look;
+    bool:strict;
+    List<Node>:nodes;
+    List<int64>:roots;
+    List<TextPart>:parts;
+    List<uint16>:units;
+    Diagnostic:diag;
+};
+
+pub func:new_script = Script() never fails {
+    pass Script{
+        look: raw token(Kind.Eof, 0i64, 0i64),
+        strict: false,
+        nodes: raw list_init::<Node>(32i64), roots: raw list_init::<int64>(8i64),
+        parts: raw list_init::<TextPart>(4i64), units: raw list_init::<uint16>(16i64),
+        diag: raw no_error()
+    };
+};
+
+// Append in evaluation order. No recursion is needed to lower a long left spine.
+pub func:node = int64(Script->:p, Expr:kind, Token:t, int64:left, int64:right) never fails {
+    int64:id = p.nodes.count;
+    bool:chain = false;
+    if (kind == Expr.Member || kind == Expr.Index || kind == Expr.Call) {
+        chain = t.kind == Kind.OptionalChain || p.nodes[left].chain;
+    }
+    drop list_push(@p.nodes, Node{ kind: kind, token: t, left: left, right: right, chain: chain });
+    pass id;
+};
+
+// Parentheses preserve a Reference, but end an optional chain for any
+// following suffix. Destructuring needs the separate cover grammar.
+pub func:ungroup = Node(Script->:p, int64:id) never fails {
+    int64:i = id;
+    while (p.nodes[i].kind == Expr.Group) decreases i { i = p.nodes[i].left; }
+    pass p.nodes[i];
+};

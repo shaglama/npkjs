@@ -7,8 +7,10 @@ use "./identifiers.npk".*;
 use "./lexical.npk".*;
 use "./numbers.npk".*;
 use "./strings.npk".*;
+use "./expressions.npk".*;
 use "../../src/syntax/tokens.npk".*;
 use "../../src/syntax/scan.npk".*;
+use "../../src/syntax/tree.npk".*;
 use "../../src/syntax/parse.npk".*;
 use "../../src/code/chunk.npk".*;
 use "../../src/code/lower.npk".*;
@@ -23,6 +25,8 @@ func:main = int32(cstring[]:_~argv) {
     if (numbers != 0i32) { exit numbers; }
     int32:strings = raw check_strings();
     if (strings != 0i32) { exit strings; }
+    int32:expressions = raw check_expressions();
+    if (expressions != 0i32) { exit expressions; }
     // Neither a CRLF nor an astral character advances the column by its byte length.
     string:s = "a\r\n🌍\r1";
     List<int64>:starts = raw list_init::<int64>(1i64);
@@ -74,8 +78,8 @@ func:main = int32(cstring[]:_~argv) {
     drop parse_script(@tree, "8-3-2");
     if (tree.diag.code != OK || tree.roots.count != 1i64 || tree.nodes.count != 5i64) { exit 15i32; }
     Node:root = tree.nodes[tree.roots[0i64]];
-    if (root.kind != Expr.Sub || root.left != 2i64 || root.right != 3i64) { exit 16i32; }
-    if (tree.nodes[root.left].kind != Expr.Sub || tree.nodes[root.right].kind != Expr.Numeric
+    if (root.kind != Expr.Binary || root.token.kind != Kind.Minus || root.left != 2i64 || root.right != 3i64) { exit 16i32; }
+    if (tree.nodes[root.left].token.kind != Kind.Minus || tree.nodes[root.right].kind != Expr.Numeric
         || tree.nodes[root.right].token.lo != 4i64) { exit 17i32; }
 
     Script:p = raw new_script();

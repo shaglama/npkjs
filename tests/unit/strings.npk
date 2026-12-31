@@ -4,6 +4,7 @@ use "../../src/contracts.npk".*;
 use "../../src/source/decode.npk".*;
 use "../../src/syntax/tokens.npk".*;
 use "../../src/syntax/text.npk".*;
+use "../../src/syntax/tree.npk".*;
 use "../../src/syntax/parse.npk".*;
 
 // Compare ordinary scalar text independently of the literal decoder.

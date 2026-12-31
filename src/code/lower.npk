@@ -3,7 +3,8 @@ mod:lower;
 use "../contracts.npk".*;
 use "../syntax/digits.npk".*;
 use "../syntax/tokens.npk".*;
-use "../syntax/parse.npk".*;
+use "../syntax/tree.npk".*;
+use "../syntax/scan.npk".*;
 use "./chunk.npk".*;
 
 // Temporary exact subset. Check the bound before each multiply. Deferring
@@ -31,12 +32,38 @@ func:integer_constant = int64(string:s, Token:t, Diagnostic->:diag) never fails 
     pass value;
 };
 
+// Recognize only the original shell intrinsic. The parser sees a normal
+// call. Suppress its callee and argument wrapper during postorder emission,
+// leaving the argument expression to emit its own instructions.
+func:console_call = bool(Script->:p, string:s, Node:n) never fails {
+    if (n.kind != Expr.Call || n.chain || n.right < 0i64) { pass false; }
+    Node:arg = p.nodes[n.right];
+    Node:member = p.nodes[n.left];
+    if (arg.kind != Expr.Item || arg.left >= 0i64 || member.kind != Expr.Member) { pass false; }
+    Node:base = p.nodes[member.left];
+    pass base.kind == Expr.Reference && string_equals(raw name_value(s, base.token), "console")
+        && string_equals(raw name_value(s, p.nodes[member.right].token), "log");
+};
+
 // Node IDs increase in postorder, including for long left-associated
 // expressions. Root IDs delimit statements and hence the Pop instructions.
 pub func:lower_script = NIL(Script->:p, Chunk->:c, string:s) never fails {
+    buffer:intrinsic = buffer_new(p.nodes.count);
+    for (int64:i in 0i64...p.nodes.count) {
+        intrinsic[i] = 0u8;
+        Node:n = p.nodes[i];
+        if (raw console_call(p, s, n)) {
+            Node:member = p.nodes[n.left];
+            intrinsic[member.left] = 1u8;
+            intrinsic[n.left] = 1u8;
+            intrinsic[n.right] = 1u8;
+            intrinsic[i] = 1u8;
+        }
+    }
     int64:statement = 0i64;
     for (int64:i in 0i64...p.nodes.count) {
         Node:n = p.nodes[i];
+        if (n.kind == Expr.Property || n.kind == Expr.Branches) { continue; }
         Token:t = n.token;
         Op:op = Op.Const;
         int64:arg = 0i64;
@@ -45,24 +72,25 @@ pub func:lower_script = NIL(Script->:p, Chunk->:c, string:s) never fails {
             if (p.diag.code != OK) { pass NIL; }
             arg = c.constants.count;
             drop list_push(@c.constants, value);
-        } else if (n.kind == Expr.Positive) { op = Op.Pos; }
-        else if (n.kind == Expr.Negative) { op = Op.Neg; }
-        else if (n.kind == Expr.Mul) { op = Op.Mul; }
-        else if (n.kind == Expr.Add) { op = Op.Add; }
-        else if (n.kind == Expr.Sub) { op = Op.Sub; }
-        else if (n.kind == Expr.Log) { op = Op.Log; arg = 1i64; }
+        } else if (n.kind == Expr.Unary && t.kind == Kind.Plus) { op = Op.Pos; }
+        else if (n.kind == Expr.Unary && t.kind == Kind.Minus) { op = Op.Neg; }
+        else if (n.kind == Expr.Binary && t.kind == Kind.Star) { op = Op.Mul; }
+        else if (n.kind == Expr.Binary && t.kind == Kind.Plus) { op = Op.Add; }
+        else if (n.kind == Expr.Binary && t.kind == Kind.Minus) { op = Op.Sub; }
+        else if (intrinsic[i] != 0u8) {
+            if (n.kind != Expr.Call) { continue; }
+            op = Op.Log;
+            arg = 1i64;
+        }
         else if (n.kind == Expr.Text) {
             string:message = is (t.kind == Kind.Quoted) : "unsupported string literal" : "unsupported template literal";
             drop diagnose(@p.diag, UNSUPPORTED, t.lo, message);
             pass NIL;
-        } else if (n.kind == Expr.Reference) {
+        } else if (n.kind != Expr.Group) {
             drop diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token");
             pass NIL;
-        } else {
-            drop diagnose(@p.diag, INTERNAL, t.lo, "unhandled expression");
-            pass NIL;
         }
-        drop emit(c, op, arg, t.lo, t.hi);
+        if (n.kind != Expr.Group) { drop emit(c, op, arg, t.lo, t.hi); }
         if (i == p.roots[statement]) {
             statement += 1i64;
             if (statement < p.roots.count) { drop emit(c, Op.Pop, 0i64, t.lo, t.hi); }

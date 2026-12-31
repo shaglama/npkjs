@@ -1,0 +1,52 @@
+mod:operators;
+
+use "./tokens.npk".*;
+use "./scan.npk".*;
+
+// ECMA-262 §§13.6–13.16. A zero ends the current expression. Commas
+// separating arguments are outside AssignmentExpression. The two logical
+// operators and ?? also have a grammar restriction checked on both sides.
+pub fixed int64:SEQUENCE = 1i64;
+pub fixed int64:ASSIGNMENT = 2i64;
+pub fixed int64:CONDITIONAL = 3i64;
+
+pub func:precedence = int64(string:s, Token:op) never fails {
+    Kind:k = op.kind;
+    if (k == Kind.Comma) { pass SEQUENCE; }
+    if (k == Kind.Assign || k == Kind.PlusAssign || k == Kind.MinusAssign
+        || k == Kind.StarAssign || k == Kind.SlashAssign || k == Kind.PercentAssign
+        || k == Kind.PowerAssign || k == Kind.ShiftLeftAssign || k == Kind.ShiftRightAssign
+        || k == Kind.UnsignedShiftRightAssign || k == Kind.BitAndAssign || k == Kind.BitOrAssign
+        || k == Kind.BitXorAssign || k == Kind.AndAssign || k == Kind.OrAssign
+        || k == Kind.CoalesceAssign) { pass ASSIGNMENT; }
+    if (k == Kind.Question) { pass CONDITIONAL; }
+    if (k == Kind.Coalesce || k == Kind.Or) { pass 4i64; }
+    if (k == Kind.And) { pass 5i64; }
+    if (k == Kind.BitOr) { pass 6i64; }
+    if (k == Kind.BitXor) { pass 7i64; }
+    if (k == Kind.BitAnd) { pass 8i64; }
+    if (k == Kind.Equal || k == Kind.NotEqual || k == Kind.StrictEqual
+        || k == Kind.StrictNotEqual) { pass 9i64; }
+    if (k == Kind.Less || k == Kind.Greater || k == Kind.LessEq || k == Kind.GreaterEq
+        || raw is_word(s, op, "in") || raw is_word(s, op, "instanceof")) { pass 10i64; }
+    if (k == Kind.ShiftLeft || k == Kind.ShiftRight || k == Kind.UnsignedShiftRight) { pass 11i64; }
+    if (k == Kind.Plus || k == Kind.Minus) { pass 12i64; }
+    if (k == Kind.Star || k == Kind.Slash || k == Kind.Percent) { pass 13i64; }
+    if (k == Kind.Power) { pass 14i64; }
+    pass 0i64;
+};
+
+pub func:mixed_logical = bool(Kind:a, Kind:b) never fails {
+    pass (a == Kind.Coalesce && (b == Kind.Or || b == Kind.And))
+        || (b == Kind.Coalesce && (a == Kind.Or || a == Kind.And));
+};
+
+pub func:unary_operator = bool(string:s, Token:op) never fails {
+    pass op.kind == Kind.Plus || op.kind == Kind.Minus || op.kind == Kind.BitNot
+        || op.kind == Kind.Not || raw is_word(s, op, "typeof") || raw is_word(s, op, "void")
+        || raw is_word(s, op, "delete");
+};
+
+pub func:update_operator = bool(Kind:k) never fails {
+    pass k == Kind.Increment || k == Kind.Decrement;
+};

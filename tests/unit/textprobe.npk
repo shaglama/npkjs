@@ -6,6 +6,7 @@ use "../../.tools/npk/lib/nio.npk".*;
 use "../../src/contracts.npk".*;
 use "../../src/source/lines.npk".*;
 use "../../src/syntax/text.npk".*;
+use "../../src/syntax/tree.npk".*;
 use "../../src/syntax/parse.npk".*;
 use "../../src/driver/io.npk".*;
 
