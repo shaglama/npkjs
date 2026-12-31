@@ -1,0 +1,146 @@
+mod:references;
+
+use "../../src/contracts.npk".*;
+use "../../src/work.npk".*;
+use "../../src/code/chunk.npk".*;
+use "../../src/code/lower.npk".*;
+use "../../src/syntax/tree.npk".*;
+use "../../src/syntax/parse.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/value/bigint.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/resolve/layout.npk".*;
+use "../../src/vm/environment.npk".*;
+use "../../src/vm/run.npk".*;
+
+// Discard the entire syntax arena before verification or execution.
+func:compile = Chunk(Heap->:h, string:s) never fails {
+    Script:p = raw new_script();
+    Chunk:c = raw new_chunk();
+    drop parse_script(@p, s);
+    if (p.diag.code != OK) { !!! Unreachable; }
+    drop lower_script(@p, @c, h, s);
+    if (p.diag.code != OK) { !!! Unreachable; }
+    pass move(c);
+};
+
+func:single_target = int32() never fails {
+    string:s = "let x=2, n=0; x += (x=5, n++, 8); x*10+n";
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    Chunk:c = raw compile(@h, s);
+    // Resolve two initializers, three writable targets and two loads.
+    // The outer target and its old value survive both inner writes.
+    for (int64:i in 0i64...2i64) {
+        h.alloc.stress = i != 0i64;
+        Diagnostic:d = raw no_error();
+        Value:v = raw execute(@c, @h, s.len, false, @d);
+        if (d.code != OK || v.kind != ValueKind.Number || v.number != 101.0f64) { pass 31i32; }
+        if (h.work.resolutions != 7i64 * (i + 1i64)) { pass 32i32; }
+        if (h.records.count != 0i64 || h.aux_bytes != 0i64 || !(raw verify_heap(@h))) { pass 33i32; }
+    }
+    pass 0i32;
+};
+
+// A strict function can resolve a global owned by a non-strict script.
+// Exercise the record API directly until function calls are executable.
+func:strict_site = int32() never fails {
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    Chunk:c = raw compile(@h, "typeof absent; Infinity");
+    int64:fn = raw add_layout(@c.plan, RecordKind.Function, SCRIPT_SCOPE, true);
+    int64:body = raw add_layout(@c.plan, RecordKind.Declarative, fn, true);
+    if ((raw enter_body(@h, NO_ROOTS, @c.plan, SCRIPT_SCOPE)) != ValueStatus.Ok) { pass 48i32; }
+    Reference:outer = raw resolve_binding(@h, @c.plan, 0i64);
+    if ((raw enter_body(@h, NO_ROOTS, @c.plan, body)) != ValueStatus.Ok
+        || (raw write_binding(@h, @c.plan, 0i64, JS_NULL, false)) != ValueStatus.ReferenceError
+        || (raw write_binding(@h, @c.plan, 1i64, JS_NULL, false)) != ValueStatus.TypeError
+        || (raw write_reference(@h, @c.plan, outer, JS_NULL, false)) != ValueStatus.Ok
+        || (raw read_binding(@h, @c.plan, 0i64, false)).value.kind != ValueKind.Null) { pass 49i32; }
+    pass 0i32;
+};
+
+func:malformed = int32() never fails {
+    string:s = "{let x=2; x+=3}";
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    Chunk:c = raw compile(@h, s);
+    Op[10]:expected = [Op.Enter, Op.Const, Op.Init, Op.Target, Op.Read, Op.Const, Op.Add, Op.Store, Op.Leave, Op.End];
+    if (c.instructions.count != 10i64 || (raw verify(@c, @h, s.len)) != 2i64) { pass 34i32; }
+    for (int64:i in 0i64...10i64) {
+        if (c.instructions[i].op != expected[i]) { pass 35i32; }
+        int64:operand = c.instructions[i].operand;
+        c.instructions[i].operand = -1i64;
+        if ((raw verify(@c, @h, s.len)) != 0i64) { pass 36i32; }
+        c.instructions[i].operand = operand;
+    }
+    c.plan.bindings[0i64].next = 0i64;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 37i32; }
+    c.plan.bindings[0i64].next = -1i64;
+    c.plan.scopes[2i64].parent = 2i64;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 38i32; }
+    c.plan.scopes[2i64].parent = 1i64;
+    c.instructions[7i64].op = Op.PreInc;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 39i32; }
+    c.instructions[7i64].op = Op.Store;
+    c.instructions[3i64].op = Op.Load;
+    Diagnostic:d = raw no_error();
+    discard(raw execute(@c, @h, s.len, false, @d));
+    if (d.code != INTERNAL || h.work.instructions != 0i64 || h.alloc.requests != 0i64) { pass 40i32; }
+    c.instructions[3i64].op = Op.Target;
+    if ((raw verify(@c, @h, s.len)) != 2i64) { pass 41i32; }
+    string:query = "typeof missing";
+    Chunk:q = raw compile(@h, query);
+    if ((raw verify(@q, @h, query.len)) != 1i64) { pass 50i32; }
+    q.instructions[1i64].op = Op.Void;
+    if ((raw verify(@q, @h, query.len)) != 0i64) { pass 51i32; }
+    pass 0i32;
+};
+
+func:pressure = int32(bool:stress, int64:fail_at, int64:budget) never fails {
+    string:s = "let x=3n; { let y=x++; x += (x = y + 1n); } x";
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    h.alloc.stress = stress;
+    Chunk:c = raw compile(@h, s);
+    if (h.alloc.requests != 2i64) { pass 42i32; }
+    h.alloc.fail_at = fail_at;
+    h.work = raw new_work(budget);
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute(@c, @h, s.len, false, @d);
+    if (fail_at > 0i64 || budget < 38i64) {
+        if (d.code != LIMIT_ERROR || v.kind != ValueKind.Empty || h.records.count != 0i64
+            || h.roots.count != 0i64 || raw scope_active(@h) || !(raw verify_heap(@h))) { pass 43i32; }
+        if (fail_at > 0i64 && h.alloc.requests != fail_at) { pass 44i32; }
+        // Reuse the same chunk and pool after every abrupt exit.
+        h.alloc.fail_at = 0i64;
+        h.work = raw new_work(38i64);
+        Diagnostic:retry = raw no_error();
+        v = raw execute(@c, @h, s.len, false, @retry);
+        if (retry.code != OK) { pass 45i32; }
+    } else if (d.code != OK || h.alloc.requests != 10i64) { pass 46i32; }
+    BigShape?:info = raw big_shape(@h, v);
+    if (info == NIL || (info ??! Unreachable).count != 8i64 || (info ??! Unreachable).negative
+        || h.work.used != 38i64 || h.work.instructions != 20i64 || h.records.count != 0i64
+        || h.roots.count != 0i64 || raw scope_active(@h) || !(raw verify_heap(@h))
+        || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64 || h.aux_bytes != 0i64) { pass 47i32; }
+    pass 0i32;
+};
+
+pub func:check_references = int32() never fails {
+    int32:status = raw single_target();
+    if (status != 0i32) { pass status; }
+    status = raw strict_site();
+    if (status != 0i32) { pass status; }
+    status = raw malformed();
+    if (status != 0i32) { pass status; }
+    for (int64:i in 0i64...2i64) {
+        for (int64:request in 3i64...11i64) {
+            status = raw pressure(i != 0i64, request, 38i64);
+            if (status != 0i32) { pass status; }
+        }
+        for (int64:budget in 0i64...40i64) {
+            status = raw pressure(i != 0i64, 0i64, budget);
+            if (status != 0i32) { pass status; }
+        }
+    }
+    pass 0i32;
+};

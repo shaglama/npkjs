@@ -14,7 +14,7 @@ pub fixed int32:LIMIT_ERROR = 6i32;
 pub fixed int32:INTERNAL = 70i32;
 
 #[derive(Copy)]
-pub enum:GuestError = { Syntax; Type; Range; };
+pub enum:GuestError = { Syntax; Type; Range; Reference; };
 
 pub struct:Diagnostic = {
     GuestError:guest;

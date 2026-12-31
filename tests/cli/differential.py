@@ -149,8 +149,8 @@ for _ in range(1000):
         raise AssertionError((data, debug, optimized))
 print("1000 byte-input comparisons passed")
 
-# Compare only Script parsing for standalone names. An unsupported identifier
-# is still pending execution, so check for its specific exit and diagnostic.
+# Separate syntactically valid unbound names from reserved identifiers.
+# Member access remains outside the execution subset.
 # Use characters shared across both UCD versions. The full, version-specific
 # comparison runs separately against the pinned Unicode data.
 reserved = """break case catch class const continue debugger default delete do else enum
@@ -182,8 +182,10 @@ valid = script_syntax(names)
 for binary in BINARIES:
     for name, accepted in zip(names, valid, strict=True):
         code, out, err = run(binary, name.encode("utf-8"))
-        expected_code, category = ((4, b"Unsupported: unsupported token") if accepted
-                                   else (1, b"SyntaxError:"))
+        expected_code, category = (1, b"SyntaxError:")
+        if accepted:
+            expected_code, category = ((4, b"Unsupported: unsupported token") if name.startswith("console.")
+                                       else (1, b"ReferenceError:"))
         if code != expected_code or out or category not in err:
             raise AssertionError((binary, name, accepted, code, out, err))
     print(binary, len(names), "identifier syntax classifications agree")
@@ -468,3 +470,79 @@ for binary in BINARIES:
         if got != want:
             raise AssertionError((mode, number_seed, hex(x), hex(y), want, got))
     print(mode, len(pairs), "binary64 pairs agree on arithmetic, equality, decimal and radix output, seed", number_seed)
+
+# One fresh Script context per source. Capture both the last nonempty
+# completion and the exact order of effects, including effects before throws.
+binding_reference = """
+const { Script } = require('node:vm');
+const { inspect } = require('node:util');
+const inputs = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+function show(v) { return typeof v === 'string' ? v : inspect(v); }
+console.log(JSON.stringify(inputs.map(source => {
+    const out = [];
+    const context = { console: { log(x) { out.push(show(x)); } } };
+    let error = null;
+    try { out.push(show(new Script(source).runInNewContext(context))); }
+    catch (e) { error = e.name; }
+    return [out.map(x => x + '\\n').join(''), error];
+})));
+"""
+bindings = []
+for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
+    for expr in ("x++", "--x", "++(x)", "(x)--", "x+=x++", "x*=(x=3)", "x+=(x=5n)", "x=(x++,x)"):
+        bindings.append(f"let x={start}; console.log({expr}); x")
+for op in ("+", "-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>", ">>>"):
+    for initial in ("8", "-5", "'8'", "8n", "-5n"):
+        for rhs in ("2", "2n", "(x=1,2)", "(x=1n,2n)"):
+            bindings.append(f"let x={initial}; console.log(x {op}= {rhs}); x")
+for decl in ("var", "let", "const"):
+    for expr in ("x", "typeof (x)", "x++", "x=console.log(3)", "x+=console.log(4)"):
+        for body in (f"{expr}; {decl} x=1", f"{decl} x=1; {expr}", f"{{ {expr}; {decl} x=1 }}"):
+            bindings.append("console.log(7); " + body)
+for prefix in ("", "'use strict';"):
+    for body in ("missing = console.log(3)", "missing += console.log(3)", "typeof missing",
+                 "x=typeof x;typeof x", "undefined=1", "Infinity++", "var NaN=3", "let undefined=0",
+                 "let x=1; {let x=2; console.log(x++)} x", "1; {let x=42;} var y"):
+        bindings.append(prefix + body)
+
+# Exercise overlapping references and live intermediate values while
+# shadowing one of three outer names. Use a separate reproducible stream.
+binding_rng = random.Random(402)
+assignments = ("=", "+=", "-=", "*=", "^=", "/=", "%=")
+
+
+def binding_expr(depth):
+    name = binding_rng.choice("xyz")
+    if not depth:
+        return binding_rng.choice((name, f"({name}++)", f"(--{name})", f"(typeof {name})", f"(++({name}))",
+                                   f"(console.log({name}))", "'4'", "1n", "true", "null", "1", "-0", "NaN",
+                                   "7", "undefined"))
+    op = binding_rng.choice(("", "++", "--", *assignments, ",", "+", "-", "===", "<<", ">", "==", "&",
+                             "typeof", "log"))
+    if op in ("++", "--"):
+        return f"(({name}){op})"
+    if op in ("typeof", "log"):
+        return f"({'typeof' if op == 'typeof' else 'console.log'}({binding_expr(depth - 1)}))"
+    if not op:
+        return binding_expr(0)
+    left = name if op in assignments else binding_expr(depth - 1)
+    return f"({left} {op} {binding_expr(depth - 1)})"
+
+
+for _ in range(700):
+    decl = binding_rng.choice(("let", "const", "var"))
+    prefix = binding_rng.choice(("", "'use strict';"))
+    x, y, z = [binding_rng.choice(("0", "-0", "1n", "3", "true", "'3'", "null", "undefined")) for _ in range(3)]
+    shadow = binding_rng.choice("xyz")
+    bindings.append(f"{prefix}{decl} x={x}, y={y}, z={z}; {{let {shadow}=1; {binding_expr(3)};}} "
+                    f"{binding_expr(4)}; console.log(x); console.log(y); z")
+
+answers = json.loads(subprocess.check_output(
+    ["node", "-e", binding_reference], input=json.dumps(bindings).encode(), timeout=15))
+for binary in BINARIES:
+    for source, (expected, error) in zip(bindings, answers, strict=True):
+        p = subprocess.run([binary, "--gc-stress", "-p", source], capture_output=True, timeout=5)
+        if (p.stdout != expected.encode() or p.returncode != int(error is not None)
+                or (error is None and p.stderr) or (error and f": {error}: ".encode() not in p.stderr)):
+            raise AssertionError((binary, source, expected, error, p))
+    print(binary, len(bindings), "binding completions, effects and error classes agree under forced GC")

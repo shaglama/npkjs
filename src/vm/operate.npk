@@ -11,10 +11,53 @@ use "../value/number.npk".*;
 use "../value/integer.npk".*;
 use "../value/power.npk".*;
 use "../value/bigint.npk".*;
+use "../value/limbs.npk".*;
 use "../value/coerce.npk".*;
 use "../value/compare.npk".*;
 
+func:type_name = string(ValueKind:kind) never fails {
+    pick (kind) {
+        (ValueKind.String) { pass "string"; },
+        (ValueKind.Number) { pass "number"; },
+        (ValueKind.Boolean) { pass "boolean"; },
+        (ValueKind.BigInt) { pass "bigint"; },
+        (ValueKind.Undefined) { pass "undefined"; },
+        (ValueKind.Symbol) { pass "symbol"; },
+        (ValueKind.Null) { pass "object"; },
+        (*) { pass ""; }
+    }
+};
+
+// The caller keeps the operand visible across both BigInt reservations.
+// Postfix returns the converted previous numeric value, even for a String.
+pub func:update_number = ValueResult(Heap->:h, RootViews:views, Op:op, Value->:previous) never fails {
+    ValueResult:r = raw convert_primitive(h, views, Conversion.Numeric, <-previous);
+    if (r.status != ValueStatus.Ok) { pass r; }
+    <-previous = r.value;
+    bool:add = op == Op.PreInc || op == Op.PostInc;
+    if (r.value.kind == ValueKind.Number) {
+        flt64:step = is (add) : 1.0f64 : -1.0f64;
+        pass raw value_ok(raw number_value(raw number_add(r.value.number, step)));
+    }
+    HeapHandle:ref = raw reserve_integer(h, views, 1i64, 0i64);
+    if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
+    Integer:one = raw workspace(1i64);
+    one.words[0i64] = 1i64;
+    one.used = 1i64;
+    ValueResult:delta = raw finish_integer(h, ref, move(one));
+    if (delta.status != ValueStatus.Ok) { pass delta; }
+    pass raw big_binary(h, views, is (add) : BigOp.Add : BigOp.Subtract, r.value, delta.value);
+};
+
 pub func:unary = ValueResult(Heap->:h, RootViews:views, Op:op, Value:v) never fails {
+    if (op == Op.TypeOf) {
+        if (!(raw ready_value(h, v))) { pass INVALID_VALUE; }
+        string:name = raw type_name(v.kind);
+        if (name.len == 0i64) { pass INVALID_VALUE; }
+        HeapHandle:ref = (raw intern_utf8(h, views, name)) ?? NO_HANDLE;
+        if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
+        pass raw value_ok((raw reference_value(ValueKind.String, ref)) ??! Unreachable);
+    }
     if (op == Op.Void) {
         if (!(raw ready_value(h, v))) { pass INVALID_VALUE; }
         pass raw value_ok(UNDEFINED);

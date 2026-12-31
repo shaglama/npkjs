@@ -9,6 +9,8 @@ use "../heap/slots.npk".*;
 use "../heap/allocate.npk".*;
 use "../heap/collect.npk".*;
 use "./operate.npk".*;
+use "./environment.npk".*;
+use "../resolve/layout.npk".*;
 use "../value/big_text.npk".*;
 use "../heap/utf16.npk".*;
 use "../value/value.npk".*;
@@ -85,6 +87,19 @@ func:show = NIL(Heap->:h, RootViews:views, Value:v, Instruction:ins, Diagnostic-
     pass NIL;
 };
 
+func:binding_error = NIL(Plan->:q, Diagnostic->:d, int64:at, int64:id, ValueStatus:status) never fails {
+    BindingKind:kind = q.bindings[id].kind;
+    if (status == ValueStatus.ReferenceError) {
+        if (kind == BindingKind.Implicit) { pass raw uncaught(d, GuestError.Reference, at, "name is not defined"); }
+        pass raw uncaught(d, GuestError.Reference, at, "cannot access binding before initialization");
+    }
+    if (status == ValueStatus.TypeError) {
+        if (raw fixed_global(kind)) { pass raw uncaught(d, GuestError.Type, at, "assignment to read-only global"); }
+        pass raw uncaught(d, GuestError.Type, at, "assignment to constant binding");
+    }
+    pass raw diagnose(d, INTERNAL, at, "invalid binding state");
+};
+
 // The completion is an unpinned value. Its caller must publish it before
 // the next guest allocation. Errors leave the first diagnostic intact.
 pub func:execute = Value(Chunk->:c, Heap->:h, int64:source_len, bool:print_result, Diagnostic->:d) never fails {
@@ -93,7 +108,24 @@ pub func:execute = Value(Chunk->:c, Heap->:h, int64:source_len, bool:print_resul
         drop diagnose(d, INTERNAL, 0i64, "invalid bytecode");
         pass EMPTY_COMPLETION;
     }
+    int64:base = h.records.count;
+    defer {
+        while (h.records.count > base) decreases h.records.count {
+            int64:id = h.records[h.records.count - 1i64].layout;
+            if (!(raw leave_record(h, id))) { !!! Unreachable; }
+        }
+    }
+    if (raw needs_records(@c.plan)) {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count], operands: NIL, realms: NIL };
+        ValueStatus:status = raw enter_body(h, views, @c.plan, SCRIPT_SCOPE);
+        if (status != ValueStatus.Ok) {
+            if (status == ValueStatus.Limit) { drop diagnose_limit(h, d, 0i64, "script bindings exceed budget"); }
+            else { drop diagnose(d, INTERNAL, 0i64, "invalid script environment"); }
+            pass EMPTY_COMPLETION;
+        }
+    }
     VmRoots:vm = raw new_vm_roots(peak);
+    List<Reference>:targets = raw list_init::<Reference>(4i64);
     int64:next_gc = h.byte_limit / 2i64;
     for (int64:pc in 0i64...c.instructions.count) {
         Instruction:ins = c.instructions[pc];
@@ -108,9 +140,71 @@ pub func:execute = Value(Chunk->:c, Heap->:h, int64:source_len, bool:print_resul
         }
         if (op == Op.Undefined) { drop list_push(@vm.operands, UNDEFINED); continue; }
         if (op == Op.Pop) { discard(raw list_pop(@vm.operands)); continue; }
+        if (op == Op.Leave) {
+            if (!(raw leave_record(h, ins.operand))) {
+                drop diagnose(d, INTERNAL, ins.lo, "invalid block exit");
+                pass EMPTY_COMPLETION;
+            }
+            continue;
+        }
+        if (op == Op.Target) {
+            Reference:target = raw resolve_binding(h, @c.plan, ins.operand);
+            drop list_push(@targets, target);
+            continue;
+        }
+        if (op == Op.Load || op == Op.LoadType || op == Op.Read) {
+            Reference:target;
+            if (op == Op.Read) { target = targets[targets.count - 1i64]; }
+            else { target = raw resolve_binding(h, @c.plan, ins.operand); }
+            ValueResult:r = raw read_reference(h, @c.plan, target, op == Op.LoadType);
+            if (r.status != ValueStatus.Ok) {
+                drop binding_error(@c.plan, d, ins.lo, target.binding, r.status);
+                pass EMPTY_COMPLETION;
+            }
+            drop list_push(@vm.operands, r.value);
+            continue;
+        }
+        if (op == Op.Init) {
+            Value:v = raw list_pop(@vm.operands);
+            ValueStatus:status = raw write_binding(h, @c.plan, ins.operand, v, true);
+            if (status != ValueStatus.Ok) {
+                drop binding_error(@c.plan, d, ins.lo, ins.operand, status);
+                pass EMPTY_COMPLETION;
+            }
+            continue;
+        }
         int64:before = h.gc.cycles;
         int64:requests = h.alloc.requests;
-        if (op == Op.Log || op == Op.End) {
+        if (op == Op.Enter) {
+            RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+            ValueStatus:status = raw enter_record(h, views, @c.plan, ins.operand);
+            if (status != ValueStatus.Ok) {
+                drop failure(h, d, ins, status);
+                pass EMPTY_COMPLETION;
+            }
+        } else if (op == Op.Store || raw is_update(op)) {
+            Reference:target = raw list_pop(@targets);
+            int64:top = vm.operands.count - 1i64;
+            Value:previous = vm.operands[top];
+            Value:v = previous;
+            if (op != Op.Store) {
+                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                ValueResult:r = raw update_number(h, views, op, @previous);
+                if (r.status != ValueStatus.Ok) {
+                    drop failure(h, d, ins, r.status);
+                    pass EMPTY_COMPLETION;
+                }
+                v = r.value;
+            }
+            ValueStatus:status = raw write_reference(h, @c.plan, target, v, false);
+            if (status != ValueStatus.Ok) {
+                drop binding_error(@c.plan, d, ins.lo, target.binding, status);
+                pass EMPTY_COMPLETION;
+            }
+            vm.operands[top] = is (op == Op.PostInc || op == Op.PostDec) : previous : v;
+        } else if (op == Op.Log || op == Op.End) {
             Value:b = vm.operands[vm.operands.count - 1i64];
             if (op == Op.Log || print_result) {
                 RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],

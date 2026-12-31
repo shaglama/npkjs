@@ -14,7 +14,14 @@ pub fixed int64:DYNAMIC_NAME = -2i64;
 pub enum:RecordKind = { GlobalObject; Function; Declarative; Block; With; };
 
 #[derive(Copy)]
-pub enum:BindingKind = { Var; Let; Const; Parameter; Function; Catch; };
+pub enum:BindingKind = {
+    Var; Let; Const; Parameter; Function; Catch;
+    Implicit; Undefined; NaN; Infinity;
+};
+
+pub func:fixed_global = bool(BindingKind:k) never fails {
+    pass k == BindingKind.Undefined || k == BindingKind.NaN || k == BindingKind.Infinity;
+};
 
 #[derive(Copy)]
 pub struct:Layout = {
@@ -59,6 +66,18 @@ pub func:add_layout = int64(Plan->:q, RecordKind:kind, int64:parent, bool:strict
     if (kind != RecordKind.GlobalObject && kind != RecordKind.Function) { variable = q.scopes[parent].variable; }
     drop list_push(@q.scopes, Layout{ kind: kind, parent: parent, variable: variable, strict: strict,
         first: -1i64, last: -1i64, count: 0i64 });
+    pass id;
+};
+
+pub func:append_binding = int64(Plan->:q, Binding:b) never fails {
+    int64:id = q.bindings.count;
+    int64:last = q.scopes[b.owner].last;
+    b.slot = q.scopes[b.owner].count;
+    drop list_push(@q.bindings, b);
+    if (last < 0i64) { q.scopes[b.owner].first = id; }
+    else { q.bindings[last].next = id; }
+    q.scopes[b.owner].last = id;
+    q.scopes[b.owner].count += 1i64;
     pass id;
 };
 

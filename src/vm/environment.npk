@@ -23,7 +23,13 @@ pub func:enter_record = ValueStatus(Heap->:h, RootViews:views, Plan->:q, int64:i
     int64:i = l.first;
     while (i >= 0i64) decreases q.bindings.count - i {
         Binding:b = q.bindings[i];
-        if (b.kind == BindingKind.Var) { drop set_binding_slot(h, top, b.slot, UNDEFINED); }
+        if (b.kind == BindingKind.Var || b.kind == BindingKind.Undefined) {
+            drop set_binding_slot(h, top, b.slot, UNDEFINED);
+        } else if (b.kind == BindingKind.NaN) {
+            drop set_binding_slot(h, top, b.slot, raw number_value(0.0f64 / 0.0f64));
+        } else if (b.kind == BindingKind.Infinity) {
+            drop set_binding_slot(h, top, b.slot, raw number_value(1.0f64 / 0.0f64));
+        }
         i = b.next;
     }
     pass ValueStatus.Ok;
@@ -43,47 +49,76 @@ pub func:enter_body = ValueStatus(Heap->:h, RootViews:views, Plan->:q, int64:bod
     pass r;
 };
 
-func:active_record = int64(Heap->:h, Binding:b) never fails {
-    int64:i = h.records.count;
-    while (i > 0i64) decreases i {
-        i -= 1i64;
-        if (h.records[i].layout == b.owner) {
-            if (b.slot < 0i64 || b.slot >= h.records[i].slots.count) { pass -1i64; }
-            pass i;
+// A target stores indices, never a pointer into a growable record stack.
+// The verifier disallows leaving a scope while a target is outstanding.
+#[derive(Copy)]
+pub struct:Reference = { int64:record; int64:binding; bool:strict; };
+
+pub func:resolve_binding = Reference(Heap->:h, Plan->:q, int64:id) never fails {
+    drop note_resolution(@h.work);
+    if (id >= 0i64 && id < q.bindings.count && h.records.count > 0i64) {
+        int64:i = h.records.count;
+        // A strict body can resolve a name owned by a non-strict script.
+        int64:site = h.records[i - 1i64].layout;
+        bool:strict = site >= 0i64 && site < q.scopes.count && q.scopes[site].strict;
+        while (i > 0i64) decreases i {
+            i -= 1i64;
+            if (h.records[i].layout == q.bindings[id].owner) {
+                pass Reference{ record: i, binding: id, strict: strict };
+            }
         }
     }
-    pass -1i64;
+    pass Reference{ record: -1i64, binding: id, strict: false };
 };
 
-// Resolve at compile time, then access the selected slot at runtime.
-// For typeof only, a missing base supplies undefined to the operator.
-pub func:read_binding = ValueResult(Heap->:h, Plan->:q, int64:id, bool:for_typeof) never fails {
-    if (id == UNRESOLVED) {
+func:valid_reference = bool(Heap->:h, Plan->:q, Reference:r) never fails {
+    if (r.record < 0i64 || r.record >= h.records.count || r.binding < 0i64 || r.binding >= q.bindings.count) {
+        pass false;
+    }
+    Binding:b = q.bindings[r.binding];
+    pass h.records[r.record].layout == b.owner && b.slot >= 0i64 && b.slot < h.records[r.record].slots.count;
+};
+
+pub func:read_reference = ValueResult(Heap->:h, Plan->:q, Reference:r, bool:for_typeof) never fails {
+    if (r.binding == UNRESOLVED) {
         if (for_typeof) { pass raw value_ok(UNDEFINED); }
         pass REFERENCE_ERROR;
     }
-    if (id < 0i64 || id >= q.bindings.count) { pass INVALID_VALUE; }
-    Binding:b = q.bindings[id];
-    int64:i = raw active_record(h, b);
-    if (i < 0i64) { pass INVALID_VALUE; }
-    Value:v = h.records[i].slots[b.slot];
-    if (v.kind == ValueKind.Uninitialized) { pass REFERENCE_ERROR; }
+    if (!(raw valid_reference(h, q, r))) { pass INVALID_VALUE; }
+    Binding:b = q.bindings[r.binding];
+    Value:v = h.records[r.record].slots[b.slot];
+    if (v.kind == ValueKind.Uninitialized) {
+        if (for_typeof && b.kind == BindingKind.Implicit) { pass raw value_ok(UNDEFINED); }
+        pass REFERENCE_ERROR;
+    }
     if (!(raw ready_value(h, v))) { pass INVALID_VALUE; }
     pass raw value_ok(v);
 };
 
-pub func:write_binding = ValueStatus(Heap->:h, Plan->:q, int64:id, Value:v, bool:initialize) never fails {
-    if (id < 0i64 || id >= q.bindings.count || !(raw ready_value(h, v))) { pass ValueStatus.Invalid; }
-    Binding:b = q.bindings[id];
-    int64:i = raw active_record(h, b);
-    if (i < 0i64) { pass ValueStatus.Invalid; }
-    bool:pending = h.records[i].slots[b.slot].kind == ValueKind.Uninitialized;
+pub func:write_reference = ValueStatus(Heap->:h, Plan->:q, Reference:r, Value:v, bool:initialize) never fails {
+    if (!(raw valid_reference(h, q, r)) || !(raw ready_value(h, v))) { pass ValueStatus.Invalid; }
+    Binding:b = q.bindings[r.binding];
+    bool:pending = h.records[r.record].slots[b.slot].kind == ValueKind.Uninitialized;
     if (initialize) {
-        if (!pending || (b.kind == BindingKind.Function && v.kind != ValueKind.Object)) { pass ValueStatus.Invalid; }
+        if (!pending || b.kind == BindingKind.Implicit
+            || (b.kind == BindingKind.Function && v.kind != ValueKind.Object)) { pass ValueStatus.Invalid; }
     } else {
-        if (pending) { pass ValueStatus.ReferenceError; }
+        // An implicit slot is absent until the first successful sloppy
+        // write. In particular, resolving an assignment never creates it.
+        if (pending && (b.kind != BindingKind.Implicit || r.strict)) { pass ValueStatus.ReferenceError; }
         if (b.kind == BindingKind.Const) { pass ValueStatus.TypeError; }
+        if (raw fixed_global(b.kind)) { pass is (r.strict) : ValueStatus.TypeError : ValueStatus.Ok; }
     }
-    drop set_binding_slot(h, i, b.slot, v);
+    drop set_binding_slot(h, r.record, b.slot, v);
     pass ValueStatus.Ok;
+};
+
+pub func:read_binding = ValueResult(Heap->:h, Plan->:q, int64:id, bool:for_typeof) never fails {
+    Reference:r = raw resolve_binding(h, q, id);
+    pass raw read_reference(h, q, r, for_typeof);
+};
+
+pub func:write_binding = ValueStatus(Heap->:h, Plan->:q, int64:id, Value:v, bool:initialize) never fails {
+    Reference:r = raw resolve_binding(h, q, id);
+    pass raw write_reference(h, q, r, v, initialize);
 };
