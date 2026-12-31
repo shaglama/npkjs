@@ -75,13 +75,15 @@ pub struct:Binding = {
 };
 
 pub struct:Plan = {
+    // Issued once by the owning heap. Zero denotes an unbound plan.
+    int32:owner;
     List<Layout>:scopes;
     List<Binding>:bindings;
     List<int64>:index;
 };
 
 pub func:new_plan = Plan() never fails {
-    pass Plan{ scopes: raw list_init::<Layout>(4i64), bindings: raw list_init::<Binding>(4i64),
+    pass Plan{ owner: 0i32, scopes: raw list_init::<Layout>(4i64), bindings: raw list_init::<Binding>(4i64),
         index: raw list_init::<int64>(1i64) };
 };
 

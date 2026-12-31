@@ -549,6 +549,9 @@ func:parameter_code = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:
 };
 
 pub func:lower_script = NIL(Script->:p, Chunk->:c, Heap->:h, string:s) never fails {
+    if (c.plan.owner != 0i32) { pass raw diagnose(@p.diag, INTERNAL, 0i64, "code already bound"); }
+    c.plan.owner = raw issue_code(h);
+    if (c.plan.owner == 0i32) { pass raw diagnose(@p.diag, LIMIT_ERROR, 0i64, "code identity limit exceeded"); }
     drop copy_layouts(p, c, s);
     if (p.diag.code != OK) { pass NIL; }
     Emission:e = raw classify(p, s);

@@ -232,17 +232,18 @@ func:clean = bool(Heap->:h) never fails {
 };
 
 func:refusals = int32(bool:stress) never fails {
-    Script:p = raw new_script();
-    drop parse_script(@p, "let f=function self(a){let x,y;return function(){'use strict';return self(a+x+y)}}");
-    if (p.diag.code != OK) { pass 42i32; }
-    int64:init = p.statements[p.statements[p.body].a].a;
-    Statement:fn = p.statements[p.nodes[init].left];
-    Statement:body = p.statements[fn.c];
-    int64:self = p.statements[fn.a].binding;
-    Statement:ret = p.statements[p.statements[body.a].next];
-    int64:child = p.statements[p.statements[p.nodes[ret.a].left].c].scope;
     for (int64:i in 0i64...2i64) {
         for (int64:j in 0i64...17i64) {
+            // A plan acquires its code ID from the heap on first use.
+            Script:p = raw new_script();
+            drop parse_script(@p, "let f=function self(a){let x,y;return function(){'use strict';return self(a+x+y)}}");
+            if (p.diag.code != OK) { pass 42i32; }
+            int64:init = p.statements[p.statements[p.body].a].a;
+            Statement:fn = p.statements[p.nodes[init].left];
+            Statement:body = p.statements[fn.c];
+            int64:self = p.statements[fn.a].binding;
+            Statement:ret = p.statements[p.statements[body.a].next];
+            int64:child = p.statements[p.statements[p.nodes[ret.a].left].c].scope;
             Heap:h = (raw new_heap(32768i64)) ??! Unreachable;
             h.alloc.stress = stress;
             bool:limited = is (i == 0i64) : j > 0i64 : j < 16i64;

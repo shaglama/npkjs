@@ -5,6 +5,7 @@ use "../../.tools/npk/lib/nio.npk".*;
 use "../contracts.npk".*;
 use "../driver/io.npk".*;
 use "../code/chunk.npk".*;
+use "../code/program.npk".*;
 use "../heap/slots.npk".*;
 use "../heap/allocate.npk".*;
 use "../heap/collect.npk".*;
@@ -36,6 +37,7 @@ func:name_target = Target(Heap->:h, Plan->:q, Instruction:ins, Diagnostic->:d) n
 // so growing a stack never invalidates a caller or roots a dead value.
 #[derive(Copy)]
 struct:Frame = {
+    int64:code_index;
     int64:resume;
     int64:callee;
     // A method leaves its receiver immediately below the callee.
@@ -230,20 +232,41 @@ func:trace_jump = NIL(BranchTrace->:trace, Instruction:ins, int64:at, int64:pc,
     pass NIL;
 };
 
+func:find_code = int64(Dispatch->:code, int64:active, int32:owner) never fails {
+    if (code.units[active].chunk.plan.owner == owner) { pass active; }
+    // IDs increase in publication order. Failed compilations leave gaps.
+    int64:lo = 0i64;
+    int64:hi = code.units.count;
+    while (lo < hi) decreases hi - lo {
+        int64:mid = (lo + hi) / 2i64;
+        int32:id = code.units[mid].chunk.plan.owner;
+        if (id == owner) { pass mid; }
+        if (id < owner) { lo = mid + 1i64; }
+        else { hi = mid; }
+    }
+    pass -1i64;
+};
+
+#[derive(Copy)]
+struct:Entry = { int64:binding; Value:input; Value:receiver; };
+
 // Capture before unwinding even one frame. Each suspended caller points
 // just past its call instruction. The synthetic script has no BodyCode
 // in hand-built chunks, so never index the body table for that frame.
-func:capture_stack = NIL(Chunk->:c, List<StackMap>->:maps, List<Frame>->:frames,
+func:capture_stack = NIL(Dispatch->:code, int64:code_index, List<Frame>->:frames,
     int64:pc, StackTrace->:trace) never fails {
     drop list_clear(@trace.sites);
     int64:depth = frames.count;
     for (int64:i in 0i64...MAX_TRACE_FRAMES) {
+        Chunk->:c = code.units[code_index].chunk;
+        List<StackMap>->:maps = code.units[code_index].maps;
         Instruction:ins = c.instructions[pc];
         int64:body = (<-maps)[pc].body;
         FrameName:name = is (body == SCRIPT_SCOPE) : SCRIPT_NAME : c.bodies[body].name;
-        drop list_push(@trace.sites, StackSite{ name: name, lo: ins.lo, hi: ins.hi });
+        drop list_push(@trace.sites, StackSite{ name: name, lo: ins.lo, hi: ins.hi =>! int32, source: c.plan.owner });
         if (depth == 0i64) { trace.truncated = false; pass NIL; }
         depth -= 1i64;
+        code_index = (<-frames)[depth].code_index;
         pc = (<-frames)[depth].resume - 1i64;
     }
     trace.truncated = true;
@@ -253,32 +276,38 @@ func:capture_stack = NIL(Chunk->:c, List<StackMap>->:maps, List<Frame>->:frames,
 // No guest allocation occurs while unwinding. An explicit value stays
 // rooted at the top of the stack. A generated error has a diagnostic
 // until the first handler needs to retain it as a guest object.
-func:route_abrupt = int64(Heap->:h, Chunk->:c, VmRoots->:vm, List<StackMap>->:maps,
+func:route_abrupt = int64(Heap->:h, Dispatch->:code, int64->:active, VmRoots->:vm,
     List<Frame>->:frames, List<Target>->:targets, List<SavedCompletion>->:pending,
     int64->:base, int64:site, Completion:flow, Diagnostic->:d) never fails {
-    Instruction:origin = c.instructions[flow.origin];
+    // A caller's finally can resume a throw from a different script.
+    Instruction:origin = code.units[flow.code_index].chunk.instructions[flow.origin];
+    d.source = code.units[flow.code_index].chunk.plan.owner;
+    Chunk->:start = code.units[<-active].chunk;
+    List<StackMap>->:initial = code.units[<-active].maps;
     Value:v = UNDEFINED;
     if (d.code == OK) { v = vm.operands[vm.operands.count - 1i64]; }
     int64:stop = -1i64;
-    if (flow.kind == CompletionKind.Transfer) { stop = (<-maps)[origin.operand].entry; }
+    if (flow.kind == CompletionKind.Transfer) { stop = (<-initial)[origin.operand].entry; }
     // Resume has already closed the finalizer. Continue the search in
     // its enclosing scope, never in the range that caused this cleanup.
-    if (c.instructions[site].op == Op.Resume) { site = (<-maps)[site].entry; }
+    if (start.instructions[site].op == Op.Resume) { site = (<-initial)[site].entry; }
     else if (flow.kind == CompletionKind.Throw) {
         // A nullish assignment reports the member access after its RHS
         // has run. Use that saved target span, not the later store token.
         int64:at = site;
-        int64:target = (<-maps)[site].target;
+        int64:target = (<-initial)[site].target;
         if (d.code == UNCAUGHT && origin.op == Op.Store && target >= 0i64
-            && c.instructions[target].op == Op.ElementTarget && c.instructions[target].lo == d.offset) {
+            && start.instructions[target].op == Op.ElementTarget && start.instructions[target].lo == d.offset) {
             at = target;
         }
-        drop capture_stack(c, maps, frames, at, @d.trace);
+        drop capture_stack(code, <-active, frames, at, @d.trace);
     }
     while (true) decreases frames.count {
-        int64:landing = raw exit_blocks(h, c, maps, pending, base, site, stop, flow.kind);
+        Chunk->:c = code.units[<-active].chunk;
+        int64:landing = raw exit_blocks(h, c, code.units[<-active].maps, pending, base, site, stop, flow.kind);
         if (landing == -2i64) {
             <-d = raw no_error();
+            d.source = code.units[flow.code_index].chunk.plan.owner;
             drop diagnose(d, INTERNAL, origin.lo, "invalid handler environment");
             pass -1i64;
         }
@@ -294,6 +323,7 @@ func:route_abrupt = int64(Heap->:h, Chunk->:c, VmRoots->:vm, List<StackMap>->:ma
                 ValueResult:materialized = raw allocate_exception(h, views, d);
                 <-d = raw no_error();
                 if (materialized.status != ValueStatus.Ok) {
+                    d.source = code.units[flow.code_index].chunk.plan.owner;
                     drop failure(h, d, origin, materialized.status);
                     pass -1i64;
                 }
@@ -325,6 +355,7 @@ func:route_abrupt = int64(Heap->:h, Chunk->:c, VmRoots->:vm, List<StackMap>->:ma
             drop list_truncate(@vm.operands, caller.destination + 1i64);
         }
         drop unwind(h, caller.records);
+        <-active = caller.code_index;
         <-base = caller.base;
         if (flow.kind == CompletionKind.Return) { pass caller.resume; }
         site = caller.resume - 1i64;
@@ -348,6 +379,14 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
         drop diagnose(d, INTERNAL, 0i64, "invalid bytecode");
         pass EMPTY_COMPLETION;
     }
+    Dispatch:code = Dispatch{ units: raw list_init::<CodeView>(1i64), peak: peak };
+    drop list_push(@code.units, CodeView{ chunk: c, maps: @maps });
+    Entry:init = Entry{ binding: -1i64, input: UNDEFINED, receiver: UNDEFINED };
+    pass raw dispatch(@code, 0i64, init, h, print_result, d, trace);
+};
+
+func:dispatch = Value(Dispatch->:code, int64:active, Entry:init, Heap->:h, bool:print_result,
+    Diagnostic->:d, BranchTrace->:trace) never fails {
     int64:depth = h.records.count;
     defer {
         drop unwind(h, depth);
@@ -357,12 +396,18 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
             d.trace.truncated = false;
         }
     }
-    VmRoots:vm = raw new_vm_roots(peak);
-    if (raw needs_records(@c.plan)) {
-        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count], operands: NIL, realms: NIL };
-        ValueStatus:status = raw enter_body(h, views, @c.plan, SCRIPT_SCOPE);
-        if (status == ValueStatus.Ok) { status = raw instantiate(h, views, @c.plan, GLOBAL_OBJECT, 0i64); }
-        if (status == ValueStatus.Ok) { status = raw install_global_this(h, c, @vm); }
+    VmRoots:vm = raw new_vm_roots(code.peak);
+    if (init.receiver.kind != ValueKind.Undefined) { drop list_push(@vm.realms, init.receiver); }
+    Chunk->:script = code.units[active].chunk;
+    d.source = script.plan.owner;
+    if (raw needs_records(@script.plan)) {
+        RootViews:views = RootViews{ constants: script.constants[0i64...script.constants.count], operands: NIL, realms: NIL };
+        ValueStatus:status = raw enter_body(h, views, @script.plan, SCRIPT_SCOPE);
+        if (status == ValueStatus.Ok) { status = raw instantiate(h, views, @script.plan, GLOBAL_OBJECT, 0i64); }
+        if (status == ValueStatus.Ok) { status = raw install_global_this(h, script, @vm); }
+        if (status == ValueStatus.Ok && init.binding >= 0i64) {
+            status = raw write_binding(h, @script.plan, init.binding, init.input, false);
+        }
         if (status != ValueStatus.Ok) {
             if (status == ValueStatus.Limit) { drop diagnose_limit(h, d, 0i64, "script bindings exceed budget"); }
             else { drop diagnose(d, INTERNAL, 0i64, "invalid script environment"); }
@@ -380,17 +425,19 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
         // Host failures bypass guest cleanup. Every abrupt exit is
         // dispatched after the originating instruction has paid its cost.
         if (d.code != OK && d.code != UNCAUGHT) { pass EMPTY_COMPLETION; }
-        if (d.code == UNCAUGHT) { flow = Completion{ kind: CompletionKind.Throw, origin: pc - 1i64 }; }
+        if (d.code == UNCAUGHT) { flow = Completion{ kind: CompletionKind.Throw, code_index: active, origin: pc - 1i64 }; }
         if (flow.kind != CompletionKind.Normal) {
             int64:from = pc - 1i64;
-            pc = raw route_abrupt(h, c, @vm, @maps, @frames, @targets, @pending, @base, from, flow, d);
+            pc = raw route_abrupt(h, code, @active, @vm, @frames, @targets, @pending, @base, from, flow, d);
             if (pc < 0i64) { pass EMPTY_COMPLETION; }
             if (flow.kind == CompletionKind.Transfer) {
                 if (pc <= from) { drop note_backedge(@h.work); }
-                drop trace_jump(trace, c.instructions[from], from, pc, vm.operands.count - base,
+                drop trace_jump(trace, code.units[active].chunk.instructions[from], from, pc, vm.operands.count - base,
                     targets.count - (raw saved_targets(@frames)), true);
             }
         }
+        Chunk->:c = code.units[active].chunk;
+        d.source = c.plan.owner;
         if (pc >= c.instructions.count) { break; }
         Completion:incoming = flow;
         flow = NORMAL;
@@ -413,7 +460,7 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
             }
             CompletionKind:kind = is (op == Op.Return) : CompletionKind.Return : CompletionKind.Throw;
             if (op == Op.Transfer) { kind = CompletionKind.Transfer; }
-            flow = Completion{ kind: kind, origin: at };
+            flow = Completion{ kind: kind, code_index: active, origin: at };
             continue;
         }
         if (raw is_jump(op)) {
@@ -561,7 +608,7 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
             // Script code uses the global receiver even in strict mode.
             ValueResult:r;
             if (frames.count == 0i64) { r = raw global_receiver(h, c, @vm); }
-            else { r = raw call_receiver(h, c, @vm, frames[frames.count - 1i64], maps[at].body); }
+            else { r = raw call_receiver(h, c, @vm, frames[frames.count - 1i64], (<-code.units[active].maps)[at].body); }
             if (r.status != ValueStatus.Ok) {
                 drop failure(h, d, ins, r.status);
                 continue;
@@ -612,7 +659,14 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
                 drop diagnose(d, LIMIT_ERROR, ins.lo, "call depth limit exceeded");
                 pass EMPTY_COMPLETION;
             }
-            int64:body = (fn ??! Unreachable).body;
+            Closure:target = fn ??! Unreachable;
+            int64:code_index = raw find_code(code, active, target.owner);
+            if (code_index < 0i64) {
+                drop diagnose(d, INTERNAL, ins.lo, "missing closure code");
+                pass EMPTY_COMPLETION;
+            }
+            Chunk->:dest = code.units[code_index].chunk;
+            int64:body = target.body => int64;
             int64:records = h.records.count;
             int64:destination = slot;
             if (op == Op.CallMethod) {
@@ -621,17 +675,17 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
                 discard(raw list_pop(@targets));
                 destination = slot - 1i64;
             }
-            Frame:frame = Frame{ resume: pc, callee: slot, destination: destination, base: base,
+            Frame:frame = Frame{ code_index: active, resume: pc, callee: slot, destination: destination, base: base,
                 targets: targets.count, records: records };
-            int64:entry = raw closure_entry(@c.plan, body);
+            int64:entry = raw closure_entry(@dest.plan, body);
             if (entry < 0i64) {
                 drop failure(h, d, ins, ValueStatus.Invalid);
                 continue;
             }
-            int64:binding = c.plan.scopes[entry].receiver;
+            int64:binding = dest.plan.scopes[entry].receiver;
             Value:receiver = UNDEFINED;
             if (binding >= 0i64) {
-                ValueResult:r = raw call_receiver(h, c, @vm, frame, body);
+                ValueResult:r = raw call_receiver(h, dest, @vm, frame, body);
                 if (r.status != ValueStatus.Ok) {
                     drop failure(h, d, ins, r.status);
                     continue;
@@ -641,18 +695,18 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
             bool:split = false;
             ValueStatus:status;
             {
-                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                RootViews:views = RootViews{ constants: dest.constants[0i64...dest.constants.count],
                     operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-                status = raw enter_closure(h, views, @c.plan, callee);
+                status = raw enter_closure(h, views, @dest.plan, callee);
                 if (status == ValueStatus.Ok && binding >= 0i64) {
-                    status = raw write_binding(h, @c.plan, binding, receiver, true);
+                    status = raw write_binding(h, @dest.plan, binding, receiver, true);
                 }
                 if (status == ValueStatus.Ok) {
-                    int64:vars = c.plan.scopes[body].variable;
-                    split = c.plan.scopes[vars].kind == RecordKind.Variables;
-                    if (!split) { status = raw instantiate(h, views, @c.plan, vars, ins.operand); }
+                    int64:vars = dest.plan.scopes[body].variable;
+                    split = dest.plan.scopes[vars].kind == RecordKind.Variables;
+                    if (!split) { status = raw instantiate(h, views, @dest.plan, vars, ins.operand); }
                     if (status == ValueStatus.Ok) {
-                        status = raw install_arguments(h, views, @c.plan, records, ins.operand);
+                        status = raw install_arguments(h, views, @dest.plan, records, ins.operand);
                     }
                 }
             }
@@ -663,7 +717,8 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
             drop list_push(@frames, frame);
             if (!split) { drop list_truncate(@vm.operands, slot); }
             base = vm.operands.count;
-            pc = c.bodies[body].pc;
+            active = code_index;
+            pc = dest.bodies[body].pc;
         } else if (op == Op.Closure) {
             ValueResult:r;
             {
@@ -833,4 +888,48 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
     }
     drop diagnose(d, INTERNAL, 0i64, "missing completion");
     pass EMPTY_COMPLETION;
+};
+
+// Native multi-script entry. Constants of every script, the global
+// receiver and exported results are pinned in the program's root scope.
+pub func:execute_program = Value(Program->:p, int64:index, string:input, Diagnostic->:d) never fails {
+    if (d.code != OK) { pass EMPTY_COMPLETION; }
+    if (!(raw program_ready(p)) || index < 0i64 || index >= p.code.units.count) {
+        drop diagnose(d, INTERNAL, 0i64, "invalid script index");
+        pass EMPTY_COMPLETION;
+    }
+    d.source = p.sources[index].id;
+    int64:binding = -1i64;
+    if (input.len != 0i64) {
+        binding = raw input_binding(p, index, input);
+        if (binding < 0i64) {
+            drop diagnose(d, INTERNAL, 0i64, "invalid script input");
+            pass EMPTY_COMPLETION;
+        }
+    }
+    Value:v = raw run_registered(@p.code, @p.heap, index, binding, p.exported, @p.receiver, d);
+    if (d.code != OK) { pass EMPTY_COMPLETION; }
+    Value[1]:exported = [v];
+    if (!(raw pin_values(@p.heap, exported[0i64...1i64], d))) { pass EMPTY_COMPLETION; }
+    p.exported = v;
+    pass v;
+};
+
+func:run_registered = Value(CodeTable->:table, Heap->:h, int64:index, int64:binding,
+    Value:previous, Value->:receiver, Diagnostic->:d) never fails {
+    Dispatch:code = raw borrow_code(table);
+    if ((<-receiver).kind == ValueKind.Undefined) {
+        VmRoots:vm = raw new_vm_roots(1i64);
+        ValueResult:r = raw global_receiver(h, code.units[index].chunk, @vm);
+        if (r.status != ValueStatus.Ok) {
+            if (r.status == ValueStatus.Limit) { drop diagnose_limit(h, d, 0i64, "global receiver exceeds budget"); }
+            else { drop diagnose(d, INTERNAL, 0i64, "invalid global receiver"); }
+            pass EMPTY_COMPLETION;
+        }
+        if (!(raw pin_values(h, vm.realms[0i64...vm.realms.count], d))) { pass EMPTY_COMPLETION; }
+        <-receiver = r.value;
+    }
+    BranchTrace:trace = raw branch_trace(0i64);
+    Entry:init = Entry{ binding: binding, input: previous, receiver: <-receiver };
+    pass raw dispatch(@code, index, init, h, false, d, @trace);
 };

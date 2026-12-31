@@ -82,7 +82,8 @@ pub func:reserve_element_edit = bool(Heap->:h, RootViews:views, HeapHandle:ref, 
 pub func:allocate_exception = ValueResult(Heap->:h, RootViews:views, Diagnostic->:d) never fails {
     if (d.code != UNCAUGHT || d.guest == GuestError.Thrown || d.offset < 0i64) { pass INVALID_VALUE; }
     int64:n = d.trace.sites.count;
-    if (!(raw valid_trace(d.trace.sites[0i64...n], d.trace.truncated, d.offset))) { pass INVALID_VALUE; }
+    if (!(raw valid_trace(d.trace.sites[0i64...n], d.trace.truncated, d.offset, h.last_code))
+        || d.source != d.trace.sites[0i64].source) { pass INVALID_VALUE; }
     int64:bytes = d.message.len + n * #size_of<StackSite>();
     HeapHandle:ref = (raw allocate_slot(h, views, ValueKind.Object, bytes)) ?? NO_HANDLE;
     if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
@@ -95,14 +96,15 @@ pub func:allocate_exception = ValueResult(Heap->:h, RootViews:views, Diagnostic-
     pass raw value_ok((raw reference_value(ValueKind.Object, ref)) ??! Unreachable);
 };
 
-pub func:allocate_closure = ValueResult(Heap->:h, RootViews:views, int64:body, Value:outer) never fails {
-    if (body < 0i64 || (raw context_layout(h, outer)) < -1i64) { pass INVALID_VALUE; }
+pub func:allocate_closure = ValueResult(Heap->:h, RootViews:views, int32:owner, int64:body, Value:outer) never fails {
+    if (owner <= 0i32 || owner > h.last_code || body < 0i64 || body > 2147483647i64
+        || (raw context_layout(h, outer)) < -1i64) { pass INVALID_VALUE; }
     Value[1]:parent = [outer];
     Pending:pending = Pending{ owner: NO_HANDLE, values: parent[0i64...1i64] };
     HeapHandle:ref = (raw reserve_slot(h, views, ValueKind.Object, 0i64, pending)) ?? NO_HANDLE;
     if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
     int64:i = raw slot_index(h, ref, ValueKind.Object);
-    h.cells[i].fields = Fields.Closure(Closure{ body: body, outer: outer });
+    h.cells[i].fields = Fields.Closure(Closure{ owner: owner, body: body =>! int32, outer: outer });
     pass raw value_ok((raw reference_value(ValueKind.Object, ref)) ??! Unreachable);
 };
 

@@ -20,7 +20,9 @@ pub struct:Identity = {
 // A closure identifies its body within the owning plan. Only the object
 // can reach guest code. Both the context and its mutable cells are internal.
 #[derive(Copy)]
-pub struct:Closure = { int64:body; Value:outer; };
+// A body ID is bounded by the 1 MiB input. Share the original 64-bit
+// field between its local ID and its owner to keep slot costs unchanged.
+pub struct:Closure = { int32:owner; int32:body; Value:outer; };
 
 // links[0] is the parent context or undefined. The remaining handles
 // never change. A store replaces just the selected Captured payload.
@@ -126,6 +128,7 @@ pub struct:Heap = {
     sealed HeapHandle[13]:known;
     hidden int64:scope_id;
     hidden int64:last_scope_id;
+    sealed int32:last_code;
 };
 
 // Nitpick's list_init allocates at least one element. Charge retained
@@ -152,8 +155,16 @@ pub func:new_heap = Heap?(int64:budget) never fails {
         cells: raw list_init::<Cell>(1i64), free_head: HeapSlot{ index: 0u32 },
         live: 0i64, retired: 0i64, byte_limit: budget, aux_bytes: 0i64,
         peak_bytes: raw minimum_heap_bytes(), roots: raw list_init::<HeapHandle>(1i64),
-        scope_id: 0i64, last_scope_id: 0i64
+        scope_id: 0i64, last_scope_id: 0i64, last_code: 0i32
     };
+};
+
+// IDs are relative to this heap like guest handles. Never recycle an
+// ID, even when a compilation fails or the host drops its code table.
+pub func:issue_code = int32(Heap->:h) never fails {
+    if (h.last_code == 2147483647i32) { pass 0i32; }
+    h.last_code += 1i32;
+    pass h.last_code;
 };
 
 pub func:heap_bytes = int64(Heap->:h) never fails {
@@ -403,9 +414,10 @@ pub func:exception_info = bool(Heap->:h, Value:v, Diagnostic->:d) never fails {
     if (i < 0i64) { pass false; }
     pick (h.cells[i].fields) {
         (Fields.Exception(info)) {
-            if (d.code != OK) { pass false; }
+            if (d.code != OK || info.sites.count == 0i64) { pass false; }
             string:msg = string_from_bytes(h.cells[i].text.ptr, h.cells[i].text.len);
             drop uncaught(d, info.guest, info.offset, msg);
+            d.source = info.sites[0i64].source;
             // A rethrow keeps the origin even after the cell is swept.
             drop restore_trace(@d.trace, info.sites[0i64...info.sites.count], info.truncated);
             pass true;
@@ -580,8 +592,12 @@ pub func:try_root = bool(Heap->:h, Value:v) never fails {
     pass true;
 };
 
+pub func:current_roots = bool(Heap->:h, RootScope:scope) never fails {
+    pass scope.id != 0i64 && h.scope_id == scope.id && scope.base <= h.roots.count;
+};
+
 pub func:end_roots = bool(Heap->:h, RootScope:scope) never fails {
-    if (scope.id == 0i64 || h.scope_id != scope.id || scope.base > h.roots.count) { pass false; }
+    if (!(raw current_roots(h, scope))) { pass false; }
     while (h.roots.count > scope.base) decreases h.roots.count - scope.base {
         HeapHandle:ref = raw list_pop(@h.roots);
         // A pinned cell cannot be released or change its generation.

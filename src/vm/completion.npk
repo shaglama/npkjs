@@ -12,13 +12,13 @@ use "../heap/slots.npk".*;
 pub enum:CompletionKind = { Normal; Return; Throw; Transfer; };
 
 #[derive(Copy)]
-pub struct:Completion = { CompletionKind:kind; int64:origin; };
+pub struct:Completion = { CompletionKind:kind; int64:code_index; int64:origin; };
 
 // An explicit throw can cross calls before reaching cleanup. Keep its
 // original sites independent of new exceptions handled by that cleanup.
 pub struct:SavedCompletion = { Completion:flow; StackTrace:trace; };
 
-pub fixed Completion:NORMAL = Completion{ kind: CompletionKind.Normal, origin: -1i64 };
+pub fixed Completion:NORMAL = Completion{ kind: CompletionKind.Normal, code_index: -1i64, origin: -1i64 };
 
 // Leave blocks only up to the transfer's destination or the current
 // body. Stop at the first applicable catch or cleanup. A finalizer
