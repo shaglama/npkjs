@@ -26,7 +26,7 @@ func:run_input = int32(Input->:input) never fails {
         Heap:h = (raw new_heap(DEFAULT_HEAP_BYTES)) ??! Unreachable;
         Chunk:c = raw new_chunk();
         drop lower_script(@p, @c, @h, input.body);
-        if (p.diag.code == OK) { drop execute(@c, @h, input.body.len, input.mode == Mode.Print, @p.diag); }
+        if (p.diag.code == OK) { discard(raw execute(@c, @h, input.body.len, input.mode == Mode.Print, @p.diag)); }
     }
     if (p.diag.code == OK) { pass OK; }
     string:category = "InternalError";

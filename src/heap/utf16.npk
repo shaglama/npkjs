@@ -3,6 +3,8 @@ mod:utf16;
 use "../value/value.npk".*;
 use "../source/decode.npk".*;
 use "./slots.npk".*;
+use "./collect.npk".*;
+use "./allocate.npk".*;
 
 // Immutable UTF-16LE. Read and write complete code units through checked
 // byte indices. No terminator, normalization or host alignment assumptions.
@@ -78,7 +80,7 @@ pub func:text_hash = int64(buffer:data) never fails {
 
 // The input belongs to the caller (typically Script.units), never a view
 // into the heap. Compare every unit after a hash hit, including U+0000.
-pub func:intern_string = HeapHandle?(Heap->:h, fixed uint16[]:units) never fails {
+pub func:intern_string = HeapHandle?(Heap->:h, RootViews:views, fixed uint16[]:units) never fails {
     int64:hash = 0i64;
     for (int64:i in 0i64...units.len) {
         hash = raw hash_unit(hash, units[i] => int64);
@@ -93,7 +95,7 @@ pub func:intern_string = HeapHandle?(Heap->:h, fixed uint16[]:units) never fails
         slot = h.cells[i].next_atom;
         left -= 1i64;
     }
-    HeapHandle:ref = (raw allocate_text(h, units.len, hash)) ?? NO_HANDLE;
+    HeapHandle:ref = (raw allocate_text(h, views, units.len, hash)) ?? NO_HANDLE;
     if (ref.slot.index == 0u32) { pass NIL; }
     int64:i = raw text_index(h, ref);
     for (int64:j in 0i64...units.len) {
@@ -105,44 +107,47 @@ pub func:intern_string = HeapHandle?(Heap->:h, fixed uint16[]:units) never fails
 
 // Construct a slice or concatenation from two checked byte ranges. Keep
 // the source cells rooted while allocating and reacquire both afterwards.
-func:copy_ranges = HeapHandle?(Heap->:h, HeapHandle:a, int64:lo, int64:hi,
+func:copy_ranges = HeapHandle?(Heap->:h, RootViews:views, HeapHandle:a, int64:lo, int64:hi,
     HeapHandle:b, int64:count) never fails {
     RootScope:scope = raw begin_roots(h);
     defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
     Value:first = (raw reference_value(ValueKind.String, a)) ??! Unreachable;
-    if (!(raw root_value(h, first))) { pass NIL; }
-    if (count > 0i64) {
-        Value:second = (raw reference_value(ValueKind.String, b)) ??! Unreachable;
-        if (!(raw root_value(h, second))) { pass NIL; }
-    }
-    HeapHandle:ref = (raw allocate_text(h, hi - lo + count, -1i64)) ?? NO_HANDLE;
+    Value[2]:inputs = [first, UNDEFINED];
+    if (count > 0i64) { inputs[1i64] = (raw reference_value(ValueKind.String, b)) ??! Unreachable; }
+    if (!(raw root_values(h, views, inputs[0i64...2i64]))) { pass NIL; }
+    HeapHandle:ref = (raw allocate_text(h, views, hi - lo + count, -1i64)) ?? NO_HANDLE;
     if (ref.slot.index == 0u32) { pass NIL; }
     int64:i = raw text_index(h, a);
+    int64:j = raw text_index(h, b);
+    if (i < 0i64 || (count > 0i64 && j < 0i64)) {
+        h.alloc.invalid = true;
+        if (!(raw release_slot(h, ref))) { !!! Unreachable; }
+        pass NIL;
+    }
     int64:dest = raw text_index(h, ref);
     int64:n = (hi - lo) * 2i64;
     for (int64:k in 0i64...n) { h.cells[dest].text[k] = h.cells[i].text[lo * 2i64 + k]; }
     if (count > 0i64) {
-        int64:j = raw text_index(h, b);
         for (int64:k in 0i64...count * 2i64) { h.cells[dest].text[n + k] = h.cells[j].text[k]; }
     }
     pass ref;
 };
 
-pub func:slice_string = HeapHandle?(Heap->:h, HeapHandle:ref, int64:lo, int64:hi) never fails {
+pub func:slice_string = HeapHandle?(Heap->:h, RootViews:views, HeapHandle:ref, int64:lo, int64:hi) never fails {
     if (lo < 0i64 || hi < lo || hi > (raw unit_count(h, ref))) { pass NIL; }
-    pass raw copy_ranges(h, ref, lo, hi, NO_HANDLE, 0i64);
+    pass raw copy_ranges(h, views, ref, lo, hi, NO_HANDLE, 0i64);
 };
 
-pub func:concat_strings = HeapHandle?(Heap->:h, HeapHandle:a, HeapHandle:b) never fails {
+pub func:concat_strings = HeapHandle?(Heap->:h, RootViews:views, HeapHandle:a, HeapHandle:b) never fails {
     int64:n = raw unit_count(h, a);
     int64:m = raw unit_count(h, b);
     if (n < 0i64 || m < 0i64) { pass NIL; }
-    pass raw copy_ranges(h, a, 0i64, n, b, m);
+    pass raw copy_ranges(h, views, a, 0i64, n, b, m);
 };
 
 // Host text is length-delimited UTF-8. Reject malformed input before
 // interning anything, including encodings of isolated surrogate units.
-pub func:intern_utf8 = HeapHandle?(Heap->:h, string:s) never fails {
+pub func:intern_utf8 = HeapHandle?(Heap->:h, RootViews:views, string:s) never fails {
     List<uint16>:units = raw list_init::<uint16>(s.len);
     int64:i = 0i64;
     while (i < s.len) decreases s.len - i {
@@ -151,7 +156,7 @@ pub func:intern_utf8 = HeapHandle?(Heap->:h, string:s) never fails {
         drop append_utf16(@units, cp.value);
         i += cp.width;
     }
-    pass raw intern_string(h, units[0i64...units.count]);
+    pass raw intern_string(h, views, units[0i64...units.count]);
 };
 
 #[derive(Copy)]

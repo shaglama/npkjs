@@ -3,6 +3,22 @@ mod:collect;
 use "../value/value.npk".*;
 use "./slots.npk".*;
 
+// These views are only valid for the duration of an operation. A compiler
+// building a pool has no operands yet. Standalone operations can omit all
+// three tables and use scoped roots alone.
+pub struct:RootViews = {
+    fixed Value[]?:constants;
+    fixed Value[]?:operands;
+    fixed Value[]?:realms;
+};
+
+pub struct:Pending = {
+    HeapHandle:owner;
+    fixed Value[]:values;
+};
+
+pub fixed RootViews:NO_ROOTS = RootViews{ constants: NIL, operands: NIL, realms: NIL };
+
 // Mark on first discovery. The free list uses only empty slots, so the
 // same link in a live slot can carry the worklist at no extra byte cost.
 func:mark = bool(Heap->:h, HeapSlot->:gray, HeapHandle:ref, ValueKind:kind) never fails {
@@ -21,7 +37,9 @@ func:mark_value = bool(Heap->:h, HeapSlot->:gray, Value:v) never fails {
     pass raw mark(h, gray, v.handle, v.kind);
 };
 
-func:mark_values = bool(Heap->:h, HeapSlot->:gray, fixed Value[]:values) never fails {
+func:mark_values = bool(Heap->:h, HeapSlot->:gray, fixed Value[]?:view) never fails {
+    if (view == NIL) { pass true; }
+    fixed Value[]:values = view ??! Unreachable;
     for (int64:i in 0i64...values.len) {
         if (!(raw mark_value(h, gray, values[i]))) { pass false; }
     }
@@ -30,15 +48,25 @@ func:mark_values = bool(Heap->:h, HeapSlot->:gray, fixed Value[]:values) never f
 
 // Owners supply borrowed views at the safe point. The heap never keeps
 // pointers into a growable stack or code arena. Atom buckets are weak.
-func:trace = bool(Heap->:h, fixed Value[]:constants, fixed Value[]:operands, fixed Value[]:realms) never fails {
+func:trace = bool(Heap->:h, RootViews:views, Pending?:pending) never fails {
     HeapSlot:gray = HeapSlot{ index: 0u32 };
     for (int64:i in 0i64...h.roots.count) {
         HeapHandle:ref = h.roots[i];
         if (!(raw mark(h, @gray, ref, ref.kind))) { pass false; }
     }
-    if (!(raw mark_values(h, @gray, constants))) { pass false; }
-    if (!(raw mark_values(h, @gray, operands))) { pass false; }
-    if (!(raw mark_values(h, @gray, realms))) { pass false; }
+    if (!(raw mark_values(h, @gray, views.constants))) { pass false; }
+    if (!(raw mark_values(h, @gray, views.operands))) { pass false; }
+    if (!(raw mark_values(h, @gray, views.realms))) { pass false; }
+    // During root-stack growth no member of the new group is installed
+    // yet. Field replacement similarly needs both owner and new edges.
+    if (pending != NIL) {
+        Pending:extra = pending ??! Unreachable;
+        HeapHandle:ref = extra.owner;
+        if (!(raw absent_handle(ref)) && !(raw mark(h, @gray, ref, ref.kind))) { pass false; }
+        for (int64:i in 0i64...extra.values.len) {
+            if (!(raw mark_value(h, @gray, extra.values[i]))) { pass false; }
+        }
+    }
     int64:left = h.live;
     while (gray.index != 0u32) decreases left {
         int64:i = (gray.index => int64) - 1i64;
@@ -54,8 +82,8 @@ func:trace = bool(Heap->:h, fixed Value[]:constants, fixed Value[]:operands, fix
     pass true;
 };
 
-pub func:collect_heap = bool(Heap->:h, fixed Value[]:constants, fixed Value[]:operands, fixed Value[]:realms) never fails {
-    if (!(raw trace(h, constants, operands, realms))) {
+pub func:collect_pending = bool(Heap->:h, RootViews:views, Pending?:pending) never fails {
+    if (!(raw trace(h, views, pending))) {
         // A stale or mistyped edge is an engine error. Roll back the marks
         // and pending links before reporting it. Nothing has been swept.
         for (int64:i in 0i64...h.cells.count) {
@@ -85,4 +113,8 @@ pub func:collect_heap = bool(Heap->:h, fixed Value[]:constants, fixed Value[]:op
         freed: before - h.live, freed_bytes: bytes - h.aux_bytes
     };
     pass true;
+};
+
+pub func:collect_heap = bool(Heap->:h, RootViews:views) never fails {
+    pass raw collect_pending(h, views, NIL);
 };

@@ -14,6 +14,7 @@ use "./conversion.npk".*;
 use "./heap.npk".*;
 use "./guest_strings.npk".*;
 use "./collection.npk".*;
+use "./allocation.npk".*;
 use "../../src/syntax/tokens.npk".*;
 use "../../src/syntax/scan.npk".*;
 use "../../src/syntax/tree.npk".*;
@@ -35,6 +36,8 @@ func:main = int32(cstring[]:argv) {
     if (converted != 0i32) { exit converted; }
     int32:heap_status = raw check_heap();
     if (heap_status != 0i32) { exit heap_status; }
+    int32:allocation_status = raw check_allocation();
+    if (allocation_status != 0i32) { exit allocation_status; }
     int32:guest_text = raw check_guest_strings();
     if (guest_text != 0i32) { exit guest_text; }
     int32:collection_status = raw check_collection();
@@ -132,7 +135,7 @@ func:main = int32(cstring[]:argv) {
     if ((raw verify(@manual, @h, 3i64)) != 0i64) { exit 25i32; }
     drop emit(@manual, Op.End, 0i64, 3i64, 3i64);
     if ((raw verify(@manual, @h, 3i64)) != 2i64) { exit 26i32; }
-    drop execute(@manual, @h, 3i64, true, @d);
+    discard(raw execute(@manual, @h, 3i64, true, @d));
     if (d.code != OK) { exit 27i32; }
 
     manual.constants[0i64].number = 1.0f64 / 0.0f64;
@@ -157,7 +160,7 @@ func:main = int32(cstring[]:argv) {
     manual.instructions[2i64].op = Op.Sub;
     if ((raw verify(@manual, @h, 2i64)) != 0i64) { exit 32i32; }
     drop emit(@manual, Op.Pop, 0i64, 3i64, 3i64);
-    drop execute(@manual, @h, 3i64, false, @d);
+    discard(raw execute(@manual, @h, 3i64, false, @d));
     if (d.code != INTERNAL) { exit 33i32; }
     exit 0i32;
 };
@@ -166,6 +169,7 @@ func:failsafe = int32(Error:e) {
     pick (e) {
         (RequiresViolated)  { exit 83i32; },
         (RootRefusal)       { exit 98i32; },
+        (CallbackStopped)   { exit 98i32; },
         (IntOverflow)       { exit 84i32; },
         (CastRange)         { exit 91i32; },
         (LimitViolated)     { exit 90i32; },

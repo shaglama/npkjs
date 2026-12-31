@@ -9,33 +9,34 @@ use "../../src/vm/run.npk".*;
 use "../../src/value/value.npk".*;
 use "../../src/source/decode.npk".*;
 use "../../src/heap/slots.npk".*;
+use "../../src/heap/collect.npk".*;
 use "../../src/heap/utf16.npk".*;
 use "../../src/heap/verify.npk".*;
 
 func:check_units = int32() never fails {
     Heap:h = (raw new_heap(1048576i64)) ??! Unreachable;
     uint16[4]:input = [97u16, 55356u16, 57101u16, 0u16];
-    HeapHandle:s = (raw intern_string(@h, input[0i64...4i64])) ??! Unreachable;
+    HeapHandle:s = (raw intern_string(@h, NO_ROOTS, input[0i64...4i64])) ??! Unreachable;
     input[0i64] = 98u16;
     if ((raw unit_count(@h, s)) != 4i64 || (raw unit_at(@h, s, 0i64)) != 97i64
         || (raw unit_at(@h, s, 1i64)) != 55356i64 || (raw unit_at(@h, s, 2i64)) != 57101i64
         || (raw unit_at(@h, s, 3i64)) != 0i64) { pass 214i32; }
     if ((raw unit_at(@h, s, -1i64)) != -1i64 || (raw unit_at(@h, s, 4i64)) != -1i64
-        || (raw slice_string(@h, s, -1i64, 1i64)) != NIL || (raw slice_string(@h, s, 3i64, 2i64)) != NIL
-        || (raw slice_string(@h, s, 0i64, 5i64)) != NIL) { pass 215i32; }
+        || (raw slice_string(@h, NO_ROOTS, s, -1i64, 1i64)) != NIL || (raw slice_string(@h, NO_ROOTS, s, 3i64, 2i64)) != NIL
+        || (raw slice_string(@h, NO_ROOTS, s, 0i64, 5i64)) != NIL) { pass 215i32; }
     Point:globe = raw point_at(@h, s, 1i64);
     Point:low = raw point_at(@h, s, 2i64);
     if (globe.width != 2i64 || globe.value != 127757i64 || low.width != 1i64 || low.value != 57101i64
         || (raw point_at(@h, s, 4i64)).width != 0i64) { pass 216i32; }
-    HeapHandle:a = (raw slice_string(@h, s, 0i64, 2i64)) ??! Unreachable;
-    HeapHandle:b = (raw slice_string(@h, s, 2i64, 4i64)) ??! Unreachable;
+    HeapHandle:a = (raw slice_string(@h, NO_ROOTS, s, 0i64, 2i64)) ??! Unreachable;
+    HeapHandle:b = (raw slice_string(@h, NO_ROOTS, s, 2i64, 4i64)) ??! Unreachable;
     if ((raw point_at(@h, a, 1i64)).value != 55356i64 || (raw point_at(@h, a, 1i64)).width != 1i64
         || (raw point_at(@h, b, 0i64)).value != 57101i64) { pass 217i32; }
-    HeapHandle:joined = (raw concat_strings(@h, a, b)) ??! Unreachable;
+    HeapHandle:joined = (raw concat_strings(@h, NO_ROOTS, a, b)) ??! Unreachable;
     if (!(raw equal_strings(@h, s, joined)) || (raw point_at(@h, joined, 1i64)).width != 2i64
         || (raw unit_count(@h, joined)) != 4i64 || h.roots.count != 0i64) { pass 218i32; }
-    HeapHandle:empty = (raw slice_string(@h, s, 4i64, 4i64)) ??! Unreachable;
-    HeapHandle:copy = (raw concat_strings(@h, empty, joined)) ??! Unreachable;
+    HeapHandle:empty = (raw slice_string(@h, NO_ROOTS, s, 4i64, 4i64)) ??! Unreachable;
+    HeapHandle:copy = (raw concat_strings(@h, NO_ROOTS, empty, joined)) ??! Unreachable;
     if (!(raw release_slot(@h, joined)) || !(raw equal_strings(@h, copy, s))
         || (raw unit_count(@h, empty)) != 0i64) { pass 218i32; }
     pass 0i32;
@@ -44,24 +45,24 @@ func:check_units = int32() never fails {
 func:check_boundaries = int32() never fails {
     Heap:h = (raw new_heap(1048576i64)) ??! Unreachable;
     fixed uint16[3]:units = [55296u16, 0u16, 57343u16];
-    HeapHandle:lone = (raw intern_string(@h, units[0i64...3i64])) ??! Unreachable;
-    HeapHandle:replacement = (raw intern_utf8(@h, "�")) ??! Unreachable;
-    HeapHandle:first = (raw slice_string(@h, lone, 0i64, 1i64)) ??! Unreachable;
+    HeapHandle:lone = (raw intern_string(@h, NO_ROOTS, units[0i64...3i64])) ??! Unreachable;
+    HeapHandle:replacement = (raw intern_utf8(@h, NO_ROOTS, "�")) ??! Unreachable;
+    HeapHandle:first = (raw slice_string(@h, NO_ROOTS, lone, 0i64, 1i64)) ??! Unreachable;
     if (raw equal_strings(@h, first, replacement) || (raw to_utf8(@h, lone, Utf8Policy.Strict)) != NIL
         || !string_equals((raw to_utf8(@h, replacement, Utf8Policy.Strict)) ?? "", "�")) { pass 219i32; }
     string:out = (raw to_utf8(@h, lone, Utf8Policy.Replace)) ??! Unreachable;
     if (out.len != 7i64 || out.ptr[3i64] != 0u8 || (raw unit_at(@h, lone, 0i64)) != 55296i64
         || (raw unit_at(@h, lone, 2i64)) != 57343i64) { pass 220i32; }
     string:s = "A¢€🌍";
-    HeapHandle:valid = (raw intern_utf8(@h, s)) ??! Unreachable;
+    HeapHandle:valid = (raw intern_utf8(@h, NO_ROOTS, s)) ??! Unreachable;
     if ((raw unit_count(@h, valid)) != 5i64 || !string_equals((raw to_utf8(@h, valid, Utf8Policy.Strict)) ?? "", s)
         || !string_equals((raw to_utf8(@h, valid, Utf8Policy.Replace)) ?? "", s)) { pass 221i32; }
     buffer:bad = buffer_new(3i64);
     bad[0i64] = 237u8; bad[1i64] = 160u8; bad[2i64] = 128u8;
     string:encoded_surrogate = string_from_bytes(bad.ptr, bad.len);
-    if ((raw intern_utf8(@h, encoded_surrogate)) != NIL || h.atoms != 3i64) { pass 222i32; }
-    HeapHandle:composed = (raw intern_utf8(@h, "é")) ??! Unreachable;
-    HeapHandle:decomposed = (raw intern_utf8(@h, "é")) ??! Unreachable;
+    if ((raw intern_utf8(@h, NO_ROOTS, encoded_surrogate)) != NIL || h.atoms != 3i64) { pass 222i32; }
+    HeapHandle:composed = (raw intern_utf8(@h, NO_ROOTS, "é")) ??! Unreachable;
+    HeapHandle:decomposed = (raw intern_utf8(@h, NO_ROOTS, "é")) ??! Unreachable;
     if (raw equal_strings(@h, composed, decomposed) || (raw unit_count(@h, decomposed)) != 2i64
         || (raw unit_count(@h, composed)) != 1i64) { pass 223i32; }
     pass 0i32;
@@ -72,31 +73,31 @@ func:check_atoms = int32() never fails {
     // Empty and all-zero sequences deliberately share a hash. Equality
     // must check length, and unlinking in the middle must retain both ends.
     fixed uint16[2]:zeros = [0u16, 0u16];
-    HeapHandle:a = (raw intern_utf8(@h, "")) ??! Unreachable;
-    HeapHandle:b = (raw intern_string(@h, zeros[0i64...1i64])) ??! Unreachable;
-    HeapHandle:c = (raw intern_string(@h, zeros[0i64...2i64])) ??! Unreachable;
+    HeapHandle:a = (raw intern_utf8(@h, NO_ROOTS, "")) ??! Unreachable;
+    HeapHandle:b = (raw intern_string(@h, NO_ROOTS, zeros[0i64...1i64])) ??! Unreachable;
+    HeapHandle:c = (raw intern_string(@h, NO_ROOTS, zeros[0i64...2i64])) ??! Unreachable;
     if (h.atoms != 3i64 || h.aux_bytes != 6i64 || (raw unit_count(@h, a)) != 0i64
         || (raw unit_count(@h, b)) != 1i64 || (raw unit_count(@h, c)) != 2i64
-        || raw resize_aux(@h, b, 0i64) || !(raw release_slot(@h, a))) { pass 224i32; }
-    HeapHandle:t = (raw intern_utf8(@h, "new")) ??! Unreachable;
+        || raw try_resize_aux(@h, b, 0i64) || !(raw release_slot(@h, a))) { pass 224i32; }
+    HeapHandle:t = (raw intern_utf8(@h, NO_ROOTS, "new")) ??! Unreachable;
     if (t.slot.index != a.slot.index || (raw unit_count(@h, a)) != -1i64
-        || (raw to_utf8(@h, a, Utf8Policy.Replace)) != NIL || (raw concat_strings(@h, a, t)) != NIL
+        || (raw to_utf8(@h, a, Utf8Policy.Replace)) != NIL || (raw concat_strings(@h, NO_ROOTS, a, t)) != NIL
         || (raw point_at(@h, a, 0i64)).width != -1i64) { pass 225i32; }
-    HeapHandle:x = (raw intern_string(@h, zeros[0i64...1i64])) ??! Unreachable;
-    HeapHandle:y = (raw intern_string(@h, zeros[0i64...2i64])) ??! Unreachable;
+    HeapHandle:x = (raw intern_string(@h, NO_ROOTS, zeros[0i64...1i64])) ??! Unreachable;
+    HeapHandle:y = (raw intern_string(@h, NO_ROOTS, zeros[0i64...2i64])) ??! Unreachable;
     if (x.slot.index != b.slot.index || y.slot.index != c.slot.index || h.atoms != 3i64
         || !(raw release_slot(@h, b)) || !(raw release_slot(@h, t)) || !(raw release_slot(@h, c))
         || h.aux_bytes != 0i64 || h.live != 0i64 || h.atoms != 0i64) { pass 226i32; }
 
     List<HeapHandle>:refs = raw list_init::<HeapHandle>(1i64);
     for (int64:i in 0i64...2049i64) {
-        HeapHandle:ref = (raw intern_utf8(@h, int_to_string(i))) ??! Unreachable;
+        HeapHandle:ref = (raw intern_utf8(@h, NO_ROOTS, int_to_string(i))) ??! Unreachable;
         drop list_push(@refs, ref);
     }
     if (!(raw verify_heap(@h))) { pass 227i32; }
     int64:peak = h.peak_bytes;
     for (int64:i in 0i64...2049i64) {
-        HeapHandle:ref = (raw intern_utf8(@h, int_to_string(i))) ??! Unreachable;
+        HeapHandle:ref = (raw intern_utf8(@h, NO_ROOTS, int_to_string(i))) ??! Unreachable;
         if (ref.slot.index != refs[i].slot.index || ref.generation.serial != refs[i].generation.serial
             || !string_equals((raw to_utf8(@h, ref, Utf8Policy.Strict)) ?? "", int_to_string(i))
             || !(raw release_slot(@h, ref))) { pass 227i32; }
@@ -116,13 +117,17 @@ func:check_limits = int32() never fails {
     int64:floor = raw minimum_heap_bytes();
     int64:budget = floor + #size_of<Cell>() + #size_of<HeapSlot>() + 4i64;
     Heap:h = (raw new_heap(budget)) ??! Unreachable;
-    HeapHandle:a = (raw intern_utf8(@h, "a")) ??! Unreachable;
-    if ((raw intern_utf8(@h, "bc")) != NIL || h.atoms != 1i64 || h.buckets.cap != 1i64
+    HeapHandle:a = (raw intern_utf8(@h, NO_ROOTS, "a")) ??! Unreachable;
+    // The first literal is needed after each request, including a
+    // failing request that can now trigger a collection.
+    Value[1]:pool = [(raw reference_value(ValueKind.String, a)) ??! Unreachable];
+    RootViews:views = RootViews{ constants: pool[0i64...1i64], operands: NIL, realms: NIL };
+    if ((raw intern_utf8(@h, views, "bc")) != NIL || h.atoms != 1i64 || h.buckets.cap != 1i64
         || (raw heap_bytes(@h)) != floor + 2i64 || h.peak_bytes != floor + 2i64) { pass 230i32; }
-    HeapHandle:b = (raw intern_utf8(@h, "b")) ??! Unreachable;
-    HeapHandle:hit = (raw intern_utf8(@h, "a")) ??! Unreachable;
+    HeapHandle:b = (raw intern_utf8(@h, views, "b")) ??! Unreachable;
+    HeapHandle:hit = (raw intern_utf8(@h, views, "a")) ??! Unreachable;
     if (hit.slot.index != a.slot.index || (raw heap_bytes(@h)) != budget
-        || (raw concat_strings(@h, a, b)) != NIL || (raw slice_string(@h, b, 0i64, 1i64)) != NIL
+        || (raw concat_strings(@h, views, a, b)) != NIL || (raw slice_string(@h, views, b, 0i64, 1i64)) != NIL
         || h.roots.count != 0i64 || h.live != 2i64 || h.aux_bytes != 4i64
         || !(raw release_slot(@h, a)) || !(raw release_slot(@h, b))) { pass 231i32; }
     pass 0i32;
@@ -151,15 +156,15 @@ func:check_pool = int32() never fails {
     if ((raw verify(@c, @h, s.len)) != 0i64) { pass 234i32; }
     c.constants[0i64].kind = ValueKind.String;
     // An unused constant is still an edge for the collector.
-    HeapHandle:bare = (raw allocate_slot(@h, ValueKind.String, 0i64)) ??! Unreachable;
+    HeapHandle:bare = (raw try_slot(@h, ValueKind.String, 0i64)) ??! Unreachable;
     drop list_push(@c.constants, (raw reference_value(ValueKind.String, bare)) ??! Unreachable);
     if ((raw verify(@c, @h, s.len)) != 0i64 || !(raw release_slot(@h, bare))) { pass 234i32; }
     drop list_truncate(@c.constants, 2i64);
     if (!(raw release_slot(@h, ref))) { pass 235i32; }
-    HeapHandle:next = (raw intern_utf8(@h, "different")) ??! Unreachable;
+    HeapHandle:next = (raw intern_utf8(@h, NO_ROOTS, "different")) ??! Unreachable;
     if (next.slot.index != ref.slot.index || (raw verify(@c, @h, s.len)) != 0i64) { pass 236i32; }
     Diagnostic:d = raw no_error();
-    drop execute(@c, @h, s.len, false, @d);
+    discard(raw execute(@c, @h, s.len, false, @d));
     if (d.code != INTERNAL) { pass 237i32; }
 
     Heap:small = (raw new_heap((raw minimum_heap_bytes()) + 2i64)) ??! Unreachable;
@@ -172,7 +177,7 @@ func:check_pool = int32() never fails {
     Chunk:sum = raw new_chunk();
     if (!(raw compile_literals(@small, @sum, "'a'+'a'"))) { pass 239i32; }
     Diagnostic:failure = raw no_error();
-    drop execute(@sum, @small, 7i64, false, @failure);
+    discard(raw execute(@sum, @small, 7i64, false, @failure));
     if (failure.code != LIMIT_ERROR || failure.offset != 3i64
         || small.roots.count != 0i64 || small.cells[0i64].root_count != 0i64) { pass 240i32; }
     pass 0i32;

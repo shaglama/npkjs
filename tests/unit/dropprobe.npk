@@ -1,0 +1,55 @@
+mod:dropprobe;
+
+use "../../src/value/value.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/allocate.npk".*;
+use "../../src/heap/collect.npk".*;
+
+// Each turn owns a 1 MiB UTF-16 buffer and a 32,768-element field
+// vector. Rotate between leaving both live at scope exit, releasing them
+// individually and collecting them. Run under the process address-space
+// limit in roadmap/verification.md to catch missing host-side drops.
+func:exercise_drop = bool(fixed Value[]:data, int64:mode) never fails {
+    Heap:h = (raw new_heap(4194304i64)) ??! Unreachable;
+    HeapHandle:object = (raw allocate_slot(@h, NO_ROOTS, ValueKind.Object, 0i64)) ??! Unreachable;
+    if (!(raw set_fields(@h, NO_ROOTS, object, data))) { pass false; }
+    HeapHandle:text = (raw allocate_text(@h, NO_ROOTS, 524288i64, -1i64)) ??! Unreachable;
+    if (h.aux_bytes != 1048576i64 + data.len * #size_of<Value>()) { pass false; }
+    if (mode == 1i64) {
+        if (!(raw release_slot(@h, object)) || !(raw release_slot(@h, text))) { pass false; }
+    } else if (mode == 2i64) {
+        if (!(raw collect_heap(@h, NO_ROOTS))) { pass false; }
+    }
+    pass mode == 0i64 || (h.live == 0i64 && h.aux_bytes == 0i64);
+};
+
+func:main = int32(cstring[]:argv) {
+    List<Value>:data = raw list_init::<Value>(32768i64);
+    for (int64:i in 0i64...32768i64) { drop list_push(@data, UNDEFINED); }
+    for (int64:i in 0i64...384i64) {
+        if (!(raw exercise_drop(data[0i64...data.count], i % 3i64))) { exit 1i32; }
+    }
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (RequiresViolated)  { exit 83i32; },
+        (IntOverflow)       { exit 84i32; },
+        (CastRange)         { exit 91i32; },
+        (LimitViolated)     { exit 90i32; },
+        (OutOfBounds)       { exit 85i32; },
+        (DecreasesViolated) { exit 86i32; },
+        (ShiftRange)        { exit 87i32; },
+        (DivByZero)         { exit 88i32; },
+        (DivOverflow)       { exit 89i32; },
+        (HeapOom)           { exit 92i32; },
+        (HeapBadRequest)    { exit 93i32; },
+        (Unreachable)       { exit 94i32; },
+        (WildLeak)          { exit 95i32; },
+        (StackExhausted)    { exit 96i32; },
+        (MachineFault)      { exit 97i32; },
+        (*)                 { exit 99i32; }
+    }
+    exit 99i32;
+};

@@ -1,0 +1,99 @@
+mod:allocate;
+
+use "../value/value.npk".*;
+use "./slots.npk".*;
+use "./collect.npk".*;
+
+// Attempt zero starts a logical allocation. A budget refusal leaves the
+// heap untouched, so attempt one can collect and repeat the entire slot
+// operation. Stress moves that collection before the first attempt. No
+// guest code runs between attempts. Never collect twice for one request.
+func:permit = bool(Heap->:h, RootViews:views, Pending?:pending,
+    int64:attempt) never fails {
+    if (h.alloc.invalid) { pass false; }
+    if (attempt == 0i64) {
+        h.alloc.requests += 1i64;
+    } else {
+        if (h.alloc.stress) { pass false; }
+        h.alloc.retries += 1i64;
+    }
+    if (h.alloc.stress || attempt == 1i64) {
+        if (!(raw collect_pending(h, views, pending))) {
+            h.alloc.invalid = true;
+            pass false;
+        }
+    }
+    // An injected refusal models a terminal failure of the reservation.
+    pass h.alloc.requests != h.alloc.fail_at;
+};
+
+pub func:allocate_slot = HeapHandle?(Heap->:h, RootViews:views, ValueKind:kind, int64:extra) never fails {
+    if (!(raw is_reference_kind(kind)) || extra < 0i64) { pass NIL; }
+    for (int64:attempt in 0i64...2i64) {
+        if (!(raw permit(h, views, NIL, attempt))) { pass NIL; }
+        HeapHandle:ref = (raw try_slot(h, kind, extra)) ?? NO_HANDLE;
+        if (ref.slot.index != 0u32) { pass ref; }
+    }
+    pass NIL;
+};
+
+pub func:allocate_text = HeapHandle?(Heap->:h, RootViews:views, int64:units, int64:hash) never fails {
+    if (units < 0i64 || units > 9007199254740991i64) { pass NIL; }
+    for (int64:attempt in 0i64...2i64) {
+        if (!(raw permit(h, views, NIL, attempt))) { pass NIL; }
+        HeapHandle:ref = (raw try_text(h, units, hash)) ?? NO_HANDLE;
+        if (ref.slot.index != 0u32) { pass ref; }
+    }
+    pass NIL;
+};
+
+pub func:resize_aux = bool(Heap->:h, RootViews:views, HeapHandle:ref, int64:extra) never fails {
+    int64:i = raw slot_index(h, ref, ref.kind);
+    if (i < 0i64 || extra < 0i64 || h.cells[i].has_text || (raw field_count(h.cells[i].fields)) > 0i64) {
+        pass false;
+    }
+    if (extra <= h.cells[i].aux_bytes) { pass raw try_resize_aux(h, ref, extra); }
+    Value[1]:input = [(raw reference_value(ref.kind, ref)) ??! Unreachable];
+    Pending:pending = Pending{ owner: NO_HANDLE, values: input[0i64...1i64] };
+    for (int64:attempt in 0i64...2i64) {
+        if (!(raw permit(h, views, pending, attempt))) { pass false; }
+        if (raw try_resize_aux(h, ref, extra)) { pass true; }
+    }
+    pass false;
+};
+
+pub func:set_fields = bool(Heap->:h, RootViews:views, HeapHandle:ref, fixed Value[]:values) never fails {
+    if ((raw slot_index(h, ref, ValueKind.Object)) < 0i64 || values.len > 4294967295i64) { pass false; }
+    if (values.len == 0i64) { pass raw try_fields(h, ref, values); }
+    for (int64:i in 0i64...values.len) {
+        if (!(raw valid_value(h, values[i]))) { pass false; }
+    }
+    for (int64:attempt in 0i64...2i64) {
+        if (!(raw permit(h, views, Pending{ owner: ref, values: values }, attempt))) { pass false; }
+        if (raw try_fields(h, ref, values)) { pass true; }
+    }
+    pass false;
+};
+
+// Publish callback arguments as a group. Validation, collection and all
+// capacity changes finish before any member becomes a scoped root.
+pub func:root_values = bool(Heap->:h, RootViews:views, fixed Value[]:values) never fails {
+    if (!(raw scope_active(h))) { pass false; }
+    int64:n = 0i64;
+    for (int64:i in 0i64...values.len) {
+        if (!(raw valid_value(h, values[i]))) { h.alloc.invalid = true; pass false; }
+        if (raw is_reference_kind(values[i].kind)) { n += 1i64; }
+    }
+    if (n > 4294967295i64 - h.roots.count) { pass false; }
+    if (n > h.roots.cap - h.roots.count) {
+        for (int64:attempt in 0i64...2i64) {
+            if (!(raw permit(h, views, Pending{ owner: NO_HANDLE, values: values }, attempt))) { pass false; }
+            if (raw try_root_space(h, n)) { break; }
+        }
+        if (n > h.roots.cap - h.roots.count) { pass false; }
+    }
+    for (int64:i in 0i64...values.len) {
+        if (!(raw try_root(h, values[i]))) { !!! Unreachable; }
+    }
+    pass true;
+};

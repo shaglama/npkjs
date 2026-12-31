@@ -6,6 +6,7 @@ use "../driver/io.npk".*;
 use "../code/chunk.npk".*;
 use "../heap/slots.npk".*;
 use "../heap/collect.npk".*;
+use "../heap/allocate.npk".*;
 use "../heap/utf16.npk".*;
 use "../value/value.npk".*;
 use "../value/number.npk".*;
@@ -23,8 +24,9 @@ pub func:new_vm_roots = VmRoots(int64:peak) never fails {
 };
 
 pub func:collect_vm = bool(Heap->:h, Chunk->:c, VmRoots->:vm) never fails {
-    pass raw collect_heap(h, c.constants[0i64...c.constants.count],
-        vm.operands[0i64...vm.operands.count], vm.realms[0i64...vm.realms.count]);
+    RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+        operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+    pass raw collect_heap(h, views);
 };
 
 func:show = bool(Heap->:h, Value:v) never fails
@@ -43,31 +45,34 @@ func:show = bool(Heap->:h, Value:v) never fails
 
 // String addition for the three currently executable primitive kinds.
 // String conversion maps both zero signs to "0", even in the shell.
-func:add_text = Value?(Heap->:h, Value:a, Value:b) never fails {
+func:add_text = Value?(Heap->:h, RootViews:views, Value:a, Value:b) never fails {
     HeapHandle:left = a.handle;
     HeapHandle:right = b.handle;
     if (a.kind != ValueKind.String || b.kind != ValueKind.String) {
         RootScope:scope = raw begin_roots(h);
         defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
-        if (!(raw root_value(h, a)) || !(raw root_value(h, b))) { pass NIL; }
+        Value[2]:args = [a, b];
+        if (!(raw root_values(h, views, args[0i64...2i64]))) { pass NIL; }
         Value:other = is (a.kind == ValueKind.String) : b : a;
         string:text = "undefined";
         if (other.kind == ValueKind.Number) { text = raw number_text(other.number, 10i64); }
         else if (other.kind != ValueKind.Undefined) { !!! Unreachable; }
-        HeapHandle:converted = (raw intern_utf8(h, text)) ?? NO_HANDLE;
+        HeapHandle:converted = (raw intern_utf8(h, views, text)) ?? NO_HANDLE;
         if (converted.slot.index == 0u32) { pass NIL; }
         if (a.kind == ValueKind.String) { right = converted; }
         else { left = converted; }
     }
-    HeapHandle:sum_ref = (raw concat_strings(h, left, right)) ?? NO_HANDLE;
+    HeapHandle:sum_ref = (raw concat_strings(h, views, left, right)) ?? NO_HANDLE;
     pass raw reference_value(ValueKind.String, sum_ref);
 };
 
-pub func:execute = NIL(Chunk->:c, Heap->:h, int64:source_len, bool:print_result, Diagnostic->:d) never fails {
+// The completion is an unpinned value. Its caller must publish it before
+// the next guest allocation. Errors leave the first diagnostic intact.
+pub func:execute = Value(Chunk->:c, Heap->:h, int64:source_len, bool:print_result, Diagnostic->:d) never fails {
     int64:peak = raw verify(c, h, source_len);
     if (peak == 0i64) {
         drop diagnose(d, INTERNAL, 0i64, "invalid bytecode");
-        pass NIL;
+        pass EMPTY_COMPLETION;
     }
     VmRoots:vm = raw new_vm_roots(peak);
     int64:next_gc = h.byte_limit / 2i64;
@@ -79,36 +84,45 @@ pub func:execute = NIL(Chunk->:c, Heap->:h, int64:source_len, bool:print_result,
             continue;
         }
         if (op == Op.Undefined) { drop list_push(@vm.operands, UNDEFINED); continue; }
-        Value:b = raw list_pop(@vm.operands);
-        if (op == Op.Pop) { continue; }
         if (op == Op.Log || op == Op.End) {
+            // The host argument remains a live operand through the call.
+            Value:b = vm.operands[vm.operands.count - 1i64];
             if (b.kind != ValueKind.Number && b.kind != ValueKind.Undefined && b.kind != ValueKind.String) {
                 drop diagnose(d, INTERNAL, ins.lo, "unexpected completion value");
-                pass NIL;
+                pass EMPTY_COMPLETION;
             }
             if ((op == Op.Log || print_result) && !(raw show(h, b))) {
                 drop diagnose(d, IO_ERROR, ins.lo, "cannot write standard output");
-                pass NIL;
+                pass EMPTY_COMPLETION;
             }
-            if (op == Op.End) { pass NIL; }
-            drop list_push(@vm.operands, UNDEFINED);
+            if (op == Op.End) { pass b; }
+            vm.operands[vm.operands.count - 1i64] = UNDEFINED;
             continue;
         }
+        Value:b = raw list_pop(@vm.operands);
+        if (op == Op.Pop) { continue; }
         Value:a = b;
         if (op != Op.Pos && op != Op.Neg) { a = raw list_pop(@vm.operands); }
         if (op == Op.Add && (a.kind == ValueKind.String || b.kind == ValueKind.String)) {
-            Value:joined = (raw add_text(h, a, b)) ?? EMPTY_COMPLETION;
-            if (joined.kind == ValueKind.Empty) {
-                drop diagnose(d, LIMIT_ERROR, ins.lo, "string heap exhausted");
-                pass NIL;
+            int64:before = h.gc.cycles;
+            Value:joined;
+            {
+                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                joined = (raw add_text(h, views, a, b)) ?? EMPTY_COMPLETION;
             }
-            // Publish the result before collecting. The popped operands
-            // have no more uses. Schedule halfway through remaining space.
+            if (joined.kind == ValueKind.Empty) {
+                if (h.alloc.invalid) { drop diagnose(d, INTERNAL, ins.lo, "invalid heap reference"); }
+                else { drop diagnose(d, LIMIT_ERROR, ins.lo, "string heap exhausted"); }
+                pass EMPTY_COMPLETION;
+            }
+            // Publish before collecting. A pressure collection during
+            // the addition already did the work for this safe point.
             drop list_push(@vm.operands, joined);
-            if ((raw heap_bytes(h)) >= next_gc) {
-                if (!(raw collect_vm(h, c, @vm))) {
+            if (!h.alloc.stress && (h.gc.cycles != before || (raw heap_bytes(h)) >= next_gc)) {
+                if (h.gc.cycles == before && !(raw collect_vm(h, c, @vm))) {
                     drop diagnose(d, INTERNAL, ins.lo, "invalid heap reference");
-                    pass NIL;
+                    pass EMPTY_COMPLETION;
                 }
                 int64:used = raw heap_bytes(h);
                 next_gc = used + (h.byte_limit - used) / 2i64;
@@ -118,14 +132,14 @@ pub func:execute = NIL(Chunk->:c, Heap->:h, int64:source_len, bool:print_result,
         if (a.kind != ValueKind.Number || b.kind != ValueKind.Number) {
             if (!(raw is_guest(a)) || !(raw is_guest(b))) {
                 drop diagnose(d, INTERNAL, ins.lo, "internal value in arithmetic");
-                pass NIL;
+                pass EMPTY_COMPLETION;
             }
             if (a.kind == ValueKind.Undefined || b.kind == ValueKind.Undefined) {
                 drop diagnose(d, UNSUPPORTED, ins.lo, "arithmetic on undefined");
             } else {
                 drop diagnose(d, UNSUPPORTED, ins.lo, "unsupported arithmetic operand");
             }
-            pass NIL;
+            pass EMPTY_COMPLETION;
         }
         flt64:v = b.number;
         if (op == Op.Neg) { v = raw number_negate(b.number); }
@@ -137,5 +151,5 @@ pub func:execute = NIL(Chunk->:c, Heap->:h, int64:source_len, bool:print_result,
         drop list_push(@vm.operands, raw number_value(v));
     }
     drop diagnose(d, INTERNAL, 0i64, "missing completion");
-    pass NIL;
+    pass EMPTY_COMPLETION;
 };

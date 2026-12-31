@@ -34,7 +34,18 @@ pub struct:CollectionStats = {
     int64:freed_bytes;
 };
 
+// Count logical guest reservations, separately from retries. Stress and
+// fault injection are internal controls, never set by guest code.
+pub struct:AllocationState = {
+    int64:requests;
+    int64:retries;
+    bool:stress;
+    int64:fail_at;
+    bool:invalid;
+};
+
 pub struct:Heap = {
+    AllocationState:alloc;
     List<Cell>:cells;
     CollectionStats:gc;
     sealed HeapSlot:free_head;
@@ -61,6 +72,7 @@ pub func:new_heap = Heap?(int64:budget) never fails {
     List<HeapSlot>:heads = raw list_init::<HeapSlot>(1i64);
     drop list_push(@heads, HeapSlot{ index: 0u32 });
     pass Heap{
+        alloc: AllocationState{ requests: 0i64, retries: 0i64, stress: false, fail_at: 0i64, invalid: false },
         gc: CollectionStats{ cycles: 0i64, marked: 0i64, freed: 0i64, freed_bytes: 0i64 },
         buckets: move(heads), atoms: 0i64,
         cells: raw list_init::<Cell>(1i64), free_head: HeapSlot{ index: 0u32 },
@@ -132,7 +144,9 @@ func:reserve_cell = HeapHandle?(Heap->:h, ValueKind:kind, int64:extra, int64:ind
     pass HeapHandle{ slot: slot, generation: gen, kind: kind };
 };
 
-pub func:allocate_slot = HeapHandle?(Heap->:h, ValueKind:kind, int64:extra) never fails {
+// Single attempts. Guest constructors go through allocate.npk so a
+// refusal can collect and recompute every charge from the current heap.
+pub func:try_slot = HeapHandle?(Heap->:h, ValueKind:kind, int64:extra) never fails {
     pass raw reserve_cell(h, kind, extra, 0i64);
 };
 
@@ -186,7 +200,7 @@ func:unlink_atom = NIL(Heap->:h, int64:i) never fails {
 
 // The string constructors fill every unit immediately after allocation.
 // A negative hash opts out of interning (slices and computed results).
-pub func:allocate_text = HeapHandle?(Heap->:h, int64:units, int64:hash) never fails {
+pub func:try_text = HeapHandle?(Heap->:h, int64:units, int64:hash) never fails {
     if (units < 0i64 || units > 9007199254740991i64) { pass NIL; }
     bool:grow = hash >= 0i64 && h.atoms == h.buckets.count;
     int64:cost = is (grow) : h.buckets.cap * #size_of<HeapSlot>() : 0i64;
@@ -234,7 +248,7 @@ pub func:valid_value = bool(Heap->:h, Value:v) never fails {
 
 // Replace a complete set of strong edges. Invalid inputs and refusals
 // leave the previous vector and its charge intact.
-pub func:set_fields = bool(Heap->:h, HeapHandle:ref, fixed Value[]:values) never fails {
+pub func:try_fields = bool(Heap->:h, HeapHandle:ref, fixed Value[]:values) never fails {
     int64:i = raw slot_index(h, ref, ValueKind.Object);
     if (i < 0i64 || values.len > 4294967295i64) { pass false; }
     for (int64:j in 0i64...values.len) {
@@ -250,7 +264,7 @@ pub func:set_fields = bool(Heap->:h, HeapHandle:ref, fixed Value[]:values) never
 
 // Bare slots can reserve storage before installing a payload. Installed
 // vectors and text have exact charges controlled by their constructors.
-pub func:resize_aux = bool(Heap->:h, HeapHandle:ref, int64:extra) never fails {
+pub func:try_resize_aux = bool(Heap->:h, HeapHandle:ref, int64:extra) never fails {
     int64:i = raw slot_index(h, ref, ref.kind);
     if (i < 0i64 || extra < 0i64 || h.cells[i].has_text || (raw field_count(h.cells[i].fields)) > 0i64) {
         pass false;
@@ -258,16 +272,24 @@ pub func:resize_aux = bool(Heap->:h, HeapHandle:ref, int64:extra) never fails {
     pass raw reserve_aux(h, i, extra);
 };
 
-pub func:release_slot = bool(Heap->:h, HeapHandle:ref) never fails {
-    int64:i = raw slot_index(h, ref, ref.kind);
-    if (i < 0i64 || h.cells[i].root_count != 0i64) { pass false; }
+// The same owning fields drop automatically when the whole heap leaves
+// scope. On early release, detach weak links and drop both possible owners
+// before returning the charge or publishing the free slot.
+func:destroy_payload = NIL(Heap->:h, int64:i) never fails {
     if (h.cells[i].atom_hash >= 0i64) { drop unlink_atom(h, i); }
     h.cells[i].fields = Fields.None;
     h.cells[i].text = buffer_new(0i64);
     h.cells[i].has_text = false;
-    h.live -= 1i64;
     h.aux_bytes -= h.cells[i].aux_bytes;
     h.cells[i].aux_bytes = 0i64;
+    pass NIL;
+};
+
+pub func:release_slot = bool(Heap->:h, HeapHandle:ref) never fails {
+    int64:i = raw slot_index(h, ref, ref.kind);
+    if (i < 0i64 || h.cells[i].root_count != 0i64) { pass false; }
+    drop destroy_payload(h, i);
+    h.live -= 1i64;
     h.cells[i].kind = ValueKind.Empty;
     if (ref.generation.serial == 4294967295u32) {
         // Keep the slot permanently off the free list. Never wrap to one.
@@ -297,18 +319,35 @@ pub func:begin_roots = RootScope(Heap->:h) never fails
     pass RootScope{ base: h.roots.count, parent: parent, id: h.scope_id };
 };
 
+pub func:scope_active = bool(Heap->:h) never fails {
+    pass h.scope_id != 0i64;
+};
+
+// Reserve the entire group before the first push. The doubling rule
+// matches list_reserve even for groups spanning multiple capacities.
+pub func:try_root_space = bool(Heap->:h, int64:count) never fails {
+    if (count < 0i64 || count > 4294967295i64 - h.roots.count) { pass false; }
+    int64:want = h.roots.count + count;
+    if (want <= h.roots.cap) { pass true; }
+    int64:capacity = h.roots.cap;
+    while (capacity < want) decreases want - capacity { capacity *= 2i64; }
+    if ((capacity - h.roots.cap) * #size_of<HeapHandle>() > h.byte_limit - (raw heap_bytes(h))) {
+        pass false;
+    }
+    drop list_reserve(@h.roots, count);
+    drop record_peak(h);
+    pass true;
+};
+
 // Immediates have no edges to trace. A root may occur more than once,
 // including in nested scopes. Only the last pop unpins its cell.
-pub func:root_value = bool(Heap->:h, Value:v) never fails {
+pub func:try_root = bool(Heap->:h, Value:v) never fails {
     if (h.scope_id == 0i64) { pass false; }
     if (!(raw is_reference_kind(v.kind))) { pass raw absent_handle(v.handle); }
     int64:i = raw slot_index(h, v.handle, v.kind);
-    if (i < 0i64 || h.roots.count >= 4294967295i64) { pass false; }
-    int64:cost = raw push_cost(h.roots.count, h.roots.cap, #size_of<HeapHandle>());
-    if (cost > h.byte_limit - (raw heap_bytes(h))) { pass false; }
+    if (i < 0i64 || !(raw try_root_space(h, 1i64))) { pass false; }
     drop list_push(@h.roots, v.handle);
     h.cells[i].root_count += 1i64;
-    drop record_peak(h);
     pass true;
 };
 

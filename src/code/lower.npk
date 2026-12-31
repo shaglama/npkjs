@@ -4,6 +4,7 @@ use "../contracts.npk".*;
 use "../value/read_number.npk".*;
 use "../value/value.npk".*;
 use "../heap/slots.npk".*;
+use "../heap/collect.npk".*;
 use "../heap/utf16.npk".*;
 use "../syntax/text.npk".*;
 use "../syntax/tokens.npk".*;
@@ -74,9 +75,14 @@ pub func:lower_script = NIL(Script->:p, Chunk->:c, Heap->:h, string:s) never fai
                 pass NIL;
             }
             TextValue:text = p.parts[n.right].value;
-            HeapHandle:ref = (raw intern_string(h, p.units[text.cooked_lo...text.cooked_hi])) ?? NO_HANDLE;
+            HeapHandle:ref;
+            {
+                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count], operands: NIL, realms: NIL };
+                ref = (raw intern_string(h, views, p.units[text.cooked_lo...text.cooked_hi])) ?? NO_HANDLE;
+            }
             if (ref.slot.index == 0u32) {
-                drop diagnose(@p.diag, LIMIT_ERROR, t.lo, "string heap exhausted");
+                if (h.alloc.invalid) { drop diagnose(@p.diag, INTERNAL, t.lo, "invalid heap reference"); }
+                else { drop diagnose(@p.diag, LIMIT_ERROR, t.lo, "string heap exhausted"); }
                 pass NIL;
             }
             arg = c.constants.count;
