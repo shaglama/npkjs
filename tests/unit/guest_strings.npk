@@ -10,6 +10,7 @@ use "../../src/value/value.npk".*;
 use "../../src/source/decode.npk".*;
 use "../../src/heap/slots.npk".*;
 use "../../src/heap/utf16.npk".*;
+use "../../src/heap/verify.npk".*;
 
 func:check_units = int32() never fails {
     Heap:h = (raw new_heap(1048576i64)) ??! Unreachable;
@@ -92,6 +93,7 @@ func:check_atoms = int32() never fails {
         HeapHandle:ref = (raw intern_utf8(@h, int_to_string(i))) ??! Unreachable;
         drop list_push(@refs, ref);
     }
+    if (!(raw verify_heap(@h))) { pass 227i32; }
     int64:peak = h.peak_bytes;
     for (int64:i in 0i64...2049i64) {
         HeapHandle:ref = (raw intern_utf8(@h, int_to_string(i))) ??! Unreachable;
@@ -100,7 +102,7 @@ func:check_atoms = int32() never fails {
             || !(raw release_slot(@h, ref))) { pass 227i32; }
     }
     if (h.aux_bytes != 0i64 || h.live != 0i64 || h.atoms != 0i64 || h.peak_bytes != peak
-        || h.buckets.count != 4096i64) { pass 228i32; }
+        || h.buckets.count != 4096i64 || !(raw verify_heap(@h))) { pass 228i32; }
     for (int64:i in 0i64...h.buckets.count) {
         if (h.buckets[i].index != 0u32) { pass 229i32; }
     }

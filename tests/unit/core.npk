@@ -13,6 +13,7 @@ use "./values.npk".*;
 use "./conversion.npk".*;
 use "./heap.npk".*;
 use "./guest_strings.npk".*;
+use "./collection.npk".*;
 use "../../src/syntax/tokens.npk".*;
 use "../../src/syntax/scan.npk".*;
 use "../../src/syntax/tree.npk".*;
@@ -36,6 +37,8 @@ func:main = int32(cstring[]:argv) {
     if (heap_status != 0i32) { exit heap_status; }
     int32:guest_text = raw check_guest_strings();
     if (guest_text != 0i32) { exit guest_text; }
+    int32:collection_status = raw check_collection();
+    if (collection_status != 0i32) { exit collection_status; }
     int32:names = raw check_identifiers();
     if (names != 0i32) { exit names; }
     int32:lex = raw check_lexical();

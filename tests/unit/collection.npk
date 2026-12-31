@@ -1,0 +1,261 @@
+mod:collection;
+
+use "../../src/contracts.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/utf16.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/syntax/tree.npk".*;
+use "../../src/syntax/parse.npk".*;
+use "../../src/code/chunk.npk".*;
+use "../../src/code/lower.npk".*;
+use "../../src/vm/run.npk".*;
+
+func:atom = Value(Heap->:h, string:s) never fails {
+    HeapHandle:ref = (raw intern_utf8(h, s)) ??! Unreachable;
+    pass (raw reference_value(ValueKind.String, ref)) ??! Unreachable;
+};
+
+// Hand back only the chunk. The parser and its cooked units are gone.
+func:literal_code = Chunk(Heap->:h) never fails {
+    Script:p = raw new_script();
+    Chunk:c = raw new_chunk();
+    drop parse_script(@p, "'keep'");
+    drop lower_script(@p, @c, h, "'keep'");
+    if (p.diag.code != OK) { !!! Unreachable; }
+    pass move(c);
+};
+
+func:check_code = int32() never fails {
+    Heap:h = (raw new_heap(1048576i64)) ??! Unreachable;
+    Chunk:c = raw literal_code(@h);
+    VmRoots:vm = raw new_vm_roots(1i64);
+    drop list_push(@c.constants, raw atom(@h, "unused"));
+    Value:weak = raw atom(@h, "dead");
+    if (!(raw collect_vm(@h, @c, @vm)) || (raw verify(@c, @h, 6i64)) != 1i64
+        || h.atoms != 2i64 || (raw unit_count(@h, weak.handle)) >= 0i64
+        || !(raw verify_heap(@h))) { pass 241i32; }
+    Diagnostic:d = raw no_error();
+    drop execute(@c, @h, 6i64, false, @d);
+    if (d.code != OK || h.gc.cycles != 1i64 || h.gc.marked != 2i64
+        || h.gc.freed != 1i64 || h.gc.freed_bytes != 8i64) { pass 242i32; }
+
+    // A stale constant after a valid one must cancel the entire sweep.
+    Value:replacement = raw atom(@h, "new");
+    drop list_push(@c.constants, weak);
+    if (raw collect_vm(@h, @c, @vm) || h.gc.cycles != 1i64 || h.live != 3i64
+        || (raw unit_count(@h, replacement.handle)) != 3i64 || !(raw verify_heap(@h))) { pass 243i32; }
+    drop list_clear(@c.constants);
+    Value:forged = replacement;
+    forged.kind = ValueKind.Number;
+    drop list_push(@vm.operands, forged);
+    if (raw collect_vm(@h, @c, @vm) || h.gc.cycles != 1i64 || h.live != 3i64) { pass 243i32; }
+    drop list_clear(@vm.operands);
+    if (!(raw collect_vm(@h, @c, @vm)) || h.live != 0i64 || h.atoms != 0i64
+        || h.aux_bytes != 0i64 || !(raw verify_heap(@h))) { pass 244i32; }
+    pass 0i32;
+};
+
+func:object = Value(Heap->:h) never fails {
+    HeapHandle:ref = (raw allocate_slot(h, ValueKind.Object, 0i64)) ??! Unreachable;
+    pass (raw reference_value(ValueKind.Object, ref)) ??! Unreachable;
+};
+
+func:point_to = NIL(Heap->:h, Value:parent, Value:child) never fails {
+    Value[1]:edge = [child];
+    if (!(raw set_fields(h, parent.handle, edge[0i64...1i64]))) { !!! Unreachable; }
+    pass NIL;
+};
+
+// Independent paths from a frame and a realm. Remove them one at a time.
+// All three atoms have the same hash. Sweep the middle of the chain first.
+func:check_tables = int32() never fails {
+    Heap:h = (raw new_heap(1048576i64)) ??! Unreachable;
+    Chunk:c = raw new_chunk();
+    VmRoots:vm = raw new_vm_roots(2i64);
+    Value:frame = raw atom(@h, "");
+    uint16[2]:zeros = [0u16, 0u16];
+    HeapHandle:dead = (raw intern_string(@h, zeros[0i64...1i64])) ??! Unreachable;
+    HeapHandle:name = (raw intern_string(@h, zeros[0i64...2i64])) ??! Unreachable;
+    Value:global = raw object(@h);
+    drop point_to(@h, global, (raw reference_value(ValueKind.String, name)) ??! Unreachable);
+    drop list_push(@vm.operands, frame);
+    drop list_push(@vm.operands, raw number_value(42.0f64));
+    drop list_push(@vm.realms, global);
+    if (!(raw verify_heap(@h)) || !(raw collect_vm(@h, @c, @vm)) || h.live != 3i64
+        || (raw unit_count(@h, frame.handle)) != 0i64 || (raw unit_count(@h, dead)) >= 0i64
+        || (raw unit_count(@h, name)) != 2i64 || !(raw verify_heap(@h))) { pass 245i32; }
+    drop list_clear(@vm.operands);
+    if (!(raw collect_vm(@h, @c, @vm)) || h.live != 2i64 || h.atoms != 1i64
+        || (raw unit_count(@h, frame.handle)) >= 0i64 || (raw unit_count(@h, name)) != 2i64
+        || !(raw verify_heap(@h))) { pass 246i32; }
+    drop list_clear(@vm.realms);
+    if (!(raw collect_vm(@h, @c, @vm)) || h.live != 0i64 || h.atoms != 0i64
+        || h.aux_bytes != 0i64 || !(raw verify_heap(@h))) { pass 246i32; }
+    pass 0i32;
+};
+
+func:check_graph = int32() never fails {
+    Heap:h = (raw new_heap(16777216i64)) ??! Unreachable;
+    Chunk:c = raw new_chunk();
+    VmRoots:vm = raw new_vm_roots(1i64);
+    int64:depth = 32768i64;
+    int64:width = 8192i64;
+    Value:hub = raw object(@h);
+    List<Value>:children = raw list_init::<Value>(width);
+    for (int64:i in 0i64...width) {
+        Value:leaf = raw object(@h);
+        drop point_to(@h, leaf, hub);
+        drop list_push(@children, leaf);
+    }
+    if (!(raw set_fields(@h, hub.handle, children[0i64...width]))) { pass 247i32; }
+    Value:head = hub;
+    for (int64:i in 0i64...depth) {
+        Value:parent = raw object(@h);
+        drop point_to(@h, parent, head);
+        head = parent;
+    }
+    RootScope:scope = raw begin_roots(@h);
+    if (!(raw root_value(@h, head)) || !(raw root_value(@h, head))) { pass 247i32; }
+    // Only the live graph has an incoming root. An unreachable cycle
+    // points back into it. A separate self-reference is also garbage.
+    Value:a = raw object(@h);
+    Value:b = raw object(@h);
+    Value:self_edge = raw object(@h);
+    Value[2]:links = [b, hub];
+    if (!(raw set_fields(@h, a.handle, links[0i64...2i64]))) { pass 247i32; }
+    drop point_to(@h, b, a);
+    drop point_to(@h, self_edge, self_edge);
+    int64:live = depth + width + 1i64;
+    int64:bytes = (depth + 2i64 * width) * #size_of<Value>();
+    int64:peak = h.peak_bytes;
+    if (!(raw verify_heap(@h)) || !(raw collect_vm(@h, @c, @vm)) || !(raw verify_heap(@h))
+        || h.gc.marked != live || h.live != live || h.gc.freed != 3i64
+        || h.gc.freed_bytes != 4i64 * #size_of<Value>() || h.aux_bytes != bytes
+        || raw valid_value(@h, a) || raw valid_value(@h, b) || raw valid_value(@h, self_edge)
+        || !(raw valid_value(@h, head)) || !(raw valid_value(@h, hub))) { pass 248i32; }
+    for (int64:i in 0i64...width) {
+        if (!(raw valid_value(@h, children[i]))) { pass 248i32; }
+    }
+    if (!(raw collect_vm(@h, @c, @vm)) || h.gc.cycles != 2i64 || h.gc.marked != live
+        || h.gc.freed != 0i64 || h.gc.freed_bytes != 0i64 || h.aux_bytes != bytes
+        || !(raw verify_heap(@h))) { pass 249i32; }
+    if (!(raw end_roots(@h, scope)) || !(raw collect_vm(@h, @c, @vm)) || h.gc.cycles != 3i64
+        || h.gc.marked != 0i64 || h.gc.freed != live || h.gc.freed_bytes != bytes
+        || h.live != 0i64 || h.aux_bytes != 0i64 || h.peak_bytes != peak
+        || raw valid_value(@h, head) || !(raw verify_heap(@h))) { pass 250i32; }
+    pass 0i32;
+};
+
+// Exhaust all 2^9 directed graphs and 2^3 root sets on three vertices.
+// A shortest path uses at most two edges. Compute the answer directly
+// from the row masks, independently of slot order and the gray stack.
+func:check_small_graphs = int32() never fails {
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    Chunk:c = raw new_chunk();
+    VmRoots:vm = raw new_vm_roots(3i64);
+    fixed int64[3]:bit = [1i64, 2i64, 4i64];
+    for (int64:mask in 0i64...512i64) {
+        int64[3]:rows = [mask % 8i64, mask / 8i64 % 8i64, mask / 64i64];
+        for (int64:roots in 0i64...8i64) {
+            Value[3]:nodes = [raw object(@h), raw object(@h), raw object(@h)];
+            for (int64:i in 0i64...3i64) {
+                if ((roots & bit[i]) != 0i64) { drop list_push(@vm.operands, nodes[i]); }
+                Value[3]:links = [UNDEFINED, UNDEFINED, UNDEFINED];
+                for (int64:j in 0i64...3i64) {
+                    if ((rows[i] & bit[j]) != 0i64) { links[j] = nodes[j]; }
+                }
+                if (!(raw set_fields(@h, nodes[i].handle, links[0i64...3i64]))) { pass 34i32; }
+            }
+            int64:reached = roots;
+            for (int64:step in 0i64...2i64) {
+                int64:previous = reached;
+                for (int64:i in 0i64...3i64) {
+                    if ((previous & bit[i]) != 0i64) { reached = reached | rows[i]; }
+                }
+            }
+            if (!(raw collect_vm(@h, @c, @vm)) || !(raw verify_heap(@h))) { pass 35i32; }
+            for (int64:i in 0i64...3i64) {
+                if ((raw valid_value(@h, nodes[i])) != ((reached & bit[i]) != 0i64)) { pass 36i32; }
+            }
+            drop list_clear(@vm.operands);
+            if (!(raw collect_vm(@h, @c, @vm)) || h.live != 0i64 || h.aux_bytes != 0i64
+                || h.cells.count != 3i64 || !(raw verify_heap(@h))) { pass 37i32; }
+        }
+    }
+    pass 0i32;
+};
+
+func:check_full_heap = int32() never fails {
+    int64:budget = (raw minimum_heap_bytes()) + #size_of<Cell>() + #size_of<Value>();
+    Heap:h = (raw new_heap(budget)) ??! Unreachable;
+    Chunk:c = raw new_chunk();
+    VmRoots:vm = raw new_vm_roots(1i64);
+    Value:a = raw object(@h);
+    Value:b = raw object(@h);
+    drop point_to(@h, a, b);
+    drop list_push(@vm.operands, a);
+    Value[2]:larger = [a, b];
+    if ((raw heap_bytes(@h)) != budget || raw set_fields(@h, a.handle, larger[0i64...2i64])
+        || raw resize_aux(@h, a.handle, 0i64) || !(raw collect_vm(@h, @c, @vm))
+        || h.gc.marked != 2i64 || !(raw verify_heap(@h))) { pass 251i32; }
+    // Manufacture a stale transitive edge, then force same-kind reuse.
+    if (!(raw release_slot(@h, b.handle))) { pass 252i32; }
+    Value:next = raw object(@h);
+    if (raw verify_heap(@h) || raw collect_vm(@h, @c, @vm) || h.gc.cycles != 1i64
+        || h.live != 2i64 || raw set_fields(@h, next.handle, larger[1i64...2i64])) { pass 252i32; }
+    drop point_to(@h, a, a);
+    if (!(raw verify_heap(@h)) || !(raw collect_vm(@h, @c, @vm)) || raw valid_value(@h, next)
+        || !(raw set_fields(@h, a.handle, larger[0i64...0i64])) || h.aux_bytes != 0i64
+        || !(raw verify_heap(@h))) { pass 252i32; }
+    // The last generation retires during sweep without disturbing a
+    // pre-existing free list.
+    drop list_clear(@vm.operands);
+    h.cells[0i64].generation.serial = 4294967295u32;
+    if (!(raw collect_vm(@h, @c, @vm)) || h.retired != 1i64 || h.live != 0i64
+        || h.free_head.index != 2u32 || !(raw verify_heap(@h))) { pass 252i32; }
+    pass 0i32;
+};
+
+func:check_verifier = int32() never fails {
+    Heap:h = (raw new_heap(1048576i64)) ??! Unreachable;
+    Value:v = raw atom(@h, "a");
+    RootScope:scope = raw begin_roots(@h);
+    if (!(raw root_value(@h, v)) || !(raw verify_heap(@h))) { pass 253i32; }
+    h.cells[0i64].root_count = 2i64;
+    if (raw verify_heap(@h)) { pass 253i32; }
+    h.cells[0i64].root_count = 1i64;
+    h.cells[0i64].aux_bytes = 0i64;
+    if (raw verify_heap(@h)) { pass 253i32; }
+    h.cells[0i64].aux_bytes = 2i64;
+    h.cells[0i64].text[0i64] = 98u8;
+    if (raw verify_heap(@h)) { pass 254i32; }
+    h.cells[0i64].text[0i64] = 97u8;
+    h.cells[0i64].next_atom = v.handle.slot;
+    if (raw verify_heap(@h)) { pass 254i32; }
+    h.cells[0i64].next_atom = NO_HANDLE.slot;
+    if (!(raw end_roots(@h, scope)) || !(raw release_slot(@h, v.handle))) { pass 255i32; }
+    h.cells[0i64].next_free = v.handle.slot;
+    if (raw verify_heap(@h)) { pass 255i32; }
+    h.cells[0i64].next_free = NO_HANDLE.slot;
+    h.cells[0i64].marked = true;
+    if (raw verify_heap(@h)) { pass 255i32; }
+    h.cells[0i64].marked = false;
+    if (!(raw verify_heap(@h))) { pass 255i32; }
+    pass 0i32;
+};
+
+pub func:check_collection = int32() never fails {
+    int32:code = raw check_code();
+    if (code != 0i32) { pass code; }
+    int32:tables = raw check_tables();
+    if (tables != 0i32) { pass tables; }
+    int32:graph = raw check_graph();
+    if (graph != 0i32) { pass graph; }
+    int32:small = raw check_small_graphs();
+    if (small != 0i32) { pass small; }
+    int32:budget = raw check_full_heap();
+    if (budget != 0i32) { pass budget; }
+    pass raw check_verifier();
+};

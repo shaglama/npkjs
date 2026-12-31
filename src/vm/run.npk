@@ -5,10 +5,27 @@ use "../contracts.npk".*;
 use "../driver/io.npk".*;
 use "../code/chunk.npk".*;
 use "../heap/slots.npk".*;
+use "../heap/collect.npk".*;
 use "../heap/utf16.npk".*;
 use "../value/value.npk".*;
 use "../value/number.npk".*;
 use "../value/print_number.npk".*;
+
+// The shell has one active frame. Its operands share a stack. The realm
+// table is empty until the host installs globals and intrinsics.
+pub struct:VmRoots = {
+    List<Value>:operands;
+    List<Value>:realms;
+};
+
+pub func:new_vm_roots = VmRoots(int64:peak) never fails {
+    pass VmRoots{ operands: raw list_init::<Value>(peak), realms: raw list_init::<Value>(1i64) };
+};
+
+pub func:collect_vm = bool(Heap->:h, Chunk->:c, VmRoots->:vm) never fails {
+    pass raw collect_heap(h, c.constants[0i64...c.constants.count],
+        vm.operands[0i64...vm.operands.count], vm.realms[0i64...vm.realms.count]);
+};
 
 func:show = bool(Heap->:h, Value:v) never fails
     requires v.kind == ValueKind.Undefined || v.kind == ValueKind.Number || v.kind == ValueKind.String {
@@ -52,16 +69,17 @@ pub func:execute = NIL(Chunk->:c, Heap->:h, int64:source_len, bool:print_result,
         drop diagnose(d, INTERNAL, 0i64, "invalid bytecode");
         pass NIL;
     }
-    List<Value>:values = raw list_init::<Value>(peak);
+    VmRoots:vm = raw new_vm_roots(peak);
+    int64:next_gc = h.byte_limit / 2i64;
     for (int64:pc in 0i64...c.instructions.count) {
         Instruction:ins = c.instructions[pc];
         Op:op = ins.op;
         if (op == Op.Const) {
-            drop list_push(@values, c.constants[ins.operand]);
+            drop list_push(@vm.operands, c.constants[ins.operand]);
             continue;
         }
-        if (op == Op.Undefined) { drop list_push(@values, UNDEFINED); continue; }
-        Value:b = raw list_pop(@values);
+        if (op == Op.Undefined) { drop list_push(@vm.operands, UNDEFINED); continue; }
+        Value:b = raw list_pop(@vm.operands);
         if (op == Op.Pop) { continue; }
         if (op == Op.Log || op == Op.End) {
             if (b.kind != ValueKind.Number && b.kind != ValueKind.Undefined && b.kind != ValueKind.String) {
@@ -73,18 +91,28 @@ pub func:execute = NIL(Chunk->:c, Heap->:h, int64:source_len, bool:print_result,
                 pass NIL;
             }
             if (op == Op.End) { pass NIL; }
-            drop list_push(@values, UNDEFINED);
+            drop list_push(@vm.operands, UNDEFINED);
             continue;
         }
         Value:a = b;
-        if (op != Op.Pos && op != Op.Neg) { a = raw list_pop(@values); }
+        if (op != Op.Pos && op != Op.Neg) { a = raw list_pop(@vm.operands); }
         if (op == Op.Add && (a.kind == ValueKind.String || b.kind == ValueKind.String)) {
             Value:joined = (raw add_text(h, a, b)) ?? EMPTY_COMPLETION;
             if (joined.kind == ValueKind.Empty) {
                 drop diagnose(d, LIMIT_ERROR, ins.lo, "string heap exhausted");
                 pass NIL;
             }
-            drop list_push(@values, joined);
+            // Publish the result before collecting. The popped operands
+            // have no more uses. Schedule halfway through remaining space.
+            drop list_push(@vm.operands, joined);
+            if ((raw heap_bytes(h)) >= next_gc) {
+                if (!(raw collect_vm(h, c, @vm))) {
+                    drop diagnose(d, INTERNAL, ins.lo, "invalid heap reference");
+                    pass NIL;
+                }
+                int64:used = raw heap_bytes(h);
+                next_gc = used + (h.byte_limit - used) / 2i64;
+            }
             continue;
         }
         if (a.kind != ValueKind.Number || b.kind != ValueKind.Number) {
@@ -106,7 +134,7 @@ pub func:execute = NIL(Chunk->:c, Heap->:h, int64:source_len, bool:print_result,
         else if (op == Op.Mul) { v = raw number_multiply(a.number, b.number); }
         else if (op == Op.Div) { v = raw number_divide(a.number, b.number); }
         else if (op == Op.Rem) { v = raw number_remainder(a.number, b.number); }
-        drop list_push(@values, raw number_value(v));
+        drop list_push(@vm.operands, raw number_value(v));
     }
     drop diagnose(d, INTERNAL, 0i64, "missing completion");
     pass NIL;

@@ -2,12 +2,19 @@ mod:slots;
 
 use "../value/value.npk".*;
 
+// A cell with strong fields owns one exact-size vector. Leaf cells and
+// free slots need no vector allocation. Values only carry handles.
+pub enum:Fields = { None; Strong(List<Value>); };
+
 // The table owns each cell. A handle is relative to one heap. Its slot
 // number is one-based so zero can terminate the free list.
 pub struct:Cell = {
     ValueKind:kind;
     Generation:generation;
+    // During a collection live slots lend this link to the gray stack.
     HeapSlot:next_free;
+    bool:marked;
+    Fields:fields;
     int64:aux_bytes;
     int64:root_count;
     // A zero-byte buffer owns no allocation. An empty String still has
@@ -15,11 +22,21 @@ pub struct:Cell = {
     buffer:text;
     bool:has_text;
     int64:atom_hash;
+    HeapSlot:prev_atom;
     HeapSlot:next_atom;
+};
+
+#[derive(Copy)]
+pub struct:CollectionStats = {
+    int64:cycles;
+    int64:marked;
+    int64:freed;
+    int64:freed_bytes;
 };
 
 pub struct:Heap = {
     List<Cell>:cells;
+    CollectionStats:gc;
     sealed HeapSlot:free_head;
     sealed int64:live;
     sealed int64:retired;
@@ -44,6 +61,7 @@ pub func:new_heap = Heap?(int64:budget) never fails {
     List<HeapSlot>:heads = raw list_init::<HeapSlot>(1i64);
     drop list_push(@heads, HeapSlot{ index: 0u32 });
     pass Heap{
+        gc: CollectionStats{ cycles: 0i64, marked: 0i64, freed: 0i64, freed_bytes: 0i64 },
         buckets: move(heads), atoms: 0i64,
         cells: raw list_init::<Cell>(1i64), free_head: HeapSlot{ index: 0u32 },
         live: 0i64, retired: 0i64, byte_limit: budget, aux_bytes: 0i64,
@@ -73,7 +91,7 @@ func:push_cost = int64(int64:count, int64:capacity, int64:width) never fails {
 // Return a table index only for immediate access. Retain the handle and
 // look up again after any operation that can grow or reclaim the table.
 pub func:slot_index = int64(Heap->:h, HeapHandle:ref, ValueKind:expected) never fails {
-    if (ref.kind != expected || !(raw is_reference_kind(expected))) { pass -1i64; }
+    if (ref.generation.serial == 0u32 || ref.kind != expected || !(raw is_reference_kind(expected))) { pass -1i64; }
     int64:i = (ref.slot.index => int64) - 1i64;
     if (i < 0i64 || i >= h.cells.count) { pass -1i64; }
     if (h.cells[i].kind != expected) { pass -1i64; }
@@ -102,8 +120,9 @@ func:reserve_cell = HeapHandle?(Heap->:h, ValueKind:kind, int64:extra, int64:ind
     }
     Cell:cell = Cell{
         kind: kind, generation: gen, next_free: HeapSlot{ index: 0u32 },
+        marked: false, fields: Fields.None,
         aux_bytes: extra, root_count: 0i64, text: buffer_new(0i64), has_text: false,
-        atom_hash: -1i64, next_atom: HeapSlot{ index: 0u32 }
+        atom_hash: -1i64, prev_atom: HeapSlot{ index: 0u32 }, next_atom: HeapSlot{ index: 0u32 }
     };
     if (fresh) { drop list_push(@h.cells, move(cell)); }
     else { h.cells[(slot.index => int64) - 1i64] = move(cell); }
@@ -122,6 +141,10 @@ pub func:allocate_slot = HeapHandle?(Heap->:h, ValueKind:kind, int64:extra) neve
 func:link_atom = NIL(Heap->:h, HeapSlot:slot) never fails {
     int64:i = (slot.index => int64) - 1i64;
     int64:b = h.cells[i].atom_hash % h.buckets.count;
+    h.cells[i].prev_atom = HeapSlot{ index: 0u32 };
+    if (h.buckets[b].index != 0u32) {
+        h.cells[(h.buckets[b].index => int64) - 1i64].prev_atom = slot;
+    }
     h.cells[i].next_atom = h.buckets[b];
     h.buckets[b] = slot;
     pass NIL;
@@ -146,18 +169,15 @@ func:grow_index = NIL(Heap->:h) never fails {
     pass NIL;
 };
 
+// Sweeping a whole bucket must be linear even when every hash collides.
 func:unlink_atom = NIL(Heap->:h, int64:i) never fails {
     int64:b = h.cells[i].atom_hash % h.buckets.count;
-    int64:current = (h.buckets[b].index => int64) - 1i64;
-    int64:previous = -1i64;
-    int64:left = h.atoms;
-    while (current != i) decreases left {
-        previous = current;
-        current = (h.cells[current].next_atom.index => int64) - 1i64;
-        left -= 1i64;
-    }
-    if (previous < 0i64) { h.buckets[b] = h.cells[i].next_atom; }
-    else { h.cells[previous].next_atom = h.cells[i].next_atom; }
+    HeapSlot:prev = h.cells[i].prev_atom;
+    HeapSlot:next = h.cells[i].next_atom;
+    if (prev.index == 0u32) { h.buckets[b] = next; }
+    else { h.cells[(prev.index => int64) - 1i64].next_atom = next; }
+    if (next.index != 0u32) { h.cells[(next.index => int64) - 1i64].prev_atom = prev; }
+    h.cells[i].prev_atom = HeapSlot{ index: 0u32 };
     h.cells[i].next_atom = HeapSlot{ index: 0u32 };
     h.cells[i].atom_hash = -1i64;
     h.atoms -= 1i64;
@@ -184,11 +204,7 @@ pub func:allocate_text = HeapHandle?(Heap->:h, int64:units, int64:hash) never fa
     pass ref;
 };
 
-// Change the reservation for storage owned by a live cell. The caller
-// reserves before growing its backing store and returns bytes after shrink.
-pub func:resize_aux = bool(Heap->:h, HeapHandle:ref, int64:extra) never fails {
-    int64:i = raw slot_index(h, ref, ref.kind);
-    if (i < 0i64 || extra < 0i64 || h.cells[i].has_text) { pass false; }
+func:reserve_aux = bool(Heap->:h, int64:i, int64:extra) never fails {
     int64:delta = extra - h.cells[i].aux_bytes;
     if (delta > h.byte_limit - (raw heap_bytes(h))) { pass false; }
     h.cells[i].aux_bytes = extra;
@@ -197,10 +213,56 @@ pub func:resize_aux = bool(Heap->:h, HeapHandle:ref, int64:extra) never fails {
     pass true;
 };
 
+pub func:field_count = int64(Fields:f) never fails {
+    pick (f) {
+        (Fields.Strong(values)) { pass values.count; },
+        (Fields.None) { pass 0i64; }
+    }
+};
+
+pub func:field_at = Value(Fields:f, int64:i) never fails {
+    pick (f) {
+        (Fields.Strong(values)) { pass values[i]; },
+        (Fields.None) { !!! Unreachable; }
+    }
+};
+
+pub func:valid_value = bool(Heap->:h, Value:v) never fails {
+    if (!(raw is_reference_kind(v.kind))) { pass raw absent_handle(v.handle); }
+    pass (raw slot_index(h, v.handle, v.kind)) >= 0i64;
+};
+
+// Replace a complete set of strong edges. Invalid inputs and refusals
+// leave the previous vector and its charge intact.
+pub func:set_fields = bool(Heap->:h, HeapHandle:ref, fixed Value[]:values) never fails {
+    int64:i = raw slot_index(h, ref, ValueKind.Object);
+    if (i < 0i64 || values.len > 4294967295i64) { pass false; }
+    for (int64:j in 0i64...values.len) {
+        if (!(raw valid_value(h, values[j]))) { pass false; }
+    }
+    if (!(raw reserve_aux(h, i, values.len * #size_of<Value>()))) { pass false; }
+    if (values.len == 0i64) { h.cells[i].fields = Fields.None; pass true; }
+    List<Value>:fields = raw list_init::<Value>(values.len);
+    for (int64:j in 0i64...values.len) { drop list_push(@fields, values[j]); }
+    h.cells[i].fields = Fields.Strong(move(fields));
+    pass true;
+};
+
+// Bare slots can reserve storage before installing a payload. Installed
+// vectors and text have exact charges controlled by their constructors.
+pub func:resize_aux = bool(Heap->:h, HeapHandle:ref, int64:extra) never fails {
+    int64:i = raw slot_index(h, ref, ref.kind);
+    if (i < 0i64 || extra < 0i64 || h.cells[i].has_text || (raw field_count(h.cells[i].fields)) > 0i64) {
+        pass false;
+    }
+    pass raw reserve_aux(h, i, extra);
+};
+
 pub func:release_slot = bool(Heap->:h, HeapHandle:ref) never fails {
     int64:i = raw slot_index(h, ref, ref.kind);
     if (i < 0i64 || h.cells[i].root_count != 0i64) { pass false; }
     if (h.cells[i].atom_hash >= 0i64) { drop unlink_atom(h, i); }
+    h.cells[i].fields = Fields.None;
     h.cells[i].text = buffer_new(0i64);
     h.cells[i].has_text = false;
     h.live -= 1i64;
