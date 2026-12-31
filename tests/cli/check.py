@@ -6,6 +6,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from branches import check_branches
 from limits import check_demo, check_limits
 from references import check_references
 
@@ -45,6 +46,7 @@ def fail(source, col, reason, code=1, category="SyntaxError", output=b""):
 
 with tempfile.TemporaryDirectory(dir="build") as directory:
     work = Path(directory).resolve()
+    check_branches(check, fail)
     check_references(check, fail)
     check_limits(check)
     (work / "--stats").write_bytes(b"console.log(42)")
@@ -272,9 +274,11 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     fail("`${" * 129 + "1" + "}`" * 129, 388, "expression nesting exceeds 128", 6, "LimitError")
     check(["-p", "1,2"], b"2\n")
     check(["--check", "-"], data=b"1,2")
-    for source in ("1?.x", "1&&2", "1||2", "1??2", "1?2:3"):
+    check(["--check", "-"], data=b"1?.x")
+    fail("1?.x", 2, "unsupported token", 4, "Unsupported")
+    for source, expected in (("1&&2", 2), ("1||2", 1), ("1??2", 1), ("1?2:3", 2)):
         check(["--check", "-"], data=source.encode())
-        fail(source, 2, "unsupported token", 4, "Unsupported")
+        check(["-p", source], f"{expected}\n".encode())
     for source in ("1?.2:3", "1..x", "a /= b", "a in b instanceof c", "a[b,c] <<= d",
                    "x = y += z **= 3", "a ? b = c : d = e", "(-x) ** 2 ** -3", "++x ** y--",
                    "void ~typeof !x", "delete obj?.key", "this.default", "x?.if", r"o.\u0069f",
@@ -478,7 +482,8 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
         prefix = "console.log(7); "
         fail(prefix + expr + "; console.log(8)", len(prefix) + offset, message,
              6 if category == "LimitError" else 1, category, b"7\n")
-    fail("console.log(7); +1n; 0&&1", 23, "unsupported token", 4, "Unsupported")
+    fail("console.log(7); +1n; 0&&1", 17, "cannot convert BigInt to Number", 1, "TypeError", b"7\n")
+    fail("console.log(7); +1n; 0&&f()", 25, "unsupported token", 4, "Unsupported")
     fail("console.log(7); +1n; 0+", 24, "expected expression")
     fail("console.log(7); this", 17, "unsupported token", 4, "Unsupported")
     fail("console.log(7); " + "9" * 73729 + "n", 17, "work limit exceeded", 6, "LimitError")

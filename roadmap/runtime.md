@@ -73,6 +73,10 @@ A script starts with fresh [binding records](engine.md#binding-layouts-and-activ
 
 Reading an undeclared name throws `ReferenceError` except for a direct `typeof` query, which returns `"undefined"`. Parentheses preserve the reference. A comma discards it, so `typeof (0, missing)` throws. A non-strict simple assignment creates its implicit global only after evaluating the right side. A strict assignment to a missing name throws at that point. Reading or writing an uninitialized lexical binding always throws `ReferenceError`, including through `typeof`. Reassigning a constant throws `TypeError` at the write.
 
+As of 04.03 the [shell](../tests/cli/branches.py) evaluates `&&`, `||`, `??` and `?:`. The logical operators preserve the selected operand, including the sign of zero. `&&` skips its right side for a falsy left value and `||` skips it for a truthy one. `??` takes the right side only for `null` or `undefined`. Group expressions mixing `??` with `&&` or `||`. A conditional evaluates its test once and runs exactly one arm.
+
+For `&&=`, `||=` and `??=`, read the name once. If its value wins, return it immediately. Otherwise evaluate the right operand and perform a normal assignment. A missing or uninitialized name fails at the read. A constant throws only on a write. Parsing, name resolution and literal conversion still cover both sides. A skipped arm can consume compilation resources or expose a syntax error or unsupported feature. Its instructions consume no execution budget and perform no effects.
+
 Unsupported statements still prevent all execution. For example, executing `console.log(7); if (x) y()` exits 4 with empty stdout. A syntax error in the same position still exits 1. A script or function may nest statements up to 128 levels.
 
 The VM executes Number, BigInt, String, Boolean and null literals. `void` evaluates its operand and yields undefined, as does a successful call to `console.log`. Conversions, unary operators, arithmetic, bitwise operations and comparisons follow the [primitive operator rules](engine.md#primitive-operators). A guest TypeError or RangeError stops at the operator and exits 1. Preserve earlier side effects. A later parse or lowering error still prevents the entire program from running.
@@ -81,7 +85,7 @@ Display Numbers with the [decimal formatter](engine.md#number-conversion) and pr
 
 The [heap budget](engine.md#heap-contracts) defaults to 64 MiB. After an allocating instruction publishes its result, the VM checks the collection threshold. It starts at half the configured byte limit. Each [collection](engine.md#garbage-collection) moves it halfway from retained bytes to the limit. If a reservation would exceed the budget, [collect and retry](engine.md#allocation-and-recovery) the reservation once. A collection during an instruction also satisfies the threshold check at its end. A stale traced handle gives `InternalError`. Exhausting the heap or work allowance reports `LimitError` and exits 6. A compile-time refusal produces no output. A runtime refusal preserves effects of already executed instructions.
 
-Limit expression depth to 128 and input to 1 MiB. Reject execution of short-circuit operators, logical assignment, conditionals and property updates before the first effect.
+Limit expression depth to 128 and input to 1 MiB. Statement control flow, optional chains and property updates still produce an unsupported-feature diagnostic before the first effect.
 
 | Invocation or input | Observable result |
 | --- | --- |

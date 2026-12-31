@@ -3,9 +3,7 @@ mod:references;
 use "../../src/contracts.npk".*;
 use "../../src/work.npk".*;
 use "../../src/code/chunk.npk".*;
-use "../../src/code/lower.npk".*;
-use "../../src/syntax/tree.npk".*;
-use "../../src/syntax/parse.npk".*;
+use "./compile.npk".*;
 use "../../src/value/value.npk".*;
 use "../../src/value/bigint.npk".*;
 use "../../src/heap/slots.npk".*;
@@ -14,17 +12,6 @@ use "../../src/heap/collect.npk".*;
 use "../../src/resolve/layout.npk".*;
 use "../../src/vm/environment.npk".*;
 use "../../src/vm/run.npk".*;
-
-// Discard the entire syntax arena before verification or execution.
-func:compile = Chunk(Heap->:h, string:s) never fails {
-    Script:p = raw new_script();
-    Chunk:c = raw new_chunk();
-    drop parse_script(@p, s);
-    if (p.diag.code != OK) { !!! Unreachable; }
-    drop lower_script(@p, @c, h, s);
-    if (p.diag.code != OK) { !!! Unreachable; }
-    pass move(c);
-};
 
 func:single_target = int32() never fails {
     string:s = "let x=2, n=0; x += (x=5, n++, 8); x*10+n";

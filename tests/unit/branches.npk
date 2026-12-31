@@ -1,0 +1,157 @@
+mod:branches;
+
+use "./compile.npk".*;
+use "../../src/contracts.npk".*;
+use "../../src/work.npk".*;
+use "../../src/code/chunk.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/utf16.npk".*;
+use "../../src/vm/run.npk".*;
+
+func:skip = int32() never fails {
+    string:s = "let x=0; false && x++; x";
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    Chunk:c = raw compile(@h, s);
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute(@c, @h, s.len, false, @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 0.0f64
+        || h.work.resolutions != 2i64 || h.work.instructions != 7i64) { pass 52i32; }
+    pass 0i32;
+};
+
+func:paths = int32() never fails {
+    string:s = "let x=0; x ||= false ? 4 : 7; x &&= (true ? x + 1 : 0); x ??= 9; x";
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    Chunk:c = raw compile(@h, s);
+    List<StackMap>:maps = raw list_init::<StackMap>(1i64);
+    if ((raw verify_maps(@c, @h, s.len, @maps)) != 2i64 || maps.count != 32i64) { pass 53i32; }
+    BranchTrace:trace = raw branch_trace(6i64);
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute_traced(@c, @h, s.len, false, @d, @trace);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 8.0f64
+        || h.work.resolutions != 6i64 || trace.truncated || trace.steps.count != 6i64) { pass 54i32; }
+    int64[6]:from = [4i64, 6i64, 14i64, 16i64, 20i64, 26i64];
+    int64[6]:to = [5i64, 9i64, 15i64, 17i64, 22i64, 29i64];
+    int64[6]:lo = [11i64, 21i64, 32i64, 42i64, 50i64, 58i64];
+    int64[6]:hi = [14i64, 22i64, 35i64, 43i64, 51i64, 61i64];
+    int64[6]:target = [3i64, 3i64, 13i64, 13i64, 13i64, -1i64];
+    for (int64:i in 0i64...6i64) {
+        BranchStep:b = trace.steps[i];
+        if (b.pc != from[i] || b.next != to[i] || b.lo != lo[i] || b.hi != hi[i]
+            || b.taken != (to[i] != from[i] + 1i64)) { pass 55i32; }
+        if (maps[b.next].height != b.height || maps[b.next].target != target[i]
+            || b.targets != (is (target[i] < 0i64) : 0i64 : 1i64)) { pass 56i32; }
+    }
+    pass 0i32;
+};
+
+func:branch_joins = int32() never fails {
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    string:s = "false ? 1 : 2";
+    Chunk:c = raw compile(@h, s);
+    if ((raw verify(@c, @h, s.len)) != 1i64 || c.instructions.count != 6i64
+        || c.instructions[1i64].op != Op.JumpFalse || c.instructions[1i64].operand != 4i64
+        || c.instructions[3i64].op != Op.Jump || c.instructions[3i64].operand != 5i64) { pass 57i32; }
+    // One path reaches the false arm with an extra operand.
+    c.instructions[3i64].operand = 4i64;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 58i32; }
+    c.instructions[3i64].operand = 0i64;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 59i32; }
+    c.instructions[3i64].operand = 5i64;
+    c.instructions[1i64].operand = -1i64;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 60i32; }
+    c.instructions[1i64].operand = 6i64;
+    Diagnostic:bad = raw no_error();
+    discard(raw execute(@c, @h, s.len, false, @bad));
+    if (bad.code != INTERNAL || h.work.instructions != 0i64) { pass 61i32; }
+
+    // A compatible backedge can run only up to the exact budget.
+    c.instructions[1i64].operand = 0i64;
+    h.work = raw new_work(9i64);
+    BranchTrace:trace = raw branch_trace(2i64);
+    Diagnostic:d = raw no_error();
+    discard(raw execute_traced(@c, @h, s.len, false, @d, @trace));
+    if (d.code != LIMIT_ERROR || d.offset != 6i64 || h.work.used != 9i64 || h.work.instructions != 9i64
+        || !trace.truncated || trace.steps.count != 2i64 || trace.steps[1i64].next != 0i64) { pass 62i32; }
+    pass 0i32;
+};
+
+func:bad_targets = int32() never fails {
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    // Two references with identical depths and distinct binding IDs at the join.
+    string:s = "let x=0,y=1; false ? x=3 : y=4";
+    Chunk:c = raw compile(@h, s);
+    if ((raw verify(@c, @h, s.len)) != 1i64 || c.instructions[8i64].op != Op.Store
+        || c.instructions[12i64].op != Op.Store) { pass 63i32; }
+    c.instructions[8i64].op = Op.Jump;
+    c.instructions[8i64].operand = 12i64;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 64i32; }
+    string:decl = "let x=false||3; x";
+    Chunk:init = raw compile(@h, decl);
+    init.instructions[1i64].operand = 5i64;
+    if ((raw verify(@init, @h, decl.len)) != 0i64) { pass 65i32; }
+    string:source = "false && x++";
+    Chunk:u = raw compile(@h, source);
+    for (int64:i in 3i64...5i64) {
+        u.instructions[1i64].operand = i;
+        if ((raw verify(@u, @h, source.len)) != 0i64) { pass 66i32; }
+    }
+    // Unreachable instructions must still have legal operands and spans.
+    Chunk:dead = raw new_chunk();
+    drop emit(@dead, Op.Undefined, 0i64, 0i64, 1i64);
+    drop emit(@dead, Op.Jump, 3i64, 0i64, 1i64);
+    drop emit(@dead, Op.Jump, 0i64, 0i64, 1i64);
+    drop emit(@dead, Op.End, 0i64, 1i64, 1i64);
+    List<StackMap>:maps = raw list_init::<StackMap>(4i64);
+    if ((raw verify_maps(@dead, @h, 1i64, @maps)) != 1i64 || maps[2i64].height != -1i64) { pass 67i32; }
+    dead.instructions[2i64].operand = -1i64;
+    if ((raw verify(@dead, @h, 1i64)) != 0i64) { pass 68i32; }
+    dead.instructions[2i64].operand = 0i64;
+    dead.instructions[2i64].hi = 2i64;
+    if ((raw verify(@dead, @h, 1i64)) != 0i64) { pass 69i32; }
+    pass 0i32;
+};
+
+func:pressure = int32(int64:refusal) never fails {
+    string:s = "let x=''; x ||= 'a'+'b'; x &&= (false ? missing : x+'!'); x ??= missing; x";
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    h.alloc.stress = true;
+    Chunk:c = raw compile(@h, s);
+    if (h.alloc.requests != 4i64) { pass 70i32; }
+    h.alloc.fail_at = refusal;
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute(@c, @h, s.len, false, @d);
+    if (refusal != 0i64) {
+        if (d.code != LIMIT_ERROR || h.alloc.requests != refusal || h.records.count != 0i64
+            || h.roots.count != 0i64 || !(raw verify_heap(@h))) { pass 71i32; }
+        h.alloc.fail_at = 0i64;
+        d = raw no_error();
+        v = raw execute(@c, @h, s.len, false, @d);
+    }
+    if (d.code != OK || v.kind != ValueKind.String || (raw unit_count(@h, v.handle)) != 3i64
+        || (raw unit_at(@h, v.handle, 2i64)) != 33i64 || h.records.count != 0i64
+        || h.roots.count != 0i64 || !(raw verify_heap(@h)) || !(raw collect_heap(@h, NO_ROOTS))
+        || h.live != 0i64 || h.aux_bytes != 0i64) { pass 72i32; }
+    pass 0i32;
+};
+
+pub func:check_branches = int32() never fails {
+    int32:status = raw skip();
+    if (status != 0i32) { pass status; }
+    status = raw paths();
+    if (status != 0i32) { pass status; }
+    status = raw branch_joins();
+    if (status != 0i32) { pass status; }
+    status = raw bad_targets();
+    if (status != 0i32) { pass status; }
+    status = raw pressure(0i64);
+    if (status != 0i32) { pass status; }
+    for (int64:i in 5i64...10i64) {
+        status = raw pressure(i);
+        if (status != 0i32) { pass status; }
+    }
+    pass 0i32;
+};

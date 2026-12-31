@@ -473,7 +473,7 @@ for binary in BINARIES:
 
 # One fresh Script context per source. Capture both the last nonempty
 # completion and the exact order of effects, including effects before throws.
-binding_reference = """
+effect_reference = """
 const { Script } = require('node:vm');
 const { inspect } = require('node:util');
 const inputs = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
@@ -487,6 +487,20 @@ console.log(JSON.stringify(inputs.map(source => {
     return [out.map(x => x + '\\n').join(''), error];
 })));
 """
+
+
+def compare_effects(label, programs):
+    answers = json.loads(subprocess.check_output(
+        ["node", "-e", effect_reference], input=json.dumps(programs).encode(), timeout=15))
+    for binary in BINARIES:
+        for source, (expected, error) in zip(programs, answers, strict=True):
+            p = subprocess.run([binary, "--gc-stress", "-p", source], capture_output=True, timeout=5)
+            if (p.stdout != expected.encode() or p.returncode != int(error is not None)
+                    or (error is None and p.stderr) or (error and f": {error}: ".encode() not in p.stderr)):
+                raise AssertionError((binary, source, expected, error, p))
+        print(binary, len(programs), label, "completions, effects and error classes agree under forced GC")
+
+
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
     for expr in ("x++", "--x", "++(x)", "(x)--", "x+=x++", "x*=(x=3)", "x+=(x=5n)", "x=(x++,x)"):
@@ -536,13 +550,42 @@ for _ in range(700):
     shadow = binding_rng.choice("xyz")
     bindings.append(f"{prefix}{decl} x={x}, y={y}, z={z}; {{let {shadow}=1; {binding_expr(3)};}} "
                     f"{binding_expr(4)}; console.log(x); console.log(y); z")
+compare_effects("binding", bindings)
 
-answers = json.loads(subprocess.check_output(
-    ["node", "-e", binding_reference], input=json.dumps(bindings).encode(), timeout=15))
-for binary in BINARIES:
-    for source, (expected, error) in zip(bindings, answers, strict=True):
-        p = subprocess.run([binary, "--gc-stress", "-p", source], capture_output=True, timeout=5)
-        if (p.stdout != expected.encode() or p.returncode != int(error is not None)
-                or (error is None and p.stderr) or (error and f": {error}: ".encode() not in p.stderr)):
-            raise AssertionError((binary, source, expected, error, p))
-    print(binary, len(bindings), "binding completions, effects and error classes agree under forced GC")
+# Check both the expression result and the state left by the selected
+# arm. An error after a log must preserve just the prefix of that trace.
+branches = []
+branch_atoms = ("true", "false", "null", "undefined", "-0", "7", "NaN", "Infinity", "0n", "1n<<80n",
+                "''", "'0'", "'🌍'", "'a'+'b'", "-1n")
+for start in branch_atoms:
+    for op in ("&&", "||", "??"):
+        for rhs in ("0", "11n", "missing", "1n/0n", "1n+1"):
+            right = f"(console.log('right'), {rhs})"
+            for decl, token in (("let", op), ("let", op + "="), ("const", op + "=")):
+                branches.append(f"{decl} x={start}; console.log(x); console.log(x {token} {right}); x")
+        branches.append(f"let x={start}; x {op}= (console.log(x), x=4, x++); x")
+    for arm in ("missing", "0n", "-0", "'text'"):
+        branches.append(f"let x={start}; (console.log('test'), x) ? (console.log('yes'), {arm})"
+                        " : (console.log('no'), x)")
+
+branch_rng = random.Random(403)
+
+
+def branch_expr(depth):
+    name = branch_rng.choice("xyz")
+    if not depth:
+        return branch_rng.choice((name, f"({name}++)", f"({name}=1)", f"(console.log({name}), {name})",
+                                  "missing", "false", "null", "true", "undefined", "1n", "-0", "'a'+'b'"))
+    op = branch_rng.choice(("&&", "||", "??", "&&=", "||=", "??=", "?:", "?:", ",", "+"))
+    left = name if op.endswith("=") else branch_expr(depth - 1)
+    right = branch_expr(depth - 1)
+    if op == "?:":
+        return f"({left} ? {right} : {branch_expr(depth - 1)})"
+    return f"({left} {op} {right})"
+
+
+for _ in range(500):
+    x, y, z = branch_rng.choices(branch_atoms, k=3)
+    branches.append(f"let x={x}, y={y}; const z={z}; const result={branch_expr(4)}; "
+                    "console.log(x); console.log(y); console.log(typeof result); result")
+compare_effects("branch", branches)

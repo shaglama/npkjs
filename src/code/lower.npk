@@ -77,12 +77,25 @@ func:operator_code = Op?(string:s, Node:n) never fails {
     }
 };
 
+func:logical_code = Op?(Kind:k) never fails {
+    pick (k) {
+        (Kind.And) { pass Op.And; },
+        (Kind.Or) { pass Op.Or; },
+        (Kind.Coalesce) { pass Op.Coalesce; },
+        (Kind.AndAssign) { pass Op.AndAssign; },
+        (Kind.OrAssign) { pass Op.OrAssign; },
+        (Kind.CoalesceAssign) { pass Op.CoalesceAssign; },
+        (*) { pass NIL; }
+    }
+};
+
 #[derive(Copy)]
-enum:Role = { Value; Assign; Modify; Query; Console; Hidden; Log; Unsupported; };
+enum:Role = { Value; Assign; Modify; Query; Console; Hidden; Log; Branch; Unsupported; };
 
 struct:Emission = {
     List<Role>:roles;
-    buffer:pop;
+    List<int64>:after;
+    List<int64>:pending;
     int64:cursor;
     int64:completion;
 };
@@ -91,14 +104,22 @@ struct:Emission = {
 // reference. Classify first to keep emission iterative on long spines.
 func:classify = Emission(Script->:p, string:s) never fails {
     Emission:e = Emission{ roles: raw list_init::<Role>(p.nodes.count),
-        pop: buffer_new(p.nodes.count), cursor: 0i64, completion: -1i64 };
+        after: raw list_init::<int64>(p.nodes.count), pending: raw list_init::<int64>(4i64),
+        cursor: 0i64, completion: -1i64 };
     for (int64:i in 0i64...p.nodes.count) {
         Node:n = p.nodes[i];
         drop list_push(@e.roles, Role.Value);
-        e.pop[i] = 0u8;
-        if (n.kind == Expr.Sequence) {
-            e.pop[n.left] = 1u8;
-        } else if (raw console_call(p, s, n)) {
+        drop list_push(@e.after, -1i64);
+        // Mark the last node of each left subtree. Its parent knows
+        // which instruction goes between it and the next subtree.
+        if (n.kind == Expr.Sequence || n.kind == Expr.Branches) {
+            e.after[n.left] = i;
+        } else if (n.kind == Expr.Conditional || ((n.kind == Expr.Binary || n.kind == Expr.Assignment)
+            && (raw logical_code(n.token.kind)) != NIL)) {
+            e.after[n.left] = i;
+            e.roles[i] = Role.Branch;
+        }
+        if (raw console_call(p, s, n)) {
             e.roles[p.nodes[n.left].left] = Role.Console;
             e.roles[n.left] = Role.Hidden;
             e.roles[i] = Role.Log;
@@ -178,8 +199,30 @@ func:emit_name = NIL(Script->:p, Chunk->:c, string:s, Token:t, int64:scope, Role
     pass NIL;
 };
 
+func:patch_end = NIL(Chunk->:c, Emission->:e) never fails {
+    int64:pc = raw list_pop(@e.pending);
+    c.instructions[pc].operand = c.instructions.count;
+    pass NIL;
+};
+
+// Branches nest in postorder. At ':' the jump over the false arm
+// replaces the pending '?' whose destination is now known.
+func:between = NIL(Chunk->:c, Emission->:e, Node:parent, Token:left) never fails {
+    if (parent.kind == Expr.Sequence) { pass raw emit(c, Op.Pop, 0i64, left.lo, left.hi); }
+    Token:t = parent.token;
+    int64:pc = c.instructions.count;
+    Op:op;
+    if (parent.kind == Expr.Conditional) { op = Op.JumpFalse; }
+    else if (parent.kind == Expr.Branches) { op = Op.Jump; }
+    else { op = (raw logical_code(t.kind)) ??! Unreachable; }
+    drop emit(c, op, -1i64, t.lo, t.hi);
+    if (op == Op.Jump) { drop patch_end(c, e); }
+    drop list_push(@e.pending, pc);
+    pass NIL;
+};
+
 // Expressions occupy consecutive postorder ranges even across multiple
-// declarators. A comma discards the left value before the RHS runs.
+// declarators. Both arms must compile before any guest effect.
 func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e,
     int64:scope, int64:root) never fails {
     for (int64:i in e.cursor...root + 1i64) {
@@ -243,6 +286,10 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e,
             drop emit_name(p, c, s, t, scope, role);
             if (p.diag.code != OK) { pass NIL; }
             output = false;
+        } else if (role == Role.Branch) {
+            if (n.kind == Expr.Assignment) { drop emit(c, Op.Store, 0i64, t.lo, t.hi); }
+            drop patch_end(c, e);
+            output = false;
         } else if (n.kind == Expr.Assignment) {
             if (t.kind != Kind.Assign) {
                 Op?:code = raw operator_code(s, n);
@@ -265,8 +312,9 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e,
             output = false;
         } else { pass raw diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token"); }
         if (output) { drop emit(c, op, arg, t.lo, t.hi); }
-        if (e.pop[i] != 0u8) { drop emit(c, Op.Pop, 0i64, t.lo, t.hi); }
+        if (e.after[i] >= 0i64) { drop between(c, e, p.nodes[e.after[i]], t); }
     }
+    if (e.pending.count != 0i64) { pass raw diagnose(@p.diag, INTERNAL, p.nodes[root].token.lo, "open branch"); }
     e.cursor = root + 1i64;
     pass NIL;
 };

@@ -1,0 +1,19 @@
+mod:compile;
+
+use "../../src/contracts.npk".*;
+use "../../src/code/chunk.npk".*;
+use "../../src/code/lower.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/syntax/tree.npk".*;
+use "../../src/syntax/parse.npk".*;
+
+// Discard the entire syntax arena before verification or execution.
+pub func:compile = Chunk(Heap->:h, string:s) never fails {
+    Script:p = raw new_script();
+    Chunk:c = raw new_chunk();
+    drop parse_script(@p, s);
+    if (p.diag.code != OK) { !!! Unreachable; }
+    drop lower_script(@p, @c, h, s);
+    if (p.diag.code != OK) { !!! Unreachable; }
+    pass move(c);
+};

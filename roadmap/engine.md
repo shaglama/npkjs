@@ -47,13 +47,27 @@ The current instruction record contains an opcode, one signed operand and a span
 | `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Power` | a b → result | Pop right then left. Apply primitive conversions in source order. |
 | `BitAnd`, `BitOr`, `BitXor`, `ShiftLeft`, `ShiftRight`, `UnsignedShiftRight` | a b → result | Use 32-bit patterns for Numbers. Preserve arbitrary precision for BigInts. |
 | `Equal`, `NotEqual`, `StrictEqual`, `StrictNotEqual`, `Less`, `Greater`, `LessEq`, `GreaterEq` | a b → Boolean | Compare after evaluating both operands. |
+| `Jump p` | unchanged | Transfer to PC p. |
+| `JumpFalse p` | test → empty | Consume the test on both paths. Transfer to p when falsy. |
+| `And p`, `Or p`, `Coalesce p` | a → a or empty | Jump with a intact when falsy, truthy or non-nullish respectively. Otherwise drop a and fall through. |
+| `AndAssign p`, `OrAssign p`, `CoalesceAssign p` | a → a or empty | Same choice. Drop the read reference on the jump. Retain it for `Store` on fallthrough. |
 | `Log n` | n values → undefined | Temporary first-program intrinsic, replaced by normal property lookup and call in 05.02. |
 | `Pop` | a → empty | Drop a displaced completion, a `var` initializer result or the left side of a comma. |
 | `End` | a → empty | Terminal instruction, returns script completion. Empty input supplies undefined. |
 
 For `2 + 3 * 4` emit three constants, `Mul Add End`. Peak operand depth is three. For `x += y` emit `Target x`, `Read`, `Load y`, `Add` and `Store`. The [verifier](../src/code/chunk.npk) checks ordered layout links, visible bindings, lexical initialization instructions, balanced blocks and nested targets. Each target saves the current operand depth. Its right side can consume only operands above that depth. No target can cross a block boundary or survive `End`. A declaration may run with a previous expression completion still on the stack.
 
-Branches later add short-circuit joins and exception edges. A worklist verifies every operand and target, requires equal stack heights and compatible handler state at merges, rejects underflow, fallthrough past the end and excessive depth, and computes a maximum. Validate malformed unreachable instructions structurally too. Never run a rejected chunk. Report verifier failure on internally emitted code as a defect, never as a user syntax error.
+### Branch verification and tracing
+
+[Lowering](../src/code/lower.npk) marks the final node of each left subtree that needs an intervening instruction. Pending branch PCs nest in a stack. For `a ? b : c` the question mark emits `JumpFalse`. At the colon emit `Jump` over c and set the first destination to the start of c. Patch the second destination after c. For logical assignment the guard follows `Target` and `Read` and skips past `Store`. Source spans identify the operator responsible for each transfer.
+
+The [structural pass](../src/code/chunk.npk) checks all instruction spans, operands, branch destinations, scope nesting and initialization sites, even in unreachable code. Each `Enter`, `Leave` or `Init` starts a new region after that instruction. Expression jumps can land on such an instruction but cannot bypass or repeat it. They also cannot enter an update, logical assignment guard, `Read` or the second half of a direct `typeof` query. Statement jumps in 04.04 will need explicit scope and completion handling.
+
+The worklist starts with zero operands and no pending references. Each PC gets one entry map. Height −1 denotes unreachable code. A target index names the `Target` or `Read` instruction that produced the current reference. Following its entry map recovers the saved base and preceding state. Every later edge to that PC must agree on height and the same reference chain. This keeps the maps linear in the size of the chunk. Check underflow on each reachable path and reserve the maximum operand depth. Report verifier failure as an engine defect before any guest effect.
+
+The [VM](../src/vm/run.npk) charges each dispatched instruction, including every backward jump. The internal `execute_traced` entry point accepts a bounded branch trace. Each event records the source span, PC, selected successor, taken flag and outgoing operand and reference depths. The trace holds no guest values. A full trace marks truncation and execution continues. [Tests](../tests/unit/branches.npk) compare actual transfers to the verifier maps.
+
+### Frames and completions
 
 Frames store realm, function, PC, stack base, environment, receiver, new target and handler depth. A VM loop advances explicit frames, including when getters, proxies, coercions and built-ins re-enter. Carry continuation state across nested calls. Use explicit completions for normal, return, throw, break and continue with optional value and label. Distinguish empty completion from undefined. `finally` saves the pending completion, which an abrupt finalizer supersedes. Suspending a generator or async function saves its stack segment, handlers and resume mode. Primitive operations report language errors as throw completions. An out-of-budget result goes directly to the host. Do not convert Nitpick traps into catchable JavaScript errors.
 
@@ -110,7 +124,7 @@ Each execution has a [work counter](../src/work.npk) on its heap. Check a charge
 | --- | --- |
 | Literal conversion | One per source byte of a Number or BigInt token, including prefixes, separators and suffixes. One per cooked UTF-16 unit for strings, including atom hits. |
 | Environment entry | One per record and one per distinct binding slot. A failed second entry preserves charges for the first. |
-| Verified bytecode | One before each instruction, including `Pop`, logging and `End`. Stop at its span before performing effects if this charge fails. |
+| Verified bytecode | One before each executed instruction, including jumps, `Pop`, logging and `End`. Literal conversion is charged even for skipped code. Stop at its span before performing effects if this charge fails. |
 | String operations | One per input UTF-16 unit for numeric conversion, per input byte for UTF-8 interning and per output unit for slicing or joining. Charge a comparison for the shorter string. |
 | Number operations | Fixed-width arithmetic is covered by the instruction. Number exponentiation adds 64 for the bounded kernel. Comparing a finite Number and BigInt adds 35 for the maximum number of 30-bit digits. |
 | BigInt operations | Charge initialized output and scratch limbs. Binary operations that compute a new magnitude also pay for both input lengths. Compare two BigInts for the shorter limb count. |
