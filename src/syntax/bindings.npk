@@ -47,19 +47,25 @@ func:restricted_binding = bool(string:w) never fails {
     pass raw strict_reserved(w) || string_equals(w, "eval") || string_equals(w, "arguments");
 };
 
-// Only simple parameters are supported. A body directive can make the
-// function name and the entire parameter list subject to strict rules.
+// An initializer is an AssignmentExpression with In enabled, even
+// when the surrounding function expression is in a for header.
 pub func:parameters = int64(Script->:p, string:s) never fails {
     Chain:args = raw new_chain();
     if (!(raw expect(p, s, Kind.LParen, Goal.Div, "expected '('"))) { pass -1i64; }
     while (p.diag.code == OK && p.look.kind != Kind.RParen) decreases s.len - p.look.lo {
         Token:t = p.look;
         if (!(raw binding_name(p, s, false))) { pass -1i64; }
+        int64:init = -1i64;
         if (p.look.kind == Kind.Assign) {
-            drop diagnose(@p.diag, UNSUPPORTED, p.look.lo, "unsupported parameter default");
-            pass -1i64;
+            if (p.statement_depth > MAX_DEPTH) {
+                drop diagnose(@p.diag, LIMIT_ERROR, p.look.lo, "statement nesting exceeds 128");
+                pass -1i64;
+            }
+            drop advance(p, s, Goal.RegExp);
+            init = raw value_expr(p, s, ASSIGNMENT, true);
+            if (p.diag.code != OK) { pass -1i64; }
         }
-        int64:id = raw statement_node(p, Stmt.Binding, t, -1i64, -1i64, -1i64);
+        int64:id = raw statement_node(p, Stmt.Binding, t, init, -1i64, -1i64);
         drop append_stmt(p, @args, id);
         if (p.look.kind != Kind.Comma) { break; }
         drop advance(p, s, Goal.Div);

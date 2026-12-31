@@ -205,7 +205,8 @@ func:global_slot = int64(Plan->:q, string:s, Token:t, string:w, int64:nodes) nev
     int64:k = raw binding_bucket(q, s, GLOBAL_OBJECT, w, raw name_hash(w));
     if (q.index[k] >= 0i64) { pass q.index[k]; }
     int64:id = raw append_binding(q, Binding{ kind: raw global_kind(w), token: t,
-        owner: GLOBAL_OBJECT, slot: -1i64, next: -1i64, declaration: -1i64, function: -1i64, argument: -1i64, cell: -1i64 });
+        owner: GLOBAL_OBJECT, slot: -1i64, next: -1i64, declaration: -1i64, function: -1i64, argument: -1i64,
+        copy_from: -1i64, cell: -1i64 });
     q.index[k] = id;
     pass id;
 };
@@ -315,10 +316,10 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e,
             drop list_push(@c.constants, (raw reference_value(ValueKind.String, ref)) ??! Unreachable);
         } else if (n.kind == Expr.Reference) {
             // An implicit arguments object shadows even an outer binding.
-            int64:fn = p.plan.scopes[n.left].variable;
+            int64:fn = raw activation(@p.plan, n.left);
             if (fn != GLOBAL_OBJECT && string_equals(raw name_value(s, t), "arguments")) {
-                if (n.right < 0i64 || p.plan.scopes[p.plan.bindings[n.right].owner].variable != fn
-                    || p.plan.bindings[n.right].kind == BindingKind.Var) {
+                if (n.right < 0i64 || (raw activation(@p.plan, p.plan.bindings[n.right].owner)) != fn
+                    || (p.plan.bindings[n.right].kind == BindingKind.Var && p.plan.bindings[n.right].copy_from < 0i64)) {
                     pass raw diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported arguments object");
                 }
             }
@@ -435,6 +436,29 @@ func:statements = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, i
     pass NIL;
 };
 
+// Parameter expressions run in source order in the callee. Each
+// defined argument skips exactly its own default and joins at Init.
+func:parameter_code = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e,
+    Statement:fn, Statement:body) never fails {
+    int64:id = fn.b;
+    while (id >= 0i64) decreases p.statements.count - id {
+        Statement:b = p.statements[id];
+        Token:t = b.token;
+        drop emit(c, Op.Argument, b.binding, t.lo, t.hi);
+        if (b.a >= 0i64) {
+            int64:guard = c.instructions.count;
+            drop emit(c, Op.IfDefined, -1i64, t.lo, t.hi);
+            drop expression(p, c, h, s, e, b.a);
+            if (p.diag.code != OK) { pass NIL; }
+            c.instructions[guard].operand = c.instructions.count;
+        }
+        drop emit(c, Op.Init, b.binding, t.lo, t.hi);
+        id = b.next;
+    }
+    drop emit(c, Op.StartBody, body.scope, body.token.lo, body.token.hi);
+    pass NIL;
+};
+
 pub func:lower_script = NIL(Script->:p, Chunk->:c, Heap->:h, string:s) never fails {
     drop copy_layouts(p, c, s);
     if (p.diag.code != OK) { pass NIL; }
@@ -462,6 +486,10 @@ pub func:lower_script = NIL(Script->:p, Chunk->:c, Heap->:h, string:s) never fai
         }
         c.bodies[body.scope] = BodyCode{ pc: c.instructions.count, parameters: count };
         drop emit(c, Op.Body, body.scope, fn.token.lo, fn.token.hi);
+        if (raw separate_vars(@c.plan, fn.scope)) {
+            drop parameter_code(p, c, h, s, @e, fn, body);
+            if (p.diag.code != OK) { pass NIL; }
+        }
         drop statements(p, c, h, s, @e, body.a);
         if (p.diag.code != OK) { pass NIL; }
         drop emit(c, Op.Undefined, 0i64, body.token.lo, body.token.hi);

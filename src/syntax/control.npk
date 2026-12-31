@@ -16,10 +16,11 @@ pub struct:Control = {
     int64:switches;
     int64:label_base;
     bool:can_return;
+    bool:non_simple;
 };
 
 pub func:context = Control(Script->:p, bool:can_return) never fails {
-    pass Control{ loops: 0i64, switches: 0i64, label_base: p.labels.count, can_return: can_return };
+    pass Control{ loops: 0i64, switches: 0i64, label_base: p.labels.count, can_return: can_return, non_simple: false };
 };
 
 pub func:can_end = bool(Token:t) never fails {
