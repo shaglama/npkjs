@@ -10,6 +10,7 @@ from arguments import check_arguments
 from arrows import check_arrows
 from branches import check_branches
 from control import check_control
+from exceptions import check_exceptions
 from functions import check_functions
 from limits import check_demo, check_limits
 from parameters import check_parameters
@@ -53,6 +54,7 @@ def fail(source, col, reason, code=1, category="SyntaxError", output=b""):
 
 with tempfile.TemporaryDirectory(dir="build") as directory:
     work = Path(directory).resolve()
+    check_exceptions(check, fail)
     check_arrows(check, fail)
     check_receivers(check, fail)
     check_arguments(check, fail)
@@ -171,7 +173,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check(["-p", "console.log(7); let x=3"], b"7\nundefined\n")
     check(["-p", "console.log(7); if(false) console.log(9)"], b"7\nundefined\n")
     check(["-p", "console.log(7); a:;"], b"7\nundefined\n")
-    for stmt in ("debugger", "throw 0", "for (x in y);", "for (x of y);"):
+    for stmt in ("debugger", "for (x in y);", "for (x of y);"):
         fail("console.log(7); " + stmt, 17, "unsupported statement", 4, "Unsupported")
     for start, stop in (("{", "}"), ("if(x)", ""), ("function f(){", "}"), ("while(1)", "")):
         check(["--check", "-"], data=(start * 128 + ";" + stop * 128).encode())

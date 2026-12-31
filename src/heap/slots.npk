@@ -1,6 +1,7 @@
 mod:slots;
 
 use "../work.npk".*;
+use "../contracts.npk".*;
 use "../value/value.npk".*;
 use "../value/limbs.npk".*;
 
@@ -40,7 +41,7 @@ pub struct:Elements = { IndexedKind:kind; int64:length; List<Element>:items; };
 pub enum:Fields = {
     Indexed(Elements);
     None; Strong(List<Value>); Name(Identity); BigInt(Integer);
-    Closure(Closure); Context(CapturedScope); Captured(Value);
+    Closure(Closure); Context(CapturedScope); Captured(Value); Exception(Diagnostic);
 };
 
 pub func:identity_of = Identity(Fields:f) never fails {
@@ -353,6 +354,7 @@ func:reserve_aux = bool(Heap->:h, int64:i, int64:extra) never fails {
 pub func:field_count = int64(Fields:f) never fails {
     pick (f) {
         (Fields.Indexed(a)) { pass a.items.count; },
+        (Fields.Exception(info)) { pass 0i64; },
         (Fields.Closure(fn)) { pass 1i64; },
         (Fields.Context(ctx)) { pass ctx.links.count; },
         (Fields.Captured(v)) { pass 1i64; },
@@ -366,6 +368,7 @@ pub func:field_count = int64(Fields:f) never fails {
 pub func:field_at = Value(Fields:f, int64:i) never fails {
     pick (f) {
         (Fields.Indexed(a)) { pass a.items[i].value; },
+        (Fields.Exception(info)) { !!! Unreachable; },
         (Fields.Closure(fn)) { pass fn.outer; },
         (Fields.Context(ctx)) { pass ctx.links[i]; },
         (Fields.Captured(v)) { pass v; },
@@ -382,6 +385,21 @@ pub func:field_at = Value(Fields:f, int64:i) never fails {
 pub func:valid_value = bool(Heap->:h, Value:v) never fails {
     if (!(raw is_reference_kind(v.kind))) { pass raw absent_handle(v.handle); }
     pass (raw slot_index(h, v.handle, v.kind)) >= 0i64;
+};
+
+// Only VM-generated errors have a saved diagnostic. Reading it never
+// performs property lookup or calls guest code.
+pub func:exception_info = bool(Heap->:h, Value:v, Diagnostic->:d) never fails {
+    if (v.kind != ValueKind.Object) { pass false; }
+    int64:i = raw slot_index(h, v.handle, ValueKind.Object);
+    if (i < 0i64) { pass false; }
+    pick (h.cells[i].fields) {
+        (Fields.Exception(info)) {
+            drop uncaught(d, info.guest, info.offset, info.message);
+            pass true;
+        },
+        (*) { pass false; }
+    }
 };
 
 pub func:closure_of = Closure?(Heap->:h, Value:v) never fails {

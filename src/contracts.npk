@@ -16,7 +16,17 @@ pub fixed int32:LIMIT_ERROR = 6i32;
 pub fixed int32:INTERNAL = 70i32;
 
 #[derive(Copy)]
-pub enum:GuestError = { Syntax; Type; Range; Reference; };
+pub enum:GuestError = { Syntax; Type; Range; Reference; Thrown; };
+
+pub func:guest_category = string(GuestError:kind) never fails {
+    pick (kind) {
+        (GuestError.Syntax) { pass "SyntaxError"; },
+        (GuestError.Type) { pass "TypeError"; },
+        (GuestError.Reference) { pass "ReferenceError"; },
+        (GuestError.Range) { pass "RangeError"; },
+        (GuestError.Thrown) { pass "Uncaught"; }
+    }
+};
 
 pub struct:Diagnostic = {
     GuestError:guest;
