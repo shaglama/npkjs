@@ -1,0 +1,200 @@
+mod:descriptors;
+
+use "../../src/object/property.npk".*;
+use "../../src/object/descriptor.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/value/big_text.npk".*;
+use "../../src/value/symbol.npk".*;
+use "../../src/work.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/allocate.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/utf16.npk".*;
+use "../../src/heap/verify.npk".*;
+
+func:refused = bool(Definition:r) never fails {
+    pass r.status == ValueStatus.Ok && r.property == NIL;
+};
+
+func:accepted = Descriptor(Definition:r) never fails {
+    if (r.status != ValueStatus.Ok) { !!! Unreachable; }
+    pass raw describe_property(r.property ??! Unreachable);
+};
+
+func:failed = bool(Definition:r, ValueStatus:status) never fails {
+    pass r.status == status && r.property == NIL;
+};
+
+func:check_updates = int32() never fails {
+    Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
+    Descriptor:d = EMPTY_DESCRIPTOR;
+    d.writable = true;
+    d.enumerable = true;
+    Definition:initial = raw validate_descriptor(@h, NIL, true, d);
+    if ((raw accepted(initial)).value.kind != ValueKind.Undefined) { pass 1i32; }
+    // A non-extensible owner can still update its existing property.
+    d = EMPTY_DESCRIPTOR;
+    d.value = raw number_value(7.0f64);
+    if (!(raw refused(raw validate_descriptor(@h, NIL, false, d)))) { pass 2i32; }
+    Definition:updated = raw validate_descriptor(@h, initial.property, false, d);
+    Descriptor:after = raw accepted(updated);
+    if (!(after.writable ??! Unreachable) || !(after.enumerable ??! Unreachable)
+        || after.value.number != 7.0f64) { pass 3i32; }
+    d.writable = false;
+    d.value = UNDEFINED;
+    Definition:frozen = raw validate_descriptor(@h, updated.property, false, d);
+    after = raw accepted(frozen);
+    if ((after.writable ??! Unreachable) || after.value.kind != ValueKind.Undefined) { pass 4i32; }
+    d = EMPTY_DESCRIPTOR;
+    d.writable = true;
+    if (!(raw refused(raw validate_descriptor(@h, frozen.property, true, d)))) { pass 5i32; }
+    d = EMPTY_DESCRIPTOR;
+    d.enumerable = false;
+    if (!(raw refused(raw validate_descriptor(@h, initial.property, true, d)))) { pass 6i32; }
+    d = EMPTY_DESCRIPTOR;
+    d.configurable = true;
+    if (!(raw refused(raw validate_descriptor(@h, initial.property, true, d)))) { pass 7i32; }
+    d = EMPTY_DESCRIPTOR;
+    d.setter = UNDEFINED;
+    if (!(raw refused(raw validate_descriptor(@h, initial.property, true, d)))) { pass 8i32; }
+    after = raw accepted(raw validate_descriptor(@h, NIL, true, EMPTY_DESCRIPTOR));
+    if (after.value.kind != ValueKind.Undefined || (after.writable ??! Unreachable)
+        || (after.enumerable ??! Unreachable) || (after.configurable ??! Unreachable)
+        || after.getter.kind != ValueKind.AbsentField || after.setter.kind != ValueKind.AbsentField) { pass 9i32; }
+    pass 0i32;
+};
+
+func:check_accessors = int32() never fails {
+    Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
+    Value:get = (raw allocate_builtin(@h, NO_ROOTS, Builtin.Eval)).value;
+    int32:owner = raw issue_code(@h);
+    Value:set = (raw allocate_closure(@h, NO_ROOTS, owner, 1i64, UNDEFINED)).value;
+    Value:other = (raw allocate_closure(@h, NO_ROOTS, owner, 1i64, UNDEFINED)).value;
+    Descriptor:d = EMPTY_DESCRIPTOR;
+    d.value = JS_NULL;
+    d.writable = true;
+    d.enumerable = true;
+    d.configurable = true;
+    Definition:start = raw validate_descriptor(@h, NIL, true, d);
+    d = EMPTY_DESCRIPTOR;
+    d.getter = get;
+    Definition:converted = raw validate_descriptor(@h, start.property, false, d);
+    Descriptor:after = raw accepted(converted);
+    if (after.getter.handle.slot.index != get.handle.slot.index || after.setter.kind != ValueKind.Undefined
+        || after.writable != NIL || after.value.kind != ValueKind.AbsentField
+        || !(after.enumerable ??! Unreachable) || !(after.configurable ??! Unreachable)) { pass 11i32; }
+    d = EMPTY_DESCRIPTOR;
+    d.writable = false;
+    after = raw accepted(raw validate_descriptor(@h, converted.property, false, d));
+    if (after.getter.kind != ValueKind.AbsentField || after.setter.kind != ValueKind.AbsentField
+        || after.value.kind != ValueKind.Undefined || (after.writable ??! Unreachable)
+        || !(after.enumerable ??! Unreachable) || !(after.configurable ??! Unreachable)) { pass 12i32; }
+    d = EMPTY_DESCRIPTOR;
+    d.setter = set;
+    Definition:both = raw validate_descriptor(@h, converted.property, false, d);
+    d = EMPTY_DESCRIPTOR;
+    d.getter = UNDEFINED;
+    after = raw accepted(raw validate_descriptor(@h, both.property, true, d));
+    if (after.getter.kind != ValueKind.Undefined || after.setter.handle.slot.index != set.handle.slot.index) { pass 13i32; }
+    d = EMPTY_DESCRIPTOR;
+    d.configurable = false;
+    Definition:locked = raw validate_descriptor(@h, both.property, false, d);
+    after = raw accepted(locked);
+    if ((after.configurable ??! Unreachable) || after.getter.handle.slot.index != get.handle.slot.index
+        || after.setter.handle.slot.index != set.handle.slot.index) { pass 14i32; }
+    d = EMPTY_DESCRIPTOR;
+    d.getter = get;
+    d.setter = set;
+    if ((raw validate_descriptor(@h, locked.property, false, d)).property == NIL) { pass 15i32; }
+    // Two closures of the same body still have distinct identities.
+    d.setter = other;
+    if (!(raw refused(raw validate_descriptor(@h, locked.property, false, d)))) { pass 16i32; }
+    d.getter = UNDEFINED;
+    d.setter = set;
+    if (!(raw refused(raw validate_descriptor(@h, locked.property, false, d)))) { pass 17i32; }
+    d = EMPTY_DESCRIPTOR;
+    d.value = UNDEFINED;
+    if (!(raw refused(raw validate_descriptor(@h, locked.property, true, d)))) { pass 18i32; }
+    if (!(raw verify_heap(@h))) { pass 19i32; }
+    pass 0i32;
+};
+
+func:redefine_frozen = Definition(Heap->:h, Value:first, Value:second) never fails {
+    Descriptor:d = EMPTY_DESCRIPTOR;
+    d.value = first;
+    Definition:initial = raw validate_descriptor(h, NIL, true, d);
+    if (initial.property == NIL) { !!! Unreachable; }
+    d.value = second;
+    pass raw validate_descriptor(h, initial.property, true, d);
+};
+
+func:check_frozen = int32() never fails {
+    Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
+    Value:nan = raw number_value(0.0f64 / 0.0f64);
+    if ((raw redefine_frozen(@h, nan, nan)).property == NIL) { pass 21i32; }
+    if (!(raw refused(raw redefine_frozen(@h, raw number_value(0.0f64), raw number_value(-0.0f64))))) { pass 22i32; }
+    Value:s = (raw new_symbol(@h, NO_ROOTS, UNDEFINED)).value;
+    Value:t = (raw new_symbol(@h, NO_ROOTS, UNDEFINED)).value;
+    if ((raw redefine_frozen(@h, s, s)).property == NIL
+        || !(raw refused(raw redefine_frozen(@h, s, t)))) { pass 23i32; }
+    HeapHandle:ref = (raw intern_utf8(@h, NO_ROOTS, "1073741824")) ??! Unreachable;
+    HeapHandle:copy = (raw slice_string(@h, NO_ROOTS, ref, 0i64, 10i64)) ??! Unreachable;
+    Value:a = (raw reference_value(ValueKind.String, ref)) ??! Unreachable;
+    Value:b = (raw reference_value(ValueKind.String, copy)) ??! Unreachable;
+    Value:x = (raw big_from_string(@h, NO_ROOTS, a)).value;
+    Value:y = (raw big_from_string(@h, NO_ROOTS, b)).value;
+    if (ref.slot.index == copy.slot.index || x.handle.slot.index == y.handle.slot.index) { pass 24i32; }
+    int64:requests = h.alloc.requests;
+    h.alloc.stress = true;
+    h.work = raw new_work(9i64);
+    if (!(raw failed(raw redefine_frozen(@h, a, b), ValueStatus.Limit)) || h.work.used != 0i64) { pass 25i32; }
+    h.work = raw new_work(10i64);
+    Descriptor:after = raw accepted(raw redefine_frozen(@h, a, b));
+    if (after.value.handle.slot.index != ref.slot.index || h.work.used != 10i64) { pass 26i32; }
+    if (!(raw failed(raw redefine_frozen(@h, x, y), ValueStatus.Limit))) { pass 27i32; }
+    h.work = raw new_work(2i64);
+    after = raw accepted(raw redefine_frozen(@h, x, y));
+    if (after.value.handle.slot.index != x.handle.slot.index || h.work.used != 2i64
+        || h.alloc.requests != requests || !(raw verify_heap(@h))) { pass 28i32; }
+    pass 0i32;
+};
+
+func:check_invalid = int32() never fails {
+    Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
+    Descriptor:d = EMPTY_DESCRIPTOR;
+    d.getter = JS_NULL;
+    if (!(raw failed(raw validate_descriptor(@h, NIL, false, d), ValueStatus.TypeError))) { pass 31i32; }
+    d.getter = UNDEFINED;
+    d.writable = false;
+    if (!(raw failed(raw validate_descriptor(@h, NIL, true, d), ValueStatus.TypeError))) { pass 32i32; }
+    d = EMPTY_DESCRIPTOR;
+    d.setter = (raw reference_value(ValueKind.Object,
+        (raw try_slot(@h, ValueKind.Object, 0i64)) ??! Unreachable)) ??! Unreachable;
+    if (!(raw failed(raw validate_descriptor(@h, NIL, true, d), ValueStatus.TypeError))) { pass 33i32; }
+    d = EMPTY_DESCRIPTOR;
+    d.value = HOLE;
+    if (!(raw failed(raw validate_descriptor(@h, NIL, true, d), ValueStatus.Invalid))) { pass 34i32; }
+    d.value = (raw reference_value(ValueKind.String,
+        (raw try_slot(@h, ValueKind.String, 0i64)) ??! Unreachable)) ??! Unreachable;
+    if (!(raw failed(raw validate_descriptor(@h, NIL, true, d), ValueStatus.Invalid))) { pass 35i32; }
+    d = EMPTY_DESCRIPTOR;
+    d.getter = (raw allocate_builtin(@h, NO_ROOTS, Builtin.Eval)).value;
+    Definition:cached = raw validate_descriptor(@h, NIL, true, d);
+    if (cached.property == NIL || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64) { pass 36i32; }
+    if (!(raw failed(raw validate_descriptor(@h, NIL, true, d), ValueStatus.Invalid))
+        || !(raw failed(raw validate_descriptor(@h, cached.property, true, EMPTY_DESCRIPTOR), ValueStatus.Invalid))) {
+        pass 37i32;
+    }
+    if (!(raw verify_heap(@h))) { pass 38i32; }
+    pass 0i32;
+};
+
+pub func:check_descriptors = int32() never fails {
+    int32:status = raw check_updates();
+    if (status != 0i32) { pass status; }
+    status = raw check_accessors();
+    if (status != 0i32) { pass status; }
+    status = raw check_frozen();
+    if (status != 0i32) { pass status; }
+    pass raw check_invalid();
+};

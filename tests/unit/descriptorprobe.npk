@@ -1,0 +1,123 @@
+// Optional Node comparison. See descriptor_model.py for the wire format.
+mod:descriptorprobe;
+
+use "../../.tools/npk/lib/nio.npk".*;
+use "../../src/contracts.npk".*;
+use "../../src/driver/io.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/value/number.npk".*;
+use "../../src/object/property.npk".*;
+use "../../src/object/descriptor.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/allocate.npk".*;
+use "../../src/heap/verify.npk".*;
+
+func:flag = bool?(uint8:b) never fails {
+    if (b == 48u8) { pass NIL; }
+    pass b == 50u8;
+};
+
+func:decode = Descriptor?(string:s, int64:i, fixed Value[]:values) never fails {
+    for (int64:j in 0i64...6i64) {
+        uint8:b = s.ptr[i + j];
+        if (b < 48u8 || b > 57u8 || ((j == 1i64 || j >= 4i64) && b > 50u8)) { pass NIL; }
+    }
+    pass Descriptor{
+        value: values[(s.ptr[i] => int64) - 48i64], writable: raw flag(s.ptr[i + 1i64]),
+        getter: values[(s.ptr[i + 2i64] => int64) - 48i64], setter: values[(s.ptr[i + 3i64] => int64) - 48i64],
+        enumerable: raw flag(s.ptr[i + 4i64]), configurable: raw flag(s.ptr[i + 5i64])
+    };
+};
+
+func:show_flag = string(bool?:b) never fails {
+    if (b == NIL) { pass "0"; }
+    pass is (b ??! Unreachable) : "2" : "1";
+};
+
+func:show = string(Value:v, fixed Value[]:values) never fails {
+    if (v.kind == ValueKind.AbsentField) { pass "0"; }
+    if (v.kind == ValueKind.Boolean) { pass raw show_flag(v.boolean); }
+    if (v.kind == ValueKind.Undefined) { pass "3"; }
+    if (v.kind == ValueKind.Null) { pass "4"; }
+    if (v.kind == ValueKind.Object) {
+        if (v.handle.slot.index == values[5i64].handle.slot.index) { pass "5"; }
+        if (v.handle.slot.index == values[6i64].handle.slot.index) { pass "6"; }
+    }
+    if (v.kind == ValueKind.Number) {
+        NumberClass:kind = raw number_class(v.number);
+        if (kind == NumberClass.PositiveZero) { pass "7"; }
+        if (kind == NumberClass.NegativeZero) { pass "8"; }
+        if (kind == NumberClass.NaN) { pass "9"; }
+    }
+    !!! Unreachable;
+};
+
+func:encode = string(Definition:r, fixed Value[]:values) never fails {
+    if (r.status == ValueStatus.TypeError && r.property == NIL) { pass "TypeError"; }
+    if (r.status != ValueStatus.Ok) { !!! Unreachable; }
+    if (r.property == NIL) { pass "false"; }
+    Descriptor:d = raw describe_property(r.property ??! Unreachable);
+    pass (raw show(d.value, values)) + (raw show_flag(d.writable))
+        + (raw show(d.getter, values)) + (raw show(d.setter, values))
+        + (raw show_flag(d.enumerable)) + (raw show_flag(d.configurable));
+};
+
+func:main = int32(cstring[]:_~argv) {
+    string:s = "";
+    int32:status = raw load_bytes(0i32 =>! fd, @s);
+    if (status != OK) { exit status; }
+    if (s.len % 13i64 != 0i64) { exit 2i32; }
+    Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
+    Value:f = (raw allocate_builtin(@h, NO_ROOTS, Builtin.Eval)).value;
+    int32:owner = raw issue_code(@h);
+    Value:g = (raw allocate_closure(@h, NO_ROOTS, owner, 0i64, UNDEFINED)).value;
+    fixed Value[10]:values = [ABSENT_FIELD, raw boolean_value(false), raw boolean_value(true),
+        UNDEFINED, JS_NULL, f, g, raw number_value(0.0f64), raw number_value(-0.0f64),
+        raw number_value(0.0f64 / 0.0f64)];
+    int64:requests = h.alloc.requests;
+    for (int64:k in 0i64...(s.len / 13i64)) {
+        int64:i = k * 13i64;
+        if (s.ptr[i] != 48u8 && s.ptr[i] != 49u8) { exit 2i32; }
+        Descriptor?:start = raw decode(s, i + 1i64, values[0i64...10i64]);
+        Descriptor?:update = raw decode(s, i + 7i64, values[0i64...10i64]);
+        if (start == NIL || update == NIL) { exit 2i32; }
+        Property?:current = NIL;
+        // A nonempty starting record must already be complete. Check
+        // the setup before applying a proposal that might mask a defect.
+        string:prior = string_slice(s, i + 1i64, i + 7i64) ?! Unreachable;
+        if (!string_equals(prior, "000000")) {
+            Definition:r = raw validate_descriptor(@h, NIL, true, start ??! Unreachable);
+            if (r.property == NIL || !string_equals(prior, raw encode(r, values[0i64...10i64]))) { exit 2i32; }
+            current = r.property;
+        }
+        Definition:outcome = raw validate_descriptor(@h, current, s.ptr[i] == 49u8, update ??! Unreachable);
+        string:line = raw encode(outcome, values[0i64...10i64]);
+        if (!(raw send_text(raw nio_stdout_fd(), line + "\n"))) { exit IO_ERROR; }
+    }
+    if (h.alloc.requests != requests || !(raw verify_heap(@h))
+        || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64) { exit INTERNAL; }
+    exit OK;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (RequiresViolated)  { exit 83i32; },
+        (IntOverflow)       { exit 84i32; },
+        (CastRange)         { exit 91i32; },
+        (LimitViolated)     { exit 90i32; },
+        (OutOfBounds)       { exit 85i32; },
+        (DecreasesViolated) { exit 86i32; },
+        (ShiftRange)        { exit 87i32; },
+        (DivByZero)         { exit 88i32; },
+        (DivOverflow)       { exit 89i32; },
+        (HeapOom)           { exit 92i32; },
+        (HeapBadRequest)    { exit 93i32; },
+        (Unreachable)       { exit 94i32; },
+        (WildLeak)          { exit 95i32; },
+        (StackExhausted)    { exit 96i32; },
+        (MachineFault)      { exit 97i32; },
+        (*)                 { exit 99i32; }
+    }
+    exit 99i32;
+};

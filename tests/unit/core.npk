@@ -42,6 +42,7 @@ use "./symbols.npk".*;
 use "./bigints.npk".*;
 use "./coercions.npk".*;
 use "./operators.npk".*;
+use "./descriptors.npk".*;
 use "../limits/budgets.npk".*;
 use "../../src/syntax/tokens.npk".*;
 use "../../src/syntax/scan.npk".*;
@@ -120,6 +121,8 @@ func:main = int32(cstring[]:argv) {
     if (coerced != 0i32) { exit coerced; }
     int32:operators_status = raw check_operators();
     if (operators_status != 0i32) { exit operators_status; }
+    int32:descriptors_status = raw check_descriptors();
+    if (descriptors_status != 0i32) { exit (raw report(descriptors_status, "property descriptor fixture failed")); }
     int32:guest_text = raw check_guest_strings();
     if (guest_text != 0i32) { exit guest_text; }
     int32:collection_status = raw check_collection();
