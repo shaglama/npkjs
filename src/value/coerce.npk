@@ -24,7 +24,7 @@ pub enum:Conversion = {
 pub enum:Hint = { Default; Number; String; };
 
 // A well-formed handle alone does not guarantee an installed body.
-func:ready = bool(Heap->:h, Value:v) never fails {
+pub func:ready_value = bool(Heap->:h, Value:v) never fails {
     if (!(raw is_guest(v)) || !(raw valid_value(h, v))) { pass false; }
     if (v.kind == ValueKind.String) { pass (raw unit_count(h, v.handle)) >= 0i64; }
     if (v.kind == ValueKind.BigInt) { pass (raw big_shape(h, v)) != NIL; }
@@ -59,7 +59,7 @@ func:as_bigint = ValueResult(Heap->:h, RootViews:views, Value:v) never fails {
     }
     if (v.kind != ValueKind.Boolean) { pass TYPE_ERROR; }
     HeapHandle:ref = raw reserve_integer(h, views, 1i64, 0i64);
-    if (ref.slot.index == 0u32) { pass raw big_refusal(h); }
+    if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
     Integer:out = raw workspace(1i64);
     if (v.boolean) { out.words[0i64] = 1i64; out.used = 1i64; }
     pass raw finish_integer(h, ref, move(out));
@@ -107,7 +107,7 @@ func:integer_result = ValueResult(Conversion:op, flt64:x) never fails {
 // Use only after ToPrimitive, except for ToBoolean which never calls
 // guest code. Constructor-specific exceptions belong in the library.
 pub func:convert_primitive = ValueResult(Heap->:h, RootViews:views, Conversion:op, Value:v) never fails {
-    if (!(raw ready(h, v))) { pass INVALID_VALUE; }
+    if (!(raw ready_value(h, v))) { pass INVALID_VALUE; }
     if (op == Conversion.Boolean) { pass raw value_ok(raw boolean_value(raw truth(h, v))); }
     if (v.kind == ValueKind.Object) { pass INVALID_VALUE; }
     if (op == Conversion.Primitive) { pass raw value_ok(v); }
@@ -141,7 +141,7 @@ pub func:start_conversion = ConversionStep(Heap->:h, RootViews:views, Conversion
     if (v.kind != ValueKind.Object || op == Conversion.Boolean) {
         pass ConversionStep.Done(raw convert_primitive(h, views, op, v));
     }
-    if (!(raw ready(h, v))) { pass ConversionStep.Done(INVALID_VALUE); }
+    if (!(raw ready_value(h, v))) { pass ConversionStep.Done(INVALID_VALUE); }
     Hint:hint = Hint.Number;
     if (op == Conversion.Primitive) { hint = Hint.Default; }
     if (op == Conversion.String || op == Conversion.PropertyKey) { hint = Hint.String; }
@@ -162,7 +162,7 @@ pub func:finish_conversion = ValueResult(Heap->:h, RootViews:views, PrimitiveCal
     ValueResult:returned) never fails {
     if (!(raw end_roots(h, pending.scope))) { pass INVALID_VALUE; }
     if (returned.status != ValueStatus.Ok) { pass returned; }
-    if (!(raw ready(h, returned.value))) { pass INVALID_VALUE; }
+    if (!(raw ready_value(h, returned.value))) { pass INVALID_VALUE; }
     if (returned.value.kind == ValueKind.Object) { pass TYPE_ERROR; }
     pass raw convert_primitive(h, views, pending.op, returned.value);
 };

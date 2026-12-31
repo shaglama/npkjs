@@ -3,6 +3,7 @@ mod:lower;
 use "../contracts.npk".*;
 use "../value/read_number.npk".*;
 use "../value/value.npk".*;
+use "../value/big_text.npk".*;
 use "../heap/slots.npk".*;
 use "../heap/collect.npk".*;
 use "../heap/utf16.npk".*;
@@ -23,6 +24,41 @@ func:console_call = bool(Script->:p, string:s, Node:n) never fails {
     Node:base = p.nodes[member.left];
     pass base.kind == Expr.Reference && string_equals(raw name_value(s, base.token), "console")
         && string_equals(raw name_value(s, p.nodes[member.right].token), "log");
+};
+
+func:operator_code = Op?(string:s, Node:n) never fails {
+    Kind:k = n.token.kind;
+    if (n.kind == Expr.Unary) {
+        if (k == Kind.Plus) { pass Op.Pos; }
+        if (k == Kind.Minus) { pass Op.Neg; }
+        if (k == Kind.Not) { pass Op.Not; }
+        if (k == Kind.BitNot) { pass Op.BitNot; }
+        if (raw is_word(s, n.token, "void")) { pass Op.Void; }
+        pass NIL;
+    }
+    pick (k) {
+        (Kind.Plus) { pass Op.Add; },
+        (Kind.Minus) { pass Op.Sub; },
+        (Kind.Star) { pass Op.Mul; },
+        (Kind.Slash) { pass Op.Div; },
+        (Kind.Percent) { pass Op.Rem; },
+        (Kind.Power) { pass Op.Power; },
+        (Kind.BitAnd) { pass Op.BitAnd; },
+        (Kind.BitOr) { pass Op.BitOr; },
+        (Kind.BitXor) { pass Op.BitXor; },
+        (Kind.ShiftLeft) { pass Op.ShiftLeft; },
+        (Kind.ShiftRight) { pass Op.ShiftRight; },
+        (Kind.UnsignedShiftRight) { pass Op.UnsignedShiftRight; },
+        (Kind.Equal) { pass Op.Equal; },
+        (Kind.NotEqual) { pass Op.NotEqual; },
+        (Kind.StrictEqual) { pass Op.StrictEqual; },
+        (Kind.StrictNotEqual) { pass Op.StrictNotEqual; },
+        (Kind.Less) { pass Op.Less; },
+        (Kind.Greater) { pass Op.Greater; },
+        (Kind.LessEq) { pass Op.LessEq; },
+        (Kind.GreaterEq) { pass Op.GreaterEq; },
+        (*) { pass NIL; }
+    }
 };
 
 // Node IDs increase in postorder, including for long left-associated
@@ -49,9 +85,6 @@ pub func:lower_script = NIL(Script->:p, Chunk->:c, Heap->:h, string:s) never fai
             intrinsic[i] = 1u8;
         }
     }
-    // Until numeric coercion lands, refuse conversions of known strings
-    // here, before any earlier logging statement can run.
-    buffer:is_text = buffer_new(p.nodes.count);
     int64:statement = 0i64;
     for (int64:i in 0i64...p.nodes.count) {
         Node:n = p.nodes[i];
@@ -59,11 +92,26 @@ pub func:lower_script = NIL(Script->:p, Chunk->:c, Heap->:h, string:s) never fai
         Token:t = n.token;
         Op:op = Op.Const;
         int64:arg = 0i64;
-        if (n.kind == Expr.Numeric) {
-            if (t.kind == Kind.BigInt) {
-                drop diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported numeric literal");
+        if (n.kind == Expr.Keyword && raw is_word(s, t, "null")) {
+            arg = c.constants.count;
+            drop list_push(@c.constants, JS_NULL);
+        } else if (n.kind == Expr.Keyword && (raw is_word(s, t, "true") || raw is_word(s, t, "false"))) {
+            arg = c.constants.count;
+            drop list_push(@c.constants, raw boolean_value(raw is_word(s, t, "true")));
+        } else if (n.kind == Expr.Numeric && t.kind == Kind.BigInt) {
+            ValueResult:r;
+            {
+                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count], operands: NIL, realms: NIL };
+                r = raw big_from_literal(h, views, s, t);
+            }
+            if (r.status != ValueStatus.Ok || r.value.kind != ValueKind.BigInt) {
+                if (r.status == ValueStatus.Limit) { drop diagnose(@p.diag, LIMIT_ERROR, t.lo, "BigInt literal exceeds budget"); }
+                else { drop diagnose(@p.diag, INTERNAL, t.lo, "invalid BigInt literal"); }
                 pass NIL;
             }
+            arg = c.constants.count;
+            drop list_push(@c.constants, r.value);
+        } else if (n.kind == Expr.Numeric) {
             int64:start = t.lo;
             if (t.radix != 10i64 && !t.legacy) { start += 2i64; }
             flt64:value = raw number_from_digits(s, start, t.hi, t.radix);
@@ -87,31 +135,20 @@ pub func:lower_script = NIL(Script->:p, Chunk->:c, Heap->:h, string:s) never fai
             }
             arg = c.constants.count;
             drop list_push(@c.constants, (raw reference_value(ValueKind.String, ref)) ??! Unreachable);
-            is_text[i] = 1u8;
-        } else if (n.kind == Expr.Unary && t.kind == Kind.Plus) { op = Op.Pos; }
-        else if (n.kind == Expr.Unary && t.kind == Kind.Minus) { op = Op.Neg; }
-        else if (n.kind == Expr.Binary && t.kind == Kind.Star) { op = Op.Mul; }
-        else if (n.kind == Expr.Binary && t.kind == Kind.Slash) { op = Op.Div; }
-        else if (n.kind == Expr.Binary && t.kind == Kind.Percent) { op = Op.Rem; }
-        else if (n.kind == Expr.Binary && t.kind == Kind.Plus) { op = Op.Add; }
-        else if (n.kind == Expr.Binary && t.kind == Kind.Minus) { op = Op.Sub; }
-        else if (intrinsic[i] != 0u8) {
+        } else if (n.kind == Expr.Unary || n.kind == Expr.Binary) {
+            Op?:code = raw operator_code(s, n);
+            if (code == NIL) {
+                drop diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token");
+                pass NIL;
+            }
+            op = code ??! Unreachable;
+        } else if (intrinsic[i] != 0u8) {
             if (n.kind != Expr.Call) { continue; }
             op = Op.Log;
             arg = 1i64;
-        } else if (n.kind == Expr.Group) {
-            is_text[i] = is_text[n.left];
-        } else {
+        } else if (n.kind != Expr.Group) {
             drop diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token");
             pass NIL;
-        }
-        if ((n.kind == Expr.Unary && is_text[n.left] != 0u8)
-            || (n.kind == Expr.Binary && (is_text[n.left] != 0u8 || is_text[n.right] != 0u8))) {
-            if (op != Op.Add) {
-                drop diagnose(@p.diag, UNSUPPORTED, t.lo, "numeric conversion of strings");
-                pass NIL;
-            }
-            is_text[i] = 1u8;
         }
         if (n.kind != Expr.Group) { drop emit(c, op, arg, t.lo, t.hi); }
         if (i == p.roots[statement]) {

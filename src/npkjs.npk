@@ -30,7 +30,13 @@ func:run_input = int32(Input->:input) never fails {
     }
     if (p.diag.code == OK) { pass OK; }
     string:category = "InternalError";
-    if (p.diag.code == SYNTAX) { category = "SyntaxError"; }
+    if (p.diag.code == UNCAUGHT) {
+        pick (p.diag.guest) {
+            (GuestError.Syntax) { category = "SyntaxError"; },
+            (GuestError.Type) { category = "TypeError"; },
+            (GuestError.Range) { category = "RangeError"; }
+        }
+    }
     if (p.diag.code == UNSUPPORTED) { category = "Unsupported"; }
     if (p.diag.code == LIMIT_ERROR) { category = "LimitError"; }
     if (p.diag.code == IO_ERROR) { category = "InputOutputError"; }

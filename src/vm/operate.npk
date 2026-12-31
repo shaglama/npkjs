@@ -1,0 +1,143 @@
+mod:operate;
+
+use "../code/chunk.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/allocate.npk".*;
+use "../heap/utf16.npk".*;
+use "../value/value.npk".*;
+use "../value/number.npk".*;
+use "../value/integer.npk".*;
+use "../value/power.npk".*;
+use "../value/bigint.npk".*;
+use "../value/coerce.npk".*;
+use "../value/compare.npk".*;
+
+pub func:unary = ValueResult(Heap->:h, RootViews:views, Op:op, Value:v) never fails {
+    if (op == Op.Void) {
+        if (!(raw ready_value(h, v))) { pass INVALID_VALUE; }
+        pass raw value_ok(UNDEFINED);
+    }
+    if (op == Op.Not) {
+        ValueResult:b = raw convert_primitive(h, views, Conversion.Boolean, v);
+        if (b.status != ValueStatus.Ok) { pass b; }
+        pass raw value_ok(raw boolean_value(!b.value.boolean));
+    }
+    if (op == Op.Pos) { pass raw convert_primitive(h, views, Conversion.Number, v); }
+    if (op != Op.Neg && op != Op.BitNot) { pass INVALID_VALUE; }
+    ValueResult:n = raw convert_primitive(h, views, Conversion.Numeric, v);
+    if (n.status != ValueStatus.Ok) { pass n; }
+    if (n.value.kind == ValueKind.BigInt) {
+        BigUnary:kind = is (op == Op.Neg) : BigUnary.Negate : BigUnary.Not;
+        pass raw big_unary(h, views, kind, n.value);
+    }
+    if (op == Op.Neg) { pass raw value_ok(raw number_value(raw number_negate(n.value.number))); }
+    pass raw value_ok(raw number_value(-1.0f64 - (raw wrap_integer(n.value.number, 32i64, true))));
+};
+
+// At least one input is already a String. Protect both popped values
+// through conversion, then let concat_strings root the actual pair.
+func:join = ValueResult(Heap->:h, RootViews:views, Value:a, Value:b) never fails {
+    if (a.kind != ValueKind.String || b.kind != ValueKind.String) {
+        RootScope:scope = raw begin_roots(h);
+        defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
+        Value[2]:args = [a, b];
+        if (!(raw root_values(h, views, args[0i64...2i64]))) { pass raw allocation_refusal(h); }
+        bool:left = a.kind != ValueKind.String;
+        ValueResult:r = raw convert_primitive(h, views, Conversion.String, is (left) : a : b);
+        if (r.status != ValueStatus.Ok) { pass r; }
+        if (left) { a = r.value; } else { b = r.value; }
+    }
+    HeapHandle:ref = (raw concat_strings(h, views, a.handle, b.handle)) ?? NO_HANDLE;
+    if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
+    pass raw value_ok((raw reference_value(ValueKind.String, ref)) ??! Unreachable);
+};
+
+// Use nonnegative 32-bit patterns in a wider signed type. Even a left
+// shift by 31 fits. Complement before and after a negative signed right
+// shift to fill the high bits, independent of host shift conventions.
+func:bits = flt64(Op:op, flt64:x, flt64:y) never fails {
+    int64:a = (raw wrap_integer(x, 32i64, false)) =>! int64;
+    int64:b = (raw wrap_integer(y, 32i64, false)) =>! int64;
+    int64:count = b % 32i64;
+    int64:r = 0i64;
+    pick (op) {
+        (Op.BitAnd) { r = a & b; },
+        (Op.BitOr) { r = a | b; },
+        (Op.BitXor) { r = a ^ b; },
+        (Op.ShiftLeft) { r = (a << count) % 4294967296i64; },
+        (Op.ShiftRight) {
+            if (a < 2147483648i64) { r = a >> count; }
+            else { r = 4294967295i64 - ((4294967295i64 - a) >> count); }
+        },
+        (Op.UnsignedShiftRight) { pass (a >> count) =>! flt64; },
+        (*) { !!! Unreachable; }
+    }
+    if (r >= 2147483648i64) { r -= 4294967296i64; }
+    pass r =>! flt64;
+};
+
+func:numeric = ValueResult(Heap->:h, RootViews:views, Op:op, Value:a, Value:b) never fails {
+    ValueResult:left = raw convert_primitive(h, views, Conversion.Numeric, a);
+    if (left.status != ValueStatus.Ok) { pass left; }
+    ValueResult:right = raw convert_primitive(h, views, Conversion.Numeric, b);
+    if (right.status != ValueStatus.Ok) { pass right; }
+    if (left.value.kind != right.value.kind) { pass TYPE_ERROR; }
+    if (left.value.kind == ValueKind.BigInt) {
+        BigOp:kind;
+        pick (op) {
+            (Op.Add) { kind = BigOp.Add; },
+            (Op.Sub) { kind = BigOp.Subtract; },
+            (Op.Mul) { kind = BigOp.Multiply; },
+            (Op.Div) { kind = BigOp.Divide; },
+            (Op.Rem) { kind = BigOp.Remainder; },
+            (Op.Power) { kind = BigOp.Power; },
+            (Op.BitAnd) { kind = BigOp.And; },
+            (Op.BitOr) { kind = BigOp.Or; },
+            (Op.BitXor) { kind = BigOp.Xor; },
+            (Op.ShiftLeft) { kind = BigOp.LeftShift; },
+            (Op.ShiftRight) { kind = BigOp.RightShift; },
+            (Op.UnsignedShiftRight) { kind = BigOp.UnsignedRightShift; },
+            (*) { pass INVALID_VALUE; }
+        }
+        pass raw big_binary(h, views, kind, left.value, right.value);
+    }
+    flt64:x = left.value.number;
+    flt64:y = right.value.number;
+    flt64:r;
+    pick (op) {
+        (Op.Add) { r = raw number_add(x, y); },
+        (Op.Sub) { r = raw number_subtract(x, y); },
+        (Op.Mul) { r = raw number_multiply(x, y); },
+        (Op.Div) { r = raw number_divide(x, y); },
+        (Op.Rem) { r = raw number_remainder(x, y); },
+        (Op.Power) { r = raw number_power(x, y); },
+        (*) { r = raw bits(op, x, y); }
+    }
+    pass raw value_ok(raw number_value(r));
+};
+
+pub func:binary = ValueResult(Heap->:h, RootViews:views, Op:op, Value:a, Value:b) never fails {
+    if ((raw operator_arity(op)) != 2i64) { pass INVALID_VALUE; }
+    if (op == Op.Add && (a.kind == ValueKind.String || b.kind == ValueKind.String)) {
+        if (!(raw ready_value(h, a)) || !(raw ready_value(h, b))) { pass INVALID_VALUE; }
+        pass raw join(h, views, a, b);
+    }
+    Comparison:cmp;
+    pick (op) {
+        (Op.Equal) { cmp = Comparison.Loose; },
+        (Op.NotEqual) { cmp = Comparison.Loose; },
+        (Op.StrictEqual) { cmp = Comparison.Strict; },
+        (Op.StrictNotEqual) { cmp = Comparison.Strict; },
+        (Op.Less) { cmp = Comparison.Less; },
+        (Op.LessEq) { cmp = Comparison.LessEq; },
+        (Op.Greater) { cmp = Comparison.Greater; },
+        (Op.GreaterEq) { cmp = Comparison.GreaterEq; },
+        (*) { pass raw numeric(h, views, op, a, b); }
+    }
+    ValueResult:r = raw compare_values(h, views, cmp, a, b);
+    if (r.status == ValueStatus.Ok && (op == Op.NotEqual || op == Op.StrictNotEqual)) {
+        pass raw value_ok(raw boolean_value(!r.value.boolean));
+    }
+    pass r;
+};

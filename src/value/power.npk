@@ -1,0 +1,161 @@
+mod:power;
+
+use "./number.npk".*;
+use "./integer.npk".*;
+
+// The low word retains the rounding residual. This matters especially
+// when the base is close to one and the exponent is large. All products
+// in the reduced problem are small enough for the Dekker split.
+#[derive(Copy)]
+struct:Wide = { flt64:hi; flt64:lo; };
+
+fixed Wide:LN2 = Wide{ hi: 0.6931471805599453f64, lo: 2.3190468138462996e-17f64 };
+
+func:wide = Wide(flt64:x) never fails { pass Wide{ hi: x, lo: 0.0f64 }; };
+
+func:two_sum = Wide(flt64:x, flt64:y) never fails {
+    flt64:s = x + y;
+    flt64:v = s - x;
+    pass Wide{ hi: s, lo: (x - (s - v)) + (y - v) };
+};
+
+func:plus = Wide(Wide:a, Wide:b) never fails {
+    Wide:s = raw two_sum(a.hi, b.hi);
+    pass raw two_sum(s.hi, s.lo + (a.lo + b.lo));
+};
+
+func:high = flt64(flt64:x) never fails {
+    flt64:t = x * 134217729.0f64;
+    pass t - (t - x);
+};
+
+func:times = Wide(Wide:a, Wide:b) never fails {
+    flt64:x = raw high(a.hi);
+    flt64:y = raw high(b.hi);
+    flt64:u = a.hi - x;
+    flt64:v = b.hi - y;
+    flt64:p = a.hi * b.hi;
+    flt64:residual = (((x * y - p) + u * y) + x * v) + u * v;
+    pass raw two_sum(p, residual + (a.lo * b.hi + a.hi * b.lo));
+};
+
+func:quotient = Wide(Wide:a, Wide:b) never fails {
+    flt64:q = a.hi / b.hi;
+    Wide:r = raw plus(a, raw times(raw wide(-q), b));
+    pass raw two_sum(q, r.hi / b.hi);
+};
+
+// x = 2^k m with sqrt(1/2) <= m <= sqrt(2).
+#[derive(Copy)]
+struct:Reduced = { flt64:m; int64:k; };
+
+func:reduce_base = Reduced(flt64:x) never fails {
+    int64:k = 0i64;
+    while (x >= 4503599627370496.0f64) decreases 1024i64 - k { x /= 4503599627370496.0f64; k += 52i64; }
+    while (x < 1.0f64 / 4503599627370496.0f64) decreases k + 1074i64 { x *= 4503599627370496.0f64; k -= 52i64; }
+    while (x > 1.4142135623730951f64) decreases 1025i64 - k { x /= 2.0f64; k += 1i64; }
+    while (x < 0.7071067811865476f64) decreases k + 1075i64 { x *= 2.0f64; k -= 1i64; }
+    pass Reduced{ m: x, k: k };
+};
+
+// log(m) = 2 atanh((m-1)/(m+1)). The argument has magnitude < 0.172.
+// Keeping terms through z^43 bounds the discarded tail below 1e-35.
+func:log_positive = Wide(Reduced:base) never fails {
+    flt64:x = base.m;
+    Wide:z = raw quotient(raw wide(x - 1.0f64), raw two_sum(x, 1.0f64));
+    Wide:z2 = raw times(z, z);
+    Wide:sum = z;
+    Wide:term = z;
+    for (int64:i in 1i64...22i64) {
+        term = raw times(term, z2);
+        sum = raw plus(sum, raw quotient(term, raw wide((2i64 * i + 1i64) =>! flt64)));
+    }
+    pass raw plus(raw times(raw wide(base.k =>! flt64), LN2), raw plus(sum, sum));
+};
+
+// Round in units of the least subnormal before scaling, so an intermediate
+// binary64 rounding cannot move the result onto a halfway point.
+func:scaled_exp = flt64(Wide:v, int64:n) never fails {
+    if (n > 1024i64) { pass 1.0f64 / 0.0f64; }
+    if (n < -1075i64) { pass 0.0f64; }
+    if (n > -1022i64 || (n == -1022i64 && v.hi >= 1.0f64)) { pass raw scale_binary(v.hi, n); }
+    flt64:scale = raw scale_binary(1.0f64, n + 1074i64);
+    flt64:units = v.hi * scale;
+    int64:q = units =>! int64;
+    flt64:frac = units - (q =>! flt64);
+    if (frac > 0.5f64 || (frac == 0.5f64 && (v.lo > 0.0f64 || (v.lo == 0.0f64 && q % 2i64 != 0i64)))) {
+        q += 1i64;
+    }
+    pass raw scale_binary(q =>! flt64, -1074i64);
+};
+
+// Keep exact halfway products such as 7^19 out of the logarithm.
+// For |exponent| <= 1024, every partial power of m stays between
+// about 2^-512 and 2^512. Apply the binary scaling only at the end.
+func:integral_power = flt64(Reduced:base, int64:exponent) never fails {
+    int64:n = is (exponent < 0i64) : -exponent : exponent;
+    Wide:factor = raw wide(base.m);
+    Wide:v = raw wide(1.0f64);
+    while (n > 0i64) decreases n {
+        if (n % 2i64 != 0i64) { v = raw times(v, factor); }
+        n /= 2i64;
+        if (n != 0i64) { factor = raw times(factor, factor); }
+    }
+    if (exponent < 0i64) { v = raw quotient(raw wide(1.0f64), v); }
+    Reduced:r = raw reduce_base(v.hi);
+    Wide:normalized = Wide{ hi: r.m, lo: raw scale_binary(v.lo, -r.k) };
+    pass raw scaled_exp(normalized, r.k + base.k * exponent);
+};
+
+func:positive_power = flt64(flt64:x, flt64:y) never fails {
+    if (x == 1.0f64 || (y > -1.0e-22f64 && y < 1.0e-22f64)) { pass 1.0f64; }
+    if (y == 1.0f64) { pass x; }
+    if (y == -1.0f64) { pass 1.0f64 / x; }
+    if (y == 2.0f64) { pass x * x; }
+    if (y == 0.5f64) { pass #sqrt(x); }
+    // Even the nearest neighbours of 1 overflow or underflow here.
+    if (y > 2.0e19f64 || y < -2.0e19f64) {
+        pass is ((x > 1.0f64) == (y > 0.0f64)) : 1.0f64 / 0.0f64 : 0.0f64;
+    }
+    Reduced:base = raw reduce_base(x);
+    if (y >= -1024.0f64 && y <= 1024.0f64 && y == (raw integer_or_infinity(y))) {
+        pass raw integral_power(base, y =>! int64);
+    }
+    Wide:t = raw times(raw log_positive(base), raw wide(y));
+    if (t.hi > 710.0f64) { pass 1.0f64 / 0.0f64; }
+    if (t.hi < -746.0f64) { pass 0.0f64; }
+    flt64:f = t.hi / LN2.hi;
+    int64:n = (f + (is (f < 0.0f64) : -0.5f64 : 0.5f64)) =>! int64;
+    // exp(t) = 2^n exp(r), |r| < 0.347. Sum through r^24 / 24!.
+    Wide:r = raw plus(t, raw times(raw wide((-n) =>! flt64), LN2));
+    Wide:sum = raw wide(1.0f64);
+    Wide:term = sum;
+    for (int64:i in 1i64...25i64) {
+        term = raw quotient(raw times(term, r), raw wide(i =>! flt64));
+        sum = raw plus(sum, term);
+    }
+    pass raw scaled_exp(sum, n);
+};
+
+// ECMA-262 §6.1.6.1.3. Zero exponents precede NaN bases. The sign
+// survives an odd integral exponent, including on zero and infinity.
+pub func:number_power = flt64(flt64:x, flt64:y) never fails {
+    if (y != y) { pass y; }
+    if (y == 0.0f64) { pass 1.0f64; }
+    if (x != x) { pass x; }
+    flt64:inf = 1.0f64 / 0.0f64;
+    flt64:a = is (x < 0.0f64) : -x : x;
+    if (y == inf || y == -inf) {
+        if (a == 1.0f64) { pass 0.0f64 / 0.0f64; }
+        pass is ((a > 1.0f64) == (y > 0.0f64)) : inf : 0.0f64;
+    }
+    bool:odd = y % 2.0f64 == 1.0f64 || y % 2.0f64 == -1.0f64;
+    if (a == 0.0f64 || a == inf) {
+        flt64:v = is ((a == inf) == (y > 0.0f64)) : inf : 0.0f64;
+        if (odd && (x < 0.0f64 || (raw number_class(x)) == NumberClass.NegativeZero)) { pass -v; }
+        pass v;
+    }
+    if (x < 0.0f64 && y != (raw integer_or_infinity(y))) { pass 0.0f64 / 0.0f64; }
+    flt64:v = raw positive_power(a, y);
+    pass is (x < 0.0f64 && odd) : -v : v;
+};

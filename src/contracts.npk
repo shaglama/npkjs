@@ -5,21 +5,26 @@ pub fixed int64:DEFAULT_HEAP_BYTES = 67108864i64;
 pub fixed int64:MAX_DEPTH = 128i64;
 
 pub fixed int32:OK = 0i32;
-pub fixed int32:SYNTAX = 1i32;
+pub fixed int32:UNCAUGHT = 1i32;
+pub fixed int32:SYNTAX = UNCAUGHT;
 pub fixed int32:USAGE = 2i32;
 pub fixed int32:IO_ERROR = 3i32;
 pub fixed int32:UNSUPPORTED = 4i32;
 pub fixed int32:LIMIT_ERROR = 6i32;
 pub fixed int32:INTERNAL = 70i32;
 
+#[derive(Copy)]
+pub enum:GuestError = { Syntax; Type; Range; };
+
 pub struct:Diagnostic = {
+    GuestError:guest;
     int32:code;
     int64:offset;
     string:message;
 };
 
 pub func:no_error = Diagnostic() never fails {
-    pass Diagnostic{ code: OK, offset: 0i64, message: "" };
+    pass Diagnostic{ guest: GuestError.Syntax, code: OK, offset: 0i64, message: "" };
 };
 
 // Preserve the original failure when unwinding a nested expression.
@@ -28,6 +33,15 @@ pub func:diagnose = NIL(Diagnostic->:d, int32:code, int64:offset, string:message
         d.code = code;
         d.offset = offset;
         d.message = message + "";
+    }
+    pass NIL;
+};
+
+// An uncaught language exception and a syntax error both exit with 1.
+pub func:uncaught = NIL(Diagnostic->:d, GuestError:kind, int64:offset, string:message) never fails {
+    if (d.code == OK) {
+        drop diagnose(d, UNCAUGHT, offset, message);
+        d.guest = kind;
     }
     pass NIL;
 };

@@ -6,7 +6,8 @@ use "../driver/io.npk".*;
 use "../code/chunk.npk".*;
 use "../heap/slots.npk".*;
 use "../heap/collect.npk".*;
-use "../heap/allocate.npk".*;
+use "./operate.npk".*;
+use "../value/big_text.npk".*;
 use "../heap/utf16.npk".*;
 use "../value/value.npk".*;
 use "../value/number.npk".*;
@@ -29,41 +30,43 @@ pub func:collect_vm = bool(Heap->:h, Chunk->:c, VmRoots->:vm) never fails {
     pass raw collect_heap(h, views);
 };
 
-func:show = bool(Heap->:h, Value:v) never fails
-    requires v.kind == ValueKind.Undefined || v.kind == ValueKind.Number || v.kind == ValueKind.String {
-    if (v.kind == ValueKind.String) {
-        string:text = (raw to_utf8(h, v.handle, Utf8Policy.Replace)) ??! Unreachable;
-        pass raw send_text(raw nio_stdout_fd(), text + "\n");
-    }
-    string:line = "undefined\n";
-    if (v.kind == ValueKind.Number) {
-        if ((raw number_class(v.number)) == NumberClass.NegativeZero) { line = "-0\n"; }
-        else { line = (raw number_text(v.number, 10i64)) + "\n"; }
-    }
-    pass raw send_text(raw nio_stdout_fd(), line);
+func:failure = NIL(Diagnostic->:d, Instruction:ins, ValueStatus:status) never fails {
+    if (status == ValueStatus.Limit) {
+        drop diagnose(d, LIMIT_ERROR, ins.lo, "operation exceeds budget");
+    } else if (status == ValueStatus.TypeError) {
+        if (ins.op == Op.Pos) { drop uncaught(d, GuestError.Type, ins.lo, "cannot convert BigInt to Number"); }
+        else if (ins.op == Op.UnsignedShiftRight) {
+            drop uncaught(d, GuestError.Type, ins.lo, "unsigned right shift requires Numbers");
+        } else { drop uncaught(d, GuestError.Type, ins.lo, "cannot mix BigInt and Number"); }
+    } else if (status == ValueStatus.RangeError) {
+        if (ins.op == Op.Power) { drop uncaught(d, GuestError.Range, ins.lo, "negative BigInt exponent"); }
+        else { drop uncaught(d, GuestError.Range, ins.lo, "BigInt division by zero"); }
+    } else { drop diagnose(d, INTERNAL, ins.lo, "invalid operator state"); }
+    pass NIL;
 };
 
-// String addition for the three currently executable primitive kinds.
-// String conversion maps both zero signs to "0", even in the shell.
-func:add_text = Value?(Heap->:h, RootViews:views, Value:a, Value:b) never fails {
-    HeapHandle:left = a.handle;
-    HeapHandle:right = b.handle;
-    if (a.kind != ValueKind.String || b.kind != ValueKind.String) {
-        RootScope:scope = raw begin_roots(h);
-        defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
-        Value[2]:args = [a, b];
-        if (!(raw root_values(h, views, args[0i64...2i64]))) { pass NIL; }
-        Value:other = is (a.kind == ValueKind.String) : b : a;
-        string:text = "undefined";
-        if (other.kind == ValueKind.Number) { text = raw number_text(other.number, 10i64); }
-        else if (other.kind != ValueKind.Undefined) { !!! Unreachable; }
-        HeapHandle:converted = (raw intern_utf8(h, views, text)) ?? NO_HANDLE;
-        if (converted.slot.index == 0u32) { pass NIL; }
-        if (a.kind == ValueKind.String) { right = converted; }
-        else { left = converted; }
+// Display preserves -0 and the BigInt suffix. JavaScript ToString uses
+// different spellings for both. The caller keeps v on the operand stack.
+func:show = NIL(Heap->:h, RootViews:views, Value:v, Instruction:ins, Diagnostic->:d) never fails {
+    string:line = "undefined\n";
+    if (v.kind == ValueKind.String) {
+        line = ((raw to_utf8(h, v.handle, Utf8Policy.Replace)) ??! Unreachable) + "\n";
+    } else if (v.kind == ValueKind.BigInt) {
+        ValueResult:r = raw big_to_string(h, views, v, 10i64);
+        if (r.status != ValueStatus.Ok) { pass raw failure(d, ins, r.status); }
+        line = ((raw to_utf8(h, r.value.handle, Utf8Policy.Strict)) ??! Unreachable) + "n\n";
+    } else if (v.kind == ValueKind.Number) {
+        if ((raw number_class(v.number)) == NumberClass.NegativeZero) { line = "-0\n"; }
+        else { line = (raw number_text(v.number, 10i64)) + "\n"; }
+    } else if (v.kind == ValueKind.Boolean) {
+        line = is (v.boolean) : "true\n" : "false\n";
+    } else if (v.kind == ValueKind.Null) { line = "null\n"; }
+    else if (v.kind != ValueKind.Undefined) {
+        drop diagnose(d, INTERNAL, ins.lo, "unexpected completion value");
+        pass NIL;
     }
-    HeapHandle:sum_ref = (raw concat_strings(h, views, left, right)) ?? NO_HANDLE;
-    pass raw reference_value(ValueKind.String, sum_ref);
+    if (!(raw send_text(raw nio_stdout_fd(), line))) { drop diagnose(d, IO_ERROR, ins.lo, "cannot write standard output"); }
+    pass NIL;
 };
 
 // The completion is an unpinned value. Its caller must publish it before
@@ -84,71 +87,48 @@ pub func:execute = Value(Chunk->:c, Heap->:h, int64:source_len, bool:print_resul
             continue;
         }
         if (op == Op.Undefined) { drop list_push(@vm.operands, UNDEFINED); continue; }
+        if (op == Op.Pop) { discard(raw list_pop(@vm.operands)); continue; }
+        int64:before = h.gc.cycles;
+        int64:requests = h.alloc.requests;
         if (op == Op.Log || op == Op.End) {
-            // The host argument remains a live operand through the call.
             Value:b = vm.operands[vm.operands.count - 1i64];
-            if (b.kind != ValueKind.Number && b.kind != ValueKind.Undefined && b.kind != ValueKind.String) {
-                drop diagnose(d, INTERNAL, ins.lo, "unexpected completion value");
-                pass EMPTY_COMPLETION;
-            }
-            if ((op == Op.Log || print_result) && !(raw show(h, b))) {
-                drop diagnose(d, IO_ERROR, ins.lo, "cannot write standard output");
-                pass EMPTY_COMPLETION;
+            if (op == Op.Log || print_result) {
+                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                drop show(h, views, b, ins, d);
+                if (d.code != OK) { pass EMPTY_COMPLETION; }
             }
             if (op == Op.End) { pass b; }
             vm.operands[vm.operands.count - 1i64] = UNDEFINED;
-            continue;
-        }
-        Value:b = raw list_pop(@vm.operands);
-        if (op == Op.Pop) { continue; }
-        Value:a = b;
-        if (op != Op.Pos && op != Op.Neg) { a = raw list_pop(@vm.operands); }
-        if (op == Op.Add && (a.kind == ValueKind.String || b.kind == ValueKind.String)) {
-            int64:before = h.gc.cycles;
-            Value:joined;
+        } else {
+            Value:b = raw list_pop(@vm.operands);
+            Value:a = UNDEFINED;
+            bool:pair = (raw operator_arity(op)) == 2i64;
+            if (pair) { a = raw list_pop(@vm.operands); }
+            ValueResult:r;
             {
                 RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                     operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-                joined = (raw add_text(h, views, a, b)) ?? EMPTY_COMPLETION;
+                if (pair) { r = raw binary(h, views, op, a, b); }
+                else { r = raw unary(h, views, op, b); }
             }
-            if (joined.kind == ValueKind.Empty) {
-                if (h.alloc.invalid) { drop diagnose(d, INTERNAL, ins.lo, "invalid heap reference"); }
-                else { drop diagnose(d, LIMIT_ERROR, ins.lo, "string heap exhausted"); }
+            if (r.status != ValueStatus.Ok) {
+                drop failure(d, ins, r.status);
                 pass EMPTY_COMPLETION;
             }
-            // Publish before collecting. A pressure collection during
-            // the addition already did the work for this safe point.
-            drop list_push(@vm.operands, joined);
-            if (!h.alloc.stress && (h.gc.cycles != before || (raw heap_bytes(h)) >= next_gc)) {
-                if (h.gc.cycles == before && !(raw collect_vm(h, c, @vm))) {
-                    drop diagnose(d, INTERNAL, ins.lo, "invalid heap reference");
-                    pass EMPTY_COMPLETION;
-                }
-                int64:used = raw heap_bytes(h);
-                next_gc = used + (h.byte_limit - used) / 2i64;
-            }
-            continue;
+            drop list_push(@vm.operands, r.value);
         }
-        if (a.kind != ValueKind.Number || b.kind != ValueKind.Number) {
-            if (!(raw is_guest(a)) || !(raw is_guest(b))) {
-                drop diagnose(d, INTERNAL, ins.lo, "internal value in arithmetic");
+        // Publish before collecting. A pressure collection during this
+        // instruction already did the work for this safe point.
+        if (!h.alloc.stress && h.alloc.requests != requests
+            && (h.gc.cycles != before || (raw heap_bytes(h)) >= next_gc)) {
+            if (h.gc.cycles == before && !(raw collect_vm(h, c, @vm))) {
+                drop diagnose(d, INTERNAL, ins.lo, "invalid heap reference");
                 pass EMPTY_COMPLETION;
             }
-            if (a.kind == ValueKind.Undefined || b.kind == ValueKind.Undefined) {
-                drop diagnose(d, UNSUPPORTED, ins.lo, "arithmetic on undefined");
-            } else {
-                drop diagnose(d, UNSUPPORTED, ins.lo, "unsupported arithmetic operand");
-            }
-            pass EMPTY_COMPLETION;
+            int64:used = raw heap_bytes(h);
+            next_gc = used + (h.byte_limit - used) / 2i64;
         }
-        flt64:v = b.number;
-        if (op == Op.Neg) { v = raw number_negate(b.number); }
-        else if (op == Op.Add) { v = raw number_add(a.number, b.number); }
-        else if (op == Op.Sub) { v = raw number_subtract(a.number, b.number); }
-        else if (op == Op.Mul) { v = raw number_multiply(a.number, b.number); }
-        else if (op == Op.Div) { v = raw number_divide(a.number, b.number); }
-        else if (op == Op.Rem) { v = raw number_remainder(a.number, b.number); }
-        drop list_push(@vm.operands, raw number_value(v));
     }
     drop diagnose(d, INTERNAL, 0i64, "missing completion");
     pass EMPTY_COMPLETION;

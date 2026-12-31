@@ -1,0 +1,165 @@
+mod:operators;
+
+use "../../src/value/value.npk".*;
+use "../../src/value/compare.npk".*;
+use "../../src/value/symbol.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/allocate.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/heap/utf16.npk".*;
+use "../../src/value/bigint.npk".*;
+use "../../src/vm/operate.npk".*;
+use "../../src/vm/run.npk".*;
+use "../../src/contracts.npk".*;
+use "../../src/syntax/tree.npk".*;
+use "../../src/syntax/parse.npk".*;
+use "../../src/code/chunk.npk".*;
+use "../../src/code/lower.npk".*;
+
+func:expect = bool(Heap->:h, Comparison:op, Value:x, Value:y, bool:answer) never fails {
+    ValueResult:r = raw compare_values(h, NO_ROOTS, op, x, y);
+    pass r.status == ValueStatus.Ok && r.value.kind == ValueKind.Boolean && r.value.boolean == answer;
+};
+
+func:check_identity = int32() never fails {
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    Value:nan = raw number_value(0.0f64 / 0.0f64);
+    Value:z = raw number_value(0.0f64);
+    Value:m = raw number_value(-0.0f64);
+    if (!(raw expect(@h, Comparison.Strict, nan, nan, false))) { pass 61i32; }
+    if (!(raw expect(@h, Comparison.Strict, z, m, true))
+        || !(raw expect(@h, Comparison.Loose, nan, nan, false))
+        || !(raw expect(@h, Comparison.SameValue, nan, nan, true))
+        || !(raw expect(@h, Comparison.SameValue, z, m, false))
+        || !(raw expect(@h, Comparison.SameValueZero, nan, nan, true))
+        || !(raw expect(@h, Comparison.SameValueZero, z, m, true))) { pass 62i32; }
+    Value:a = (raw new_symbol(@h, NO_ROOTS, UNDEFINED)).value;
+    Value:b = (raw new_symbol(@h, NO_ROOTS, UNDEFINED)).value;
+    Value:x = (raw reference_value(ValueKind.Object,
+        (raw allocate_slot(@h, NO_ROOTS, ValueKind.Object, 0i64)) ??! Unreachable)) ??! Unreachable;
+    Value:y = (raw reference_value(ValueKind.Object,
+        (raw allocate_slot(@h, NO_ROOTS, ValueKind.Object, 0i64)) ??! Unreachable)) ??! Unreachable;
+    fixed Comparison[4]:ops = [Comparison.Strict, Comparison.Loose, Comparison.SameValue, Comparison.SameValueZero];
+    for (int64:i in 0i64...ops.len) {
+        if (!(raw expect(@h, ops[i], a, a, true)) || !(raw expect(@h, ops[i], a, b, false))
+            || !(raw expect(@h, ops[i], x, x, true)) || !(raw expect(@h, ops[i], x, y, false))
+            || !(raw expect(@h, ops[i], a, z, false))
+            || !(raw expect(@h, ops[i], JS_NULL, UNDEFINED, ops[i] == Comparison.Loose))) { pass 63i32; }
+    }
+    if ((raw compare_values(@h, NO_ROOTS, Comparison.Less, a, b)).status != ValueStatus.TypeError
+        || (raw compare_values(@h, NO_ROOTS, Comparison.Loose, x, z)).status != ValueStatus.Invalid
+        || (raw compare_values(@h, NO_ROOTS, Comparison.Strict, HOLE, z)).status != ValueStatus.Invalid
+        || !(raw collect_heap(@h, NO_ROOTS))
+        || (raw compare_values(@h, NO_ROOTS, Comparison.Strict, x, x)).status != ValueStatus.Invalid) { pass 64i32; }
+    pass 0i32;
+};
+
+func:check_verifier = int32() never fails {
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    Script:p = raw new_script();
+    Chunk:c = raw new_chunk();
+    string:s = "12n == true";
+    drop parse_script(@p, s);
+    drop lower_script(@p, @c, @h, s);
+    if (p.diag.code != OK || (raw verify(@c, @h, s.len)) != 2i64) { pass 65i32; }
+    Value:v = c.constants[0i64];
+    c.instructions[2i64].operand = 1i64;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 66i32; }
+    c.instructions[2i64].operand = 0i64;
+    c.instructions[0i64].op = Op.BitNot;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 67i32; }
+    c.instructions[0i64].op = Op.Const;
+    c.instructions[1i64].op = Op.Power;
+    c.instructions[1i64].operand = 0i64;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 68i32; }
+    c.instructions[1i64].op = Op.Const;
+    c.instructions[1i64].operand = 1i64;
+    c.constants[1i64].handle = v.handle;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 69i32; }
+    c.constants[1i64] = JS_NULL;
+    if ((raw verify(@c, @h, s.len)) != 2i64) { pass 70i32; }
+    c.constants[0i64] = (raw big_unary(@h, NO_ROOTS, BigUnary.Negate, v)).value;
+    if (c.constants[0i64].kind != ValueKind.BigInt || (raw verify(@c, @h, s.len)) != 0i64) { pass 71i32; }
+    HeapHandle:bare = (raw try_slot(@h, ValueKind.BigInt, 0i64)) ??! Unreachable;
+    c.constants[0i64] = (raw reference_value(ValueKind.BigInt, bare)) ??! Unreachable;
+    if ((raw verify(@c, @h, s.len)) != 0i64 || !(raw release_slot(@h, bare))) { pass 72i32; }
+    c.constants[0i64] = v;
+    if (!(raw collect_heap(@h, NO_ROOTS)) || (raw verify(@c, @h, s.len)) != 0i64) { pass 73i32; }
+    pass 0i32;
+};
+
+// Computed values on both sides of a join and a BigInt comparison.
+// Check the byte offset of every injected refusal, including root growth,
+// conversion and concatenation at the same operator.
+func:check_pressure = int32() never fails {
+    string:s = "('🌍' + (1n + 2n)) + ((-2n + 5n) == ('0' + '3'))";
+    fixed int64[18]:offsets = [
+        1i64, 11i64, 16i64, 26i64, 31i64, 39i64, 45i64,
+        14i64, 14i64, 8i64, 8i64, 8i64, 25i64, 29i64, 43i64, 35i64, 21i64, 21i64
+    ];
+    for (int64:mode in 0i64...2i64) {
+        for (int64:failure in 0i64...(offsets.len + 1i64)) {
+            Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+            h.alloc.stress = mode == 1i64;
+            h.alloc.fail_at = failure;
+            Script:p = raw new_script();
+            Chunk:c = raw new_chunk();
+            drop parse_script(@p, s);
+            if (p.diag.code != OK) { pass 74i32; }
+            drop lower_script(@p, @c, @h, s);
+            Value:v = EMPTY_COMPLETION;
+            if (p.diag.code == OK) { v = raw execute(@c, @h, s.len, false, @p.diag); }
+            if (failure == 0i64) {
+                if (p.diag.code != OK || h.alloc.requests != offsets.len
+                    || v.kind != ValueKind.String
+                    || !string_equals((raw to_utf8(@h, v.handle, Utf8Policy.Strict)) ?? "", "🌍3true")) { pass 75i32; }
+            } else if (p.diag.code != LIMIT_ERROR || p.diag.offset != offsets[failure - 1i64]
+                || v.kind != ValueKind.Empty || h.alloc.requests != failure) {
+                pass 76i32;
+            }
+            if (h.gc.cycles != (is (mode == 1i64) : h.alloc.requests : 0i64)
+                || h.roots.count != 0i64 || raw scope_active(@h) || h.alloc.invalid
+                || !(raw verify_heap(@h)) || !(raw collect_heap(@h, NO_ROOTS))
+                || h.live != 0i64 || h.aux_bytes != 0i64 || !(raw verify_heap(@h))) { pass 77i32; }
+        }
+    }
+    pass 0i32;
+};
+
+func:check_abrupt = int32() never fails {
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    Value:sym = (raw new_symbol(@h, NO_ROOTS, UNDEFINED)).value;
+    Value:s = (raw reference_value(ValueKind.String, (raw intern_utf8(@h, NO_ROOTS, "x")) ??! Unreachable))
+        ??! Unreachable;
+    if ((raw binary(@h, NO_ROOTS, Op.Add, s, sym)).status != ValueStatus.TypeError
+        || (raw binary(@h, NO_ROOTS, Op.Mul, sym, JS_NULL)).status != ValueStatus.TypeError
+        || (raw unary(@h, NO_ROOTS, Op.Pos, sym)).status != ValueStatus.TypeError
+        || (raw binary(@h, NO_ROOTS, Op.Add, HOLE, s)).status != ValueStatus.Invalid
+        || h.roots.count != 0i64 || raw scope_active(@h)) { pass 78i32; }
+    // Fail BigInt display at the terminal instruction without writing
+    // anything. Retry the same chunk without printing to check recovery.
+    Script:p = raw new_script();
+    Chunk:c = raw new_chunk();
+    drop parse_script(@p, "42n");
+    drop lower_script(@p, @c, @h, "42n");
+    h.alloc.stress = true;
+    h.alloc.fail_at = h.alloc.requests + 1i64;
+    Value:v = raw execute(@c, @h, 3i64, true, @p.diag);
+    if (v.kind != ValueKind.Empty || p.diag.code != LIMIT_ERROR || p.diag.offset != 3i64
+        || h.roots.count != 0i64 || raw scope_active(@h) || !(raw verify_heap(@h))) { pass 79i32; }
+    Diagnostic:d = raw no_error();
+    v = raw execute(@c, @h, 3i64, false, @d);
+    if (d.code != OK || v.kind != ValueKind.BigInt || !(raw valid_value(@h, v))) { pass 80i32; }
+    pass 0i32;
+};
+
+pub func:check_operators = int32() never fails {
+    int32:status = raw check_identity();
+    if (status != 0i32) { pass status; }
+    status = raw check_verifier();
+    if (status != 0i32) { pass status; }
+    status = raw check_pressure();
+    if (status != 0i32) { pass status; }
+    pass raw check_abrupt();
+};

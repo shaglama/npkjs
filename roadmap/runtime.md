@@ -52,13 +52,13 @@ As of 02.09, the shell applies [automatic semicolon insertion](https://262.ecma-
 
 Only empty and expression statements can reach the current interpreter. For example, executing `console.log(7); if (x) y()` exits 4 with empty stdout. A syntax error in the same position still exits 1. A script or function may nest statements up to 128 levels.
 
-As of 03.02, convert Number literals to binary64 in lowering. BigInt literals still stop lowering before the first effect. The VM executes `+`, `-`, `*`, `/` and `%` on Numbers. Preserve the sign of zero through underflow, negation, division and remainder. Overflow, division by zero and invalid arithmetic can produce infinities and NaN. Both `-p` and `console.log` use decimal [Number formatting](engine.md) with a special case to display `-0`. The conversion used for JavaScript strings maps either zero to `"0"`.
+The VM executes Number, BigInt, String, Boolean and null literals. `void` evaluates its operand and yields undefined, as does a successful call to `console.log`. Conversions, unary operators, arithmetic, bitwise operations and comparisons follow the [primitive operator rules](engine.md#primitive-operators). A guest TypeError or RangeError stops at the operator and exits 1. Preserve earlier side effects. A later parse or lowering error still prevents the entire program from running.
 
-As of 03.04, evaluate quoted strings and untagged templates without substitutions. If either operand of `+` is a String, concatenate in source order. Convert Numbers with `number_text` and the return value of `console.log` to `"undefined"`. The shell displays strings without quotes, preserving embedded NULs and adding one LF. Replace each isolated surrogate with U+FFFD only when encoding for output. A high and low surrogate can pair across a concatenation boundary.
+Display Numbers with the [decimal formatter](engine.md#number-conversion) and preserve `-0`. Append `n` to the decimal output of BigInts. In JavaScript string addition the same values use `"0"` for either zero sign and omit the BigInt suffix. Concatenation of quoted strings and untagged templates without substitutions preserves all UTF-16 units. The shell displays strings without quotes, preserving embedded NULs and adding one LF. Replace each isolated surrogate with U+FFFD only when encoding for output. A high and low surrogate can pair across a concatenation boundary.
 
-The current [heap budget](engine.md#heap-contracts) is 64 MiB. After a string addition, the VM checks whether the heap has reached its collection threshold. The first threshold is 32 MiB. Each [collection](engine.md#garbage-collection) moves it halfway from retained bytes to the limit. The check runs after publishing the result on the operand stack. If a reservation would exceed the budget, [collect and retry](engine.md#allocation-and-recovery) the reservation once. A collection during addition also satisfies the threshold check at the end of that instruction. A stale traced handle gives `InternalError`. If the retry still cannot fit, report `LimitError` at the literal or addition operator and exit 6. A compile-time refusal produces no output. A runtime refusal preserves effects of already executed instructions.
+The [heap budget](engine.md#heap-contracts) is 64 MiB. After an allocating instruction publishes its result, the VM checks the collection threshold. It starts at 32 MiB. Each [collection](engine.md#garbage-collection) moves it halfway from retained bytes to the limit. If a reservation would exceed the budget, [collect and retry](engine.md#allocation-and-recovery) the reservation once. A collection during an instruction also satisfies the threshold check at its end. A stale traced handle gives `InternalError`. Exhausting the heap or the BigInt work allowance reports `LimitError` and exits 6. A compile-time refusal produces no output. A runtime refusal preserves effects of already executed instructions.
 
-Limit expression depth to 128 and input to 1 MiB. Reject numeric conversions of known strings during lowering. Numeric arithmetic on undefined remains unsupported until Number coercions land. Reject execution of increments and decrements until the VM has references.
+Limit expression depth to 128 and input to 1 MiB. Reject execution of short-circuit operators, conditionals, increments and decrements before the first effect.
 
 | Invocation or input | Observable result |
 | --- | --- |
@@ -69,12 +69,15 @@ Limit expression depth to 128 and input to 1 MiB. Reject numeric conversions of 
 | `--check` on `console.log(1)` | Exit 0, empty stdout and stderr. |
 | `-p '"x" + -0'` | `x0` and LF, exit 0. |
 | `-p '"\uD83C" + "\uDF0D"'` | `🌍` and LF, exit 0. |
-| `-e 'console.log(7); +"3"'` | Exit 4 with no stdout. |
+| `-p 'console.log(7); +"3"'` | Print `7` and `3` on separate lines, exit 0. |
 | `-p '1/2'` | `0.5` and LF, exit 0. |
 | `-p '2147483647 + 1'` | `2147483648` and LF, exit 0. |
 | `-p '1 / (-4 % 2)'` | `-Infinity` and LF, exit 0. |
 | `-p '0 / 0'` | `NaN` and LF, exit 0. |
-| `-e 'console.log(1); 2n'` | Exit 4, no stdout. |
+| `-p 'console.log(1); 2n'` | Print `1` and `2n` on separate lines, exit 0. |
+| `-e 'console.log(7); 1n+1; console.log(8)'` | Print `7` and LF. TypeError at the plus sign, exit 1. |
+| `-p '2n ** -1n'` | RangeError at the exponentiation operator, exit 1. |
+| `-p 'console.log(1); 0 && 2'` | Exit 4, no stdout. |
 | `-e` without an operand | Exit 2. Empty source supplied explicitly succeeds. |
 
 ## Host boundaries and scheduling

@@ -18,9 +18,12 @@ Start with a typed instruction record containing opcode, two signed indices and 
 
 | First instructions | Stack effect, bottom to top | Contract |
 | --- | --- | --- |
-| `Const k` | empty → value | Check the index and verify every pool entry. Accept live String handles and unsigned Numbers including +Infinity on overflow. Reject stale handles, negative numbers, −0 and NaN. |
-| `Pos`, `Neg` | a → result | Preserve signed zero. |
-| `Add`, `Sub`, `Mul`, `Div`, `Rem` | a b → result | Pop right then left. `Add` concatenates if either operand is a String. Step 03.10 connects the primitive conversions to these operators. |
+| `Const k` | empty → value | Check every pool entry and the index. Accept Boolean, null, live String and unsigned BigInt literals and unsigned Numbers including +Infinity. Reject stale or incomplete handles, negative numbers, −0 and NaN. |
+| `Undefined` | empty → undefined | Empty script completion. |
+| `Pos`, `Neg`, `Not`, `BitNot`, `Void` | a → result | Apply one unary operator after evaluating the operand. |
+| `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Power` | a b → result | Pop right then left. Apply primitive conversions in source order. |
+| `BitAnd`, `BitOr`, `BitXor`, `ShiftLeft`, `ShiftRight`, `UnsignedShiftRight` | a b → result | Use 32-bit patterns for Numbers. Preserve arbitrary precision for BigInts. |
+| `Equal`, `NotEqual`, `StrictEqual`, `StrictNotEqual`, `Less`, `Greater`, `LessEq`, `GreaterEq` | a b → Boolean | Compare after evaluating both operands. |
 | `Log n` | n values → undefined | Temporary first-program intrinsic, replaced by normal property lookup and call in 05.02. |
 | `Pop` | a → empty | Discard a completed non-final statement. |
 | `End` | a → empty | Terminal instruction, returns script completion. Empty input supplies undefined. |
@@ -35,7 +38,15 @@ Begin with a discriminated value and separate payload fields. Use `flt64` for Nu
 
 The [current representation](../src/value/value.npk) stores the tag, boolean, binary64 value and a non-owning heap handle separately. `HeapSlot` and `Generation` are distinct types. A reference requires both fields to be nonzero and a tag for String, Symbol, BigInt, Object or an internal private name. The handle carries its own kind. `reference_value` checks that it matches the value tag. Only a lookup in the owning heap proves liveness. Empty completions have their own internal tag.
 
-[Number operations](../src/value/number.npk) cover negation, the five binary operations `+`, `-`, `*`, `/` and `%`, and Number comparisons from [ECMA-262 §6.1.6.1](https://262.ecma-international.org/17.0/#sec-ecmascript-language-types-number-type). For two Number operands, strict and abstract equality share the same comparison. SameValue distinguishes the signs of zero. SameValueZero merges them. Both consider two NaNs equal. Cross-kind comparison follows in 03.10.
+### Primitive operators
+
+[Operator dispatch](../src/vm/operate.npk) consumes the arity checked by the [verifier](../src/code/chunk.npk). For `+` with a String on either side, convert the other primitive to String and concatenate. For unary `+` use ToNumber. For other arithmetic and bitwise operators use ToNumeric and reject mixed numeric kinds. Keep both inputs rooted during allocating conversions. The join roots the resulting pair before allocating its output. Number shifts mask the right operand to five bits. Unsigned right shift produces a nonnegative Number and rejects BigInts.
+
+[Comparison](../src/value/compare.npk) follows [ECMA-262 `7.2](https://262.ecma-international.org/17.0/#sec-testing-and-comparison-operations). Strict and loose equality share the same test on like kinds. SameValue distinguishes the signs of zero. SameValueZero merges them. Both consider two NaNs equal. Compare strings by UTF-16 code unit, BigInts by signed magnitude and Symbols and objects by live identity. For a BigInt paired with a String in loose equality or ordering, parse the entire string as an integer. Invalid text and unordered numeric pairs make all four relational predicates false.
+
+To compare a BigInt with a finite Number, handle signs first. Record whether the Number has a fraction, then compare its integral part one base-2³⁰ digit at a time. The most significant unequal digit decides. A binary64 value has at most 1,024 integral bits, so the loop takes at most 35 iterations. Reverse the comparison after evaluating operands in source order.
+
+[Number exponentiation](../src/value/power.npk) handles the [specified special cases](https://262.ecma-international.org/17.0/#sec-numeric-types-number-exponentiate) first. The finite approximation uses two binary64 words to retain rounding residuals. Use repeated squaring for integer exponents of magnitude at most 1,024 to preserve halfway products such as `7 ** 19`. For the general path, reduce the logarithm near one, evaluate the odd series for twice the inverse hyperbolic tangent, and reduce the exponent by a multiple of ln 2. Evaluate the exponential series on the small remainder. Round subnormal outputs in units of 2⁻¹⁰⁷⁴ before scaling. This approximation has no general guarantee of correct rounding.
 
 ### Primitive conversions
 

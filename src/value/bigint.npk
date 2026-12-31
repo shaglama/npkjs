@@ -56,11 +56,6 @@ pub func:big_compare = int64?(Heap->:h, Value:x, Value:y) never fails {
     }
 };
 
-pub func:big_refusal = ValueResult(Heap->:h) never fails {
-    if (h.alloc.invalid) { pass INVALID_VALUE; }
-    pass VALUE_LIMIT;
-};
-
 // Reserve the result and all temporary limbs before any list allocation.
 // From here to publication no guest allocation or callback is permitted.
 pub func:reserve_integer = HeapHandle(Heap->:h, RootViews:views, int64:n, int64:scratch) never fails {
@@ -145,9 +140,9 @@ pub func:big_binary = ValueResult(Heap->:h, RootViews:views, BigOp:op, Value:x, 
     RootScope:scope = raw begin_roots(h);
     defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
     Value[2]:args = [x, y];
-    if (!(raw root_values(h, views, args[0i64...2i64]))) { pass raw big_refusal(h); }
+    if (!(raw root_values(h, views, args[0i64...2i64]))) { pass raw allocation_refusal(h); }
     HeapHandle:ref = raw reserve_integer(h, views, n, scratch);
-    if (ref.slot.index == 0u32) { pass raw big_refusal(h); }
+    if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
     int64:i = raw slot_index(h, x.handle, ValueKind.BigInt);
     int64:j = raw slot_index(h, y.handle, ValueKind.BigInt);
     Integer:out = raw workspace(n);
@@ -185,9 +180,9 @@ func:transform = ValueResult(Heap->:h, RootViews:views, Value:x,
     RootScope:scope = raw begin_roots(h);
     defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
     Value[1]:args = [x];
-    if (!(raw root_values(h, views, args[0i64...1i64]))) { pass raw big_refusal(h); }
+    if (!(raw root_values(h, views, args[0i64...1i64]))) { pass raw allocation_refusal(h); }
     HeapHandle:ref = raw reserve_integer(h, views, n, 0i64);
-    if (ref.slot.index == 0u32) { pass raw big_refusal(h); }
+    if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
     int64:i = raw slot_index(h, x.handle, ValueKind.BigInt);
     Integer:out = raw workspace(n);
     pick (h.cells[i].fields) {
