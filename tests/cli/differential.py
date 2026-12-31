@@ -1065,3 +1065,24 @@ for _ in range(768):
     with_cases.append(factory + "function test(y,...a){let x=2,length=9,values=10,b=args(1,2),c=array(1);"
                       "with(a){" + action + "}}test(5,6,7,8)")
 compare_effects("with", with_cases)
+
+# Preserve the loaded callable while evaluating later arguments, even if
+# they replace the writable binding. Compare object results by identity.
+eval_cases = []
+for strict in ("", "'use strict';"):
+    for callee in ("eval", "(eval)", r"\u0065val", "(0,eval)", "e", "(true?eval:e)", "a[0]", "get()"):
+        for arg in ("", "undefined", "null", "-0", "NaN", "false", "x++", "1n+2n", "a", "e", "arguments", "get"):
+            for effect in ("", "x++", "console.log(x++)", "missing", "e=42", "a[0]=0"):
+                arguments = ",".join(value for value in (arg, effect) if value)
+                setup = "function get(){return eval}function f(...a){let x=2,e=eval;"
+                call = f"let r={callee}({arguments});console.log(x);"
+                result = f"r==={arg}" if arg in ("a", "arguments", "get") else "r===eval" if arg == "e" else "r"
+                eval_cases.append(strict + setup + call + "return " + result + "}f(eval)")
+
+for callee in ("eval", "(eval)", "e", "a[0]"):
+    for arg in ("1", "x++", "e", "a"):
+        for effect in ("eval=0", "eval=n=>n+1", "eval=e", "eval=undefined"):
+            eval_cases.append("function f(...a){let e=eval,x=2;let r=" + callee + "(" + arg + "," + effect
+                              + ");console.log(typeof eval);console.log(x);return "
+                              + ("r===" + arg if arg in ("e", "a") else "r") + "}f(eval)")
+compare_effects("eval", eval_cases)

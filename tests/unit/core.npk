@@ -29,6 +29,7 @@ use "./with_tests.npk".*;
 use "./ownership.npk".*;
 use "./guest_source.npk".*;
 use "./active_compile.npk".*;
+use "./eval_tests.npk".*;
 use "./values.npk".*;
 use "./conversion.npk".*;
 use "./heap.npk".*;
@@ -51,6 +52,8 @@ use "../../src/code/lower.npk".*;
 use "../../src/vm/run.npk".*;
 
 func:main = int32(cstring[]:argv) {
+    int32:eval_status = raw check_eval();
+    if (eval_status != 0i32) { exit (raw report(eval_status, "eval fixture failed")); }
     int32:active_status = raw check_active_compile();
     if (active_status != 0i32) { exit (raw report(active_status, "active compilation fixture failed")); }
     int32:guest_status = raw check_guest_source();

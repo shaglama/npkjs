@@ -129,6 +129,16 @@ A non-strict function with a simple signature shares the binding of each supplie
 
 Functions are truthy. `typeof` reports `"function"` and equality between two functions compares identity. Display uses `[Function]`. An operator requiring object conversion reports `Unsupported` when reached. Calls share heap and work budgets. Attempting a 257th active call or exceeding 1,048,576 live operand and reference slots reports `LimitError` and exits 6. These are interim VM bounds pending 04.10.
 
+### Eval calls
+
+The global `eval` binding is writable. A plain global `var eval` keeps the intrinsic, a function declaration can replace it and a local name can shadow it. `typeof eval` initially returns `"function"`. The [call tests](../tests/cli/eval_calls.py) cover an alias, a shadowing parameter, a saved indexed method and an assignment during argument evaluation.
+
+The caller evaluates every argument from left to right before invoking the built-in. With no arguments it returns `undefined`. It returns a non-string first argument unchanged, including the sign of zero and the identity of an object. A thrown argument prevents the call. See [PerformEval](https://262.ecma-international.org/17.0/#sec-performeval).
+
+For a String, the shell currently reports `Unsupported` at the call parenthesis and exits 4. The message distinguishes a direct reference such as `(eval)("1")` from an indirect call such as `(0,eval)("1")`. An unexecuted call has no effect. A user function named `eval` accepts strings under the usual call rules. The native [script runner](engine.md#compilation-during-execution) remains an explicit host facility.
+
+### Exceptions and cleanup
+
 [Throw and catch](../tests/cli/exceptions.py) work across nested blocks, calls and parameter defaults. On success the `try` block supplies the result and the catch block is skipped. A thrown value goes to the nearest active catch. An empty arm gives `undefined` even if an earlier statement produced a value. The optional catch name is mutable and local to that arm. A closure can keep it alive. Throwing again from the arm looks for an enclosing handler.
 
 [Cleanup](../tests/cli/finalizers.py) runs once when control leaves a `try` or its `catch`, including by `return`, `throw`, `break` or `continue`. A jump that stays inside the block does not trigger cleanup. A normally completed `finally` preserves the previous result, so `try{7}finally{8}` gives 7. A new abrupt exit from `finally` replaces the pending one. A catch handles only exceptions from its own `try` block. In the [checkout example](../examples/checkout.js) an outer catch sees the error after the inner cleanup has restored the stock.
@@ -136,6 +146,8 @@ Functions are truthy. `typeof` reports `"function"` and equality between two fun
 A caught runtime `ReferenceError`, `TypeError` or `RangeError` has object identity. The shell displays its class and message without calling guest code. Rethrowing the same object preserves the original diagnostic location. The shell exposes the stack in [structured diagnostics](#structured-diagnostics). JavaScript error properties and constructors are pending. An uncaught explicit value reports `Uncaught` at its `throw` with the shell display of the value. In plain text diagnostics, ASCII controls and DEL in thrown values and filenames appear as `\xNN`. Both kinds of uncaught exception exit 1. Syntax and lowering failures, unsupported operations, host I/O errors, resource limits and internal errors bypass both `catch` and `finally`.
 
 Unsupported statements still prevent all execution, including inside uncalled bodies. For example, executing `console.log(7); function f(){debugger}` exits 4 with empty stdout. A syntax error in the same position still exits 1. A script or function may nest statements up to 128 levels.
+
+### Values and output
 
 The VM executes Number, BigInt, String, Boolean and null literals. `void` evaluates its operand and yields undefined, as does a successful call to `console.log`. Conversions, unary operators, arithmetic, bitwise operations and comparisons follow the [primitive operator rules](engine.md#primitive-operators). An operator can throw a catchable `TypeError` or `RangeError`. Preserve earlier side effects. A later parse or lowering error still prevents the entire program from running.
 
@@ -162,7 +174,8 @@ Limit expression depth to 128 and input to 1 MiB. Async arrows, spread arguments
 | `-p 'console.log(1); 2n'` | Print `1` and `2n` on separate lines, exit 0. |
 | `-e 'console.log(7); 1n+1; console.log(8)'` | Print `7` and LF. TypeError at the plus sign, exit 1. |
 | `-p '2n ** -1n'` | RangeError at the exponentiation operator, exit 1. |
-| `-p 'console.log(1); 0 && 2'` | Exit 4, no stdout. |
+| `-p 'console.log(1); 0 && eval("2")'` | Print `1` and `0` on separate lines, exit 0. |
+| `-p 'eval("2", console.log(1))'` | Print `1`, then report unsupported direct eval at the call, exit 4. |
 | `-e` without an operand | Exit 2. Empty source supplied explicitly succeeds. |
 
 ## Object environments

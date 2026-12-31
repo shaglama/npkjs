@@ -46,8 +46,11 @@ pub struct:SavedError = {
     GuestError:guest; bool:truncated; int64:offset; List<StackSite>:sites;
 };
 
+#[derive(Copy)]
+pub enum:Builtin = { None; ScriptRunner; Eval; };
+
 pub enum:Fields = {
-    Indexed(Elements); ScriptRunner;
+    Indexed(Elements); Builtin(Builtin);
     None; Strong(List<Value>); Name(Identity); BigInt(Integer);
     Closure(Closure); Context(CapturedScope); Captured(Value); Exception(SavedError);
 };
@@ -380,7 +383,7 @@ pub func:field_count = int64(Fields:f) never fails {
         (Fields.Strong(values)) { pass values.count; },
         (Fields.Name(info)) { pass 1i64; },
         (Fields.BigInt(integer)) { pass 0i64; },
-        (Fields.ScriptRunner) { pass 0i64; },
+        (Fields.Builtin(fn)) { pass 0i64; },
         (Fields.None) { pass 0i64; }
     }
 };
@@ -398,7 +401,7 @@ pub func:field_at = Value(Fields:f, int64:i) never fails {
             if (raw absent_handle(info.description)) { pass UNDEFINED; }
             pass Value{ kind: ValueKind.String, handle: info.description, boolean: false, number: 0.0f64 };
         },
-        (Fields.ScriptRunner) { !!! Unreachable; },
+        (Fields.Builtin(fn)) { !!! Unreachable; },
         (Fields.None) { !!! Unreachable; }
     }
 };
@@ -428,20 +431,20 @@ pub func:exception_info = bool(Heap->:h, Value:v, Diagnostic->:d) never fails {
     }
 };
 
-// Only a host can supply this callable. Guest code can pass it around
-// just like a closure, including through method calls and captures.
-pub func:script_runner = bool(Heap->:h, Value:v) never fails {
-    if (v.kind != ValueKind.Object) { pass false; }
+// Builtins are ordinary object identities with a native call target.
+// They carry no guest edges and remain callable through any alias.
+pub func:builtin_of = Builtin(Heap->:h, Value:v) never fails {
+    if (v.kind != ValueKind.Object) { pass Builtin.None; }
     int64:i = raw slot_index(h, v.handle, ValueKind.Object);
-    if (i < 0i64) { pass false; }
+    if (i < 0i64) { pass Builtin.None; }
     pick (h.cells[i].fields) {
-        (Fields.ScriptRunner) { pass true; },
-        (*) { pass false; }
+        (Fields.Builtin(fn)) { pass fn; },
+        (*) { pass Builtin.None; }
     }
 };
 
 pub func:callable = bool(Heap->:h, Value:v) never fails {
-    pass (raw closure_of(h, v)) != NIL || raw script_runner(h, v);
+    pass (raw closure_of(h, v)) != NIL || (raw builtin_of(h, v)) != Builtin.None;
 };
 
 pub func:closure_of = Closure?(Heap->:h, Value:v) never fails {

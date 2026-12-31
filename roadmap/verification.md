@@ -177,6 +177,29 @@ call(run) + n
 * Use `let x=40;x+2`, `function f(n){return n*2}f(17)`, `try{throw 17}catch(e){e+3}finally{4}`, `throw 3`, `missing`, `)`, `typeof x==='undefined'?5:0` and `'undo';5n+7n===12n?9:0` as child sources.
 * Leave cleanup empty or use `n++`, `n+=run('2')`, `return run('11')` or `try{run('throw 7')}catch(e){n+=e}`.
 
+### Eval calls
+
+`scripts/test.sh` runs the [native fixture](../tests/unit/eval_tests.npk) and [shell cases](../tests/cli/eval_calls.py). Check that a grouped call protects its reference around an indirect call. Corrupt the name flag, load operand or call instruction and require rejection before execution. Compare distinct standalone executions on one heap, then compare multiple entries and a generated script in a single program. Refuse each reservation in `var eval;eval(41+1)`, check the heap and rerun on it. Both collection modes must return 42 on retry.
+
+In a disposable copy remove the slot equality check in [eval dispatch](../src/vm/run.npk) but keep the builtin tag, call form and name checks. The fixture installs another function with the same tag into a global variable named `eval`. Both builds must now fail with exit 14 because they report a direct call. Keep the distinct indirect-scope fault in 04.09 for string execution.
+
+For a pressure check, evaluate this program with `--stats --heap-bytes 4096 -p` and repeat with `--gc-stress`. Expect 10000 and zero survivors in each mode. Confirm allocation retries under pressure and one collection per request under stress.
+
+```js
+function box(...a) { return a }
+let e = eval, n = 0
+eval = 0
+for (let i = 0; i < 10000; i++) {
+    let a = box(e)
+    if ((a[0])(a, box(i)) === a) n++
+}
+n
+```
+
+`python3 -B tests/cli/differential.py` compares 1,216 cases per build with a local Node.js. The first 1,152 combine strict and sloppy code, eight callee forms, twelve argument choices and six possible trailing effects. Another 64 overwrite the binding during the call. Compare identity inside the script and check completion, output order and error class outside it.
+
+For a separate check of the 14 string calls, replace `'1'` in the [cases](../tests/cli/eval_calls.py) with `'typeof localProbe'` and wrap each script in `{let localProbe=42; … }`. Run each with Node.js `vm.runInNewContext` in a fresh context. Seven report `"number"` and must give the direct diagnostic in the shell. The other seven report `"undefined"` and must give the indirect diagnostic. Once source execution lands, compare the actual results.
+
 ### Finalizer results
 
 `python3 -B tests/cli/differential.py` checks 1,920 finalizer cases per build with forced collection. Compare the result, console output and exception class. The generator covers 1,120 combinations of function exits and catch arms, 288 loop exits and 512 nested cleanups using seed 4072.

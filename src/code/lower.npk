@@ -145,7 +145,6 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
             e.roles[n.left] = Role.Hidden;
             e.roles[i] = Role.Log;
         } else if (n.kind == Expr.Call && !n.chain) {
-            // Reserve calls to shell built-ins until they are installed.
             int64:id = n.left;
             while (p.nodes[id].kind == Expr.Group) decreases id { id = p.nodes[id].left; }
             Node:base = p.nodes[id];
@@ -154,18 +153,20 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
             if (raw indexed_access(p, s, base)) {
                 e.roles[id] = Role.Method;
                 e.roles[i] = Role.Method;
-            } else if (base.kind == Expr.Reference && base.right == UNRESOLVED) {
-                string:w = raw name_value(s, base.token);
-                if (string_equals(w, "Symbol") || string_equals(w, "eval") || string_equals(w, "Function")) {
-                    e.roles[id] = Role.Unsupported;
+            } else if (base.kind == Expr.Reference) {
+                // A with reference needs its receiver. An eval reference
+                // needs its name, even if the binding is a parameter.
+                bool:pair = raw crosses_with(@p.plan, base.left, base.right);
+                if (base.right == UNRESOLVED) {
+                    string:w = raw name_value(s, base.token);
+                    if (string_equals(w, "Symbol") || string_equals(w, "Function")) {
+                        e.roles[id] = Role.Unsupported;
+                    } else if (string_equals(w, "eval")) { pair = true; }
+                } else if (p.plan.bindings[base.right].eval_name) { pair = true; }
+                if (pair && e.roles[id] == Role.Value) {
+                    e.roles[id] = Role.Method;
+                    e.roles[i] = Role.Method;
                 }
-            }
-            // A call through an object environment needs the base, but
-            // an outer declarative binding still makes a plain call.
-            if (base.kind == Expr.Reference && e.roles[id] == Role.Value
-                && raw crosses_with(@p.plan, base.left, base.right)) {
-                e.roles[id] = Role.Method;
-                e.roles[i] = Role.Method;
             }
         } else if (raw indexed_access(p, s, n)) {
             Node:base = p.nodes[n.left];
@@ -189,6 +190,7 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
 };
 
 func:global_kind = BindingKind(string:w) never fails {
+    if (string_equals(w, "eval")) { pass BindingKind.Eval; }
     if (string_equals(w, "globalThis")) { pass BindingKind.GlobalThis; }
     if (string_equals(w, "undefined")) { pass BindingKind.Undefined; }
     if (string_equals(w, "NaN")) { pass BindingKind.NaN; }
@@ -205,7 +207,6 @@ func:copy_layouts = NIL(Script->:p, Chunk->:c, SourceView->:s) never fails {
     }
     for (int64:i in 0i64...p.plan.bindings.count) {
         Binding:b = p.plan.bindings[i];
-        b.declaration = -1i64;
         if (b.function >= 0i64) { b.function = p.statements[p.statements[b.function].c].scope; }
         if (b.owner == GLOBAL_OBJECT || b.owner == SCRIPT_SCOPE) {
             BindingKind:k = raw global_kind(raw name_value(s, b.token));
@@ -239,7 +240,8 @@ func:global_slot = int64(Plan->:q, SourceView->:s, Token:t, string:w, int64:node
     int64:k = raw binding_bucket(q, s, GLOBAL_OBJECT, w, raw name_hash(w));
     if (q.index[k] >= 0i64) { pass q.index[k]; }
     int64:id = raw append_binding(q, Binding{ kind: raw global_kind(w), with_key: WithKey.Absent, token: t,
-        owner: GLOBAL_OBJECT, slot: -1i64, next: -1i64, declaration: -1i64, function: -1i64, argument: -1i64,
+        owner: GLOBAL_OBJECT, slot: -1i64, next: -1i64, eval_name: string_equals(w, "eval"),
+        function: -1i64, argument: -1i64,
         copy_from: -1i64, cell: -1i64 });
     q.index[k] = id;
     pass id;

@@ -120,7 +120,7 @@ func:registration = int32(bool:stress) never fails {
     p.heap.alloc.stress = stress;
     Diagnostic:d = raw no_error();
     int64:b = raw add_script(@p, "user", "var imported;imported(4)", @d);
-    if (b != 0i64 || (raw add_script(@p, "bad", "eval('0')", @d)) != -1i64
+    if (b != 0i64 || (raw add_script(@p, "bad", "Function('0')", @d)) != -1i64
         || d.code != UNSUPPORTED || p.code.units.count != 1i64 || p.sources.count != 1i64) { pass 65i32; }
     d = raw no_error();
     int64:a = raw add_script(@p, "after", "function after(x){return x+1}after", @d);

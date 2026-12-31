@@ -96,11 +96,12 @@ pub func:allocate_exception = ValueResult(Heap->:h, RootViews:views, Diagnostic-
     pass raw value_ok((raw reference_value(ValueKind.Object, ref)) ??! Unreachable);
 };
 
-pub func:allocate_runner = ValueResult(Heap->:h, RootViews:views) never fails {
+pub func:allocate_builtin = ValueResult(Heap->:h, RootViews:views, Builtin:fn) never fails {
+    if (fn == Builtin.None) { pass INVALID_VALUE; }
     HeapHandle:ref = (raw allocate_slot(h, views, ValueKind.Object, 0i64)) ?? NO_HANDLE;
     if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
     int64:i = raw slot_index(h, ref, ValueKind.Object);
-    h.cells[i].fields = Fields.ScriptRunner;
+    h.cells[i].fields = Fields.Builtin(fn);
     pass raw value_ok((raw reference_value(ValueKind.Object, ref)) ??! Unreachable);
 };
 
