@@ -248,34 +248,69 @@ func:resolve_arguments = int64(Plan->:q, SourceView->:s, Node:n, int64:id) never
     pass args;
 };
 
+// A direct call may name any binding on its lexical path. Materialize
+// the implicit arguments object before allocating receiver cells, including
+// when an intervening arrow reaches its defining invocation.
+func:eval_site = Node?(Script->:p, SourceView->:s, Node:n) never fails {
+    if (n.kind != Expr.Call || n.chain) { pass NIL; }
+    Node:base = raw ungroup(p, n.left);
+    if (base.kind != Expr.Reference || !string_equals(raw name_value(s, base.token), "eval")) { pass NIL; }
+    pass base;
+};
+
+func:prepare_eval = NIL(Script->:p, SourceView->:s) never fails {
+    for (int64:i in 0i64...p.nodes.count) {
+        Node?:site = raw eval_site(p, s, p.nodes[i]);
+        if (site == NIL) { continue; }
+        Node:n = site ??! Unreachable;
+        int64:scope = n.left;
+        int64:id = raw lexical_name(@p.plan, s, scope, "arguments");
+        discard(raw resolve_arguments(@p.plan, s, n, id));
+        while (scope >= 0i64 && !p.plan.scopes[scope].eval_visible) decreases scope {
+            p.plan.scopes[scope].eval_visible = true;
+            scope = p.plan.scopes[scope].parent;
+        }
+    }
+    pass NIL;
+};
+
+func:receiver_cell = int64(Plan->:q, int64:owner, Token:t) never fails {
+    int64:id = q.scopes[owner].receiver;
+    if (id >= 0i64) { pass id; }
+    id = raw append_binding(q, Binding{ with_key: WithKey.Absent, kind: BindingKind.Receiver, token: t, owner: owner,
+        slot: -1i64, next: -1i64, eval_name: false, function: -1i64, argument: -1i64,
+        copy_from: -1i64, cell: -1i64 });
+    q.scopes[owner].receiver = id;
+    drop share_binding(q, id);
+    pass id;
+};
+
 // An arrow or a possible direct eval can read the receiver after the
 // defining invocation returns. Append its hidden cell outside the name
 // index, after all parameters and arguments slots.
 func:capture_receivers = NIL(Script->:p, SourceView->:s, bool:can_eval) never fails {
     for (int64:i in 0i64...p.nodes.count) {
         Node:n = p.nodes[i];
-        bool:call = can_eval && n.kind == Expr.Call && !n.chain;
-        if (call) {
-            n = raw ungroup(p, n.left);
-            if (n.kind != Expr.Reference || !string_equals(raw name_value(s, n.token), "eval")) { continue; }
-        } else if (n.kind != Expr.Keyword || !(raw is_word(s, n.token, "this"))) { continue; }
+        if (can_eval && n.kind == Expr.Call) {
+            Node?:site = raw eval_site(p, s, n);
+            if (site == NIL) { continue; }
+            Node:base = site ??! Unreachable;
+            int64:owner = raw receiver_owner(@p.plan, base.left);
+            if (owner != GLOBAL_OBJECT) { discard(raw receiver_cell(@p.plan, owner, base.token)); }
+            // Even if only a nested function calls eval, preserve the
+            // environment in which that function's source was compiled.
+            if (p.plan.eval_code) { discard(raw receiver_cell(@p.plan, GLOBAL_OBJECT, base.token)); }
+            continue;
+        }
+        if (n.kind != Expr.Keyword || !(raw is_word(s, n.token, "this"))) { continue; }
         if (n.left < SCRIPT_SCOPE) {
             pass raw diagnose(@p.diag, INTERNAL, n.token.lo, "missing receiver scope");
         }
         int64:fn = raw activation(@p.plan, n.left);
         int64:owner = raw receiver_owner(@p.plan, n.left);
-        if (call) {
-            if (owner == GLOBAL_OBJECT && !p.eval_code) { continue; }
-        } else if (!p.plan.scopes[fn].arrow && !(p.eval_code && owner == GLOBAL_OBJECT)) { continue; }
-        int64:id = p.plan.scopes[owner].receiver;
-        if (id < 0i64) {
-            id = raw append_binding(@p.plan, Binding{ with_key: WithKey.Absent, kind: BindingKind.Receiver, token: n.token, owner: owner,
-                slot: -1i64, next: -1i64, eval_name: false, function: -1i64, argument: -1i64,
-                copy_from: -1i64, cell: -1i64 });
-            p.plan.scopes[owner].receiver = id;
-            drop share_binding(@p.plan, id);
-        }
-        if (!call && p.plan.scopes[fn].arrow) { p.nodes[i].right = id; }
+        if (!p.plan.scopes[fn].arrow && !(p.plan.eval_code && owner == GLOBAL_OBJECT)) { continue; }
+        int64:id = raw receiver_cell(@p.plan, owner, n.token);
+        if (p.plan.scopes[fn].arrow) { p.nodes[i].right = id; }
     }
     pass NIL;
 };
@@ -296,7 +331,7 @@ pub func:check_declarations = NIL(Script->:p, SourceView->:s) never fails {
             if (p.diag.code != OK) { pass NIL; }
         }
     }
-    bool:can_eval = p.eval_code;
+    bool:can_eval = p.plan.eval_code;
     for (int64:i in 0i64...p.nodes.count) {
         Node:n = p.nodes[i];
         if (n.kind != Expr.Reference) { continue; }
@@ -313,9 +348,12 @@ pub func:check_declarations = NIL(Script->:p, SourceView->:s) never fails {
         p.nodes[i].right = id;
         drop note_capture(@p.plan, n.left, id);
     }
+    if (can_eval) { drop prepare_eval(p, s); }
     for (int64:i in 0i64...p.plan.bindings.count) {
         Binding:b = p.plan.bindings[i];
-        if (b.argument >= 0i64 && raw mapped_arguments(@p.plan, b.owner)) { drop share_binding(@p.plan, i); }
+        if (p.plan.scopes[b.owner].eval_visible || (b.argument >= 0i64 && raw mapped_arguments(@p.plan, b.owner))) {
+            drop share_binding(@p.plan, i);
+        }
     }
     drop capture_receivers(p, s, can_eval);
     drop link_captures(@p.plan);

@@ -72,10 +72,9 @@ def check_eval(check, fail):
         ("let e=eval;eval(e('1'))", False),
         ("function f(e){let eval=e;return (eval)('1')}f(eval)", True),
     ):
-        mode = "direct" if direct else "indirect"
         check(["--stats", "--gc-stress", "-p", source], b"1\n", stats={})
-        guard = source.replace("'1'", "'outer'")
-        fail(guard, guard.index("('outer'") + 1, f"unsupported {mode} eval lookup", 4, "Unsupported")
+        probe = "{let localProbe=42;" + source.replace("'1'", "'typeof localProbe'") + "}"
+        check(["--stats", "--gc-stress", "-p", probe], b"number\n" if direct else b"undefined\n", stats={})
     check(["-p", "try{eval('1',console.log(3))}catch(e){4}finally{console.log(5)}"], b"3\n5\n1\n")
     check(["-p", 'eval("40+2")'], b"42\n")
     check(["-p", 'try { eval(")") } catch (e) { 7 }'], b"7\n")
@@ -135,8 +134,72 @@ def check_eval(check, fail):
     fail("function f(n){return n?f(n-1):eval('1')}f(255)", 35, "call depth limit exceeded", 6, "LimitError")
     for body in ("var x=1", "if(false){var x}", "function x(){}"):
         fail(f'eval("{body}")', 5, "unsupported non-strict eval declaration", 4, "Unsupported")
-    fail("try{eval('throw 3;()=>x',console.log(7))}catch{4}finally{console.log(5)}", 9,
-         "unsupported direct eval lookup", 4, "Unsupported", b"7\n")
+    check(["-p", "try{eval('throw 3;()=>x',console.log(7))}catch{4}finally{console.log(5)}"], b"7\n5\n4\n")
+    check(["-p", 'function run(x){return eval("x+1")}run(6)'], b"7\n")
+    check(["-p", 'let x=3;function f(){let x=7;return (0,eval)("x")}f()'], b"3\n")
+    # Keep a real caller cell available even when the direct site
+    # never executes. A wrong link for the indirect call must be visible.
+    check(["--gc-stress", "-p", 'let x=3;function f(){let x=7;if(false)eval(0);return (0,eval)("x")}f()'], b"3\n")
+    check(["-p", 'eval("missing")'], code=1, error=b"<eval:1>:1:1: ReferenceError: name is not defined\n")
+    check(["-p", 'function f(...a){with(a){return eval("map")}}f()'], code=4,
+          error=b"<eval:1>:1:1: Unsupported: unsupported with property\n")
+    fail('eval("console.log(1)")', 5, "unsupported token", 4, "Unsupported")
+    check(["-p", 'eval("typeof x");let x'], code=1,
+          error=b"<eval:1>:1:8: ReferenceError: cannot access binding before initialization\n")
+    # Reuse the caller's live bindings, even when they only occur in
+    # strings. The name index spans byte and UTF-16 sources.
+    for source, result in (
+        (r'let \u0078=42;eval("x")', "42"),
+        (r'let x=42;eval("\\u0078")', "42"),
+        ('let 雪=41;eval("++雪");雪', "42"),
+        ('let 𐐀=21;eval("𐐀+𐐀")', "42"),
+        ('function f(x){return eval("()=>++x")}let a=f(2),b=f(4);a()+b()+a()', "12"),
+        ('function f(x){return eval("()=>++x")}let g=f(41);{let x=2;g()}', "42"),
+        ('let g;for(let i=0;i<3;i++){if(i===1)g=eval("()=>i")}g()', "1"),
+        ('let f=function name(){return eval("name")};f()===f', "true"),
+        ('try{throw 42}catch(x){eval("x")}', "42"),
+        ('function f(x){eval("arguments[0]=42");return x}f(2)', "42"),
+        ('function f(x){eval("x=42");return arguments[0]}f(2)', "42"),
+        ('function f(x=1){eval("x=42");return arguments[0]}f(2)', "2"),
+        ('function f(x=1){var arguments;return eval("arguments[0]")}f(42)', "42"),
+        ('function f(arguments){return eval("arguments")}f(42)', "42"),
+        ('function f(x){return ()=>eval("arguments[0]+x")}f(21)()', "42"),
+        ('function f(x=40,y=eval("x+2")){return y}f()', "42"),
+        ('let x=10;function f(y=eval("x")){var x=3;return y}f()', "10"),
+        ('function f(x=eval("y"),y=7){}try{f()}catch(e){e}',
+         "ReferenceError: cannot access binding before initialization"),
+        ('const x=1;try{eval("x=0")}catch(e){e}', "TypeError: assignment to constant binding"),
+        ('"use strict";try{eval("absent=42")}catch(e){e}', "ReferenceError: name is not defined"),
+        ('function f(NaN){return eval("NaN")}f(42)', "42"),
+        ('function f(undefined){return eval("undefined")}f(42)', "42"),
+        ('eval("NaN!==NaN&&Infinity>0&&undefined===void 0")', "true"),
+        ('let x=5;eval("let x=4;x++");x', "5"),
+        ('let x=5;eval("let y=4;()=>x+y")()', "9"),
+        ('let x=3;function f(){let x=7;return eval("eval(\'x\')")}f()', "7"),
+        ('let x=3;function f(){let x=7;return eval("(0,eval)(\'x\')")}f()', "3"),
+        ('function f(x){return eval("(eval)=>eval(\'x\')")}f(42)(eval)', "42"),
+        ('function f(x){return eval("let y=3;()=>eval(\'x+y\')")}f(39)()', "42"),
+        ('let x=1;eval("x+=eval(\'x=41\')");x', "42"),
+        ('let e=eval;eval("eval=41");e("eval+1")', "42"),
+        ('function f(...a){with(a){return eval("()=>length")}}f(1,2)()', "2"),
+        ('function f(...a){with(a){eval("length=1")}return a.length}f(1,2,3)', "1"),
+        ('function f(){arguments.length=function(){return this};'
+         'with(arguments){return eval("length()")===arguments}}f()', "true"),
+        ('function f(...a){let values=42;with(a){return eval("values")}}f()', "42"),
+        ('eval("globalThis=42");(0,eval)("globalThis")', "42"),
+        ('eval("x=42");x', "42"),
+        ('eval("fresh=eval(\'fresh=6\')+1");eval("fresh")', "7"),
+        ('eval("fresh=1");eval("\'use strict\';fresh=42");eval("fresh")', "42"),
+        ('eval("try{missing=unknown}catch{}");eval("typeof missing")', "undefined"),
+        ('let read=eval("()=>added");eval("added=()=>42");eval("0");read()()', "42"),
+        # The RHS runs before PutValue. Creating the missing global
+        # there cannot resolve a strict reference selected earlier.
+        ('"use strict";try{x=(0,eval)("x=2")+1}catch{}x', "2"),
+        ('try{eval("\'use strict\';x=(0,eval)(\'x=2\')+1")}catch{}x', "2"),
+        ('try{eval("\'use strict\';a=(0,eval)(\'a=2\')+1")}catch{}eval("a")', "2"),
+    ):
+        check(["--stats", "--gc-stress", "-p", source], (result + "\n").encode(), stats={})
+
     check(["--check", "-"], data=b"eval(')')")
     check(["-p", r"""eval("throw 'hi\\n'")"""], code=1, error=b"<eval:1>:1:1: Uncaught: hi\\x0a\n")
     check(["-p", r"""eval("'🌍';\r\n)")"""], code=1, error=b"<eval:1>:2:1: SyntaxError: expected expression\n")
@@ -154,9 +217,17 @@ def check_eval(check, fail):
         check(["--stats", *flags, "-p", prefix + "eval(s+' ')"], code=6,
               error=b"<eval>:1:41: LimitError: source exceeds 1048576 bytes\n", stats={})
         # Keep the first closure alive through 200 registry insertions.
-        source = "let f=eval('let x=1;()=>++x');for(let i=0;i<200;i++){eval('let y=1;()=>++y')}f()"
-        counts = check(["--stats", "--heap-bytes", "4096", *flags, "-p", source], b"2\n", stats={})
-        if flags:
-            assert counts["collections"] == counts["requests"]
-        else:
-            assert counts["retries"] > 0
+        # The loop also captures a fresh i. Retaining the last completion
+        # across that copy needs more space than discarding it with void.
+        start = "let f=eval('let x=1;()=>++x');for(let i=0;i<200;i++){"
+        end = "eval('let y=1;()=>++y')}f()"
+        check(["--stats", "--heap-bytes", "5183", *flags, "-p", start + end], code=6,
+              error=b"<eval:3>:1:1: LimitError: heap byte limit exceeded\n", stats={})
+        for prefix, limit in (("", 5184), ("void ", 4096)):
+            counts = check(["--stats", "--heap-bytes", str(limit), *flags, "-p", start + prefix + end],
+                           b"2\n", stats={})
+            assert counts["peakBytes"] <= limit
+            if flags:
+                assert counts["collections"] == counts["requests"]
+            else:
+                assert counts["retries"] > 0

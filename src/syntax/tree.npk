@@ -83,7 +83,6 @@ pub struct:Script = {
     Token:look;
     int64:statement_depth;
     bool:strict;
-    bool:eval_code;
     List<Node>:nodes;
     // Top-level expression roots for syntax inspection. Lowering walks body.
     List<int64>:roots;
@@ -100,7 +99,7 @@ pub struct:Script = {
 pub func:new_script = Script() never fails {
     pass Script{
         statement_depth: 0i64, look: raw token(Kind.Eof, 0i64, 0i64),
-        plan: raw new_plan(), strict: false, eval_code: false, body: -1i64, cover: raw no_error(),
+        plan: raw new_plan(), strict: false, body: -1i64, cover: raw no_error(),
         labels: raw list_init::<Label>(4i64), statements: raw list_init::<Statement>(16i64),
         nodes: raw list_init::<Node>(32i64), roots: raw list_init::<int64>(8i64),
         parts: raw list_init::<TextPart>(4i64), units: raw list_init::<uint16>(16i64),

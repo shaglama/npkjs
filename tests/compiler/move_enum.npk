@@ -1,0 +1,29 @@
+mod:move_enum;
+
+enum:Item = { Empty; Data(buffer); };
+
+func:main = int32(cstring[]:argv) {
+    List<Item>:items = raw list_init::<Item>(1i64);
+    List<Item>:fresh = raw list_init::<Item>(1i64);
+    drop list_push(@items, Item.Data(buffer_new(3i64)));
+    Item:element = raw list_pop(@items);
+    drop list_push(@fresh, move(element));
+    exit (is (fresh.count == 1i64) : 0i32 : 1i32);
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (OutOfBounds) { exit 2i32; },
+        (HeapOom) { exit 3i32; },
+        (HeapBadRequest) { exit 4i32; },
+        (IntOverflow) { exit 5i32; },
+        (LimitViolated) { exit 6i32; },
+        (Unreachable) { exit 9i32; },
+        (WildLeak) { exit 10i32; },
+        (StackExhausted) { exit 11i32; },
+        (MachineFault) { exit 12i32; },
+        (DecreasesViolated) { exit 13i32; },
+        (*) { exit 7i32; }
+    }
+    exit 8i32;
+};

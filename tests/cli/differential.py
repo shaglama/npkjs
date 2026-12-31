@@ -997,11 +997,13 @@ for _ in range(512):
                       "let a=pack(add,2);try{a[1]+=a[0](read(f(1)))}catch(x){console.log(read(x))}a[1]")
 compare_effects("finally", finalizers)
 
-# Test the specified script results independently. Node v22.22.1 loses
-# the first value and restores a discarded value in the second case.
+# Check these against the specified results independently. Node v22.22.1
+# differs on two finalizers and a strict assignment whose RHS creates the
+# absent global after the assignment target has already been evaluated.
 for source, expected, observed in (
     ("for(let i=0;i<1;i++)try{4}finally{inner:{break inner}}", "4", "undefined"),
     ("try{try{4}finally{throw 3}}catch{}", "undefined", "4"),
+    ('"use strict";try{x=(0,eval)("x=2")+1}catch{}x', "2", "3"),
 ):
     for binary in BINARIES:
         actual = subprocess.run([binary, "--gc-stress", "-p", source], capture_output=True, timeout=5)
@@ -1111,3 +1113,37 @@ for strict in ("", "'use strict';"):
                                     + callee + "(" + json.dumps(body) + ")}let a=pack(f),r=" + call
                                     + ";r===a?1:r===this?2:r===undefined?3:4")
 compare_effects("eval source", string_cases)
+
+# Compare how string code sees the binding at its call site. Use a
+# fresh realm per case, including for global properties created by eval.
+lookup_cases = []
+for strict in ("", "'use strict';"):
+    for callee in ("eval", "((eval))", r"\u0065val", "(0,eval)", "alias", "pack(eval)[0]"):
+        for scope in ("", "{let x=7;@", "{const x=8;@", "try{throw 9}catch(x){@", "{@let x=10;"):
+            for body in (
+                "x", "typeof x", "++x", "x+=x++", "x+=eval('x+1')", "x=eval('x=41')+1",
+                "let x=42;x", "'use strict';var x=3;x", "(()=>x)()", "let y=2;eval('x+y')",
+                "typeof arguments", "arguments[0]++", "arguments[0]=42", "x===arguments[0]",
+                "typeof missing", "missing", "Infinity", "globalThis===this", "read()", "eval('read()')",
+            ):
+                statement = f"return {callee}({json.dumps(body)});"
+                if scope:
+                    statement = scope.replace("@", statement) + "}"
+                lookup_cases.append(strict + "function pack(...a){return a}let x=1,alias=eval;"
+                                    "function read(){return x}function f(x){let Infinity=17;"
+                                    "function read(){return x+1}try{" + statement
+                                    + "}finally{console.log(x);console.log(arguments[0])}}"
+                                    "try{f(3)}finally{console.log(x)}")
+
+for obj in ("a", "arguments"):
+    for callee in ("eval", "(eval)", "(0,eval)", "alias"):
+        for body in ("length", "++length", "length=2", "typeof values", "values", "eval('length')"):
+            lookup_cases.append("let length=10,values=11,alias=eval;function f(...a){let length=4,values=5;"
+                                "try{with(" + obj + "){return " + callee + "(" + json.dumps(body) + ")}}"
+                                "finally{console.log(a.length);console.log(arguments.length);console.log(length)}}"
+                                "try{f(1,2,3)}finally{console.log(length)}")
+for write in ("created=2", r"\u0063reated=2", "try{created=missing}catch{}", "created=eval('created=3')+1"):
+    for read in ("created", "typeof created", "created++", "'use strict';created=4", "eval('created')"):
+        for callee in ("eval", "(0,eval)"):
+            lookup_cases.append("eval(" + json.dumps(write) + ");" + callee + "(" + json.dumps(read) + ")")
+compare_effects("eval lookup", lookup_cases)

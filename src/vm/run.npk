@@ -14,6 +14,7 @@ use "./operate.npk".*;
 use "./elements.npk".*;
 use "../heap/indexed.npk".*;
 use "./environment.npk".*;
+use "./lookup.npk".*;
 use "./completion.npk".*;
 use "../resolve/layout.npk".*;
 use "../value/coerce.npk".*;
@@ -22,17 +23,6 @@ use "../heap/utf16.npk".*;
 use "../value/value.npk".*;
 use "../value/number.npk".*;
 use "../value/print_number.npk".*;
-
-#[derive(Copy)]
-enum:Target = { Name(Reference); Element(ElementRef); WithLength(Value); };
-
-// Like a captured name, a selected with property stays rooted through
-// the active lexical context, including during calls on the RHS.
-func:name_target = Target(Heap->:h, Plan->:q, Instruction:ins, Diagnostic->:d) never fails {
-    Value:base = raw with_base(h, q, ins.operand, d, ins.lo);
-    if (base.kind != ValueKind.Undefined) { pass Target.WithLength(base); }
-    pass Target.Name(raw resolve_binding(h, q, ins.operand));
-};
 
 // All frames share a rooted operand stack. Frames store only indices,
 // so growing a stack never invalidates a caller or roots a dead value.
@@ -58,6 +48,7 @@ func:unwind = NIL(Heap->:h, int64:depth) never fails {
 };
 
 // Realm entry zero holds the script's global receiver once needed.
+// Subsequent entries root individual global cells added by eval.
 pub struct:VmRoots = {
     List<Value>:operands;
     List<Value>:realms;
@@ -258,25 +249,11 @@ func:trace_jump = NIL(BranchTrace->:trace, Instruction:ins, int64:at, int64:pc,
     pass NIL;
 };
 
-func:find_code = int64(Dispatch->:code, int64:active, int32:owner) never fails {
-    if ((raw view_code(code, active)).chunk.plan.owner == owner) { pass active; }
-    // IDs increase in publication order. Failed compilations leave gaps.
-    int64:lo = 0i64;
-    int64:hi = raw code_count(code);
-    while (lo < hi) decreases hi - lo {
-        int64:mid = (lo + hi) / 2i64;
-        int32:id = (raw view_code(code, mid)).chunk.plan.owner;
-        if (id == owner) { pass mid; }
-        if (id < owner) { lo = mid + 1i64; }
-        else { hi = mid; }
-    }
-    pass -1i64;
-};
-
 #[derive(Copy)]
-struct:Entry = { int64:binding; Value:input; bool:runner; Value:inherited; };
+struct:Entry = { int64:binding; Value:input; bool:runner; Value:inherited; Value:outer; int32:outer_owner; };
 
-fixed Entry:PLAIN_ENTRY = Entry{ binding: -1i64, input: UNDEFINED, runner: false, inherited: EMPTY_COMPLETION };
+fixed Entry:PLAIN_ENTRY = Entry{ binding: -1i64, input: UNDEFINED, runner: false, inherited: EMPTY_COMPLETION,
+    outer: UNDEFINED, outer_owner: 0i32 };
 
 func:start_script = bool(Heap->:h, Chunk->:script, VmRoots->:vm, Entry:init, Value->:evaluator, Diagnostic->:d) never fails {
     d.source = script.plan.owner;
@@ -285,7 +262,7 @@ func:start_script = bool(Heap->:h, Chunk->:script, VmRoots->:vm, Entry:init, Val
     {
         RootViews:views = RootViews{ constants: script.constants[0i64...script.constants.count],
             operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-        status = raw enter_body(h, views, @script.plan, SCRIPT_SCOPE);
+        status = raw enter_linked_body(h, views, @script.plan, SCRIPT_SCOPE, init.outer, init.outer_owner);
         if (status == ValueStatus.Ok) { status = raw instantiate(h, views, @script.plan, GLOBAL_OBJECT, 0i64); }
     }
     if (status == ValueStatus.Ok) { status = raw install_globals(h, script, vm, evaluator, init.inherited); }
@@ -547,6 +524,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
     if (receiver.kind != ValueKind.Undefined) { drop list_push(@vm.realms, receiver); }
     if (!(raw start_script(h, (raw view_code(code, active)).chunk, @vm, init, evaluator, d))) { pass EMPTY_COMPLETION; }
     List<Target>:targets = raw list_init::<Target>(4i64);
+    List<AddedName>:added = raw list_init::<AddedName>(1i64);
     List<Frame>:frames = raw list_init::<Frame>(4i64);
     int64:base = 0i64;
     int64:next_gc = h.byte_limit / 2i64;
@@ -566,6 +544,19 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             if (index >= 0i64) {
                 Entry:child = PLAIN_ENTRY;
                 Chunk->:script = (raw view_code(code, index)).chunk;
+                if (script.plan.eval_code && script.plan.scopes[GLOBAL_OBJECT].cells > 0i64) {
+                    if (goal.kind == SourceKind.Direct) {
+                        Chunk->:caller = (raw view_code(code, active)).chunk;
+                        child.outer = raw current_context(h, @caller.plan);
+                        child.outer_owner = caller.plan.owner;
+                    } else {
+                        // Shell entry starts with an empty record stack.
+                        // Its two global records remain live until exit.
+                        Chunk->:root = (raw view_code(code, 0i64)).chunk;
+                        child.outer = raw record_context(h, @root.plan, SCRIPT_SCOPE);
+                        child.outer_owner = root.plan.owner;
+                    }
+                }
                 if (goal.kind == SourceKind.Direct && script.plan.scopes[GLOBAL_OBJECT].receiver >= 0i64) {
                     Chunk->:source = (raw view_code(code, active)).chunk;
                     child.inherited = raw eval_receiver(h, @source.plan, call, d);
@@ -718,22 +709,27 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             continue;
         }
         if (op == Op.Target) {
-            Target:target = raw name_target(h, @c.plan, ins, d);
+            Target:target = raw name_target(h, code, active, @c.plan, ins, @added, @vm.realms, d);
             if (d.code == OK) { drop list_push(@targets, target); }
             continue;
         }
         if (op == Op.Load || op == Op.LoadType || op == Op.LoadMethod || op == Op.Read) {
             Target:target;
             if (op == Op.Read) { target = targets[targets.count - 1i64]; }
-            else { target = raw name_target(h, @c.plan, ins, d); }
+            else { target = raw name_target(h, code, active, @c.plan, ins, @added, @vm.realms, d); }
             if (d.code != OK) { continue; }
             Value:receiver = UNDEFINED;
             Value:value;
             pick (target) {
+                (Target.Unresolvable) {
+                    drop uncaught(d, GuestError.Reference, ins.lo, "name is not defined");
+                    continue;
+                },
                 (Target.Name(name)) {
-                    ValueResult:r = raw read_reference(h, @c.plan, name, op == Op.LoadType);
+                    Chunk->:owner = (raw view_code(code, name.code_index)).chunk;
+                    ValueResult:r = raw read_reference(h, @owner.plan, name.ref, op == Op.LoadType);
                     if (r.status != ValueStatus.Ok) {
-                        drop binding_error(@c.plan, d, ins.lo, name.binding, r.status);
+                        drop binding_error(@owner.plan, d, ins.lo, name.ref.binding, r.status);
                         continue;
                     }
                     value = r.value;
@@ -998,10 +994,15 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 v = r.value;
             }
             pick (target) {
+                (Target.Unresolvable) {
+                    drop uncaught(d, GuestError.Reference, ins.lo, "name is not defined");
+                    continue;
+                },
                 (Target.Name(name)) {
-                    ValueStatus:status = raw write_reference(h, @c.plan, name, v, false);
+                    Chunk->:owner = (raw view_code(code, name.code_index)).chunk;
+                    ValueStatus:status = raw write_reference(h, @owner.plan, name.ref, v, false);
                     if (status != ValueStatus.Ok) {
-                        drop binding_error(@c.plan, d, ins.lo, name.binding, status);
+                        drop binding_error(@owner.plan, d, ins.lo, name.ref.binding, status);
                         continue;
                     }
                 },
@@ -1106,7 +1107,10 @@ func:run_program = Value(Program->:p, int64:index, string:input, bool:runner, Di
             pass EMPTY_COMPLETION;
         }
     }
-    Entry:init = Entry{ binding: binding, input: p.exported, runner: runner, inherited: EMPTY_COMPLETION };
+    Entry:init = PLAIN_ENTRY;
+    init.binding = binding;
+    init.input = p.exported;
+    init.runner = runner;
     Value:v = raw run_registered(@p.code, @p.sources, @p.heap, index, init, @p.receiver, @p.evaluator, false, false, d);
     if (d.code != OK) { pass EMPTY_COMPLETION; }
     Value[1]:exported = [v];

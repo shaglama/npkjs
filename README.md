@@ -5,7 +5,7 @@
 
 **npkjs is an experimental JavaScript engine and command-line runtime written in [Nitpick](https://github.com/alternative-intelligence-cp/nitpick).** The goal is a single static executable for x86-64 Linux that can run a script, start a REPL, load modules and serve HTTP. The parser, bytecode interpreter, garbage collector and event loop will all exercise the Nitpick compiler.
 
-**Status** · The [shell](roadmap/runtime.md) runs small JavaScript programs with `var`, `let` and `const` declarations, nested blocks, assignments, `typeof`, `++` and `--`. You can calculate with Numbers and BigInts, compare values, use bitwise operators, build strings and choose a result with `?:`, `&&`, `||` or `??`. It executes `if`, `while`, `do…while`, classic `for`, `switch`, labels, `break` and `continue`. You can [throw and catch values](tests/cli/exceptions.py), [run cleanup with `finally`](tests/cli/finalizers.py), [call functions](tests/cli/functions.py), write [arrows](tests/cli/arrows.py), pass callbacks, recurse and return closures. Non-strict `with` works on [rest arrays and arguments objects](tests/cli/with_scope.py). You can [evaluate self-contained strings](roadmap/runtime.md#eval-calls) and call the functions they return. The engine parses the whole script, verifies its bytecode and executes it without another JavaScript runtime.
+**Status** · The [shell](roadmap/runtime.md) runs small JavaScript programs with `var`, `let` and `const` declarations, nested blocks, assignments, `typeof`, `++` and `--`. You can calculate with Numbers and BigInts, compare values, use bitwise operators, build strings and choose a result with `?:`, `&&`, `||` or `??`. It executes `if`, `while`, `do…while`, classic `for`, `switch`, labels, `break` and `continue`. You can [throw and catch values](tests/cli/exceptions.py), [run cleanup with `finally`](tests/cli/finalizers.py), [call functions](tests/cli/functions.py), write [arrows](tests/cli/arrows.py), pass callbacks, recurse and return closures. Non-strict `with` works on [rest arrays and arguments objects](tests/cli/with_scope.py). You can [evaluate JavaScript strings](roadmap/runtime.md#eval-calls) that read and update live variables, then call the functions they return. The engine parses the whole script, verifies its bytecode and executes it without another JavaScript runtime.
 
 The shell accepts a leading hashbang, comments, Unicode whitespace and escaped identifiers. For example, `\u0063onsole.l\u{6f}g(42)` prints `42`. The shell supplies a single-argument `console.log` intrinsic. Declaring a local `console` hides it.
 
@@ -123,15 +123,17 @@ The [Tower of Hanoi demo](examples/hanoi.js) solves a three-disk puzzle in seven
 
 The [native VM tests](tests/unit/ownership.npk) pass a closure between separately compiled scripts. In the [generated source example](tests/unit/guest_source.npk), one script builds a string containing a lone UTF-16 surrogate. The host compiles that string and passes the resulting function to a third script. Comparing the original code unit succeeds and the call returns `42`. A native host can also [supply a script runner](roadmap/engine.md#compilation-during-execution) to a declared variable. The [VM test](tests/unit/active_compile.npk) compiles and runs 20 scripts while the caller is active, then calls a generated closure after garbage collection.
 
-The shell can [evaluate JavaScript strings](roadmap/runtime.md#eval-calls) that declare all the names they use. The [sequences demo](examples/sequences.js) compiles two recurrence formulas. Each returned function remembers its own pair of numbers, so you can alternate calls to produce Fibonacci and Pell numbers.
+A function created by direct [eval](roadmap/runtime.md#eval-calls) can keep using a local variable after its caller returns. The [sequences demo](examples/sequences.js) compiles two recurrence formulas. Each returned function remembers its own pair of numbers, so you can alternate calls to produce Fibonacci and Pell numbers.
 
 ```sh
 build/O2/npkjs examples/sequences.js
-build/O2/npkjs -p 'let add = eval("const base = 40; n => base + n"); add(2)'
+build/O2/npkjs -p 'function counter(n){return eval("()=>++n")} let next=counter(40); next(); next()'
 # 42
+build/O2/npkjs -p 'let x=3; function f(){let x=7; return eval("x")*10+(0,eval)("x")} f()'
+# 73
 ```
 
-Direct `eval` inherits the caller's strictness and `this`. An alias such as `let e=eval; e("40+2")` uses the global receiver. Passing a non-string returns it unchanged. Reading outer names from the string, introducing non-strict `var` or function declarations into the surrounding scope, and calling the `Function` constructor still exit 4.
+Direct `eval` sees the caller's local variables, strictness and `this`. Indirect calls such as `(0,eval)("x")` or `let e=eval; e("x")` see the script globals. Non-string arguments pass through unchanged. Strings can declare local `let` and `const` bindings. Strict eval also supports local `var` and function declarations. Non-strict declarations that would affect the caller or globals, the shell's special `console.log` syntax inside strings and the `Function` constructor still exit 4.
 
 A missing argument supplies `undefined`. [Default parameters](tests/cli/parameters.py) run from left to right whenever an argument is missing or explicitly `undefined`. For example, `area(7)` above uses the width for both dimensions, while `area(7, 0)` gives zero. A default can use an earlier parameter. Reading a later one throws `ReferenceError`, even when the caller supplied its value.
 

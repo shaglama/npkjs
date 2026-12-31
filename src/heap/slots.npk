@@ -26,7 +26,9 @@ pub struct:Closure = { int32:owner; int32:body; Value:outer; };
 
 // links[0] is the parent context or undefined. The remaining handles
 // never change. A store replaces just the selected Captured payload.
-pub struct:CapturedScope = { int64:layout; List<Value>:links; };
+// A nonzero outer_owner marks an eval boundary. Its link zero points
+// into the named older plan. Both IDs fit the existing eight bytes.
+pub struct:CapturedScope = { int32:layout; int32:outer_owner; List<Value>:links; };
 
 // Only present indices are stored, in increasing order. A hole has no
 // entry. An explicitly supplied undefined still has its own entry.
@@ -462,8 +464,17 @@ pub func:context_layout = int64(Heap->:h, Value:v) never fails {
     int64:i = raw slot_index(h, v.handle, ValueKind.Context);
     if (v.kind != ValueKind.Context || i < 0i64) { pass -2i64; }
     pick (h.cells[i].fields) {
-        (Fields.Context(ctx)) { pass ctx.layout; },
+        (Fields.Context(ctx)) { pass ctx.layout => int64; },
         (*) { pass -2i64; }
+    }
+};
+
+pub func:context_owner = int32(Heap->:h, Value:v) never fails {
+    int64:i = raw slot_index(h, v.handle, ValueKind.Context);
+    if (v.kind != ValueKind.Context || i < 0i64) { pass -1i32; }
+    pick (h.cells[i].fields) {
+        (Fields.Context(ctx)) { pass ctx.outer_owner; },
+        (*) { pass -1i32; }
     }
 };
 

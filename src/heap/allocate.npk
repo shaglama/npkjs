@@ -121,8 +121,18 @@ pub func:allocate_closure = ValueResult(Heap->:h, RootViews:views, int32:owner, 
 // At every safe point expose the entire prefix, including the parent.
 // No partially built context can escape, even on a terminal refusal.
 pub func:allocate_context = ValueResult(Heap->:h, RootViews:views, int64:layout, int64:cells, Value:outer) never fails {
+    pass raw linked_context(h, views, layout, cells, outer, 0i32);
+};
+
+pub func:linked_context = ValueResult(Heap->:h, RootViews:views, int64:layout, int64:cells, Value:outer,
+    int32:outer_owner) never fails {
     int64:parent = raw context_layout(h, outer);
-    if (parent < -1i64 || parent >= layout || cells <= 0i64 || cells > 4294967294i64) { pass INVALID_VALUE; }
+    if (layout < 0i64 || layout > 2147483647i64 || cells <= 0i64 || cells > 4294967294i64) { pass INVALID_VALUE; }
+    if (outer_owner == 0i32) {
+        if (parent < -1i64 || parent >= layout) { pass INVALID_VALUE; }
+    } else if (outer_owner < 0i32 || outer_owner >= h.last_code || layout != 0i64 || parent < 0i64) {
+        pass INVALID_VALUE;
+    }
     Value[1]:input = [outer];
     Pending:initial = Pending{ owner: NO_HANDLE, values: input[0i64...1i64] };
     int64:bytes = (cells + 1i64) * #size_of<Value>();
@@ -147,7 +157,7 @@ pub func:allocate_context = ValueResult(Heap->:h, RootViews:views, int64:layout,
         drop list_push(@links, (raw reference_value(ValueKind.Captured, cell)) ??! Unreachable);
     }
     int64:index = raw slot_index(h, ref, ValueKind.Context);
-    h.cells[index].fields = Fields.Context(CapturedScope{ layout: layout, links: move(links) });
+    h.cells[index].fields = Fields.Context(CapturedScope{ layout: layout =>! int32, outer_owner: outer_owner, links: move(links) });
     pass raw value_ok((raw reference_value(ValueKind.Context, ref)) ??! Unreachable);
 };
 
