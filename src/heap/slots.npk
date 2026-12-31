@@ -10,6 +10,12 @@ pub struct:Cell = {
     HeapSlot:next_free;
     int64:aux_bytes;
     int64:root_count;
+    // A zero-byte buffer owns no allocation. An empty String still has
+    // a payload, unlike a bare slot that is waiting to be initialized.
+    buffer:text;
+    bool:has_text;
+    int64:atom_hash;
+    HeapSlot:next_atom;
 };
 
 pub struct:Heap = {
@@ -21,6 +27,8 @@ pub struct:Heap = {
     sealed int64:aux_bytes;
     sealed int64:peak_bytes;
     sealed List<HeapHandle>:roots;
+    sealed List<HeapSlot>:buckets;
+    sealed int64:atoms;
     hidden int64:scope_id;
     hidden int64:last_scope_id;
 };
@@ -28,12 +36,15 @@ pub struct:Heap = {
 // Nitpick's list_init allocates at least one element. Charge retained
 // capacity, including unused and retired cells, until the heap drops.
 pub func:minimum_heap_bytes = int64() never fails {
-    pass #size_of<Cell>() + #size_of<HeapHandle>();
+    pass #size_of<Cell>() + #size_of<HeapHandle>() + #size_of<HeapSlot>();
 };
 
 pub func:new_heap = Heap?(int64:budget) never fails {
     if (budget < (raw minimum_heap_bytes())) { pass NIL; }
+    List<HeapSlot>:heads = raw list_init::<HeapSlot>(1i64);
+    drop list_push(@heads, HeapSlot{ index: 0u32 });
     pass Heap{
+        buckets: move(heads), atoms: 0i64,
         cells: raw list_init::<Cell>(1i64), free_head: HeapSlot{ index: 0u32 },
         live: 0i64, retired: 0i64, byte_limit: budget, aux_bytes: 0i64,
         peak_bytes: raw minimum_heap_bytes(), roots: raw list_init::<HeapHandle>(1i64),
@@ -42,7 +53,8 @@ pub func:new_heap = Heap?(int64:budget) never fails {
 };
 
 pub func:heap_bytes = int64(Heap->:h) never fails {
-    pass h.cells.cap * #size_of<Cell>() + h.roots.cap * #size_of<HeapHandle>() + h.aux_bytes;
+    pass h.cells.cap * #size_of<Cell>() + h.roots.cap * #size_of<HeapHandle>()
+        + h.buckets.cap * #size_of<HeapSlot>() + h.aux_bytes;
 };
 
 func:record_peak = NIL(Heap->:h) never fails {
@@ -51,7 +63,7 @@ func:record_peak = NIL(Heap->:h) never fails {
     pass NIL;
 };
 
-// The pinned prelude doubles a full list for a single push. Both lists
+// The pinned prelude doubles a full list for a single push. The lists
 // start at one and stop at uint32 counts, so the product fits int64.
 func:push_cost = int64(int64:count, int64:capacity, int64:width) never fails {
     if (count < capacity) { pass 0i64; }
@@ -69,12 +81,13 @@ pub func:slot_index = int64(Heap->:h, HeapHandle:ref, ValueKind:expected) never 
     pass i;
 };
 
-pub func:allocate_slot = HeapHandle?(Heap->:h, ValueKind:kind, int64:extra) never fails {
+func:reserve_cell = HeapHandle?(Heap->:h, ValueKind:kind, int64:extra, int64:index_cost) never fails {
     if (!(raw is_reference_kind(kind)) || extra < 0i64) { pass NIL; }
-    // Check both charges before changing capacity or unlinking a free slot.
+    // Check all charges before changing capacity or unlinking a free slot.
     // Subtract from the available budget so even INT64_MAX is safe to try.
     int64:room = h.byte_limit - (raw heap_bytes(h));
-    if (extra > room) { pass NIL; }
+    if (extra > room || index_cost > room - extra) { pass NIL; }
+    room -= index_cost;
     HeapSlot:slot = h.free_head;
     Generation:gen = Generation{ serial: 1u32 };
     bool:fresh = slot.index == 0u32;
@@ -89,7 +102,8 @@ pub func:allocate_slot = HeapHandle?(Heap->:h, ValueKind:kind, int64:extra) neve
     }
     Cell:cell = Cell{
         kind: kind, generation: gen, next_free: HeapSlot{ index: 0u32 },
-        aux_bytes: extra, root_count: 0i64
+        aux_bytes: extra, root_count: 0i64, text: buffer_new(0i64), has_text: false,
+        atom_hash: -1i64, next_atom: HeapSlot{ index: 0u32 }
     };
     if (fresh) { drop list_push(@h.cells, move(cell)); }
     else { h.cells[(slot.index => int64) - 1i64] = move(cell); }
@@ -99,11 +113,82 @@ pub func:allocate_slot = HeapHandle?(Heap->:h, ValueKind:kind, int64:extra) neve
     pass HeapHandle{ slot: slot, generation: gen, kind: kind };
 };
 
+pub func:allocate_slot = HeapHandle?(Heap->:h, ValueKind:kind, int64:extra) never fails {
+    pass raw reserve_cell(h, kind, extra, 0i64);
+};
+
+// The intern table is a weak index. Every link is removed before its slot
+// can be reused. A bucket contains only live atoms whose hash maps to it.
+func:link_atom = NIL(Heap->:h, HeapSlot:slot) never fails {
+    int64:i = (slot.index => int64) - 1i64;
+    int64:b = h.cells[i].atom_hash % h.buckets.count;
+    h.cells[i].next_atom = h.buckets[b];
+    h.buckets[b] = slot;
+    pass NIL;
+};
+
+func:grow_index = NIL(Heap->:h) never fails {
+    int64:n = h.buckets.count;
+    for (int64:b in 0i64...n) { drop list_push(@h.buckets, HeapSlot{ index: 0u32 }); }
+    // Each old chain splits between b and b + n. Save the next link
+    // before relinking into either bucket under the new modulus.
+    for (int64:b in 0i64...n) {
+        HeapSlot:slot = h.buckets[b];
+        h.buckets[b] = HeapSlot{ index: 0u32 };
+        int64:left = h.atoms;
+        while (slot.index != 0u32) decreases left {
+            HeapSlot:next = h.cells[(slot.index => int64) - 1i64].next_atom;
+            drop link_atom(h, slot);
+            slot = next;
+            left -= 1i64;
+        }
+    }
+    pass NIL;
+};
+
+func:unlink_atom = NIL(Heap->:h, int64:i) never fails {
+    int64:b = h.cells[i].atom_hash % h.buckets.count;
+    int64:current = (h.buckets[b].index => int64) - 1i64;
+    int64:previous = -1i64;
+    int64:left = h.atoms;
+    while (current != i) decreases left {
+        previous = current;
+        current = (h.cells[current].next_atom.index => int64) - 1i64;
+        left -= 1i64;
+    }
+    if (previous < 0i64) { h.buckets[b] = h.cells[i].next_atom; }
+    else { h.cells[previous].next_atom = h.cells[i].next_atom; }
+    h.cells[i].next_atom = HeapSlot{ index: 0u32 };
+    h.cells[i].atom_hash = -1i64;
+    h.atoms -= 1i64;
+    pass NIL;
+};
+
+// The string constructors fill every unit immediately after allocation.
+// A negative hash opts out of interning (slices and computed results).
+pub func:allocate_text = HeapHandle?(Heap->:h, int64:units, int64:hash) never fails {
+    if (units < 0i64 || units > 9007199254740991i64) { pass NIL; }
+    bool:grow = hash >= 0i64 && h.atoms == h.buckets.count;
+    int64:cost = is (grow) : h.buckets.cap * #size_of<HeapSlot>() : 0i64;
+    HeapHandle:ref = (raw reserve_cell(h, ValueKind.String, units * 2i64, cost)) ?? NO_HANDLE;
+    if (ref.slot.index == 0u32) { pass NIL; }
+    if (grow) { drop grow_index(h); drop record_peak(h); }
+    int64:i = (ref.slot.index => int64) - 1i64;
+    h.cells[i].text = buffer_new(units * 2i64);
+    h.cells[i].has_text = true;
+    if (hash >= 0i64) {
+        h.cells[i].atom_hash = hash;
+        drop link_atom(h, ref.slot);
+        h.atoms += 1i64;
+    }
+    pass ref;
+};
+
 // Change the reservation for storage owned by a live cell. The caller
 // reserves before growing its backing store and returns bytes after shrink.
 pub func:resize_aux = bool(Heap->:h, HeapHandle:ref, int64:extra) never fails {
     int64:i = raw slot_index(h, ref, ref.kind);
-    if (i < 0i64 || extra < 0i64) { pass false; }
+    if (i < 0i64 || extra < 0i64 || h.cells[i].has_text) { pass false; }
     int64:delta = extra - h.cells[i].aux_bytes;
     if (delta > h.byte_limit - (raw heap_bytes(h))) { pass false; }
     h.cells[i].aux_bytes = extra;
@@ -115,6 +200,9 @@ pub func:resize_aux = bool(Heap->:h, HeapHandle:ref, int64:extra) never fails {
 pub func:release_slot = bool(Heap->:h, HeapHandle:ref) never fails {
     int64:i = raw slot_index(h, ref, ref.kind);
     if (i < 0i64 || h.cells[i].root_count != 0i64) { pass false; }
+    if (h.cells[i].atom_hash >= 0i64) { drop unlink_atom(h, i); }
+    h.cells[i].text = buffer_new(0i64);
+    h.cells[i].has_text = false;
     h.live -= 1i64;
     h.aux_bytes -= h.cells[i].aux_bytes;
     h.cells[i].aux_bytes = 0i64;
@@ -151,10 +239,7 @@ pub func:begin_roots = RootScope(Heap->:h) never fails
 // including in nested scopes. Only the last pop unpins its cell.
 pub func:root_value = bool(Heap->:h, Value:v) never fails {
     if (h.scope_id == 0i64) { pass false; }
-    if (!(raw is_reference_kind(v.kind))) {
-        pass v.handle.slot.index == 0u32 && v.handle.generation.serial == 0u32
-            && v.handle.kind == ValueKind.Empty;
-    }
+    if (!(raw is_reference_kind(v.kind))) { pass raw absent_handle(v.handle); }
     int64:i = raw slot_index(h, v.handle, v.kind);
     if (i < 0i64 || h.roots.count >= 4294967295i64) { pass false; }
     int64:cost = raw push_cost(h.roots.count, h.roots.cap, #size_of<HeapHandle>());

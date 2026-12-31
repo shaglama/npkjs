@@ -18,9 +18,9 @@ Start with a typed instruction record containing opcode, two signed indices and 
 
 | First instructions | Stack effect, bottom to top | Contract |
 | --- | --- | --- |
-| `Const k` | empty → value | Constant pool index in range. Number literals can include +Infinity on overflow. Reject negative values, −0 and NaN in this unsigned pool. |
+| `Const k` | empty → value | Check the index and verify every pool entry. Accept live String handles and unsigned Numbers including +Infinity on overflow. Reject stale handles, negative numbers, −0 and NaN. |
 | `Pos`, `Neg` | a → result | Preserve signed zero. |
-| `Add`, `Sub`, `Mul`, `Div`, `Rem` | a b → result | Pop right then left. Later use JS conversions in spec order. |
+| `Add`, `Sub`, `Mul`, `Div`, `Rem` | a b → result | Pop right then left. `Add` concatenates if either operand is a String. General coercions follow in 03.09–03.10. |
 | `Log n` | n values → undefined | Temporary first-program intrinsic, replaced by normal property lookup and call in 05.02. |
 | `Pop` | a → empty | Discard a completed non-final statement. |
 | `End` | a → empty | Terminal instruction, returns script completion. Empty input supplies undefined. |
@@ -51,7 +51,17 @@ The [slot table](../src/heap/slots.npk) owns a list of cells and an explicit sta
 
 1. A one-based `HeapSlot` of zero denotes absence and ends the free list. Allocate a new cell at generation one, or pop the free list and increment the generation. Match the expected kind against both the handle and the live cell. On release set the kind to `Empty` and credit its auxiliary storage. If the generation has reached the uint32 maximum, retire the slot permanently. Otherwise link it onto the free list.
 2. Open a scope with `begin_roots` and immediately defer a matching `end_roots`. The [push_twice fixture](../tests/unit/heap.npk) demonstrates success and an error return. `root_value` validates a reference before pushing it. Immediates need no stack entry. Count duplicate roots per cell so release fails until the final pop. The innermost token restores the previous stack length and scope. Reject stale and out-of-order tokens without popping.
-3. Charge the capacities of both managed lists plus live auxiliary reservations. At creation, `new_heap` rejects budgets below one cell and one handle. Each single-element push into a full list doubles capacity in the [pinned prelude](https://github.com/alternative-intelligence-cp/nitpick/blob/2ab8d2c4b258d516400371dc8211d513b915d3cf/src/prelude/prelude.npk#L2280-L2328). Recheck this rule on compiler updates. Check the combined cost against remaining bytes before growing either list or taking a free slot. `resize_aux` takes an absolute reservation in bytes. Reserve before allocating payload storage and return bytes after shrinking it. Track peak usage even after release. These charges cover heap storage only. The host allocator's overhead and the fixed `Heap` record are outside this budget.
+3. Charge the capacities of the cell table, root stack and intern buckets plus live auxiliary reservations. At creation, `new_heap` requires room for one cell, one handle and one bucket. Each single-element push into a full list doubles capacity in the [pinned prelude](https://github.com/alternative-intelligence-cp/nitpick/blob/2ab8d2c4b258d516400371dc8211d513b915d3cf/src/prelude/prelude.npk#L2280-L2328). Recheck this rule on compiler updates. Check the combined cost against remaining bytes before growing any list or taking a free slot. `resize_aux` takes an absolute reservation in bytes. Reserve before allocating payload storage and return bytes after shrinking it. Track peak usage even after release. These charges cover heap storage only. The host allocator's overhead and the fixed `Heap` record are outside this budget.
+
+### Heap strings
+
+The [string implementation](../src/heap/utf16.npk) uses an owning Nitpick buffer of two bytes per UTF-16 unit, stored low byte first. The byte length is explicit. Empty strings have an initialized payload with zero bytes. Index and slice by code unit. For iteration use `point_at` and advance by the returned width, which can be two for a surrogate pair. Compare by length and content without normalization. Slices and concatenations root their sources, reserve the full output and copy the requested ranges after reacquiring the inputs.
+
+Lowering interns cooked units before releasing the parser arena. Different spellings of the same value share a handle in one heap. An atom is an interned string. The [index](../src/heap/slots.npk) chains atoms by slot number, resolves hash collisions by comparing units and doubles when full. Rehashing, cell growth and payload bytes share one budget check. The index is weak. Unlink an atom before releasing its buffer and recycling its slot. A collector must keep constants alive through the code that owns them, independently of the index.
+
+Host input must be well-formed UTF-8. `Utf8Policy.Strict` refuses unpaired surrogates on output. `Utf8Policy.Replace` substitutes U+FFFD and leaves the stored units untouched. The [VM](../src/vm/run.npk) uses replacement for terminal output.
+
+### Further heap work
 
 The remaining heap work follows [milestone 03](steps/03-values.md).
 

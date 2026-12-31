@@ -1,0 +1,191 @@
+mod:utf16;
+
+use "../value/value.npk".*;
+use "../source/decode.npk".*;
+use "./slots.npk".*;
+
+// Immutable UTF-16LE. Read and write complete code units through checked
+// byte indices. No terminator, normalization or host alignment assumptions.
+func:read_unit = int64(buffer:data, int64:pos) never fails {
+    int64:i = pos * 2i64;
+    pass (data[i] => int64) + 256i64 * (data[i + 1i64] => int64);
+};
+
+func:read_point = Point(buffer:data, int64:pos) never fails {
+    int64:lo = -1i64;
+    if (pos + 1i64 < data.len / 2i64) { lo = raw read_unit(data, pos + 1i64); }
+    pass raw utf16_point(raw read_unit(data, pos), lo);
+};
+
+func:text_index = int64(Heap->:h, HeapHandle:ref) never fails {
+    int64:i = raw slot_index(h, ref, ValueKind.String);
+    if (i < 0i64 || !h.cells[i].has_text) { pass -1i64; }
+    pass i;
+};
+
+pub func:unit_count = int64(Heap->:h, HeapHandle:ref) never fails {
+    int64:i = raw text_index(h, ref);
+    if (i < 0i64) { pass -1i64; }
+    pass h.cells[i].text.len / 2i64;
+};
+
+pub func:unit_at = int64(Heap->:h, HeapHandle:ref, int64:pos) never fails {
+    int64:i = raw text_index(h, ref);
+    if (i < 0i64 || pos < 0i64 || pos >= h.cells[i].text.len / 2i64) { pass -1i64; }
+    pass raw read_unit(h.cells[i].text, pos);
+};
+
+// Advance iteration by width. A lone surrogate is itself a code point.
+pub func:point_at = Point(Heap->:h, HeapHandle:ref, int64:pos) never fails {
+    int64:i = raw text_index(h, ref);
+    if (i < 0i64 || pos < 0i64) { pass Point{ value: -1i64, width: -1i64 }; }
+    if (pos >= h.cells[i].text.len / 2i64) { pass Point{ value: -1i64, width: 0i64 }; }
+    pass raw read_point(h.cells[i].text, pos);
+};
+
+pub func:equal_strings = bool(Heap->:h, HeapHandle:a, HeapHandle:b) never fails {
+    int64:i = raw text_index(h, a);
+    int64:j = raw text_index(h, b);
+    if (i < 0i64 || j < 0i64) { pass false; }
+    if (i == j) { pass true; }
+    if (h.cells[i].text.len != h.cells[j].text.len) { pass false; }
+    for (int64:k in 0i64...h.cells[i].text.len) {
+        if (h.cells[i].text[k] != h.cells[j].text[k]) { pass false; }
+    }
+    pass true;
+};
+
+func:matches = bool(buffer:data, fixed uint16[]:units) never fails {
+    if (data.len / 2i64 != units.len) { pass false; }
+    for (int64:i in 0i64...units.len) {
+        if ((raw read_unit(data, i)) != (units[i] => int64)) { pass false; }
+    }
+    pass true;
+};
+
+// The input belongs to the caller (typically Script.units), never a view
+// into the heap. Compare every unit after a hash hit, including U+0000.
+pub func:intern_string = HeapHandle?(Heap->:h, fixed uint16[]:units) never fails {
+    int64:hash = 0i64;
+    for (int64:i in 0i64...units.len) {
+        hash = (hash * 16777619i64 + (units[i] => int64)) % 4294967291i64;
+    }
+    HeapSlot:slot = h.buckets[hash % h.buckets.count];
+    int64:left = h.atoms;
+    while (slot.index != 0u32) decreases left {
+        int64:i = (slot.index => int64) - 1i64;
+        if (h.cells[i].atom_hash == hash && raw matches(h.cells[i].text, units)) {
+            pass HeapHandle{ slot: slot, generation: h.cells[i].generation, kind: ValueKind.String };
+        }
+        slot = h.cells[i].next_atom;
+        left -= 1i64;
+    }
+    HeapHandle:ref = (raw allocate_text(h, units.len, hash)) ?? NO_HANDLE;
+    if (ref.slot.index == 0u32) { pass NIL; }
+    int64:i = raw text_index(h, ref);
+    for (int64:j in 0i64...units.len) {
+        h.cells[i].text[2i64 * j] = (units[j] % 256u16) =>! uint8;
+        h.cells[i].text[2i64 * j + 1i64] = (units[j] / 256u16) =>! uint8;
+    }
+    pass ref;
+};
+
+// Construct a slice or concatenation from two checked byte ranges. Keep
+// the source cells rooted while allocating and reacquire both afterwards.
+func:copy_ranges = HeapHandle?(Heap->:h, HeapHandle:a, int64:lo, int64:hi,
+    HeapHandle:b, int64:count) never fails {
+    RootScope:scope = raw begin_roots(h);
+    defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
+    Value:first = (raw reference_value(ValueKind.String, a)) ??! Unreachable;
+    if (!(raw root_value(h, first))) { pass NIL; }
+    if (count > 0i64) {
+        Value:second = (raw reference_value(ValueKind.String, b)) ??! Unreachable;
+        if (!(raw root_value(h, second))) { pass NIL; }
+    }
+    HeapHandle:ref = (raw allocate_text(h, hi - lo + count, -1i64)) ?? NO_HANDLE;
+    if (ref.slot.index == 0u32) { pass NIL; }
+    int64:i = raw text_index(h, a);
+    int64:dest = raw text_index(h, ref);
+    int64:n = (hi - lo) * 2i64;
+    for (int64:k in 0i64...n) { h.cells[dest].text[k] = h.cells[i].text[lo * 2i64 + k]; }
+    if (count > 0i64) {
+        int64:j = raw text_index(h, b);
+        for (int64:k in 0i64...count * 2i64) { h.cells[dest].text[n + k] = h.cells[j].text[k]; }
+    }
+    pass ref;
+};
+
+pub func:slice_string = HeapHandle?(Heap->:h, HeapHandle:ref, int64:lo, int64:hi) never fails {
+    if (lo < 0i64 || hi < lo || hi > (raw unit_count(h, ref))) { pass NIL; }
+    pass raw copy_ranges(h, ref, lo, hi, NO_HANDLE, 0i64);
+};
+
+pub func:concat_strings = HeapHandle?(Heap->:h, HeapHandle:a, HeapHandle:b) never fails {
+    int64:n = raw unit_count(h, a);
+    int64:m = raw unit_count(h, b);
+    if (n < 0i64 || m < 0i64) { pass NIL; }
+    pass raw copy_ranges(h, a, 0i64, n, b, m);
+};
+
+// Host text is length-delimited UTF-8. Reject malformed input before
+// interning anything, including encodings of isolated surrogate units.
+pub func:intern_utf8 = HeapHandle?(Heap->:h, string:s) never fails {
+    List<uint16>:units = raw list_init::<uint16>(s.len);
+    int64:i = 0i64;
+    while (i < s.len) decreases s.len - i {
+        Point:cp = raw from_utf8(s, i);
+        if (cp.width < 1i64) { pass NIL; }
+        drop append_utf16(@units, cp.value);
+        i += cp.width;
+    }
+    pass raw intern_string(h, units[0i64...units.count]);
+};
+
+#[derive(Copy)]
+pub enum:Utf8Policy = { Strict; Replace; };
+
+// One unit takes at most three bytes, a pair takes four. Encode in one
+// pass without allocating a host string for each character. Only the
+// boundary policy decides what to do with an unpaired surrogate.
+pub func:to_utf8 = string?(Heap->:h, HeapHandle:ref, Utf8Policy:policy) never fails {
+    int64:i = raw text_index(h, ref);
+    if (i < 0i64) { pass NIL; }
+    int64:n = h.cells[i].text.len / 2i64;
+    if (n == 0i64) { pass ""; }
+    buffer:out = buffer_new(n * 3i64);
+    int64:pos = 0i64;
+    int64:used = 0i64;
+    while (pos < n) decreases n - pos {
+        Point:p = raw read_point(h.cells[i].text, pos);
+        pos += p.width;
+        int64:cp = p.value;
+        if (cp >= 55296i64 && cp <= 57343i64) {
+            if (policy == Utf8Policy.Strict) { pass NIL; }
+            cp = 65533i64;
+        }
+        if (cp < 128i64) {
+            out[used] = cp =>! uint8;
+            used += 1i64;
+            continue;
+        }
+        if (cp < 2048i64) {
+            out[used] = (192i64 + cp / 64i64) =>! uint8;
+            used += 1i64;
+        } else {
+            if (cp < 65536i64) {
+                out[used] = (224i64 + cp / 4096i64) =>! uint8;
+                used += 1i64;
+            } else {
+                out[used] = (240i64 + cp / 262144i64) =>! uint8;
+                out[used + 1i64] = (128i64 + cp / 4096i64 % 64i64) =>! uint8;
+                used += 2i64;
+            }
+            out[used] = (128i64 + cp / 64i64 % 64i64) =>! uint8;
+            used += 1i64;
+        }
+        out[used] = (128i64 + cp % 64i64) =>! uint8;
+        used += 1i64;
+    }
+    string:view = string_from_bytes(out.ptr, out.len);
+    pass string_slice(view, 0i64, used) ?! Unreachable;
+};

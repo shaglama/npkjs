@@ -12,10 +12,13 @@ use "./statements.npk".*;
 use "./values.npk".*;
 use "./conversion.npk".*;
 use "./heap.npk".*;
+use "./guest_strings.npk".*;
 use "../../src/syntax/tokens.npk".*;
 use "../../src/syntax/scan.npk".*;
 use "../../src/syntax/tree.npk".*;
 use "../../src/syntax/parse.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/heap/slots.npk".*;
 use "../../src/code/chunk.npk".*;
 use "../../src/code/lower.npk".*;
 use "../../src/vm/run.npk".*;
@@ -31,6 +34,8 @@ func:main = int32(cstring[]:argv) {
     if (converted != 0i32) { exit converted; }
     int32:heap_status = raw check_heap();
     if (heap_status != 0i32) { exit heap_status; }
+    int32:guest_text = raw check_guest_strings();
+    if (guest_text != 0i32) { exit guest_text; }
     int32:names = raw check_identifiers();
     if (names != 0i32) { exit names; }
     int32:lex = raw check_lexical();
@@ -102,12 +107,13 @@ func:main = int32(cstring[]:argv) {
     string:formula = "2+3*4";
     drop parse_script(@p, formula);
     if (p.diag.code != OK) { exit 18i32; }
+    Heap:h = (raw new_heap(DEFAULT_HEAP_BYTES)) ??! Unreachable;
     Chunk:c = raw new_chunk();
-    drop lower_script(@p, @c, formula);
-    if ((raw verify(@c, 5i64)) != 3i64 || c.instructions.count != 6i64) { exit 19i32; }
+    drop lower_script(@p, @c, @h, formula);
+    if ((raw verify(@c, @h, 5i64)) != 3i64 || c.instructions.count != 6i64) { exit 19i32; }
     for (int64:i in 0i64...3i64) {
         if (c.instructions[i].op != Op.Const || c.instructions[i].operand != i) { exit 20i32; }
-        if (c.constants[i] != ((i + 2i64) =>! flt64)) { exit 21i32; }
+        if (c.constants[i].kind != ValueKind.Number || c.constants[i].number != ((i + 2i64) =>! flt64)) { exit 21i32; }
     }
     if (c.instructions[3i64].op != Op.Mul || c.instructions[3i64].lo != 3i64) { exit 22i32; }
     if (c.instructions[4i64].op != Op.Add || c.instructions[4i64].lo != 1i64) { exit 23i32; }
@@ -115,40 +121,40 @@ func:main = int32(cstring[]:argv) {
 
     // A hand-built program, independent of the parser and emitter.
     Chunk:manual = raw new_chunk();
-    drop list_push(@manual.constants, 7.0f64);
-    drop list_push(@manual.constants, 2.0f64);
+    drop list_push(@manual.constants, raw number_value(7.0f64));
+    drop list_push(@manual.constants, raw number_value(2.0f64));
     drop emit(@manual, Op.Const, 0i64, 0i64, 1i64);
     drop emit(@manual, Op.Const, 1i64, 2i64, 3i64);
     drop emit(@manual, Op.Sub, 0i64, 1i64, 2i64);
-    if ((raw verify(@manual, 3i64)) != 0i64) { exit 25i32; }
+    if ((raw verify(@manual, @h, 3i64)) != 0i64) { exit 25i32; }
     drop emit(@manual, Op.End, 0i64, 3i64, 3i64);
-    if ((raw verify(@manual, 3i64)) != 2i64) { exit 26i32; }
-    drop execute(@manual, 3i64, true, @d);
+    if ((raw verify(@manual, @h, 3i64)) != 2i64) { exit 26i32; }
+    drop execute(@manual, @h, 3i64, true, @d);
     if (d.code != OK) { exit 27i32; }
 
-    manual.constants[0i64] = 1.0f64 / 0.0f64;
-    if ((raw verify(@manual, 3i64)) != 2i64) { exit 174i32; }
-    manual.constants[0i64] = 0.0f64 / 0.0f64;
-    if ((raw verify(@manual, 3i64)) != 0i64) { exit 175i32; }
-    manual.constants[0i64] = -0.0f64;
-    if ((raw verify(@manual, 3i64)) != 0i64) { exit 176i32; }
-    manual.constants[0i64] = -1.0f64;
-    if ((raw verify(@manual, 3i64)) != 0i64) { exit 177i32; }
-    manual.constants[0i64] = 7.0f64;
+    manual.constants[0i64].number = 1.0f64 / 0.0f64;
+    if ((raw verify(@manual, @h, 3i64)) != 2i64) { exit 174i32; }
+    manual.constants[0i64].number = 0.0f64 / 0.0f64;
+    if ((raw verify(@manual, @h, 3i64)) != 0i64) { exit 175i32; }
+    manual.constants[0i64].number = -0.0f64;
+    if ((raw verify(@manual, @h, 3i64)) != 0i64) { exit 176i32; }
+    manual.constants[0i64].number = -1.0f64;
+    if ((raw verify(@manual, @h, 3i64)) != 0i64) { exit 177i32; }
+    manual.constants[0i64].number = 7.0f64;
     manual.instructions[0i64].operand = manual.constants.count;
-    if ((raw verify(@manual, 3i64)) != 0i64) { exit 28i32; }
+    if ((raw verify(@manual, @h, 3i64)) != 0i64) { exit 28i32; }
     manual.instructions[0i64].operand = -1i64;
-    if ((raw verify(@manual, 3i64)) != 0i64) { exit 29i32; }
+    if ((raw verify(@manual, @h, 3i64)) != 0i64) { exit 29i32; }
     manual.instructions[0i64].operand = 0i64;
     manual.instructions[0i64].op = Op.Pop;
-    if ((raw verify(@manual, 3i64)) != 0i64) { exit 30i32; }
+    if ((raw verify(@manual, @h, 3i64)) != 0i64) { exit 30i32; }
     manual.instructions[0i64].op = Op.Const;
     manual.instructions[2i64].op = Op.Neg;
-    if ((raw verify(@manual, 3i64)) != 0i64) { exit 31i32; }
+    if ((raw verify(@manual, @h, 3i64)) != 0i64) { exit 31i32; }
     manual.instructions[2i64].op = Op.Sub;
-    if ((raw verify(@manual, 2i64)) != 0i64) { exit 32i32; }
+    if ((raw verify(@manual, @h, 2i64)) != 0i64) { exit 32i32; }
     drop emit(@manual, Op.Pop, 0i64, 3i64, 3i64);
-    drop execute(@manual, 3i64, false, @d);
+    drop execute(@manual, @h, 3i64, false, @d);
     if (d.code != INTERNAL) { exit 33i32; }
     exit 0i32;
 };

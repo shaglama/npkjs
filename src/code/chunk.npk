@@ -1,6 +1,9 @@
 mod:chunk;
 
 use "../value/number.npk".*;
+use "../value/value.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/utf16.npk".*;
 
 #[derive(Copy)]
 pub enum:Op = { Const; Undefined; Pos; Neg; Add; Sub; Mul; Div; Rem; Log; Pop; End; };
@@ -14,13 +17,13 @@ pub struct:Instruction = {
 };
 
 pub struct:Chunk = {
-    List<flt64>:constants;
+    List<Value>:constants;
     List<Instruction>:instructions;
 };
 
 pub func:new_chunk = Chunk() never fails {
     pass Chunk{
-        constants: raw list_init::<flt64>(16i64),
+        constants: raw list_init::<Value>(16i64),
         instructions: raw list_init::<Instruction>(32i64)
     };
 };
@@ -32,7 +35,18 @@ pub func:emit = NIL(Chunk->:c, Op:op, int64:operand, int64:lo, int64:hi) never f
 
 // Zero means invalid. A valid chunk always produces a completion, even
 // for an empty script, so its peak stack height is at least one.
-pub func:verify = int64(Chunk->:c, int64:source_len) never fails {
+pub func:verify = int64(Chunk->:c, Heap->:h, int64:source_len) never fails {
+    // The collector will visit the whole pool, including unused entries.
+    // Literal numbers are unsigned. Overflow can produce +Infinity.
+    for (int64:i in 0i64...c.constants.count) {
+        Value:v = c.constants[i];
+        if (v.kind == ValueKind.Number) {
+            if (!(v.number >= 0.0f64) || (raw number_class(v.number)) == NumberClass.NegativeZero
+                || !(raw absent_handle(v.handle))) { pass 0i64; }
+        } else if (v.kind == ValueKind.String) {
+            if ((raw unit_count(h, v.handle)) < 0i64) { pass 0i64; }
+        } else { pass 0i64; }
+    }
     int64:height = 0i64;
     int64:peak = 0i64;
     for (int64:pc in 0i64...c.instructions.count) {
@@ -41,10 +55,6 @@ pub func:verify = int64(Chunk->:c, int64:source_len) never fails {
         Op:op = ins.op;
         if (op == Op.Const) {
             if (ins.operand < 0i64 || ins.operand >= c.constants.count) { pass 0i64; }
-            // Literal tokens are unsigned. Overflow can produce +Infinity.
-            // Negation and NaN-producing arithmetic have their own instructions.
-            flt64:n = c.constants[ins.operand];
-            if (!(n >= 0.0f64) || (raw number_class(n)) == NumberClass.NegativeZero) { pass 0i64; }
             height += 1i64;
         } else if (op == Op.Log) {
             if (ins.operand != 1i64 || height < 1i64) { pass 0i64; }
