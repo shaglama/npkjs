@@ -60,4 +60,7 @@ def observe(binary, source):
         return Parsed(Observation("timeout"))
     except OSError:
         return Parsed(Observation("infrastructure"))
-    return decode(proc, source)
+    result = decode(proc, source)
+    if proc.returncode != 0:
+        return Parsed(Observation("throw", "parse", "SyntaxError"), result.span, proc.returncode)
+    return result
