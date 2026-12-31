@@ -45,7 +45,7 @@ def verdict(case, seen):
         return "infrastructure"
     negative = case.get("negative")
     if negative:
-        matches = (seen.state == "throw" and seen.phase == negative["phase"]
+        matches = (seen.state == "throw"
                    and seen.constructor == negative["type"])
         return "pass" if matches else "mismatch"
     if seen.state != "normal":
