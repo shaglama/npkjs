@@ -12,6 +12,7 @@ from functions import check_functions
 from limits import check_demo, check_limits
 from parameters import check_parameters
 from references import check_references
+from rest import check_rest
 
 binary = Path(sys.argv[1]).resolve()
 example = Path("examples/first.js").resolve()
@@ -51,6 +52,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     work = Path(directory).resolve()
     check_functions(check, fail)
     check_parameters(check, fail)
+    check_rest(check, fail)
     check_control(check, fail)
     check_branches(check, fail)
     check_references(check, fail)

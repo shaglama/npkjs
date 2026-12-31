@@ -57,7 +57,8 @@ pub func:ordinary_function = int64(Script->:p, string:s, int64:depth, bool:decla
     int64:params = raw parameters(p, s);
     p.statement_depth = saved;
     if (p.diag.code != OK) { pass -1i64; }
-    local.non_simple = raw has_defaults(p, params);
+    Formals:list = raw formals(p, params);
+    local.non_simple = list.has_default || list.rest >= 0i64;
     int64:body = raw block(p, s, local, depth, true, after);
     p.cover = move(pending);
     if (p.diag.code == OK && p.strict) { drop strict_signature(p, s, name, params); }

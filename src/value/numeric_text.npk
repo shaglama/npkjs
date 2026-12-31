@@ -42,7 +42,7 @@ pub func:numeric_span = NumericSpan?(Heap->:h, HeapHandle:ref) never fails {
     pass NumericSpan{ lo: lo, hi: hi, radix: radix, negative: negative };
 };
 
-func:ascii_matches = bool(Heap->:h, HeapHandle:ref, int64:lo, int64:hi, string:s) never fails {
+pub func:ascii_matches = bool(Heap->:h, HeapHandle:ref, int64:lo, int64:hi, string:s) never fails {
     if (hi - lo != s.len) { pass false; }
     for (int64:i in 0i64...s.len) {
         if ((raw unit_at(h, ref, lo + i)) != (s.ptr[i] => int64)) { pass false; }

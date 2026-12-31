@@ -14,6 +14,7 @@ pub enum:Op = {
     Jump; JumpFalse; And; Or; Coalesce; AndAssign; OrAssign; CoalesceAssign;
     Begin; Clear; Complete; Mark; Clause; Go; Unless; Transfer; Case; NoMatch;
     EnterSwitch; Enter; Leave; Init; Load; LoadType; Target; Read; Store;
+    GetElement; ElementTarget;
     PreInc; PreDec; PostInc; PostDec;
     Pos; Neg; Not; BitNot; Void; TypeOf;
     Add; Sub; Mul; Div; Rem; Power;
@@ -84,6 +85,7 @@ func:body_parent = int64(Plan->:q, int64:body) never fails {
 
 func:valid_layout = bool(Plan->:q, int64:i) never fails {
     Layout:l = q.scopes[i];
+    if (l.rest < -1i64 || (l.rest >= 0i64 && l.kind != RecordKind.Function)) { pass false; }
     if (i == GLOBAL_OBJECT) {
         pass l.kind == RecordKind.GlobalObject && l.parent == -1i64 && l.variable == i && l.outer == -1i64;
     }
@@ -119,9 +121,11 @@ func:valid_binding = bool(Plan->:q, Binding:b, Layout:l, int64:parameters) never
         if (source.owner != l.parent || source.kind != BindingKind.Parameter) { pass false; }
     }
     bool:split = raw separate_vars(q, b.owner);
+    if (l.rest >= 0i64 && b.slot <= l.rest && b.kind != BindingKind.Parameter
+        && b.kind != BindingKind.Function) { pass false; }
     if (b.kind == BindingKind.Parameter) {
         pass l.kind == RecordKind.Function && b.function == -1i64 && b.argument >= 0i64
-            && b.argument < parameters && (!split || b.argument == b.slot);
+            && b.argument < parameters && ((!split && l.rest < 0i64) || b.argument == b.slot);
     }
     if (b.argument != -1i64 || split) { pass false; }
     if (b.kind == BindingKind.FunctionName) {
@@ -162,6 +166,7 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
             if (code.pc <= 0i64 || code.pc >= c.instructions.count || c.instructions[code.pc].op != Op.Body
                 || c.instructions[code.pc].operand != body || code.parameters < 0i64
                 || code.parameters > source_len) { pass false; }
+            if (l.rest >= 0i64 && (l.rest >= l.count || l.rest != code.parameters - 1i64)) { pass false; }
             parameters = code.parameters;
         }
         if (c.bodies.count > 0i64 && (i <= SCRIPT_SCOPE || l.kind != RecordKind.Declarative)
@@ -331,7 +336,8 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
         } else if (op == Op.Argument) {
             if (!params || loading || arg < 0i64 || arg != formal || pc + 1i64 >= count) { pass false; }
             Op:next = c.instructions[pc + 1i64].op;
-            if (next != Op.Init && next != Op.IfDefined) { pass false; }
+            if (next != Op.Init && (next != Op.IfDefined
+                || c.plan.scopes[scope].rest == c.plan.bindings[formal].argument)) { pass false; }
             loading = true;
             region += 1i64;
         } else if (op == Op.StartBody) {
@@ -345,6 +351,8 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             if (parent < SCRIPT_SCOPE) { pass false; }
             if (c.plan.scopes[parent].kind == RecordKind.FunctionName) { parent = c.plan.scopes[parent].parent; }
             if (scope != parent) { pass false; }
+        } else if (op == Op.GetElement || op == Op.ElementTarget) {
+            if (arg != 1i64 && arg != 2i64) { pass false; }
         } else if (op == Op.Call) {
             if (arg < 0i64 || arg >= count) { pass false; }
         } else if (op == Op.NextIteration) {
@@ -403,7 +411,8 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
                 pass false;
             }
         } else if (arg != 0i64) { pass false; }
-        if (op == Op.Read && (pc == 0i64 || c.instructions[pc - 1i64].op != Op.Target)) { pass false; }
+        if (op == Op.Read && (pc == 0i64 || (c.instructions[pc - 1i64].op != Op.Target
+            && c.instructions[pc - 1i64].op != Op.ElementTarget))) { pass false; }
         if ((raw is_update(op) || raw logical_store(op))
             && (pc == 0i64 || c.instructions[pc - 1i64].op != Op.Read)) { pass false; }
         if (op == Op.End && (body != SCRIPT_SCOPE || entry >= 0i64
@@ -463,6 +472,12 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
         bool:read = target >= 0i64 && c.instructions[target].op == Op.Read;
         // The Read map points at its corresponding Target.
         int64:origin = is (read) : (<-maps)[target].target : target;
+        // An element target keeps the receiver and optional key rooted
+        // below its RHS. Both the write and short circuit release them.
+        int64:width = 0i64;
+        if (origin >= 0i64 && c.instructions[origin].op == Op.ElementTarget) {
+            width = c.instructions[origin].operand;
+        }
         if (op == Op.End || op == Op.Return) {
             if (height != (is (op == Op.End) : 1i64 : 2i64) || target >= 0i64) { pass 0i64; }
             continue;
@@ -489,7 +504,8 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
                 taken = (<-maps)[origin].target;
             }
             if (op == Op.JumpFalse) { height -= 1i64; }
-            if (!(raw join_edge(maps, @queue, ins.operand, height, taken))) { pass 0i64; }
+            int64:landing = is (raw logical_store(op)) : height - width : height;
+            if (!(raw join_edge(maps, @queue, ins.operand, landing, taken))) { pass 0i64; }
             if (op == Op.Jump) { continue; }
             if (op != Op.JumpFalse) { height -= 1i64; }
         } else if (op == Op.Argument) {
@@ -500,6 +516,10 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
             height -= ins.operand;
         } else if (op == Op.Const || op == Op.Undefined || op == Op.Load || op == Op.LoadType || op == Op.Closure) {
             height += 1i64;
+        } else if (op == Op.GetElement || op == Op.ElementTarget) {
+            if (height - base < ins.operand) { pass 0i64; }
+            if (op == Op.ElementTarget) { target = pc; }
+            else { height = height - ins.operand + 1i64; }
         } else if (op == Op.Target) {
             target = pc;
         } else if (op == Op.Read) {
@@ -508,6 +528,7 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
             height += 1i64;
         } else if (op == Op.Store || raw is_update(op)) {
             if (target < 0i64 || height != base + 1i64 || (op != Op.Store && !read)) { pass 0i64; }
+            height -= width;
             target = (<-maps)[origin].target;
         } else if (op == Op.Enter || op == Op.Leave || op == Op.NextIteration || op == Op.StartBody) {
             if (target >= 0i64 || (floor == 1i64 && height != floor)) { pass 0i64; }
