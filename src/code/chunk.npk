@@ -1,0 +1,68 @@
+mod:chunk;
+
+use "../contracts.npk".*;
+
+#[derive(Copy)]
+pub enum:Op = { Const; Undefined; Pos; Neg; Add; Sub; Mul; Log; Pop; End; };
+
+#[derive(Copy)]
+pub struct:Instruction = {
+    Op:op;
+    int64:operand;
+    int64:lo;
+    int64:hi;
+};
+
+pub struct:Chunk = {
+    List<int64>:constants;
+    List<Instruction>:instructions;
+};
+
+pub func:new_chunk = Chunk() never fails {
+    pass Chunk{
+        constants: raw list_init::<int64>(16i64),
+        instructions: raw list_init::<Instruction>(32i64)
+    };
+};
+
+pub func:emit = NIL(Chunk->:c, Op:op, int64:operand, int64:lo, int64:hi) never fails {
+    drop list_push(@c.instructions, Instruction{ op: op, operand: operand, lo: lo, hi: hi });
+    pass NIL;
+};
+
+// Zero means invalid. A valid chunk always produces a completion, even
+// for an empty script, so its peak stack height is at least one.
+pub func:verify = int64(Chunk->:c, int64:source_len) never fails {
+    int64:height = 0i64;
+    int64:peak = 0i64;
+    for (int64:pc in 0i64...c.instructions.count) {
+        Instruction:ins = c.instructions[pc];
+        if (ins.lo < 0i64 || ins.hi < ins.lo || ins.hi > source_len) { pass 0i64; }
+        Op:op = ins.op;
+        if (op == Op.Const) {
+            if (ins.operand < 0i64 || ins.operand >= c.constants.count) { pass 0i64; }
+            int64:n = c.constants[ins.operand];
+            if (n < 0i64 || n > MAX_INTEGER) { pass 0i64; }
+            height += 1i64;
+        } else if (op == Op.Log) {
+            if (ins.operand != 1i64 || height < 1i64) { pass 0i64; }
+        } else {
+            if (ins.operand != 0i64) { pass 0i64; }
+            if (op == Op.Undefined) { height += 1i64; }
+            else if (op == Op.Pos || op == Op.Neg) {
+                if (height < 1i64) { pass 0i64; }
+            } else if (op == Op.Add || op == Op.Sub || op == Op.Mul) {
+                if (height < 2i64) { pass 0i64; }
+                height -= 1i64;
+            } else if (op == Op.Pop) {
+                if (height < 1i64) { pass 0i64; }
+                height -= 1i64;
+            } else if (op == Op.End) {
+                if (height != 1i64 || pc + 1i64 != c.instructions.count) { pass 0i64; }
+                pass peak;
+            } else { pass 0i64; }
+        }
+        if (height > peak) { peak = height; }
+    }
+    pass 0i64;
+};

@@ -1,0 +1,33 @@
+mod:contracts;
+
+pub fixed int64:MAX_SOURCE = 1048576i64;
+pub fixed int64:MAX_INTEGER = 2147483647i64;
+pub fixed int64:MAX_DEPTH = 128i64;
+
+pub fixed int32:OK = 0i32;
+pub fixed int32:SYNTAX = 1i32;
+pub fixed int32:USAGE = 2i32;
+pub fixed int32:IO_ERROR = 3i32;
+pub fixed int32:UNSUPPORTED = 4i32;
+pub fixed int32:LIMIT_ERROR = 6i32;
+pub fixed int32:INTERNAL = 70i32;
+
+pub struct:Diagnostic = {
+    int32:code;
+    int64:offset;
+    string:message;
+};
+
+pub func:no_error = Diagnostic() never fails {
+    pass Diagnostic{ code: OK, offset: 0i64, message: "" };
+};
+
+// Preserve the original failure when unwinding a nested expression.
+pub func:diagnose = NIL(Diagnostic->:d, int32:code, int64:offset, string:message) never fails {
+    if (d.code == OK) {
+        d.code = code;
+        d.offset = offset;
+        d.message = message + "";
+    }
+    pass NIL;
+};

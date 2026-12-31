@@ -1,5 +1,6 @@
 mod:cli;
 
+use "../contracts.npk".*;
 use "../../.tools/npk/lib/nio.npk".*;
 use "./io.npk".*;
 
@@ -18,6 +19,25 @@ func:usage_error = int32() never fails {
 
 func:arg_text = string(cstring:arg) never fails {
     pass string_from_bytes(arg.ptr, arg.len) + "";
+};
+
+// Keep control characters in filenames from manufacturing diagnostic lines.
+func:display_name = string(string:name) never fails {
+    string:hex = "0123456789abcdef";
+    string:out = "";
+    int64:lo = 0i64;
+    for (int64:i in 0i64...name.len) {
+        uint8:b = name.ptr[i];
+        if (b < 32u8 || b == 127u8) {
+            int64:upper = (b => int64) / 16i64;
+            int64:lower = (b => int64) % 16i64;
+            out = out + (string_slice(name, lo, i) ?| "") + "\\x"
+                + (string_slice(hex, upper, upper + 1i64) ?| "")
+                + (string_slice(hex, lower, lower + 1i64) ?| "");
+            lo = i + 1i64;
+        }
+    }
+    pass out + (string_slice(name, lo, name.len) ?| "");
 };
 
 pub func:read_args = int32(cstring[]:argv, Input->:input) never fails {
@@ -50,7 +70,7 @@ pub func:read_args = int32(cstring[]:argv, Input->:input) never fails {
     } else if (first.len > 1i64 && first.ptr[0i64] == 45u8) {
         pass raw usage_error();
     }
-    input.label = raw arg_text(argv[i]);
+    input.label = raw display_name(raw arg_text(argv[i]));
     if (string_equals(input.label, "-")) {
         input.label = "<stdin>";
         pass raw load_bytes(0i32 =>! fd, @input.body);

@@ -2,14 +2,7 @@ mod:io;
 
 use "../../.tools/npk/lib/nio.npk".*;
 
-pub fixed int64:MAX_SOURCE = 1048576i64;
-pub fixed int32:OK = 0i32;
-pub fixed int32:SYNTAX = 1i32;
-pub fixed int32:USAGE = 2i32;
-pub fixed int32:IO_ERROR = 3i32;
-pub fixed int32:UNSUPPORTED = 4i32;
-pub fixed int32:LIMIT_ERROR = 6i32;
-pub fixed int32:INTERNAL = 70i32;
+use "../contracts.npk".*;
 
 // Use the unbuffered descriptor path. A failed write must reach the caller.
 pub func:send_text = bool(fd:sink, string:text) never fails {

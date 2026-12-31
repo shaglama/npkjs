@@ -1,4 +1,4 @@
-"""Black-box process contract. No JS runtime is needed to run these tests."""
+"""Black-box script contract. No JavaScript runtime is needed to run the suite."""
 
 import subprocess
 import sys
@@ -6,6 +6,7 @@ import tempfile
 from pathlib import Path
 
 binary = Path(sys.argv[1]).resolve()
+example = Path("examples/first.js").resolve()
 checks = 0
 
 
@@ -15,8 +16,13 @@ def check(args, output=b"", code=0, error=b"", data=b""):
     actual = (run.returncode, run.stdout, run.stderr)
     expected = (code, output, error)
     if actual != expected:
-        raise AssertionError(f"{args!r}: expected {expected!r}, got {actual!r}")
+        raise AssertionError(f"{str(args)[:200]}: expected {expected!r}, got {actual!r}")
     checks += 1
+
+
+def fail(source, col, reason, code=1, category="SyntaxError", output=b""):
+    error = f"<eval>:1:{col}: {category}: {reason}\n".encode()
+    check(["-p", source], output, code, error)
 
 
 with tempfile.TemporaryDirectory(dir="build") as directory:
@@ -35,9 +41,67 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
         if status or not proc.stdout.read().startswith(b"Usage: npkjs ") or proc.stderr.read():
             raise AssertionError("help failed with stdin held open")
     check(["missing.js"], code=3, error=b"npkjs: cannot open missing.js\n")
-    (work / "-file name.js").write_bytes(b"123")
-    for args in (["--", "-file name.js"], ["-"], ["-e", ""]):
-        check(args, code=4, error=b"npkjs: execution is not available yet\n")
-    check(["-"], data=b" " * 1048577, code=6, error=b"npkjs: source exceeds 1048576 bytes\n")
+    check(["."], code=3, error=b"npkjs: cannot read source\n")
+    check(["missing\nfile"], code=3, error=b"npkjs: cannot open missing\\x0afile\n")
+    (work / "-file name.js").write_bytes(b"console.log(123)")
+    check(["--", "-file name.js", "--version"], b"123\n")
+    check(["--check", "-file name.js"])
+    check(["--check", "-"], data=b"console.log(2147483647 + 1)")
+    check(["--check", "-"], code=1, data=b"1+", error=b"<stdin>:1:3: SyntaxError: expected expression\n")
+    check(["-e", ""])
+    check(["-p", ""], b"undefined\n")
+    check(["-p", "; ;\t;"], b"undefined\n")
+    check(["-p", "1;2;;;"], b"2\n")
+    check(["-e", "1;2", "--help"])
+    check(["-p", "2+3*4"], b"14\n")
+    for expr in ("-0", "-0 * 3", "0 * -1", "-0 + -0", "-0 - 0", "+(-0)"):
+        check(["-p", expr], b"-0\n")
+    for expr in ("-(-0)", "-0 + 0", "-0 * -1", "-0 - -0", "1 - 1"):
+        check(["-p", expr], b"0\n")
+    check(["-p", "8-3-2"], b"3\n")
+    check(["-p", "-(2+3)*4"], b"-20\n")
+    check(["-p", "+1 + +2 - -3"], b"6\n")
+    check(["-p", "console.log(7)"], b"7\nundefined\n")
+    check(["-p", "console . log (console.log(1)); 3"], b"1\nundefined\n3\n")
+    check(["-p", "1+" * 20000 + "1"], b"20001\n")
+    sample = b"14\n-10\n42\n"
+    check([example], sample)
+    check(["-"], sample, data=example.read_bytes())
+    check(["-e", example.read_text()], sample)
+    check(["--check", example])
 
-print(f"{binary}: {checks} CLI cases and nonblocking help passed")
+    fail("console.log(1); 2 + ", 21, "expected expression")
+    fail("1 2", 3, "expected ';' between statements")
+    fail("(1+2", 5, "expected ')'")
+    fail("1)", 2, "expected ';' between statements")
+    fail("1 + *2", 5, "expected expression")
+    for source in ("1/2", "1++2", "1--2", "1**2", "1+=2", "1*=2"):
+        fail(source, 2, "unsupported token", 4, "Unsupported")
+    for source in ("01", "0x10", "1.2", "consoleX.log(3)", "let x = 1"):
+        fail(source, 1, "unsupported token", 4, "Unsupported")
+    fail("console.log(7)*4", 15, "arithmetic on undefined", 4, "Unsupported", b"7\n")
+
+    for code in ("2147483647", "-2147483647"):
+        check(["-p", code], (code + "\n").encode())
+    fail("2147483648", 10, "integer literal out of range", 6, "LimitError")
+    fail("2147483647+1-1", 11, "integer result out of range", 6, "LimitError")
+    fail("-2147483647-1", 12, "integer result out of range", 6, "LimitError")
+    fail("2147483647*2147483647", 11, "integer result out of range", 6, "LimitError")
+    check(["-p", "(" * 128 + "1" + ")" * 128], b"1\n")
+    fail("(" * 129 + "1" + ")" * 129, 130, "expression nesting exceeds 128", 6, "LimitError")
+    fail("- " * 129 + "1", 259, "expression nesting exceeds 128", 6, "LimitError")
+    check(["-"], data=b" " * 1048575 + b"1")
+    check(["-"], data=b" " * 1048577, code=6, error=b"npkjs: source exceeds 1048576 bytes\n")
+    check(["-"], data=b"1;\r\n1+\x00", code=1, error=b"<stdin>:2:3: SyntaxError: unexpected NUL\n")
+    check(["-"], data=b"\r\n1 + \r)", code=1, error=b"<stdin>:3:1: SyntaxError: expected expression\n")
+    for bad in (b"\xff", b"\xc0\x80", b"\xe0\x80\x80", b"\xed\xa0\x80", b"\xf4\x90\x80\x80",
+                b"\xf0\x80\x80\x80", b"\x80", b"\xc2a", b"\xe2\x82"):
+        check(["-"], data=b"console.log(1);\n" + bad, code=3,
+              error=b"<stdin>:2:1: InputOutputError: invalid UTF-8\n")
+    with open("/dev/full", "wb") as full:
+        run = subprocess.run([binary, "-p", "1"], cwd=work, stdout=full,
+                             stderr=subprocess.PIPE, timeout=5)
+        if run.returncode != 3 or b"cannot write standard output" not in run.stderr:
+            raise AssertionError("output failure did not propagate")
+
+print(f"{binary}: {checks} CLI cases, nonblocking help and failed write passed")

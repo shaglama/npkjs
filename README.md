@@ -5,9 +5,11 @@
 
 **npkjs is an experimental JavaScript engine and command-line runtime written in [Nitpick](https://github.com/alternative-intelligence-cp/nitpick).** The goal is a single static executable for x86-64 Linux that can run a script, start a REPL, load modules and serve HTTP. The parser, bytecode interpreter, garbage collector and event loop will all exercise the Nitpick compiler.
 
-**Status** · The toolchain and the first compiler regression test work. The JavaScript executable is still to come. [Progress and next steps](roadmap/STATUS.md) distinguish shipped behavior from the [implementation plan](roadmap/README.md). Both the project and its compiler are experimental. Use trusted inputs.
+**Status** · The [first milestone](roadmap/steps/01-shell.md) runs small JavaScript arithmetic programs. It accepts decimal integers, unary signs, addition, subtraction, multiplication, parentheses, semicolon-separated expressions and single-argument `console.log`. The engine parses the entire script, verifies its bytecode and executes it without another JavaScript runtime.
 
-## Try the build today
+Variables, strings, functions, modules and async I/O are still ahead. See [progress](roadmap/STATUS.md) and the [implementation plan](roadmap/README.md). Both npkjs and its compiler are experimental. Use trusted inputs.
+
+## Build and run
 
 Use x86-64 Linux, Git, Bash, Python 3.10+, standard GNU utilities including `timeout`, `flock` from util-linux, and **LLVM 20.1.8** with `llc`, `opt` and `ld.lld`. See [Nitpick's installation guide](https://github.com/alternative-intelligence-cp/nitpick/blob/2ab8d2c4b258d516400371dc8211d513b915d3cf/INSTALL.md).
 
@@ -15,12 +17,30 @@ Use x86-64 Linux, Git, Bash, Python 3.10+, standard GNU utilities including `tim
 git clone https://github.com/shaglama/npkjs.git
 cd npkjs
 export LLVM_BIN=/usr/lib/llvm-20/bin  # change if installed elsewhere
-scripts/test.sh
-printf 'hello' | build/O2/seed
-# [hello]
+scripts/build.sh
+build/O2/npkjs -p '2 + 3 * 4'
+# 14
+build/O2/npkjs examples/first.js
+# 14
+# -10
+# 42
 ```
 
-The first run fetches the [pinned compiler](.github/ci/pins.env) and builds it in `.tools/`. Later runs verify and reuse it. The [seed program](tests/seed.npk) checks that source bytes survive the trip through Nitpick, including a NUL, Windows line endings and a character outside the Unicode basic multilingual plane. Both `-O0` and `-O2` must give the same expected bytes. Build products stay in `build/`. No sibling repositories are required.
+The first run fetches the [pinned compiler](.github/ci/pins.env) and builds it in `.tools/`. Later runs verify and reuse it. Build products stay in `build/`. No sibling repositories are required.
+
+Use `-e` to evaluate source, `-p` to print its result, `-` to read stdin or `--check FILE` to check syntax without running the script. Supply a mode or a filename explicitly.
+
+```sh
+build/O2/npkjs -e 'console.log((8 - 3) * -2)'
+printf 'console.log(6 * 7)' | build/O2/npkjs -
+build/O2/npkjs --check examples/first.js
+```
+
+The current [subset](roadmap/runtime.md) requires semicolons between statements. It limits source to 1 MiB, nesting to 128 levels and each literal and intermediate result to the integer range −2,147,483,647 through 2,147,483,647. It preserves negative zero. Unsupported operations and out-of-range values produce diagnostics.
+
+## Test the engine
+
+Run `scripts/test.sh` to build and check both `-O0` and `-O2`. The suite checks [byte I/O](tests/seed.npk), [tokens, syntax trees and bytecode](tests/unit/core.npk), [CLI behavior](tests/cli/check.py) and [generated expressions](tests/cli/arithmetic.py). The optional `python3 tests/cli/differential.py` compares 3,000 expressions against a locally installed Node.js and checks both builds on 1,000 byte inputs.
 
 ## What we're building
 
