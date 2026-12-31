@@ -129,6 +129,36 @@ texts.update(("`${`a${2}`}`", "tag`${`\\8`}`", "`${tag`\\8`}`", "`${}`",
               "`${1", "`${1}abc", "`${1/*}*/+2}`", "`\\\\${2}`", "tag`a``b`"))
 compare_syntax("string and template", texts)
 
+# Script syntax only. Call targets have an optional legacy web interpretation.
+# Their rejection in npkjs is tested directly in check.py.
+expressions = set()
+for lhs in ("x", "(x)", "((obj)).x", "f().x", "obj[k]", "a?.b", "(a?.b)", "a?.b.c",
+            "(a?.b).c", "a?.().x", "(x,y)", "(x+y)", "this", "true", "null", "(x=y)",
+            "0", "new A", "new A()", "new A().x", "++a", "(x ? y : z)"):
+    for op in "= += -= *= /= %= **= <<= >>= >>>= &= |= ^= &&= ||= ??=".split():
+        expressions.add(f"{lhs} {op} x")
+    expressions.update((f"++{lhs}", f"--{lhs}", f"{lhs}++", f"{lhs}--"))
+for op in ("+", "-", "~", "!", "typeof ", "void ", "delete ", "++", "--"):
+    for atom in ("x", "x++", "a?.b", "obj.x", "(a+b)"):
+        expressions.update((f"{op}{atom} ** y", f"({op}{atom}) ** y", f"x ** {op}{atom}"))
+for first in ("&&", "||", "??", "&", "|", "^", "+", ",", "==", "<", "in", "instanceof"):
+    for second in ("&&", "||", "??", "**", "=", "in", "instanceof"):
+        expressions.update((f"a {first} b {second} c", f"(a {first} b) {second} c",
+                            f"a {first} (b {second} c)"))
+for base in ("a", "(a)", "a.b", "a?.b", "(a?.b)", "a?.()", "f()", "new a", "new a()"):
+    for suffix in ("?.x", "?.[x,y]", "?.(...xs)", "(x,y,)", ".default", "`x`", "?.`x`", "?.", ".0"):
+        expressions.add(base + suffix)
+for body in ("", "a", ",", "a,", ",x", "a,,b", "...", "...x,", "a,...x,y", "a,...x=y",
+             "a:b", "[k]:v", "true:1", "(x,y)", "__proto__:1, '__proto__':2"):
+    expressions.update((f"f({body})", f"new X({body})", f"[{body}]", f"({{{body}}})"))
+for target in ("eval", "arguments", r"\u0065val", "x.eval", "x[arguments]", "x?.eval"):
+    for action in (f"delete ({target})", f"++{target}", f"({target}) ||= 1"):
+        expressions.update((action, "'use strict';" + action))
+expressions.update(("({class:1})", "a?b=c:d=e", "a?b,c:d", "a?b:c,d", "x?.3:4", "a?b:c?d:e", "a?b",
+                    "(x/*\n*/++)", "x/*ok*/++", "++\nx", "new new A.b(x).y(z)",
+                    "f`${a?.b(c)}${x ? {...y} : z}`", "f`${x, y}`"))
+compare_syntax("expression", expressions)
+
 # Inspect actual code units, including the difference between empty text and
 # an absent cooked value. The reference runs only these generated literals.
 text_rng = random.Random(207)

@@ -1,0 +1,88 @@
+mod:early;
+
+use "../contracts.npk".*;
+use "./tokens.npk".*;
+use "./text.npk".*;
+use "./tree.npk".*;
+use "./scan.npk".*;
+
+// ECMA-262 §12.7.2. Await, Yield and strict-only restrictions depend on
+// the enclosing grammar. Property names do not use this test.
+pub func:always_reserved = bool(string:w) never fails {
+    pass string_equals(w, "break") || string_equals(w, "case") || string_equals(w, "catch")
+        || string_equals(w, "class") || string_equals(w, "const") || string_equals(w, "continue")
+        || string_equals(w, "debugger") || string_equals(w, "default") || string_equals(w, "delete")
+        || string_equals(w, "do") || string_equals(w, "else") || string_equals(w, "enum")
+        || string_equals(w, "export") || string_equals(w, "extends") || string_equals(w, "false")
+        || string_equals(w, "finally") || string_equals(w, "for") || string_equals(w, "function")
+        || string_equals(w, "if") || string_equals(w, "import") || string_equals(w, "in")
+        || string_equals(w, "instanceof") || string_equals(w, "new") || string_equals(w, "null")
+        || string_equals(w, "return") || string_equals(w, "super") || string_equals(w, "switch")
+        || string_equals(w, "this") || string_equals(w, "throw") || string_equals(w, "true")
+        || string_equals(w, "try") || string_equals(w, "typeof") || string_equals(w, "var")
+        || string_equals(w, "void") || string_equals(w, "while") || string_equals(w, "with");
+};
+
+// Only non-computed colon properties count for the duplicate prototype
+// setter early error. Compare identifier escapes and cooked string keys.
+pub func:prototype_key = bool(Script->:p, string:s, Node:key) never fails {
+    string:proto = "__proto__";
+    if (key.kind == Expr.Property) { pass string_equals(raw name_value(s, key.token), proto); }
+    if (key.kind != Expr.Text) { pass false; }
+    TextValue:v = p.parts[key.right].value;
+    if (v.cooked_hi - v.cooked_lo != proto.len) { pass false; }
+    for (int64:i in 0i64...proto.len) {
+        if (p.units[v.cooked_lo + i] != (proto.ptr[i] => uint16)) { pass false; }
+    }
+    pass true;
+};
+
+// ECMA-262 §8.6.4. The core profile rejects call results as targets.
+// Assignment patterns will be reinterpreted by the cover grammar.
+pub func:target = bool(Script->:p, string:s, int64:id, Token:op) never fails {
+    Node:n = raw ungroup(p, id);
+    if (n.kind == Expr.Reference) {
+        if (p.strict) {
+            string:w = raw name_value(s, n.token);
+            if (string_equals(w, "eval") || string_equals(w, "arguments")) {
+                drop diagnose(@p.diag, SYNTAX, n.token.lo, "restricted target in strict mode");
+                pass false;
+            }
+        }
+        pass true;
+    }
+    if ((n.kind == Expr.Member || n.kind == Expr.Index) && !n.chain) { pass true; }
+    if (op.kind == Kind.Assign && (p.nodes[id].kind == Expr.Array || p.nodes[id].kind == Expr.Object)) {
+        drop diagnose(@p.diag, UNSUPPORTED, op.lo, "unsupported assignment pattern");
+        pass false;
+    }
+    drop diagnose(@p.diag, SYNTAX, op.lo, "invalid assignment target");
+    pass false;
+};
+
+func:strict_reserved = bool(string:w) never fails {
+    pass string_equals(w, "implements") || string_equals(w, "interface")
+        || string_equals(w, "let") || string_equals(w, "package")
+        || string_equals(w, "private") || string_equals(w, "protected")
+        || string_equals(w, "public") || string_equals(w, "static") || string_equals(w, "yield");
+};
+
+// Check the whole script, including directives preceding "use strict".
+// Function bodies will need their own scope when statement parsing lands.
+pub func:strict_script = NIL(Script->:p, string:s) never fails {
+    for (int64:i in 0i64...p.nodes.count) {
+        Node:n = p.nodes[i];
+        if (n.kind == Expr.Numeric && n.token.legacy) {
+            drop diagnose(@p.diag, SYNTAX, n.token.lo, "legacy number in strict mode");
+        }
+        if (n.kind == Expr.Text && n.token.legacy) {
+            int64:at = p.parts[n.right].value.legacy_at;
+            drop diagnose(@p.diag, SYNTAX, at, "legacy escape in strict mode");
+        }
+        if (n.kind == Expr.Reference && raw strict_reserved(raw name_value(s, n.token))) {
+            drop diagnose(@p.diag, SYNTAX, n.token.lo, "reserved identifier in strict mode");
+        }
+        if (p.diag.code != OK) { break; }
+    }
+    pass NIL;
+};
