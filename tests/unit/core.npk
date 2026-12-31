@@ -11,6 +11,7 @@ use "./expressions.npk".*;
 use "./statements.npk".*;
 use "./values.npk".*;
 use "./conversion.npk".*;
+use "./heap.npk".*;
 use "../../src/syntax/tokens.npk".*;
 use "../../src/syntax/scan.npk".*;
 use "../../src/syntax/tree.npk".*;
@@ -28,6 +29,8 @@ func:main = int32(cstring[]:argv) {
     if (equality != 0i32) { exit equality; }
     int32:converted = raw check_conversion();
     if (converted != 0i32) { exit converted; }
+    int32:heap_status = raw check_heap();
+    if (heap_status != 0i32) { exit heap_status; }
     int32:names = raw check_identifiers();
     if (names != 0i32) { exit names; }
     int32:lex = raw check_lexical();
@@ -153,6 +156,7 @@ func:main = int32(cstring[]:argv) {
 func:failsafe = int32(Error:e) {
     pick (e) {
         (RequiresViolated)  { exit 83i32; },
+        (RootRefusal)       { exit 98i32; },
         (IntOverflow)       { exit 84i32; },
         (CastRange)         { exit 91i32; },
         (LimitViolated)     { exit 90i32; },

@@ -25,17 +25,24 @@ pub func:check_values = int32() never fails {
         || UNINITIALIZED.kind != ValueKind.Uninitialized || ABSENT_FIELD.kind != ValueKind.AbsentField
         || EMPTY_COMPLETION.kind != ValueKind.Empty) { pass 151i32; }
 
-    HeapHandle:h = HeapHandle{ slot: HeapSlot{ index: 7u32 }, generation: Generation{ serial: 3u32 } };
+    HeapHandle:h = HeapHandle{
+        slot: HeapSlot{ index: 7u32 }, generation: Generation{ serial: 3u32 }, kind: ValueKind.Object
+    };
     for (int64:i in 0i64...plain.len) {
+        h.kind = plain[i].kind;
         if ((raw reference_value(plain[i].kind, h)) != NIL) { pass 152i32; }
     }
     ValueKind[5]:refs = [ValueKind.String, ValueKind.Symbol, ValueKind.BigInt,
         ValueKind.Object, ValueKind.PrivateName];
     for (int64:i in 0i64...refs.len) {
+        h.kind = refs[i];
         Value:v = (raw reference_value(refs[i], h)) ?? EMPTY_COMPLETION;
-        if (v.kind != refs[i] || v.handle.slot.index != 7u32 || v.handle.generation.serial != 3u32
+        if (v.kind != refs[i] || v.handle.kind != v.kind
+            || v.handle.slot.index != 7u32 || v.handle.generation.serial != 3u32
             || (raw is_guest(v)) != (i < 4i64)) { pass 153i32; }
+        if ((raw reference_value(refs[(i + 1i64) % refs.len], h)) != NIL) { pass 153i32; }
     }
+    h.kind = ValueKind.Object;
     h.slot.index = 0u32;
     if ((raw reference_value(ValueKind.Object, h)) != NIL) { pass 154i32; }
     h.slot.index = 7u32;
