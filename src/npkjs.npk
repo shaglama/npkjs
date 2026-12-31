@@ -44,7 +44,7 @@ func:run_input = int32(Input->:input, Stats->:stats) never fails {
                 drop lower_script(@p, @c, @program.heap, input.body);
                 if (p.diag.code == OK) {
                     bool:print_result = input.mode == Mode.Print;
-                    if (raw needs_eval(@c.plan)) {
+                    if (raw needs_compiler(@c.plan)) {
                         if ((raw register_entry(@program, input.label, input.body, @starts, move(c), @p.diag)) >= 0i64) {
                             phase = "runtime";
                             discard(raw execute_shell(@program, print_result, @p.diag));

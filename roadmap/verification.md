@@ -243,6 +243,23 @@ Run `python3 -B tests/cli/differential.py`. The 1,608 declaration comparisons in
 | `let x=1;try{(0,eval)("function y(){};var x")}catch{}typeof y` | `undefined` | `function` | [EvalDeclarationInstantiation](https://262.ecma-international.org/17.0/#sec-evaldeclarationinstantiation) checks all global lexical conflicts before creating functions. |
 | `function f(x=eval("var arguments=4")){return arguments}try{f()}catch{42}` | `42` | `4` | [FunctionDeclarationInstantiation](https://262.ecma-international.org/17.0/#sec-functiondeclarationinstantiation) creates `arguments` in the parameter environment before evaluating the default. It blocks the declaration. |
 
+### Function constructor
+
+Run `scripts/test.sh` at the root. The [constructor cases](../tests/cli/constructors.py) exercise the call and `new` forms, aliases, shadowing, argument effects, signature restrictions, global scope and lifetime. Run `node examples/differences.js` and `build/O2/npkjs --gc-stress examples/differences.js`. Both start with the cubes from 0 to 125 and end with `6  6  6`.
+
+For [diagnostics](../tests/cli/diagnostics.py), check a parameter error at offset 19 in `<Function:1>` and a body error on line 3. A later rethrow preserves the original frames. A nested failure in `eval` shows the generated script, the caller named `anonymous` and the entry script. The call site after a surrogate pair uses UTF-16 offsets inside the constructed function and byte offsets in the entry script.
+
+The 26 units of wrapper text count toward the source limit. A single body of 524,262 spaces fits. One more space must exit 6 at the call. The [native tests](../tests/unit/eval_source.npk) reject an invalid `Construct` stack effect. A failed parameter parse followed by a successful construction and twenty further compilations leaves 23 sources and 22 code units. The retained function returns 42. The next native entry must still refuse the constructor with no new registration. [Host input tests](../tests/unit/eval_tests.npk) distinguish an explicit `var Function` from an implicit read.
+
+Exercise each work allowance through the successful cost plus one, every allocation refusal and both sides of the retained code threshold. Run normally and with collection before each allocation. On the pinned toolchain the constructor with a default and escaping arrow costs 92 work units, 24 requests and 9,188 retained bytes. Converting a BigInt body costs 61 units, 15 requests and 7,885 retained bytes. Require a clean retry on the same heap after work or allocation refusal.
+
+Run `python3 -B tests/cli/differential.py`. For each build, 1,536 programs cross two strictness modes, eight call forms, six parameter lists and sixteen bodies. Another 320 cross two call forms, twenty parameter strings and eight bodies. Require the same output order, completion and exception class as a fresh Node.js context under forced npkjs collection.
+
+In disposable copies at both optimization levels, test the following faults and discard the copies.
+
+* Apply the [indirect scope fault](#eval-name-lookup) to both `SourceKind.Indirect` and `SourceKind.Dynamic`. For `let x=3;function f(){let x=7;if(false)eval(0);return Function("return x")()}f()` the result must change from 3 to 7. Require the same change for indirect eval.
+* In [parse_dynamic](../src/syntax/parse.npk) extend the parameter view to the whole source, stop the parameter list at `RParen`, require that token in place of EOF and omit the advance from EOF to the closing parenthesis. Now `try{new Function("/*","*/ ) { return 42")()}catch{1}` changes from 1 to 42. The comment crossed from the parameters to the body.
+
 ### Finalizer results
 
 `python3 -B tests/cli/differential.py` checks 1,920 finalizer cases per build with forced collection. Compare the result, console output and exception class. The generator covers 1,120 combinations of function exits and catch arms, 288 loop exits and 512 nested cleanups using seed 4072.

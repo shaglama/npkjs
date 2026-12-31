@@ -9,6 +9,7 @@ from pathlib import Path
 from arguments import check_arguments
 from arrows import check_arrows
 from branches import check_branches
+from constructors import check_constructors
 from control import check_control
 from diagnostics import check_diagnostics
 from eval_calls import check_eval
@@ -67,6 +68,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check_receivers(check, fail)
     check_arguments(check, fail)
     check_functions(check, fail)
+    check_constructors(check, fail)
     check_parameters(check, fail)
     check_rest(check, fail)
     check_control(check, fail)

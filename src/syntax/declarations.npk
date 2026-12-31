@@ -345,8 +345,9 @@ pub func:check_declarations = NIL(Script->:p, SourceView->:s) never fails {
         string:w = raw name_value(s, n.token);
         int64:id = raw lexical_name(@p.plan, s, n.left, w);
         if (string_equals(w, "arguments")) { id = raw resolve_arguments(@p.plan, s, n, id); }
-        if (!can_eval && string_equals(w, "eval") && (id == UNRESOLVED
-            || (p.plan.bindings[id].owner == GLOBAL_OBJECT && raw eval_binding(p.plan.bindings[id])))) {
+        // Either intrinsic can produce code that names the other.
+        if (!can_eval && (string_equals(w, "eval") || string_equals(w, "Function")) && (id == UNRESOLVED
+            || (p.plan.bindings[id].owner == GLOBAL_OBJECT && p.plan.bindings[id].kind == BindingKind.Var))) {
             can_eval = true;
         }
         p.nodes[i].right = id;

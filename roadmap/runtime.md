@@ -28,7 +28,7 @@ Implement options incrementally. Before an option or goal is available, reject i
 | 6 | Configured engine resource limit. |
 | 70 | Internal engine or verifier fault. Unexpected Nitpick trap codes and signals also fail the harness. |
 
-A guest's explicit exit code supersedes normal completion. Keep test results on a separate channel. Print diagnostics on stderr in the form `<source>:<line>:<column>: <category>: <message>` for located errors, or `npkjs: <message>` otherwise. Use `<eval>` and `<stdin>` for virtual inputs and numbered `<eval:1>` labels for generated sources. Escape control bytes in labels. A failed eval parse can contribute a frame at the syntax error. Preserve the original line, offset, phase, error class and stable code in structured output. Never log a guest object by invoking its accessors while reporting a fault.
+A guest's explicit exit code supersedes normal completion. Keep test results on a separate channel. Print diagnostics on stderr in the form `<source>:<line>:<column>: <category>: <message>` for located errors, or `npkjs: <message>` otherwise. Use `<eval>` and `<stdin>` for virtual inputs and numbered labels such as `<eval:1>` and `<Function:2>` for generated sources. Escape control bytes in labels. A failed eval parse can contribute a frame at the syntax error. Preserve the original line, offset, phase, error class and stable code in structured output. Never log a guest object by invoking its accessors while reporting a fault.
 
 ## Structured diagnostics
 
@@ -59,7 +59,7 @@ Before `-e`, `-p`, `--check`, `--`, a filename or `-`, the [driver](../src/drive
 
 Work accumulates from lowering through the last instruction. A series of BigInt operations can exceed the new default even if each operation fit the previous per-operation allowance.
 
-Parsing the entry script precedes both guest budgets. A later `eval` shares the running budgets and charges one work unit per UTF-16 unit before copying source. The guest source limit is 524,288 units. The [registry](engine.md#compilation-during-execution) limits retained code and source storage to 64 MiB including the entry. `--check` validates the options and parses without creating a guest heap. Source size and nesting limits still apply. Successful syntax checks and parse errors report zero counters when requested. Usage, help, version and failures to load the input produce no counter record.
+Parsing the entry script precedes both guest budgets. A later `eval` or `Function` call shares the running budgets and charges one work unit per UTF-16 unit before copying source. The guest source limit is 524,288 units. The [registry](engine.md#compilation-during-execution) limits retained code and source storage to 64 MiB including the entry. `--check` validates the options and parses without creating a guest heap. Source size and nesting limits still apply. Successful syntax checks and parse errors report zero counters when requested. Usage, help, version and failures to load the input produce no counter record.
 
 The [counter record](../src/driver/stats.npk) contains integer fields. `work` counts accepted charges. `instructions` counts instructions that began, including one that throws or fails a later charge. `peakBytes` measures guest storage. `requests` counts logical reservations, `retries` counts second attempts and `collections` counts cycles through the end of execution. With statistics or stress enabled, drop the completion and constant pool, verify the heap, collect without external roots and verify again. `liveAfterGC` counts remaining live cells after this extra cycle, which is excluded from `collections`. Ordinary runs emit no counters.
 
@@ -146,6 +146,16 @@ Strings may declare local `let` and `const` bindings. Strict eval also keeps its
 [Declaration checks](engine.md#eval-declarations) run after the arguments and before any instruction in the string. A conflict with an intervening `let`, `const` or catch binding throws `SyntaxError`. For example, `let x;try{eval("function y(){};var x")}catch{}typeof y` yields `"undefined"`. A plain `var` preserves an existing value. A function declaration installs its function before execution. A `var` initializer uses ordinary lookup, so an intervening `with` can receive the assignment.
 
 The shell compiles the special `console.log` form directly. Using it inside a string or declaring a non-strict `var console` or `function console` that targets an enclosing environment exits 4 at the call after argument effects. The native [script runner](engine.md#compilation-during-execution) remains an explicit host facility.
+
+### Function constructor
+
+The [ordinary function constructor](engine.md#function-constructor) compiles a new function on each call. Both `Function("x","return x+1")(5)` and `new Function("x","return x+1")(5)` yield 6. Calling `Function()` gives a function that returns `undefined`. Replacing the writable global binding leaves saved aliases usable.
+
+Evaluate the callee and arguments, then convert the primitive arguments to strings from left to right. The final argument supplies the body. Join the preceding arguments with commas for the parameters. The two parts must each parse independently. For example, `Function("/*","*/ ) {")` throws `SyntaxError` even though the comment could close in the other string. Combined checks also reject conflicts such as `Function("x","let x")`. The caller can catch these errors before any generated body runs.
+
+The function captures the global environment. In `let x=2;function make(x){return Function("return x")}make(9)()` the result is 2. The name `anonymous` appears in stack traces but creates no private binding. A strict caller alone does not make this function strict. A strict directive in the body does. Each numbered source contains the complete function, including the opening `function anonymous(` and separators. With no line breaks in the parameters, the body starts on line 3. Parameter and body offsets count UTF-16 units.
+
+Object-to-string conversion, ordinary guest construction and generated `console.log` remain unsupported. Using `new` on an arrow or non-constructor throws `TypeError` after evaluating the arguments. The [native entry](../tests/unit/eval_source.npk) keeps string compilation disabled even after a successful shell execution in the same program.
 
 ### Exceptions and cleanup
 

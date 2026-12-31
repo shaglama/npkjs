@@ -81,22 +81,22 @@ func:global_receiver = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm) never fail
 // A standalone execution owns a temporary root scope. A registered
 // program keeps this intrinsic across entries, even if an entry replaces
 // its writable global binding. Publish only after rooting succeeds.
-func:eval_function = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Value->:evaluator) never fails {
-    if ((<-evaluator).kind != ValueKind.Undefined) {
-        if ((raw builtin_of(h, <-evaluator)) != Builtin.Eval) { pass INVALID_VALUE; }
-        pass raw value_ok(<-evaluator);
+func:intrinsic = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Builtin:kind, Value->:cached) never fails {
+    if ((<-cached).kind != ValueKind.Undefined) {
+        if ((raw builtin_of(h, <-cached)) != kind) { pass INVALID_VALUE; }
+        pass raw value_ok(<-cached);
     }
     RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
         operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-    ValueResult:r = raw allocate_builtin(h, views, Builtin.Eval);
+    ValueResult:r = raw allocate_builtin(h, views, kind);
     if (r.status != ValueStatus.Ok) { pass r; }
     Value[1]:group = [r.value];
     if (!(raw root_values(h, views, group[0i64...1i64]))) { pass raw allocation_refusal(h); }
-    <-evaluator = r.value;
+    <-cached = r.value;
     pass r;
 };
 
-func:install_globals = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Value->:evaluator, Value:inherited) never fails {
+func:install_globals = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:builtins, Value:inherited) never fails {
     int64:id = c.plan.scopes[GLOBAL_OBJECT].first;
     while (id >= 0i64) decreases c.plan.bindings.count - id {
         Binding:b = c.plan.bindings[id];
@@ -108,7 +108,9 @@ func:install_globals = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Value->:ev
         } else if (b.kind == BindingKind.GlobalThis || b.kind == BindingKind.Receiver) {
             r = raw global_receiver(h, c, vm);
         } else if (raw eval_binding(b)) {
-            r = raw eval_function(h, c, vm, evaluator);
+            r = raw intrinsic(h, c, vm, Builtin.Eval, @builtins.evaluator);
+        } else if (raw constructor_binding(b)) {
+            r = raw intrinsic(h, c, vm, Builtin.Function, @builtins.constructor);
         } else { continue; }
         if (r.status != ValueStatus.Ok) { pass r.status; }
         // A global var redeclaration already owns an initialized slot.
@@ -256,7 +258,7 @@ struct:Entry = { int64:binding; Value:input; bool:runner; Value:inherited; Value
 fixed Entry:PLAIN_ENTRY = Entry{ binding: -1i64, input: UNDEFINED, runner: false, inherited: EMPTY_COMPLETION,
     outer: UNDEFINED, outer_owner: 0i32 };
 
-func:start_script = bool(Heap->:h, Chunk->:script, VmRoots->:vm, Entry:init, Value->:evaluator, Diagnostic->:d) never fails {
+func:start_script = bool(Heap->:h, Chunk->:script, VmRoots->:vm, Entry:init, Intrinsics->:builtins, Diagnostic->:d) never fails {
     d.source = script.plan.owner;
     if (!(raw needs_records(@script.plan))) { pass true; }
     ValueStatus:status;
@@ -266,7 +268,7 @@ func:start_script = bool(Heap->:h, Chunk->:script, VmRoots->:vm, Entry:init, Val
         status = raw enter_linked_body(h, views, @script.plan, SCRIPT_SCOPE, init.outer, init.outer_owner);
         if (status == ValueStatus.Ok) { status = raw instantiate(h, views, @script.plan, GLOBAL_OBJECT, 0i64); }
     }
-    if (status == ValueStatus.Ok) { status = raw install_globals(h, script, vm, evaluator, init.inherited); }
+    if (status == ValueStatus.Ok) { status = raw install_globals(h, script, vm, builtins, init.inherited); }
     if (status == ValueStatus.Ok && init.binding >= 0i64) {
         Value:v = init.input;
         if (init.runner) {
@@ -324,12 +326,38 @@ func:eval_receiver = Value(Heap->:h, Plan->:parent, Instruction:call, Diagnostic
     pass EMPTY_COMPLETION;
 };
 
+// All arguments have run. Replace each primitive with its string in
+// order so the stack protects earlier conversions across collections.
+func:function_arguments = NIL(Heap->:h, VmRoots->:vm, int64:first, int64:at, Diagnostic->:d) never fails {
+    for (int64:i in first...vm.operands.count) {
+        Value:v = vm.operands[i];
+        if (v.kind == ValueKind.String) { continue; }
+        if (v.kind == ValueKind.Object) {
+            pass raw diagnose(d, UNSUPPORTED, at, "unsupported object conversion");
+        }
+        ValueResult:r;
+        {
+            RootViews:live = RootViews{ constants: NIL, operands: vm.operands[0i64...vm.operands.count],
+                realms: vm.realms[0i64...vm.realms.count] };
+            r = raw convert_primitive(h, live, Conversion.String, v);
+        }
+        if (r.status == ValueStatus.Limit) { pass raw diagnose_limit(h, d, at, "function arguments exceed budget"); }
+        if (r.status == ValueStatus.TypeError) { pass raw uncaught(d, GuestError.Type, at, "cannot convert Symbol to string"); }
+        if (r.status != ValueStatus.Ok) { pass raw diagnose(d, INTERNAL, at, "invalid function argument"); }
+        vm.operands[i] = r.value;
+    }
+    pass NIL;
+};
+
 // At this boundary the instruction is a copy and no CodeView is live.
 // The table can move. The operand stack still owns all arguments and
 // pending completions. Every previously registered pool is pinned.
 func:generated_script = int64(Dispatch->:code, Heap->:h, VmRoots->:vm, Instruction:ins,
     int64:slot, Compilation:goal, Diagnostic->:d) never fails {
-    if (ins.operand == 0i64 || (goal.kind == SourceKind.Runner && ins.operand != 1i64)
+    if (goal.kind == SourceKind.Dynamic) {
+        drop function_arguments(h, vm, slot + 1i64, ins.lo, d);
+        if (d.code != OK) { pass -1i64; }
+    } else if (ins.operand == 0i64 || (goal.kind == SourceKind.Runner && ins.operand != 1i64)
         || vm.operands[slot + 1i64].kind != ValueKind.String) {
         drop uncaught(d, GuestError.Type, ins.lo, "script runner requires one string");
         pass -1i64;
@@ -337,7 +365,9 @@ func:generated_script = int64(Dispatch->:code, Heap->:h, VmRoots->:vm, Instructi
     RootViews:live = RootViews{ constants: NIL, operands: vm.operands[0i64...vm.operands.count],
         realms: vm.realms[0i64...vm.realms.count] };
     int32:caller = d.source;
-    int64:index = raw compile_active(code, h, live, vm.operands[slot + 1i64], goal, d);
+    int64:index;
+    if (goal.kind == SourceKind.Dynamic) { index = raw compile_function(code, h, live, slot + 1i64, d); }
+    else { index = raw compile_active(code, h, live, vm.operands[slot + 1i64], goal, d); }
     if (index < 0i64 && d.code != UNCAUGHT) {
         // Unpublished sources have no entry for host diagnostics.
         d.source = caller;
@@ -487,10 +517,10 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
         pass EMPTY_COMPLETION;
     }
     Dispatch:code = Dispatch{ program: NIL, single: CodeView{ chunk: c, maps: @maps } };
-    Value:evaluator = UNDEFINED;
+    Intrinsics:builtins = NO_INTRINSICS;
     RootScope:scope = raw begin_roots(h);
     defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
-    pass raw dispatch(@code, 0i64, peak, PLAIN_ENTRY, UNDEFINED, @evaluator, h, print_result, d, trace);
+    pass raw dispatch(@code, 0i64, peak, PLAIN_ENTRY, UNDEFINED, @builtins, h, print_result, d, trace);
 };
 
 // A CLI entry uses the same registry and dispatch loop as the native
@@ -501,17 +531,17 @@ pub func:execute_shell = Value(Program->:p, bool:print_result, Diagnostic->:d) n
         drop diagnose(d, INTERNAL, 0i64, "missing shell entry");
         pass EMPTY_COMPLETION;
     }
-    pass raw run_registered(@p.code, @p.sources, @p.heap, 0i64, PLAIN_ENTRY, @p.receiver, @p.evaluator, true, print_result, d);
+    pass raw run_registered(@p.code, @p.sources, @p.heap, 0i64, PLAIN_ENTRY, @p.receiver, @p.builtins, true, print_result, d);
 };
 
-func:allows_eval = bool(Dispatch->:code) never fails {
+func:allows_compilation = bool(Dispatch->:code) never fails {
     if (code.program == NIL) { pass false; }
     Registry->:r = code.program ??! Unreachable;
-    pass r.allow_eval;
+    pass r.allow_compilation;
 };
 
 func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Value:receiver,
-    Value->:evaluator, Heap->:h, bool:print_result, Diagnostic->:d, BranchTrace->:trace) never fails {
+    Intrinsics->:builtins, Heap->:h, bool:print_result, Diagnostic->:d, BranchTrace->:trace) never fails {
     int64:depth = h.records.count;
     defer {
         drop unwind(h, depth);
@@ -523,7 +553,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
     }
     VmRoots:vm = raw new_vm_roots(peak);
     if (receiver.kind != ValueKind.Undefined) { drop list_push(@vm.realms, receiver); }
-    if (!(raw start_script(h, (raw view_code(code, active)).chunk, @vm, init, evaluator, d))) { pass EMPTY_COMPLETION; }
+    if (!(raw start_script(h, (raw view_code(code, active)).chunk, @vm, init, builtins, d))) { pass EMPTY_COMPLETION; }
     List<Target>:targets = raw list_init::<Target>(4i64);
     List<AddedName>:added = raw list_init::<AddedName>(1i64);
     List<Frame>:frames = raw list_init::<Frame>(4i64);
@@ -573,7 +603,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     base = slot;
                     active = index;
                     pc = 0i64;
-                    if (!(raw start_script(h, script, @vm, child, evaluator, d))) {
+                    if (!(raw start_script(h, script, @vm, child, builtins, d))) {
                         pass EMPTY_COMPLETION;
                     }
                     if (declarations.count > 0i64) {
@@ -824,13 +854,22 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 drop list_truncate(@vm.operands, ref.slot + (is (op == Op.GetMethod) : 1i64 : 0i64));
                 drop list_push(@vm.operands, v);
             }
-        } else if (op == Op.Call || op == Op.CallMethod) {
+        } else if (op == Op.Call || op == Op.CallMethod || op == Op.Construct) {
             int64:slot = vm.operands.count - ins.operand - 1i64;
             Value:callee = vm.operands[slot];
             Closure?:fn = raw closure_of(h, callee);
             if (fn == NIL) {
                 Builtin:native = raw builtin_of(h, callee);
-                if (native == Builtin.Eval) {
+                if (native == Builtin.Function) {
+                    if (!(raw allows_compilation(code))) {
+                        drop diagnose(d, UNSUPPORTED, ins.lo, "unsupported Function source");
+                        continue;
+                    }
+                    goal = Compilation{ kind: SourceKind.Dynamic, strict: false };
+                } else if (op == Op.Construct) {
+                    drop uncaught(d, GuestError.Type, ins.lo, "value is not a constructor");
+                    continue;
+                } else if (native == Builtin.Eval) {
                     if (ins.operand == 0i64 || vm.operands[slot + 1i64].kind != ValueKind.String) {
                         drop return_eval(@vm, @targets, slot, ins);
                         continue;
@@ -840,8 +879,8 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     // pending reference cannot make a plain call direct.
                     bool:direct = op == Op.CallMethod && c.instructions[target].op == Op.LoadMethod
                         && c.plan.bindings[c.instructions[target].operand].eval_name
-                        && callee.handle.slot.index == (<-evaluator).handle.slot.index;
-                    if (!(raw allows_eval(code))) {
+                        && callee.handle.slot.index == builtins.evaluator.handle.slot.index;
+                    if (!(raw allows_compilation(code))) {
                         string:message = is (direct) : "unsupported direct eval source" : "unsupported indirect eval source";
                         drop diagnose(d, UNSUPPORTED, ins.lo, message);
                         continue;
@@ -875,6 +914,12 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             int64:entry = raw closure_entry(@dest.plan, body);
             if (entry < 0i64) {
                 drop failure(h, d, ins, ValueStatus.Invalid);
+                continue;
+            }
+            if (op == Op.Construct) {
+                if (dest.plan.scopes[entry].arrow) {
+                    drop uncaught(d, GuestError.Type, ins.lo, "value is not a constructor");
+                } else { drop diagnose(d, UNSUPPORTED, ins.lo, "unsupported object construction"); }
                 continue;
             }
             int64:binding = dest.plan.scopes[entry].receiver;
@@ -1129,7 +1174,7 @@ func:run_program = Value(Program->:p, int64:index, string:input, bool:runner, Di
     init.binding = binding;
     init.input = p.exported;
     init.runner = runner;
-    Value:v = raw run_registered(@p.code, @p.sources, @p.heap, index, init, @p.receiver, @p.evaluator, false, false, d);
+    Value:v = raw run_registered(@p.code, @p.sources, @p.heap, index, init, @p.receiver, @p.builtins, false, false, d);
     if (d.code != OK) { pass EMPTY_COMPLETION; }
     Value[1]:exported = [v];
     if (!(raw pin_values(@p.heap, NO_ROOTS, exported[0i64...1i64], d))) { pass EMPTY_COMPLETION; }
@@ -1138,8 +1183,8 @@ func:run_program = Value(Program->:p, int64:index, string:input, bool:runner, Di
 };
 
 func:run_registered = Value(CodeTable->:units, List<Source>->:sources, Heap->:h, int64:index,
-    Entry:init, Value->:receiver, Value->:evaluator, bool:shell, bool:print_result, Diagnostic->:d) never fails {
-    Registry:table = Registry{ code: units, sources: sources, allow_eval: shell };
+    Entry:init, Value->:receiver, Intrinsics->:builtins, bool:shell, bool:print_result, Diagnostic->:d) never fails {
+    Registry:table = Registry{ code: units, sources: sources, allow_compilation: shell };
     Dispatch:code = Dispatch{ program: @table, single: NIL };
     if ((<-receiver).kind == ValueKind.Undefined) {
         VmRoots:vm = raw new_vm_roots(1i64);
@@ -1153,5 +1198,5 @@ func:run_registered = Value(CodeTable->:units, List<Source>->:sources, Heap->:h,
         <-receiver = r.value;
     }
     BranchTrace:trace = raw branch_trace(0i64);
-    pass raw dispatch(@code, index, units.peak, init, <-receiver, evaluator, h, print_result, d, @trace);
+    pass raw dispatch(@code, index, units.peak, init, <-receiver, builtins, h, print_result, d, @trace);
 };

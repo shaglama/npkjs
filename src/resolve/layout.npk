@@ -18,7 +18,7 @@ pub enum:RecordKind = { GlobalObject; Function; Variables; FunctionName; Declara
 #[derive(Copy)]
 pub enum:BindingKind = {
     Var; Let; Const; Parameter; Arguments; Receiver; Function; FunctionName; Catch;
-    Implicit; GlobalThis; Eval; Undefined; NaN; Infinity; WithBase;
+    Implicit; GlobalThis; Eval; Constructor; ConstructorVar; Undefined; NaN; Infinity; WithBase;
 };
 
 // Distinguish the indexed objects' supported own property from names
@@ -85,6 +85,11 @@ pub struct:Binding = {
 
 pub func:eval_binding = bool(Binding:b) never fails {
     pass b.kind == BindingKind.Eval || (b.kind == BindingKind.Var && b.eval_name);
+};
+
+// Only the explicit global var form can be a native input slot.
+pub func:constructor_binding = bool(Binding:b) never fails {
+    pass b.kind == BindingKind.Constructor || b.kind == BindingKind.ConstructorVar;
 };
 
 pub struct:Plan = {
@@ -192,8 +197,12 @@ pub func:eval_declaration = bool(Plan->:q, Binding:b) never fails {
 // An unresolved name in eval has a fallback slot for missing names
 // and fixed globals. It must first search the surrounding environments.
 pub func:free_eval_name = bool(Plan->:q, Binding:b) never fails {
-    pass q.eval_code && b.owner == GLOBAL_OBJECT && (b.kind == BindingKind.Implicit
-        || b.kind == BindingKind.Eval || b.kind == BindingKind.GlobalThis || raw fixed_global(b.kind));
+    pass q.eval_code && b.owner == GLOBAL_OBJECT && (raw writable_global(b.kind) || raw fixed_global(b.kind));
+};
+
+pub func:writable_global = bool(BindingKind:k) never fails {
+    pass k == BindingKind.Implicit || k == BindingKind.Eval || k == BindingKind.Constructor
+        || k == BindingKind.GlobalThis;
 };
 
 // Return the matching bucket or the first free bucket. Inputs are the

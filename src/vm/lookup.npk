@@ -59,7 +59,7 @@ pub func:added_index = int64(Heap->:h, List<Source>->:sources, List<AddedName>->
 
 func:added_target = Target(Heap->:h, List<Source>->:sources, List<AddedName>->:added, List<Value>->:roots,
     int64:origin, Located:local, Binding:b, string:w, int64:hash, Instruction:ins, Diagnostic->:d) never fails {
-    if (b.kind != BindingKind.Implicit && b.kind != BindingKind.GlobalThis) { pass Target.Name(local); }
+    if (!(raw writable_global(b.kind))) { pass Target.Name(local); }
     int64:i = raw added_index(h, sources, added, w, hash, ins.lo, d);
     if (d.code != OK) { pass Target.Name(local); }
     if (i >= 0i64) {
@@ -68,7 +68,7 @@ func:added_target = Target(Heap->:h, List<Source>->:sources, List<AddedName>->:a
     }
     // Resolve the target once, before evaluating the RHS. An implicit
     // slot remains absent until a successful sloppy assignment.
-    if (ins.op == Op.Target && (!local.ref.strict || b.kind == BindingKind.GlobalThis)) {
+    if (ins.op == Op.Target && (!local.ref.strict || b.kind != BindingKind.Implicit)) {
         Value:ctx = (raw reference_value(ValueKind.Context, local.ref.context)) ?? EMPTY_COMPLETION;
         Value:cell = raw context_link(h, ctx, b.cell + 1i64);
         if (cell.kind != ValueKind.Captured || roots.count != added.count + 1i64) {

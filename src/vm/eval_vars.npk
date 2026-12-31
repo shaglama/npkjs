@@ -115,7 +115,8 @@ pub func:prepare_vars = NIL(Heap->:h, Dispatch->:code, int64:index, Plan->:q, Va
                 continue;
             }
             if (dest.cell.kind == ValueKind.Undefined) {
-                if (b.kind == BindingKind.Var && string_equals(w, "globalThis")) { continue; }
+                if (b.kind == BindingKind.Var && (string_equals(w, "globalThis")
+                    || string_equals(w, "eval") || string_equals(w, "Function"))) { continue; }
                 int64:prior = raw added_index(h, table.sources, added, w, dest.hash, at, d);
                 if (d.code != OK) { pass NIL; }
                 if (prior >= 0i64) { dest.cell = (<-roots)[prior + 1i64]; }

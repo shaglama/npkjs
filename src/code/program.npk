@@ -28,13 +28,17 @@ pub struct:CodeTable = {
     sealed int64:byte_limit;
     hidden RootScope:scope;
 };
+#[derive(Copy)]
+pub struct:Intrinsics = { Value:evaluator; Value:constructor; };
+pub fixed Intrinsics:NO_INTRINSICS = Intrinsics{ evaluator: UNDEFINED, constructor: UNDEFINED };
+
 pub struct:Program = {
     Heap:heap;
     sealed bool:open;
     CodeTable:code;
     List<Source>:sources;
     Value:receiver;
-    Value:evaluator;
+    Intrinsics:builtins;
     Value:exported;
 };
 
@@ -50,7 +54,7 @@ pub func:limited_program = Program?(int64:budget, int64:byte_limit) never fails 
         code: CodeTable{ units: raw list_init::<CodeUnit>(1i64), peak: 0i64, scope: scope,
             used: 0i64, byte_limit: byte_limit },
         sources: raw list_init::<Source>(1i64),
-        receiver: UNDEFINED, evaluator: UNDEFINED, exported: UNDEFINED };
+        receiver: UNDEFINED, builtins: NO_INTRINSICS, exported: UNDEFINED };
 };
 
 // Publishing under a nested temporary scope would silently unpin the
@@ -64,25 +68,25 @@ pub func:close_program = bool(Program->:p) never fails {
     p.open = false;
     drop list_clear(@p.code.units);
     p.receiver = UNDEFINED;
-    p.evaluator = UNDEFINED;
+    p.builtins = NO_INTRINSICS;
     p.exported = UNDEFINED;
     pass true;
 };
 
 // Keep the single-chunk path and its allocation costs for scripts
-// with no way to obtain the intrinsic.
-pub func:needs_eval = bool(Plan->:q) never fails {
+// with no way to obtain either compilation intrinsic.
+pub func:needs_compiler = bool(Plan->:q) never fails {
     int64:id = q.scopes[GLOBAL_OBJECT].first;
     while (id >= 0i64) decreases q.bindings.count - id {
         Binding:b = q.bindings[id];
-        if (raw eval_binding(b)) { pass true; }
+        if (raw eval_binding(b) || raw constructor_binding(b)) { pass true; }
         id = b.next;
     }
     pass false;
 };
 
 #[derive(Copy)]
-pub enum:SourceKind = { Script; Runner; Direct; Indirect; };
+pub enum:SourceKind = { Script; Runner; Direct; Indirect; Dynamic; };
 
 #[derive(Copy)]
 pub struct:Compilation = { SourceKind:kind; bool:strict; };
@@ -101,7 +105,8 @@ pub func:input_binding = int64(Program->:p, int64:index, string:name) never fail
     int64:id = q.scopes[GLOBAL_OBJECT].first;
     while (id >= 0i64) decreases q.bindings.count - id {
         Binding:b = q.bindings[id];
-        if (b.kind == BindingKind.Var && string_equals(raw name_value(@s, b.token), name)) {
+        if ((b.kind == BindingKind.Var || b.kind == BindingKind.ConstructorVar)
+            && string_equals(raw name_value(@s, b.token), name)) {
             pass id;
         }
         id = b.next;
@@ -135,7 +140,7 @@ pub func:add_script = int64(Program->:p, string:label, string:s, Diagnostic->:d)
     if (d.code != OK) { pass -1i64; }
     Source:src = Source{ id: 0i32, label: label + "", text: s + "", units: raw list_init::<uint16>(1i64),
         guest: false, starts: move(starts) };
-    pass raw publish_script(@p.code, @p.sources, @p.heap, NO_ROOTS, move(src), SCRIPT_INPUT, d);
+    pass raw publish_script(@p.code, @p.sources, @p.heap, NO_ROOTS, move(src), SCRIPT_INPUT, -1i64, d);
 };
 
 // Copy before the first guest allocation. The source may be the only
@@ -167,7 +172,7 @@ func:compile_guest = int64(CodeTable->:table, List<Source>->:sources, Heap->:h, 
     drop index_units(@units, @starts);
     Source:src = Source{ id: 0i32, label: label + "", text: "", units: move(units),
         guest: true, starts: move(starts) };
-    pass raw publish_script(table, sources, h, live, move(src), goal, d);
+    pass raw publish_script(table, sources, h, live, move(src), goal, -1i64, d);
 };
 
 // Reserve two headers per entry to cover the slack of doubling lists.
@@ -192,7 +197,7 @@ func:fits = bool(CodeTable->:table, int64:bytes, Diagnostic->:d) never fails {
 };
 
 func:publish_script = int64(CodeTable->:table, List<Source>->:sources, Heap->:h, RootViews:live,
-    move Source:src, Compilation:goal, Diagnostic->:d) never fails {
+    move Source:src, Compilation:goal, int64:cut, Diagnostic->:d) never fails {
     int64:bytes = raw source_bytes(@src);
     if (!(raw fits(table, bytes, d))) { pass -1i64; }
     Chunk:c = raw new_chunk();
@@ -200,9 +205,11 @@ func:publish_script = int64(CodeTable->:table, List<Source>->:sources, Heap->:h,
     {
         SourceView:s = raw source_view(@src);
         Script:tree = raw new_script();
-        tree.plan.eval_code = goal.kind == SourceKind.Direct || goal.kind == SourceKind.Indirect;
+        tree.plan.eval_code = goal.kind == SourceKind.Direct || goal.kind == SourceKind.Indirect
+            || goal.kind == SourceKind.Dynamic;
         tree.strict = goal.strict;
-        drop parse_source(@tree, @s);
+        if (goal.kind == SourceKind.Dynamic) { drop parse_dynamic(@tree, @src.units, cut); }
+        else { drop parse_source(@tree, @s); }
         if (tree.diag.code == OK) { drop lower_with_roots(@tree, @c, h, @s, live); }
         problem = move(tree.diag);
     }
@@ -244,7 +251,7 @@ pub func:register_entry = int64(Program->:p, string:label, string:text, List<int
 func:publish_names = NIL(Plan->:q, SourceView->:s) never fails {
     if (q.eval_code) {
         if (!q.scopes[GLOBAL_OBJECT].eval_visible) { pass NIL; }
-    } else if (!(raw needs_eval(q))) { pass NIL; }
+    } else if (!(raw needs_compiler(q))) { pass NIL; }
     int64:size = 2i64 * q.bindings.count + 1i64;
     drop list_reserve(@q.index, size);
     for (int64:i in 0i64...size) { drop list_push(@q.index, -1i64); }
@@ -293,8 +300,8 @@ func:publish_chunk = int64(CodeTable->:table, List<Source>->:sources, Heap->:h, 
 
 // A dispatch borrows the table itself. Take a view of one unit only
 // inside an operation that cannot append code. Hosts must explicitly
-// enable eval sources, independently of granting a script runner.
-pub struct:Registry = { CodeTable->:code; List<Source>->:sources; bool:allow_eval; };
+// enable string compilation, independently of granting a script runner.
+pub struct:Registry = { CodeTable->:code; List<Source>->:sources; bool:allow_compilation; };
 pub struct:CodeView = { Chunk->:chunk; List<StackMap>->:maps; };
 pub struct:Dispatch = { Registry->?:program; CodeView?:single; };
 
@@ -322,11 +329,79 @@ pub func:compile_active = int64(Dispatch->:code, Heap->:h, RootViews:live, Value
     Registry->:r = code.program ??! Unreachable;
     string:label = "<generated>";
     if (goal.kind != SourceKind.Runner) {
-        if (!r.allow_eval || goal.kind == SourceKind.Script) {
+        if (!r.allow_compilation || goal.kind == SourceKind.Script || goal.kind == SourceKind.Dynamic) {
             drop diagnose(d, INTERNAL, 0i64, "invalid compilation request");
             pass -1i64;
         }
         label = "<eval:" + int_to_string(r.sources.count) + ">";
     }
     pass raw compile_guest(r.code, r.sources, h, live, label, input, goal, d);
+};
+
+func:append_ascii = NIL(List<uint16>->:units, string:s) never fails {
+    for (int64:i in 0i64...s.len) { drop list_push(units, s.ptr[i] => uint16); }
+    pass NIL;
+};
+
+func:append_argument = NIL(List<uint16>->:units, Heap->:h, Value:v) never fails {
+    int64:n = raw unit_count(h, v.handle);
+    for (int64:i in 0i64...n) { drop list_push(units, (raw unit_at(h, v.handle, i)) =>! uint16); }
+    pass NIL;
+};
+
+// All argument conversions have completed on the rooted operand stack.
+// Build one source for diagnostics. The parser also receives the exact
+// end of the comma-joined parameters, before the synthetic line break.
+pub func:compile_function = int64(Dispatch->:code, Heap->:h, RootViews:live, int64:first, Diagnostic->:d) never fails {
+    if (code.program == NIL || live.operands == NIL) {
+        drop diagnose(d, INTERNAL, 0i64, "missing function compilation context");
+        pass -1i64;
+    }
+    Registry->:r = code.program ??! Unreachable;
+    if (!r.allow_compilation || !(raw current_roots(h, r.code.scope))) {
+        drop diagnose(d, INTERNAL, 0i64, "invalid function compilation request");
+        pass -1i64;
+    }
+    fixed Value[]:args = live.operands ??! Unreachable;
+    if (first < 1i64 || first > args.len) {
+        drop diagnose(d, INTERNAL, 0i64, "invalid function argument range");
+        pass -1i64;
+    }
+    string:prefix = "function anonymous(";
+    string:middle = "\n) {\n";
+    string:suffix = "\n}";
+    int64:size = prefix.len + middle.len + suffix.len;
+    int64:body = args.len - 1i64;
+    for (int64:i in first...args.len) {
+        int64:n = raw unit_count(h, args[i].handle);
+        if (args[i].kind != ValueKind.String || n < 0i64) {
+            drop diagnose(d, INTERNAL, 0i64, "invalid function source");
+            pass -1i64;
+        }
+        if (i > first && i < body) { size += 1i64; }
+        size += n;
+        if (size > MAX_SOURCE / 2i64) {
+            drop diagnose(d, LIMIT_ERROR, 0i64, "source exceeds 1048576 bytes");
+            pass -1i64;
+        }
+    }
+    if (!(raw charge_work(@h.work, size))) { drop diagnose_limit(h, d, 0i64, "source exceeds budget"); pass -1i64; }
+    List<uint16>:units = raw list_init::<uint16>(size);
+    drop append_ascii(@units, prefix);
+    if (first < body) {
+        for (int64:i in first...body) {
+            if (i > first) { drop list_push(@units, 44u16); }
+            drop append_argument(@units, h, args[i]);
+        }
+    }
+    int64:cut = units.count;
+    drop append_ascii(@units, middle);
+    if (first <= body) { drop append_argument(@units, h, args[body]); }
+    drop append_ascii(@units, suffix);
+    List<int64>:starts = raw list_init::<int64>(32i64);
+    drop index_units(@units, @starts);
+    Source:src = Source{ id: 0i32, label: "<Function:" + int_to_string(r.sources.count) + ">",
+        text: "", units: move(units), guest: true, starts: move(starts) };
+    Compilation:goal = Compilation{ kind: SourceKind.Dynamic, strict: false };
+    pass raw publish_script(r.code, r.sources, h, live, move(src), goal, cut, d);
 };
