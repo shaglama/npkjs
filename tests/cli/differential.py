@@ -641,3 +641,49 @@ for _ in range(500):
                     f"inner: for(let j=0;j<{height};j++){{let x=i*10+j; console.log(x);"
                     f"switch((i+j)%4){{{body}}} score++;}} score+=100;}} }} score")
 compare_effects("statement", controls)
+
+# Keep callbacks alive through sibling and recursive invocations. Compare
+# effects before throws as well as the completion, without relying on a
+# particular host's formatting of function objects.
+calls = [
+    "function f(n){return n<2?1:n*f(n-1)} f(8)",
+    "let f=function g(n){return n?g(n-1):g===f}; f(4)",
+    "function f(){return g();function g(){return 3}} f()",
+    "let f=0; f(console.log(1), console.log(2))",
+    "missing(console.log(42))",
+    "function f(){return typeof x} f();let x",
+    "let r; function f(n){r=function(){return n};return function(){++n}} let w=f(4);w();w();r()",
+    "function f(n){return n?f(n-1)+n:0} f(20)",
+    "function f(n,r){let x=n;return n?f(0,function(){return x}):r()} f(7)",
+    "let a,b;for(let i=0;i<2;i++){a=b;b=function(){return ++i}} a()+b()",
+    "let s;for(let i=0,r=function(){return i};i<3;i++){s=r} s()",
+    "function f(a){return function(a){return a}} f(1)(2)",
+]
+for strict in ("", "'use strict';"):
+    for op in ("self=1", "self=null", "x=console.log(3)", "missing=console.log(4)"):
+        calls.append("const x=1; let f=function self(){" + strict + op + "; return typeof self}; f()")
+    for param in ("n", "n,m", "m,n", "n,n", "n,m,n"):
+        if strict and param.count("n") > 1:
+            continue
+        for args in ("", "1", "2,3", "4,5,6", "7,console.log(1),9,console.log(2)"):
+            for body in ("return n", "var n; return ++n", "function n(){return 4} return n()"):
+                calls.append(f"function f({param}){{{strict}{body}}} f({args})")
+    for decl in ("let", "var"):
+        for step in ("i++", "i+=2", "i+=1,j++"):
+            for action in ("continue", "continue outer", "break", "break outer", "console.log(j)"):
+                for threshold in range(4):
+                    calls.append(strict + f"let a,b; outer:for({decl} i=0,j=9;i<4;{step}){{"
+                                 "let x=i; a=b; b=function(){return x+10*i+100*j};"
+                                 f"if(i==={threshold}){action}; j+=2}} if(a)console.log(a()); b()")
+
+call_rng = random.Random(405)
+for _ in range(640):
+    start = call_rng.choice(("0", "false", "7", "3n", "'x'", "null", "undefined"))
+    var = call_rng.choice(("let", "var", "const"))
+    update = call_rng.choice(("x++", "++x", "x+=n", "x=n", "x||=n", "x??=n", "x+=read()", "x-=n"))
+    arg = call_rng.choice(("2", "1n", "'!'", "read()", "console.log(0)"))
+    actions = call_rng.choices(("a", "b", "read"), k=4)
+    calls.append(f"let read; function make(v){{{var} x=v; read=function(){{return x}};"
+                 f"return function update(n){{return {update}}}}} let a=make({start}), b=make(4);"
+                 + "".join(f"console.log({action}({arg}));" for action in actions) + "read()")
+compare_effects("call", calls)

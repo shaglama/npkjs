@@ -277,6 +277,40 @@ pub func:enter_closure = ValueStatus(Heap->:h, RootViews:views, Plan->:q, Value:
     pass r;
 };
 
+// The variable and body records are both active. Read actual arguments
+// from the rooted tail of the caller's stack. Sloppy duplicate names
+// already carry the last position. Overridden slots are Function instead.
+pub func:instantiate = ValueStatus(Heap->:h, RootViews:views, Plan->:q, int64:id, int64:argc) never fails {
+    if (q.scopes[id].kind == RecordKind.Function) {
+        fixed Value[]:actuals = views.operands ??! Unreachable;
+        int64:i = q.scopes[id].first;
+        while (i >= 0i64) decreases q.bindings.count - i {
+            Binding:b = q.bindings[i];
+            if (b.kind == BindingKind.Parameter) {
+                Value:v = UNDEFINED;
+                if (b.argument < argc) { v = actuals[actuals.len - argc + b.argument]; }
+                ValueStatus:status = raw write_binding(h, q, i, v, true);
+                if (status != ValueStatus.Ok) { pass status; }
+            }
+            i = b.next;
+        }
+    }
+    // Declarations close over the body or block, including lexical
+    // bindings that will still be uninitialized at the first call.
+    int64:slot = q.scopes[id].first;
+    while (slot >= 0i64) decreases q.bindings.count - slot {
+        Binding:b = q.bindings[slot];
+        if (b.kind == BindingKind.Function) {
+            ValueResult:r = raw make_closure(h, views, q, b.function);
+            if (r.status != ValueStatus.Ok) { pass r.status; }
+            ValueStatus:status = raw write_binding(h, q, slot, r.value, true);
+            if (status != ValueStatus.Ok) { pass status; }
+        }
+        slot = b.next;
+    }
+    pass ValueStatus.Ok;
+};
+
 // For a classic for-let header, publish the new cells only after every
 // allocation and copy succeeds. The old context stays rooted throughout.
 pub func:next_iteration = ValueStatus(Heap->:h, RootViews:views, Plan->:q, int64:id) never fails {

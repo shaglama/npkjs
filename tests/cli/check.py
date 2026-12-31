@@ -79,7 +79,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     # ASI applies after complete statements. A continuation still wins.
     check(["-p", "1\n2\nconsole.log(3)\n4"], b"3\n4\n")
     check(["-p", "console.log(1)/*\n*/console.log(2)\n3\n+4"], b"1\n2\n7\n")
-    check(["-p", "1\n(2)"], code=4, error=b"<eval>:2:1: Unsupported: unsupported token\n")
+    check(["-p", "1\n(2)"], code=1, error=b"<eval>:2:1: TypeError: value is not callable\n")
     for gap in ("\n", "\r", "\r\n", "\u2028", "\u2029", "/*\n*/"):
         check(["--check", "-"], data=f"function f(){{return{gap}42}}".encode())
         col = 3 if gap.startswith("/*") else 1
@@ -161,7 +161,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check(["-p", "console.log(7); let x=3"], b"7\nundefined\n")
     check(["-p", "console.log(7); if(false) console.log(9)"], b"7\nundefined\n")
     check(["-p", "console.log(7); a:;"], b"7\nundefined\n")
-    for stmt in ("function f(){return 1}", "debugger", "throw 0", "for (x in y);", "for (x of y);"):
+    for stmt in ("debugger", "throw 0", "for (x in y);", "for (x of y);"):
         fail("console.log(7); " + stmt, 17, "unsupported statement", 4, "Unsupported")
     for start, stop in (("{", "}"), ("if(x)", ""), ("function f(){", "}"), ("while(1)", "")):
         check(["--check", "-"], data=(start * 128 + ";" + stop * 128).encode())
@@ -488,7 +488,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
         fail(prefix + expr + "; console.log(8)", len(prefix) + offset, message,
              6 if category == "LimitError" else 1, category, b"7\n")
     fail("console.log(7); +1n; 0&&1", 17, "cannot convert BigInt to Number", 1, "TypeError", b"7\n")
-    fail("console.log(7); +1n; 0&&f()", 25, "unsupported token", 4, "Unsupported")
+    fail("console.log(7); +1n; 0&&f.x()", 25, "unsupported token", 4, "Unsupported")
     fail("console.log(7); +1n; 0+", 24, "expected expression")
     fail("console.log(7); this", 17, "unsupported token", 4, "Unsupported")
     fail("console.log(7); " + "9" * 73729 + "n", 17, "work limit exceeded", 6, "LimitError")

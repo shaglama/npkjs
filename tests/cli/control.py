@@ -84,9 +84,9 @@ def check_control(check, fail):
          1, "ReferenceError", b"0\n1\n")
     fail("if(false)continue;", 10, "continue outside loop")
     fail("if(false)switch(0){default:; default:;}", 30, "duplicate default clause")
-    for body in ("if(0)f();", "while(0)f();", "while(1){break; f()}", "for(;false;f());", "switch(1){case 2:f()}"):
+    for body in ("if(0)f.x();", "while(0)f.x();", "while(1){break; f.x()}", "for(;false;f.x());", "switch(1){case 2:f.x()}"):
         source = "console.log(7); " + body
-        fail(source, source.index("f()") + 1, "unsupported token", 4, "Unsupported")
+        fail(source, source.index("f.x()") + 1, "unsupported token", 4, "Unsupported")
     check(["-p", "if(true)" * 128 + "7;"], b"7\n")
     too_deep = "".join(f"a{i}:" for i in range(128)) + "while(false);"
     check(["-p", too_deep], code=6,

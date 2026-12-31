@@ -99,6 +99,7 @@ struct:Emission = {
     List<int64>:pending;
     int64:completion;
     bool:control;
+    bool:in_function;
     List<Destination>:destinations;
 };
 
@@ -107,7 +108,8 @@ struct:Emission = {
 func:classify = Emission(Script->:p, string:s) never fails {
     Emission:e = Emission{ roles: raw list_init::<Role>(p.nodes.count),
         after: raw list_init::<int64>(p.nodes.count), pending: raw list_init::<int64>(4i64),
-        completion: -1i64, control: false, destinations: raw list_init::<Destination>(4i64) };
+        completion: -1i64, control: false, in_function: false,
+        destinations: raw list_init::<Destination>(4i64) };
     // Straight-line programs keep their compact instruction sequence.
     for (int64:i in 0i64...p.statements.count) {
         Stmt:k = p.statements[i].kind;
@@ -131,6 +133,17 @@ func:classify = Emission(Script->:p, string:s) never fails {
             e.roles[p.nodes[n.left].left] = Role.Console;
             e.roles[n.left] = Role.Hidden;
             e.roles[i] = Role.Log;
+        } else if (n.kind == Expr.Call && !n.chain) {
+            // Reserve calls to shell built-ins until they are installed.
+            int64:id = n.left;
+            while (p.nodes[id].kind == Expr.Group) decreases id { id = p.nodes[id].left; }
+            Node:base = p.nodes[id];
+            if (base.kind == Expr.Reference && base.right == UNRESOLVED) {
+                string:w = raw name_value(s, base.token);
+                if (string_equals(w, "Symbol") || string_equals(w, "eval") || string_equals(w, "Function")) {
+                    e.roles[id] = Role.Unsupported;
+                }
+            }
         } else if (n.kind == Expr.Member || n.kind == Expr.Index || n.kind == Expr.Call
             || n.kind == Expr.New || n.kind == Expr.Construct) {
             if (p.nodes[n.left].kind == Expr.Reference) { e.roles[n.left] = Role.Unsupported; }
@@ -156,14 +169,22 @@ func:global_kind = BindingKind(string:w) never fails {
 // The chunk owns its executable layouts. Source spans remain useful
 // after the syntax tree and the compiler's name index have been dropped.
 func:copy_layouts = NIL(Script->:p, Chunk->:c, string:s) never fails {
-    for (int64:i in 0i64...p.plan.scopes.count) { drop list_push(@c.plan.scopes, p.plan.scopes[i]); }
+    for (int64:i in 0i64...p.plan.scopes.count) {
+        drop list_push(@c.plan.scopes, p.plan.scopes[i]);
+        drop list_push(@c.bodies, BodyCode{ pc: -1i64, parameters: 0i64 });
+    }
     for (int64:i in 0i64...p.plan.bindings.count) {
         Binding:b = p.plan.bindings[i];
+        b.declaration = -1i64;
+        if (b.function >= 0i64) { b.function = p.statements[p.statements[b.function].c].scope; }
         if (b.owner == GLOBAL_OBJECT || b.owner == SCRIPT_SCOPE) {
             BindingKind:k = raw global_kind(raw name_value(s, b.token));
             if (raw fixed_global(k)) {
                 if (b.owner == SCRIPT_SCOPE) {
                     pass raw diagnose(@p.diag, SYNTAX, b.token.lo, "restricted global binding");
+                }
+                if (b.kind == BindingKind.Function) {
+                    pass raw uncaught(@p.diag, GuestError.Type, b.token.lo, "restricted global function");
                 }
                 b.kind = k;
             }
@@ -237,9 +258,6 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e,
         int64:i = cursor;
         Node:n = p.nodes[i];
         cursor = raw next_node(n, i);
-        if (n.kind == Expr.Function) {
-            pass raw diagnose(@p.diag, UNSUPPORTED, n.token.lo, "unsupported function expression");
-        }
         Role:role = e.roles[i];
         if (n.kind == Expr.Property || n.kind == Expr.Branches || n.kind == Expr.Item || role == Role.Hidden) {
             continue;
@@ -296,6 +314,14 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e,
             arg = c.constants.count;
             drop list_push(@c.constants, (raw reference_value(ValueKind.String, ref)) ??! Unreachable);
         } else if (n.kind == Expr.Reference) {
+            // An implicit arguments object shadows even an outer binding.
+            int64:fn = p.plan.scopes[n.left].variable;
+            if (fn != GLOBAL_OBJECT && string_equals(raw name_value(s, t), "arguments")) {
+                if (n.right < 0i64 || p.plan.scopes[p.plan.bindings[n.right].owner].variable != fn
+                    || p.plan.bindings[n.right].kind == BindingKind.Var) {
+                    pass raw diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported arguments object");
+                }
+            }
             drop emit_name(p, c, s, t, n.right, role);
             if (p.diag.code != OK) { pass NIL; }
             output = false;
@@ -321,6 +347,16 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e,
         } else if (role == Role.Log) {
             op = Op.Log;
             arg = 1i64;
+        } else if (n.kind == Expr.Function) {
+            op = Op.Closure;
+            arg = p.statements[p.statements[n.left].c].scope;
+        } else if (n.kind == Expr.Call && !n.chain) {
+            op = Op.Call;
+            int64:item = n.right;
+            while (item >= 0i64) decreases item {
+                arg += 1i64;
+                item = p.nodes[item].left;
+            }
         } else if (n.kind == Expr.Group || n.kind == Expr.Sequence) {
             output = false;
         } else { pass raw diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token"); }
@@ -365,8 +401,13 @@ func:statements = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, i
                 drop emit(c, Op.Pop, 0i64, prev.lo, prev.hi);
             }
             drop expression(p, c, h, s, e, n.a);
-            if (e.control) { drop emit(c, Op.Complete, 0i64, n.token.lo, n.token.hi); }
+            if (e.in_function) { drop emit(c, Op.Pop, 0i64, n.token.lo, n.token.hi); }
+            else if (e.control) { drop emit(c, Op.Complete, 0i64, n.token.lo, n.token.hi); }
             else { e.completion = n.a; }
+        } else if (n.kind == Stmt.Return) {
+            if (n.a >= 0i64) { drop expression(p, c, h, s, e, n.a); }
+            else { drop emit(c, Op.Undefined, 0i64, n.token.lo, n.token.hi); }
+            drop emit(c, Op.Return, 0i64, n.token.lo, n.token.hi);
         } else if (n.kind == Stmt.Var || n.kind == Stmt.Let || n.kind == Stmt.Const) {
             drop declarators(p, c, h, s, e, n);
         } else if (n.kind == Stmt.Block) {
@@ -385,7 +426,7 @@ func:statements = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, i
             drop close_destination(c, @e.destinations, n.token, -1i64);
         } else if (n.kind == Stmt.Break || n.kind == Stmt.Continue) {
             drop transfer(c, @e.destinations, n);
-        } else if (n.kind != Stmt.Empty) {
+        } else if (n.kind != Stmt.Empty && n.kind != Stmt.Function) {
             pass raw diagnose(@p.diag, UNSUPPORTED, n.token.lo, "unsupported statement");
         }
         if (p.diag.code != OK) { pass NIL; }
@@ -401,10 +442,33 @@ pub func:lower_script = NIL(Script->:p, Chunk->:c, Heap->:h, string:s) never fai
     if (e.control) { drop emit(c, Op.Begin, 0i64, 0i64, 0i64); }
     drop statements(p, c, h, s, @e, p.body);
     if (p.diag.code != OK) { pass NIL; }
-    // Only lowering needs the spelling index for implicit globals.
-    if (c.plan.index.count > 0i64) { c.plan.index = raw list_init::<int64>(1i64); }
     if (!e.control && e.completion < 0i64) { drop emit(c, Op.Undefined, 0i64, s.len, s.len); }
     drop emit(c, Op.End, 0i64, s.len, s.len);
+
+    // Even dead expressions and superseded declarations must compile.
+    // Every function owns a separate range with an implicit return.
+    e.in_function = true;
+    e.control = true;
+    e.completion = -1i64;
+    for (int64:i in 0i64...p.statements.count) {
+        Statement:fn = p.statements[i];
+        if (fn.kind != Stmt.Function) { continue; }
+        Statement:body = p.statements[fn.c];
+        int64:parameter = fn.b;
+        int64:count = 0i64;
+        while (parameter >= 0i64) decreases p.statements.count - parameter {
+            count += 1i64;
+            parameter = p.statements[parameter].next;
+        }
+        c.bodies[body.scope] = BodyCode{ pc: c.instructions.count, parameters: count };
+        drop emit(c, Op.Body, body.scope, fn.token.lo, fn.token.hi);
+        drop statements(p, c, h, s, @e, body.a);
+        if (p.diag.code != OK) { pass NIL; }
+        drop emit(c, Op.Undefined, 0i64, body.token.lo, body.token.hi);
+        drop emit(c, Op.Return, 0i64, body.token.lo, body.token.hi);
+    }
+    // Only lowering needs the spelling index for implicit globals.
+    if (c.plan.index.count > 0i64) { c.plan.index = raw list_init::<int64>(1i64); }
     pass NIL;
 };
 
@@ -445,6 +509,7 @@ func:iteration = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, St
     drop open_destination(@e.destinations, n);
     int64:test = n.a;
     int64:step = -1i64;
+    bool:copy = false;
     if (n.kind == Stmt.For) {
         drop emit(c, Op.Enter, n.scope, t.lo, t.hi);
         Statement:header = p.statements[n.a];
@@ -453,6 +518,8 @@ func:iteration = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, St
             if (init.kind == Stmt.Expression) { drop effect(p, c, h, s, e, init.a); }
             else { drop declarators(p, c, h, s, e, init); }
             if (p.diag.code != OK) { pass NIL; }
+            copy = init.kind == Stmt.Let && c.plan.scopes[n.scope].cells > 0i64;
+            if (copy) { drop emit(c, Op.NextIteration, n.scope, t.lo, t.hi); }
         }
         test = header.b;
         step = header.c;
@@ -468,9 +535,12 @@ func:iteration = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, St
     drop statements(p, c, h, s, e, n.b);
     if (p.diag.code != OK) { pass NIL; }
     int64:again = head;
-    if (step >= 0i64) {
-        again = raw mark(c, p.nodes[step].token);
-        drop effect(p, c, h, s, e, step);
+    if (step >= 0i64 || copy) {
+        Token:at = t;
+        if (step >= 0i64) { at = p.nodes[step].token; }
+        again = raw mark(c, at);
+        if (copy) { drop emit(c, Op.NextIteration, n.scope, t.lo, t.hi); }
+        if (step >= 0i64) { drop effect(p, c, h, s, e, step); }
     } else if (n.kind == Stmt.DoWhile) {
         again = raw mark(c, p.nodes[test].token);
         drop expression(p, c, h, s, e, test);

@@ -3,6 +3,8 @@ mod:contracts;
 pub fixed int64:MAX_SOURCE = 1048576i64;
 pub fixed int64:DEFAULT_HEAP_BYTES = 67108864i64;
 pub fixed int64:MAX_DEPTH = 128i64;
+pub fixed int64:MAX_CALLS = 256i64;
+pub fixed int64:MAX_STACK_SLOTS = 1048576i64;
 
 pub fixed int32:OK = 0i32;
 pub fixed int32:UNCAUGHT = 1i32;

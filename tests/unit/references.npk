@@ -31,7 +31,7 @@ func:single_target = int32() never fails {
 };
 
 // A strict function can resolve a global owned by a non-strict script.
-// Exercise the record API directly until function calls are executable.
+// Check the saved strictness directly, independent of call dispatch.
 func:strict_site = int32() never fails {
     Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
     Chunk:c = raw compile(@h, "typeof absent; Infinity");
