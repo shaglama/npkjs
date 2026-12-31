@@ -23,6 +23,7 @@ use "./arguments.npk".*;
 use "./receivers.npk".*;
 use "./arrows.npk".*;
 use "./exceptions.npk".*;
+use "./finalizers.npk".*;
 use "./values.npk".*;
 use "./conversion.npk".*;
 use "./heap.npk".*;
@@ -45,6 +46,8 @@ use "../../src/code/lower.npk".*;
 use "../../src/vm/run.npk".*;
 
 func:main = int32(cstring[]:argv) {
+    int32:finalizers = raw check_finalizers();
+    if (finalizers != 0i32) { exit (raw report(finalizers, "finalizer fixture failed")); }
     int32:exceptions = raw check_exceptions();
     if (exceptions != 0i32) { exit (raw report(exceptions, "exception fixture failed")); }
     int32:arrows = raw check_arrows();

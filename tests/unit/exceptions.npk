@@ -83,18 +83,10 @@ func:check_error_object = int32() never fails {
     pass 0i32;
 };
 
-// Exercise both explicit throws through a default and a VM error
-// interrupting a compound assignment. Reuse the same chunk after failure.
-func:exercise_throw = int32(bool:generated, bool:stress, int64:budget, int64:refusal) never fails {
-    string:s = "let g;function fail(x){throw ()=>++x}function run(x=fail(4)){}try{run()}catch(e){g=()=>e()}g()+g()";
-    if (generated) {
-        s = "let g;function f(x){try{x+=missing}catch(e){return ()=>e}}g=f(7);"
-            + "let v=g();try{throw v}catch(other){other===g()?7:0}";
-    }
-    int64:cost = is (generated) : 61i64 : 71i64;
-    int64:allocations = is (generated) : 17i64 : 25i64;
-    int64:instructions = is (generated) : 41i64 : 47i64;
-    flt64:expected = is (generated) : 7.0f64 : 11.0f64;
+// Compile a fresh chunk for each injection, then reuse it on the
+// same heap after the failed run. These scripts have no heap literals.
+func:exercise_exit = int32(string:s, int64:cost, int64:allocations, int64:instructions,
+    flt64:expected, bool:stress, int64:budget, int64:refusal) never fails {
     Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
     h.alloc.stress = stress;
     Chunk:c = raw compile(@h, s);
@@ -116,25 +108,31 @@ func:exercise_throw = int32(bool:generated, bool:stress, int64:budget, int64:ref
     pass 0i32;
 };
 
+pub func:check_exit_limits = int32(string:s, int64:cost, int64:allocations,
+    int64:instructions, flt64:expected) never fails {
+    for (int64:mode in 0i64...2i64) {
+        for (int64:j in 0i64...cost + 2i64) {
+            int32:status = raw exercise_exit(s, cost, allocations, instructions, expected, mode != 0i64, j, 0i64);
+            if (status != 0i32) { pass status; }
+        }
+        for (int64:j in 1i64...allocations + 1i64) {
+            int32:status = raw exercise_exit(s, cost, allocations, instructions, expected, mode != 0i64, cost, j);
+            if (status != 0i32) { pass status; }
+        }
+    }
+    pass 0i32;
+};
+
 pub func:check_exceptions = int32() never fails {
     int32:status = raw check_handlers();
     if (status != 0i32) { pass status; }
     status = raw check_error_object();
     if (status != 0i32) { pass status; }
-    for (int64:mode in 0i64...2i64) {
-        for (int64:kind in 0i64...2i64) {
-            bool:generated = kind != 0i64;
-            int64:cost = is (generated) : 61i64 : 71i64;
-            int64:allocations = is (generated) : 17i64 : 25i64;
-            for (int64:j in 0i64...cost + 2i64) {
-                status = raw exercise_throw(generated, mode != 0i64, j, 0i64);
-                if (status != 0i32) { pass status; }
-            }
-            for (int64:j in 1i64...allocations + 1i64) {
-                status = raw exercise_throw(generated, mode != 0i64, cost, j);
-                if (status != 0i32) { pass status; }
-            }
-        }
-    }
-    pass 0i32;
+    // Throw through a default, then interrupt a compound assignment.
+    status = raw check_exit_limits(
+        "let g;function fail(x){throw ()=>++x}function run(x=fail(4)){}try{run()}catch(e){g=()=>e()}g()+g()",
+        71i64, 25i64, 47i64, 11.0f64);
+    if (status != 0i32) { pass status; }
+    pass raw check_exit_limits("let g;function f(x){try{x+=missing}catch(e){return ()=>e}}g=f(7);"
+        + "let v=g();try{throw v}catch(other){other===g()?7:0}", 61i64, 17i64, 41i64, 7.0f64);
 };

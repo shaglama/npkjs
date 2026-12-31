@@ -11,6 +11,7 @@ from arrows import check_arrows
 from branches import check_branches
 from control import check_control
 from exceptions import check_exceptions
+from finalizers import check_finalizers
 from functions import check_functions
 from limits import check_demo, check_limits
 from parameters import check_parameters
@@ -54,6 +55,7 @@ def fail(source, col, reason, code=1, category="SyntaxError", output=b""):
 
 with tempfile.TemporaryDirectory(dir="build") as directory:
     work = Path(directory).resolve()
+    check_finalizers(check, fail)
     check_exceptions(check, fail)
     check_arrows(check, fail)
     check_receivers(check, fail)

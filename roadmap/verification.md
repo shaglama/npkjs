@@ -82,6 +82,16 @@ The [exception fixture](../tests/unit/exceptions.npk) corrupts protected ranges,
 
 The [CLI cases](../tests/cli/exceptions.py) exercise 128 nested handlers, 256 frames, 1,000 thrown closures and 1,000 generated errors in separate 4 KiB runs. Under forced collection `try{missing}catch(e){e}` needs 399 bytes. One byte less stops at catch entry. In a disposable copy of [the interpreter](../src/vm/run.npk), initialize the catch name from `vm.operands[base]` instead of `vm.operands[base + 1i64]`. The first case must fail with NaN instead of 8 on both builds. Compare the [order demo](../examples/orders.js) with `node examples/orders.js`. The [optional differential suite](../tests/cli/differential.py) compares 1,312 exception cases per build, including 500 nested calls with seed 407.
 
+The [finalizer fixture](../tests/unit/finalizers.npk) corrupts cleanup endpoints, skips and `Resume` in an uncalled function. Check that a labelled break traces three edges through two cleanups to its destination. The map at each landing must show a single result and no saved references. In both collection modes, retry after every refused reservation and work cutoff on the same heap.
+
+| Pending completion | Work allowances | Allocation requests refused in turn |
+| --- | --- | --- |
+| Closure returned while cleanup mutates its cell | 0–41 | 15 |
+| Runtime error during compound assignment | 0–54 | 15 |
+| Labelled continue across two cleanups | 0–91 | 13 |
+
+The [CLI cases](../tests/cli/finalizers.py) cover 128 simultaneous cleanups, 256 nested calls, and two 4 KiB runs with 1,000 returned closures or 1,000 errors. Compare the [checkout demo](../examples/checkout.js) with `node examples/checkout.js`. For the 04.07 fault, edit a disposable copy of [dispatch](../src/vm/run.npk). When `Throw` sees a pending return, replace the thrown value with the saved operand just below `base` and dispatch a return. The first finalizer case must fail with 1 in place of 2 on both builds.
+
 To exercise the combined stack bound independently of call depth, generate `function h(x){return x} function f(n){if(n)return h(` followed by 5,000 copies of `1,` and then `f(n-1));return 0}f(207)`. The suspended calls retain all the earlier arguments. Run with `--stats -p` and check for 1 and a clean final collection. Changing the final argument from 207 to 210 must give `LimitError: stack limit exceeded` and exit 6. This large case is an optional local stress test.
 
 `python3 -B tests/cli/differential.py` compares 1,020 call completions, logs and error classes against Node.js under forced collection, including 640 generated callback sequences with seed 405. A separate shell fixture checks the seven moves printed by [Hanoi](../examples/hanoi.js). Run `node examples/hanoi.js` for the independent result. For a restricted global function declaration, the CLI fixture expects the `TypeError` specified by [GlobalDeclarationInstantiation](https://262.ecma-international.org/17.0/#sec-globaldeclarationinstantiation). Node.js v22.22.1 in a fresh VM context reports `SyntaxError` for `function undefined(){}`. Keep this disagreement explicit and separate from the differential cases.
@@ -93,6 +103,17 @@ The suite runs [scripts/unicode.sh](../scripts/unicode.sh) to check the [generat
 The [workflow](../.github/workflows/ci.yml) runs on hosted Ubuntu for every PR and push to main. Checkout persists no credentials. Cache keys include the compiler and setup files. Downloads and restored tool outputs are verified. Keep hosted checks deterministic and within the 30-minute limit. Split oversized suites into explicit shards with a final required `gates` aggregate that fails on absent, failed or cancelled shards. No timing, sibling checkouts, local analysis tools or external services are assumed on PRs.
 
 For every new CI stage prove the assertion can fail. Plant one behavior-changing error on a disposable branch built on the candidate. Open a draft against that branch's clean base. Confirm the intended stage failed for the intended reason on GitHub. Record the URL, offending edit and assertion in the real PR. Close without merge and delete the proof branch. Do not accept build failures as proof of semantic checks. A new case in an existing stage can use a local mutation and a retained regression fixture.
+
+### Finalizer results
+
+`python3 -B tests/cli/differential.py` checks 1,920 finalizer cases per build with forced collection. Compare the result, console output and exception class. The generator covers 1,120 combinations of function exits and catch arms, 288 loop exits and 512 nested cleanups using seed 4072.
+
+Two additional results are checked separately against [TryStatement evaluation](https://tc39.es/ecma262/multipage/ecmascript-language-statements-and-declarations.html#sec-try-statement-runtime-semantics-evaluation) and [ForBodyEvaluation](https://tc39.es/ecma262/multipage/ecmascript-language-statements-and-declarations.html#sec-forbodyevaluation). Run the expressions with `-p`. Keep the required results fixed when comparing with another Node release.
+
+| Source | npkjs | Node.js v22.22.1 | Reason |
+| --- | --- | --- | --- |
+| `for(let i=0;i<1;i++)try{4}finally{inner:{break inner}}` | `4` | `undefined` | The label consumes the break inside cleanup. The finalizer finishes normally, so the loop receives 4. |
+| `try{try{4}finally{throw 3}}catch{}` | `undefined` | `4` | The throw replaces 4. The outer catch is empty and supplies undefined. |
 
 ## Values and heap checkpoint
 

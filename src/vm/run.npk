@@ -12,6 +12,7 @@ use "./operate.npk".*;
 use "./elements.npk".*;
 use "../heap/indexed.npk".*;
 use "./environment.npk".*;
+use "./completion.npk".*;
 use "../resolve/layout.npk".*;
 use "../value/coerce.npk".*;
 use "../value/big_text.npk".*;
@@ -206,62 +207,85 @@ pub func:branch_trace = BranchTrace(int64:max_steps) never fails {
     pass BranchTrace{ steps: raw list_init::<BranchStep>(1i64), max_steps: max_steps, truncated: false };
 };
 
-// An explicit Throw keeps the value at the top of the operand stack.
-// A VM error arrives as a diagnostic. Give it an identity only if caught.
-// No guest allocation occurs while walking back through suspended callers.
-func:route_throw = int64(Heap->:h, Chunk->:c, VmRoots->:vm, List<StackMap>->:maps,
-    List<Frame>->:frames, List<Target>->:targets, int64->:base, int64:site, Diagnostic->:d) never fails {
-    Instruction:origin = c.instructions[site];
-    while ((<-maps)[site].handler < 0i64) decreases frames.count {
-        if (frames.count == 0i64) {
-            if (d.code == OK) {
-                Value:v = vm.operands[vm.operands.count - 1i64];
-                if (!(raw exception_info(h, v, d))) {
-                    RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
-                        operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-                    drop show(h, views, v, origin, d);
-                }
-            }
-            pass -1i64;
-        }
-        Frame:caller = raw list_pop(frames);
-        drop unwind(h, caller.records);
-        <-base = caller.base;
-        site = caller.resume - 1i64;
-    }
-    Handler:r = c.handlers[(<-maps)[site].handler];
-    // Discard nested blocks and the protected block itself. Each
-    // lexical entry has exactly one environment, including a switch.
-    int64:entry = (<-maps)[site].entry;
-    while (entry >= r.start) decreases entry {
-        if (!(raw leave_record(h, c.instructions[entry].operand))) {
+func:saved_targets = int64(List<Frame>->:frames) never fails {
+    pass is (frames.count == 0i64) : 0i64 : (<-frames)[frames.count - 1i64].targets;
+};
+
+func:trace_jump = NIL(BranchTrace->:trace, Instruction:ins, int64:at, int64:pc,
+    int64:height, int64:targets, bool:taken) never fails {
+    if (trace.steps.count < trace.max_steps) {
+        drop list_push(@trace.steps, BranchStep{ pc: at, next: pc, lo: ins.lo, hi: ins.hi,
+            height: height, targets: targets, taken: taken });
+    } else if (trace.max_steps > 0i64) { trace.truncated = true; }
+    pass NIL;
+};
+
+// No guest allocation occurs while unwinding. An explicit value stays
+// rooted at the top of the stack. A generated error has a diagnostic
+// until the first handler needs to retain it as a guest object.
+func:route_abrupt = int64(Heap->:h, Chunk->:c, VmRoots->:vm, List<StackMap>->:maps,
+    List<Frame>->:frames, List<Target>->:targets, List<Completion>->:pending,
+    int64->:base, int64:site, Completion:flow, Diagnostic->:d) never fails {
+    Instruction:origin = c.instructions[flow.origin];
+    Value:v = UNDEFINED;
+    if (d.code == OK) { v = vm.operands[vm.operands.count - 1i64]; }
+    int64:stop = -1i64;
+    if (flow.kind == CompletionKind.Transfer) { stop = (<-maps)[origin.operand].entry; }
+    // Resume has already closed the finalizer. Continue the search in
+    // its enclosing scope, never in the range that caused this cleanup.
+    if (c.instructions[site].op == Op.Resume) { site = (<-maps)[site].entry; }
+    while (true) decreases frames.count {
+        int64:landing = raw exit_blocks(h, c, maps, pending, base, site, stop, flow.kind);
+        if (landing == -2i64) {
             <-d = raw no_error();
             drop diagnose(d, INTERNAL, origin.lo, "invalid handler environment");
             pass -1i64;
         }
-        entry = (<-maps)[entry].entry;
-    }
-    // Preserve pending references in older callers. Discard the whole
-    // interrupted expression here, including a pending indexed call.
-    int64:saved = is (frames.count == 0i64) : 0i64 : (<-frames)[frames.count - 1i64].targets;
-    drop list_truncate(targets, saved);
-    Value:thrown = UNDEFINED;
-    if (d.code == OK) { thrown = vm.operands[vm.operands.count - 1i64]; }
-    drop list_truncate(@vm.operands, (<-base) + 1i64);
-    vm.operands[<-base] = UNDEFINED;
-    if (d.code == UNCAUGHT) {
-        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
-            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-        ValueResult:materialized = raw allocate_exception(h, views, d);
-        <-d = raw no_error();
-        if (materialized.status != ValueStatus.Ok) {
-            drop failure(h, d, origin, materialized.status);
+        if (landing >= 0i64 || flow.kind == CompletionKind.Transfer) {
+            // Discard only this frame's interrupted expression. Older
+            // callers can still own method pairs and assignment targets.
+            drop list_truncate(targets, raw saved_targets(frames));
+            drop list_truncate(@vm.operands, (<-base) + 1i64);
+            vm.operands[<-base] = UNDEFINED;
+            if (d.code == UNCAUGHT) {
+                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                ValueResult:materialized = raw allocate_exception(h, views, d);
+                <-d = raw no_error();
+                if (materialized.status != ValueStatus.Ok) {
+                    drop failure(h, d, origin, materialized.status);
+                    pass -1i64;
+                }
+                v = materialized.value;
+            }
+            if (landing >= 0i64 && c.instructions[landing].op == Op.Catch) {
+                drop list_push(@vm.operands, v);
+            } else { vm.operands[<-base] = v; }
+            pass is (landing >= 0i64) : landing : origin.operand;
+        }
+        if (frames.count == 0i64) {
+            if (d.code == OK && !(raw exception_info(h, v, d))) {
+                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                drop show(h, views, v, origin, d);
+            }
             pass -1i64;
         }
-        thrown = materialized.value;
+        Frame:caller = raw list_pop(frames);
+        if (flow.kind == CompletionKind.Return) {
+            if ((<-base) != caller.callee || targets.count != caller.targets) {
+                drop diagnose(d, INTERNAL, origin.lo, "invalid return state");
+                pass -1i64;
+            }
+            vm.operands[caller.destination] = v;
+            drop list_truncate(@vm.operands, caller.destination + 1i64);
+        }
+        drop unwind(h, caller.records);
+        <-base = caller.base;
+        if (flow.kind == CompletionKind.Return) { pass caller.resume; }
+        site = caller.resume - 1i64;
     }
-    drop list_push(@vm.operands, thrown);
-    pass r.catch_pc;
+    !!! Unreachable;
 };
 
 // The completion is an unpinned value. Its caller must publish it before
@@ -299,16 +323,26 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
     int64:base = 0i64;
     int64:next_gc = h.byte_limit / 2i64;
     int64:pc = 0i64;
-    bool:raising = false;
-    while (pc < c.instructions.count) decreases h.work.budget - h.work.used {
-        // Only a guest error or explicit throw can enter a handler.
-        // The throwing instruction has already paid its dispatch cost.
+    List<Completion>:pending = raw list_init::<Completion>(1i64);
+    Completion:flow = NORMAL;
+    while (true) decreases h.work.budget - h.work.used {
+        // Host failures bypass guest cleanup. Every abrupt exit is
+        // dispatched after the originating instruction has paid its cost.
         if (d.code != OK && d.code != UNCAUGHT) { pass EMPTY_COMPLETION; }
-        if (raising || d.code == UNCAUGHT) {
-            pc = raw route_throw(h, c, @vm, @maps, @frames, @targets, @base, pc - 1i64, d);
+        if (d.code == UNCAUGHT) { flow = Completion{ kind: CompletionKind.Throw, origin: pc - 1i64 }; }
+        if (flow.kind != CompletionKind.Normal) {
+            int64:from = pc - 1i64;
+            pc = raw route_abrupt(h, c, @vm, @maps, @frames, @targets, @pending, @base, from, flow, d);
             if (pc < 0i64) { pass EMPTY_COMPLETION; }
-            raising = false;
+            if (flow.kind == CompletionKind.Transfer) {
+                if (pc <= from) { drop note_backedge(@h.work); }
+                drop trace_jump(trace, c.instructions[from], from, pc, vm.operands.count - base,
+                    targets.count - (raw saved_targets(@frames)), true);
+            }
         }
+        if (pc >= c.instructions.count) { break; }
+        Completion:incoming = flow;
+        flow = NORMAL;
         Instruction:ins = c.instructions[pc];
         if (vm.operands.count + targets.count > MAX_STACK_SLOTS) {
             drop diagnose(d, LIMIT_ERROR, ins.lo, "stack limit exceeded");
@@ -321,19 +355,19 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
         Op:op = ins.op;
         int64:at = pc;
         pc += 1i64;
+        if (op == Op.Return || op == Op.Throw || op == Op.Transfer) {
+            if (op == Op.Return && (frames.count == 0i64 || vm.operands.count != base + 2i64)) {
+                drop diagnose(d, INTERNAL, ins.lo, "invalid return stack");
+                pass EMPTY_COMPLETION;
+            }
+            CompletionKind:kind = is (op == Op.Return) : CompletionKind.Return : CompletionKind.Throw;
+            if (op == Op.Transfer) { kind = CompletionKind.Transfer; }
+            flow = Completion{ kind: kind, origin: at };
+            continue;
+        }
         if (raw is_jump(op)) {
             bool:taken = true;
-            if (op == Op.Transfer) {
-                // The verifier proved the destination is an ancestor.
-                int64:entry = maps[at].entry;
-                while (entry != maps[ins.operand].entry) decreases entry {
-                    if (!(raw leave_record(h, c.instructions[entry].operand))) {
-                        drop diagnose(d, INTERNAL, ins.lo, "invalid jump environment");
-                        pass EMPTY_COMPLETION;
-                    }
-                    entry = maps[entry].entry;
-                }
-            } else if (op == Op.Case) {
+            if (op == Op.Case) {
                 // The discriminant remains rooted while evaluating all
                 // candidate expressions, including ones with side effects.
                 Value:test = raw list_pop(@vm.operands);
@@ -385,11 +419,8 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
                 pc = ins.operand;
                 if (pc <= at) { drop note_backedge(@h.work); }
             }
-            if (trace.steps.count < trace.max_steps) {
-                int64:saved = is (frames.count > 0i64) : frames[frames.count - 1i64].targets : 0i64;
-                drop list_push(@trace.steps, BranchStep{ pc: at, next: pc, lo: ins.lo, hi: ins.hi,
-                    height: vm.operands.count - base, targets: targets.count - saved, taken: taken });
-            } else if (trace.max_steps > 0i64) { trace.truncated = true; }
+            drop trace_jump(trace, ins, at, pc, vm.operands.count - base,
+                targets.count - (raw saved_targets(@frames)), taken);
             continue;
         }
         if (op == Op.Const) {
@@ -397,21 +428,17 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
             continue;
         }
         if (op == Op.Mark || op == Op.Clause) { continue; }
-        if (op == Op.Throw) { raising = true; continue; }
-        if (op == Op.Return) {
-            Frame:caller = raw list_pop(@frames);
-            Value:returned = raw list_pop(@vm.operands);
-            if (base != caller.callee || vm.operands.count != base + 1i64 || targets.count != caller.targets) {
-                drop diagnose(d, INTERNAL, ins.lo, "invalid return state");
+        if (op == Op.Resume) {
+            if (!(raw leave_record(h, ins.operand)) || pending.count == 0i64 || base == 0i64
+                || vm.operands.count != base + 1i64) {
+                drop diagnose(d, INTERNAL, ins.lo, "invalid finalizer exit");
                 pass EMPTY_COMPLETION;
             }
-            // Publish the result over the receiver or completion slot
-            // before releasing any roots held by this invocation.
-            vm.operands[caller.destination] = returned;
-            drop list_truncate(@vm.operands, caller.destination + 1i64);
-            drop unwind(h, caller.records);
-            base = caller.base;
-            pc = caller.resume;
+            // Discard the finalizer's own result. The saved value is
+            // again the current completion, ready to resume its exit.
+            discard(raw list_pop(@vm.operands));
+            base -= 1i64;
+            flow = raw list_pop(@pending);
             continue;
         }
         if (op == Op.Begin || op == Op.Body || op == Op.Undefined) { drop list_push(@vm.operands, UNDEFINED); continue; }
@@ -586,8 +613,15 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
             }
             drop list_push(@vm.operands, r.value);
         } else if (op == Op.Enter || op == Op.EnterSwitch || op == Op.Try || op == Op.Catch
-            || op == Op.NextIteration || op == Op.StartBody) {
+            || op == Op.Finally || op == Op.NextIteration || op == Op.StartBody) {
             if (op == Op.Try) { vm.operands[base] = UNDEFINED; }
+            if (op == Op.Finally) {
+                // Protect the saved value below a fresh completion slot.
+                // All root views already include this operand prefix.
+                drop list_push(@pending, incoming);
+                base += 1i64;
+                drop list_push(@vm.operands, UNDEFINED);
+            }
             if (op == Op.StartBody) {
                 // Parameters have taken ownership of their values. Drop
                 // the actuals before reserving body records and closures.

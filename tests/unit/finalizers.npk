@@ -1,0 +1,98 @@
+mod:finalizers;
+
+use "./compile.npk".*;
+use "./exceptions.npk".*;
+use "../../src/contracts.npk".*;
+use "../../src/code/chunk.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/vm/run.npk".*;
+
+// Both finalizers must be checked even though the function never runs.
+// The outer catch is protected by its cleanup. Neither finalizer can
+// reenter itself, even when its parent also has a handler.
+func:check_ranges = int32() never fails {
+    string:s = "function f(){try{try{throw 1}finally{2}}catch(e){return e}finally{3}}";
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    Chunk:c = raw compile(@h, s);
+    List<StackMap>:maps = raw list_init::<StackMap>(c.instructions.count);
+    if ((raw verify_maps(@c, @h, s.len, @maps)) != 2i64 || c.handlers.count != 2i64) { pass 1i32; }
+    Handler:a = c.handlers[0i64];
+    Handler:b = c.handlers[1i64];
+    if (b.catch_pc != -1i64 || maps[b.start + 1i64].handler != 1i64
+        || maps[b.finally_pc].height != 1i64 || maps[b.finally_pc].target != -1i64
+        || maps[b.finally_pc + 1i64].handler != 0i64 || maps[a.catch_pc + 1i64].handler != 0i64
+        || maps[a.finally_pc + 1i64].handler != -1i64 || maps[a.after - 1i64].entry != a.finally_pc
+        || c.instructions[a.after - 1i64].op != Op.Resume) { pass 2i32; }
+    c.handlers[1i64].finally_pc = -1i64;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 3i32; }
+    c.handlers[1i64].finally_pc = c.instructions.count;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 4i32; }
+    c.handlers[1i64].finally_pc = a.finally_pc;
+    c.handlers[1i64].after = a.after;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 5i32; }
+    c.handlers[1i64] = b;
+    c.handlers[1i64].after = a.after;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 6i32; }
+    c.handlers[1i64] = b;
+    c.instructions[b.after - 1i64].op = Op.Leave;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 7i32; }
+    c.instructions[b.after - 1i64].op = Op.Resume;
+    c.instructions[a.catch_pc - 1i64].operand = a.after;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 8i32; }
+    c.instructions[a.catch_pc - 1i64].operand = a.finally_pc;
+    if ((raw verify(@c, @h, s.len)) != 2i64) { pass 9i32; }
+    // A second Go to the same finalizer cannot stand in for the skip.
+    c.instructions[b.start + 1i64].op = Op.Go;
+    c.instructions[b.start + 1i64].operand = a.finally_pc;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 10i32; }
+    c.instructions[b.start + 1i64].operand = a.after - 1i64;
+    Diagnostic:d = raw no_error();
+    discard(raw execute(@c, @h, s.len, false, @d));
+    if (d.code != INTERNAL || h.work.instructions != 0i64 || h.alloc.requests != 0i64) { pass 11i32; }
+    pass 0i32;
+};
+
+// The transfer has two intervening destinations before its final Mark.
+// The saved values below each temporary base do not affect map heights.
+func:check_transfer = int32() never fails {
+    string:s = "outer:{try{try{7;break outer}finally{3}}finally{1}}";
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    Chunk:c = raw compile(@h, s);
+    List<StackMap>:maps = raw list_init::<StackMap>(c.instructions.count);
+    if ((raw verify_maps(@c, @h, s.len, @maps)) == 0i64) { pass 12i32; }
+    Handler:a = c.handlers[0i64];
+    Handler:b = c.handlers[1i64];
+    BranchTrace:trace = raw branch_trace(3i64);
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute_traced(@c, @h, s.len, false, @d, @trace);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 7.0f64
+        || trace.truncated || trace.steps.count != 3i64) { pass 13i32; }
+    Instruction:jump = c.instructions[trace.steps[0i64].pc];
+    if (jump.op != Op.Transfer || trace.steps[0i64].next != b.finally_pc
+        || trace.steps[1i64].pc != b.after - 1i64 || trace.steps[1i64].next != a.finally_pc
+        || trace.steps[2i64].pc != a.after - 1i64 || trace.steps[2i64].next != jump.operand) { pass 18i32; }
+    for (int64:i in 0i64...3i64) {
+        BranchStep:step = trace.steps[i];
+        if (!step.taken || step.targets != 0i64 || step.height != 1i64 || maps[step.next].height != step.height
+            || maps[step.next].target != -1i64) { pass 19i32; }
+    }
+    pass 0i32;
+};
+
+pub func:check_finalizers = int32() never fails {
+    int32:status = raw check_ranges();
+    if (status != 0i32) { pass status; }
+    status = raw check_transfer();
+    if (status != 0i32) { pass status; }
+    // A pending closure sees the mutation. A pending VM error survives
+    // another call. Both must survive collection at every reservation.
+    status = raw check_exit_limits("function f(x){try{return ()=>x}finally{let g=()=>++x;g()}}f(4)()",
+        40i64, 15i64, 26i64, 5.0f64);
+    if (status != 0i32) { pass status; }
+    status = raw check_exit_limits("let n=0;function f(){try{n+=missing}finally{let g=()=>++n;g()}}"
+        + "try{f()}catch(e){n+=e===e}n", 53i64, 15i64, 37i64, 2.0f64);
+    if (status != 0i32) { pass status; }
+    pass raw check_exit_limits("let n=0;outer:for(let i=0;i<2;++i){try{try{continue outer}finally{n++}}finally{n+=2}}n",
+        90i64, 13i64, 75i64, 6.0f64);
+};

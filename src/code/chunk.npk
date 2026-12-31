@@ -12,7 +12,7 @@ use "../heap/utf16.npk".*;
 pub enum:Op = {
     Const; Undefined; This; Log; Pop; End;
     Body; Argument; IfDefined; StartBody; Closure; Call; Return; NextIteration;
-    Try; Catch; Throw;
+    Try; Catch; Throw; Finally; Resume;
     Jump; JumpFalse; And; Or; Coalesce; AndAssign; OrAssign; CoalesceAssign;
     Begin; Clear; Complete; Mark; Clause; Go; Unless; Transfer; Case; NoMatch;
     EnterSwitch; Enter; Leave; Init; Load; LoadType; Target; Read; Store;
@@ -50,9 +50,9 @@ pub struct:Instruction = {
 pub struct:BodyCode = { int64:pc; int64:parameters; };
 
 // One protected block per entry in instruction order. Its normal
-// exit skips the handler. Both blocks end in matching Leave instructions.
+// exit skips any catch and enters any finalizer. Absent arms use -1.
 #[derive(Copy)]
-pub struct:Handler = { int64:start; int64:catch_pc; int64:after; };
+pub struct:Handler = { int64:start; int64:catch_pc; int64:finally_pc; int64:after; };
 
 pub struct:Chunk = {
     List<Handler>:handlers;
@@ -273,7 +273,7 @@ pub func:statement_jump = bool(Op:op) never fails {
 func:statement_op = bool(Op:op) never fails {
     pass op == Op.Begin || op == Op.Clear || op == Op.Complete || op == Op.Mark
         || op == Op.Clause || op == Op.EnterSwitch || op == Op.Try || op == Op.Catch
-        || op == Op.Throw || raw statement_jump(op);
+        || op == Op.Throw || op == Op.Finally || op == Op.Resume || raw statement_jump(op);
 };
 
 pub func:is_jump = bool(Op:op) never fails {
@@ -331,6 +331,12 @@ func:legal_edge = bool(Chunk->:c, List<StackMap>->:maps, int64:pc) never fails {
         pass landing == Op.Clause && ins.operand > pc && src.entry == dest.entry
             && src.entry >= 0i64 && c.instructions[src.entry].op == Op.EnterSwitch;
     }
+    // Only the verified skip immediately before this range's catch
+    // can jump into Finally. All other entries use fallthrough or unwind.
+    if (landing == Op.Finally) {
+        int64:id = (<-maps)[ins.operand - 1i64].handler;
+        pass ins.op == Op.Go && id >= 0i64 && c.handlers[id].catch_pc == pc + 1i64;
+    }
     if (landing != Op.Mark) { pass false; }
     if (ins.op == Op.Transfer) {
         while (src.entry >= 0i64 && src.entry != dest.entry) decreases src.entry {
@@ -338,6 +344,24 @@ func:legal_edge = bool(Chunk->:c, List<StackMap>->:maps, int64:pc) never fails {
         }
     }
     pass src.entry == dest.entry && src.last_init == dest.last_init;
+};
+
+// Check all endpoint domains before using them as indices. Lexical
+// entry validation below pairs every Leave and Resume with its own arm.
+func:valid_handler = bool(Chunk->:c, Handler:r, int64:pc) never fails {
+    int64:count = c.instructions.count;
+    if (r.start != pc || r.after < pc + 4i64 || r.after >= count || c.instructions[r.after].op != Op.Mark
+        || r.catch_pc < -1i64 || r.finally_pc < -1i64) { pass false; }
+    int64:skip = r.after;
+    if (r.finally_pc >= 0i64) {
+        if (r.finally_pc < pc + 2i64 || r.finally_pc > r.after - 2i64
+            || c.instructions[r.finally_pc].op != Op.Finally) { pass false; }
+        skip = r.finally_pc;
+    }
+    if (r.catch_pc < 0i64) { pass r.finally_pc >= 0i64; }
+    pass r.catch_pc >= pc + 3i64 && r.catch_pc <= skip - 2i64
+        && c.instructions[r.catch_pc].op == Op.Catch && c.instructions[r.catch_pc - 1i64].op == Op.Go
+        && c.instructions[r.catch_pc - 1i64].operand == skip;
 };
 
 // Check domains even in dead code. Enter maps preserve the enclosing
@@ -430,44 +454,59 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             if (arg < 0i64 || arg >= c.constants.count) { pass false; }
         } else if (op == Op.Log) {
             if (arg != 1i64) { pass false; }
-        } else if (op == Op.Enter || op == Op.EnterSwitch || op == Op.Try || op == Op.Catch || op == Op.Leave) {
+        } else if (op == Op.Enter || op == Op.EnterSwitch || op == Op.Try || op == Op.Catch
+            || op == Op.Finally || op == Op.Leave || op == Op.Resume) {
             if (arg < 2i64 || arg >= c.plan.scopes.count) { pass false; }
-            if (op != Op.Leave) {
+            if (op != Op.Leave && op != Op.Resume) {
                 if (entered[arg] != 0u8 || c.plan.scopes[arg].kind != RecordKind.Block
                     || c.plan.scopes[arg].parent != scope) { pass false; }
                 int64:first = c.plan.scopes[arg].first;
                 bool:bound = first >= 0i64 && c.plan.bindings[first].kind == BindingKind.Catch;
                 if (op == Op.Try) {
-                    if (next_handler >= c.handlers.count) { pass false; }
-                    Handler:r = c.handlers[next_handler];
-                    if (r.start != pc || r.catch_pc < pc + 3i64 || r.catch_pc >= count
-                        || r.after < r.catch_pc + 2i64 || r.after >= count
-                        || c.instructions[r.catch_pc].op != Op.Catch || c.instructions[r.after].op != Op.Mark
-                        || c.instructions[r.catch_pc - 1i64].op != Op.Go
-                        || c.instructions[r.catch_pc - 1i64].operand != r.after) { pass false; }
+                    if (next_handler >= c.handlers.count
+                        || !(raw valid_handler(c, c.handlers[next_handler], pc))) { pass false; }
                     handler = next_handler;
                     next_handler += 1i64;
                 }
-                if (op == Op.Catch) {
-                    // Only the exceptional edge supplies the second value.
-                    if (pc < 3i64 || c.instructions[pc - 2i64].op != Op.Leave) { pass false; }
-                    int64:opening = (<-maps)[pc - 2i64].entry;
-                    if (opening < 0i64 || c.instructions[opening].op != Op.Try) { pass false; }
-                    if (bound) { initialized[first] = 1u8; }
-                } else if (bound) { pass false; }
+                if (op == Op.Catch || op == Op.Finally) {
+                    // The catch skip sits between Leave and Catch. A
+                    // finalizer always immediately follows the last Leave.
+                    int64:close = pc - (is (op == Op.Catch) : 2i64 : 1i64);
+                    if (close < 0i64 || c.instructions[close].op != Op.Leave) { pass false; }
+                    int64:id = (<-maps)[close].handler;
+                    if (id < 0i64) { pass false; }
+                    Handler:r = c.handlers[id];
+                    int64:opening = (<-maps)[close].entry;
+                    if (op == Op.Catch) {
+                        if (r.catch_pc != pc || opening != r.start) { pass false; }
+                        if (r.finally_pc >= 0i64) { handler = id; }
+                        if (bound) { initialized[first] = 1u8; }
+                    } else if (r.finally_pc != pc || opening != (is (r.catch_pc >= 0i64) : r.catch_pc : r.start)) {
+                        pass false;
+                    }
+                }
+                if (op != Op.Catch && bound) { pass false; }
                 entered[arg] = 1u8;
                 entry = pc;
                 last_init = -1i64;
                 scope = arg;
             } else {
                 if (scope != arg || entry < 0i64) { pass false; }
-                // Pair each endpoint with its exact lexical opener.
-                // This also excludes overlapping ranges and sibling bodies.
-                if (c.instructions[entry].op == Op.Try) {
-                    if (handler < 0i64 || c.handlers[handler].catch_pc != pc + 2i64) { pass false; }
-                    handler = (<-maps)[entry].handler;
-                } else if (c.instructions[entry].op == Op.Catch
-                    && c.instructions[entry - 1i64].operand != pc + 1i64) { pass false; }
+                Op:opening = c.instructions[entry].op;
+                if ((op == Op.Resume) != (opening == Op.Finally)) { pass false; }
+                if (opening == Op.Try) {
+                    if (handler < 0i64) { pass false; }
+                    Handler:r = c.handlers[handler];
+                    if (r.start != entry || (is (r.catch_pc >= 0i64) : r.catch_pc - 1i64 : r.finally_pc) != pc + 1i64) {
+                        pass false;
+                    }
+                } else if (opening == Op.Catch) {
+                    if (c.instructions[entry - 1i64].operand != pc + 1i64) { pass false; }
+                } else if (opening == Op.Finally) {
+                    int64:id = (<-maps)[entry - 1i64].handler;
+                    if (c.handlers[id].after != pc + 1i64) { pass false; }
+                }
+                handler = (<-maps)[entry].handler;
                 last_init = (<-maps)[entry].last_init;
                 entry = (<-maps)[entry].entry;
                 scope = c.plan.scopes[arg].parent;
@@ -504,7 +543,8 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             Op:dest = c.instructions[arg].op;
             if (op == Op.IfDefined && (!params || pc == 0i64 || c.instructions[pc - 1i64].op != Op.Argument
                 || arg <= pc || dest != Op.Init || c.instructions[arg].operand != formal)) { pass false; }
-            if (dest == Op.Catch || dest == Op.IfDefined || dest == Op.Read || raw is_update(dest) || raw logical_store(dest)
+            if (dest == Op.Catch || dest == Op.Resume || (dest == Op.Finally && op != Op.Go)
+                || dest == Op.IfDefined || dest == Op.Read || raw is_update(dest) || raw logical_store(dest)
                 || (dest == Op.TypeOf && arg > 0i64 && c.instructions[arg - 1i64].op == Op.LoadType)) {
                 pass false;
             }
@@ -555,10 +595,13 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
         int64:start = c.bodies[i].pc;
         if (start >= 0i64 && !(raw join_edge(maps, @queue, start, 0i64, -1i64))) { pass 0i64; }
     }
-    // On a throw the VM discards the whole expression, including
-    // all saved targets, and publishes the exception above completion.
+    // Check handler bodies even when normal execution cannot reach them.
+    // Catch consumes an extra value. Finally saves the current completion
+    // below a fresh base, so its body retains the usual relative heights.
     for (int64:i in 0i64...c.handlers.count) {
-        if (!(raw join_edge(maps, @queue, c.handlers[i].catch_pc, 2i64, -1i64))) { pass 0i64; }
+        Handler:r = c.handlers[i];
+        if (r.catch_pc >= 0i64 && !(raw join_edge(maps, @queue, r.catch_pc, 2i64, -1i64))) { pass 0i64; }
+        if (r.finally_pc >= 0i64 && !(raw join_edge(maps, @queue, r.finally_pc, 1i64, -1i64))) { pass 0i64; }
     }
     int64:peak = is (c.handlers.count > 0i64) : 2i64 : 1i64;
     // A control-flow script keeps its current result in operand zero.
