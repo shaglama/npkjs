@@ -332,7 +332,8 @@ func:check_integrity = int32() never fails {
     Value:f = (raw allocate_builtin(@h, NO_ROOTS, Builtin.Eval)).value;
     Value[1]:values = [f];
     Value:a = (raw rest_array(@h, NO_ROOTS, values[0i64...1i64])).value;
-    if ((raw define_own(@h, NO_ROOTS, f, k, EMPTY_DESCRIPTOR)).status != ValueStatus.Invalid
+    if ((raw define_own(@h, NO_ROOTS, a, k, EMPTY_DESCRIPTOR)).status != ValueStatus.Invalid
+        || raw set_fields(@h, NO_ROOTS, f.handle, values[0i64...1i64])
         || (raw delete_own(@h, NO_ROOTS, a, k)).status != ValueStatus.Invalid
         || !(raw callable(@h, f)) || (raw array_length(@h, a)) != 1i64) { pass 61i32; }
     if (!(raw answer(raw define_own(@h, NO_ROOTS, o, k, EMPTY_DESCRIPTOR), true))
@@ -368,7 +369,7 @@ func:check_depth = int32() never fails {
     if ((raw done(raw ordinary_get(@h, NO_ROOTS, top, k, top))).status != ValueStatus.Ok
         || !(raw verify_heap(@h))) { pass 75i32; }
     int64:i = raw slot_index(@h, base.handle, ValueKind.Object);
-    h.cells[i].fields = Fields.EmptyObject(ObjectHeader{ prototype: top.handle, extensible: true });
+    h.cells[i].fields = Fields.EmptyObject(ObjectHeader{ prototype: top.handle, extensible: true, immutable_prototype: false });
     h.work = raw new_work(DEFAULT_WORK_LIMIT);
     if (raw verify_heap(@h) || (raw done(raw ordinary_get(@h, NO_ROOTS, top, k, top))).status != ValueStatus.Invalid
         || !(raw collect_heap(@h, NO_ROOTS)) || !(raw verify_heap(@h))) { pass 76i32; }

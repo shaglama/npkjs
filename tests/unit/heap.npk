@@ -131,7 +131,11 @@ func:check_roots = int32() never fails {
         || raw end_roots(@h, outer) || h.roots.count != 2i64 || h.cells[0i64].root_count != 2i64
         || !(raw end_roots(@h, inner)) || h.cells[0i64].root_count != 1i64
         || h.roots.count != 1i64 || raw release_slot(@h, ref)) { pass 201i32; }
-    if (!(raw end_roots(@h, outer)) || !(raw release_slot(@h, ref))) { pass 202i32; }
+    RootScope:pending = raw begin_roots(@h);
+    if (!(raw try_root(@h, v)) || raw commit_roots(@h, inner) || raw commit_roots(@h, outer)
+        || !(raw commit_roots(@h, pending)) || raw end_roots(@h, pending) || raw commit_roots(@h, pending)
+        || raw commit_roots(@h, outer) || h.roots.count != 2i64 || h.cells[0i64].root_count != 2i64
+        || !(raw end_roots(@h, outer)) || h.roots.count != 0i64 || !(raw release_slot(@h, ref))) { pass 202i32; }
 
     RootScope:fresh = raw begin_roots(@h);
     HeapHandle:other = (raw try_slot(@h, ValueKind.Object, 0i64)) ?? NO_HANDLE;

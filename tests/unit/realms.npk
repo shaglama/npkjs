@@ -1,0 +1,268 @@
+mod:realms;
+
+use "../../src/contracts.npk".*;
+use "../../src/code/program.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/allocate.npk".*;
+use "../../src/heap/utf16.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/object/ordinary.npk".*;
+use "../../src/object/descriptor.npk".*;
+use "../../src/object/property.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/value/compare.npk".*;
+use "../../src/vm/realm.npk".*;
+use "../../src/vm/run.npk".*;
+use "../../src/vm/session.npk".*;
+use "../../src/work.npk".*;
+
+func:key = Value(Heap->:h, string:s) never fails {
+    HeapHandle:ref = (raw intern_utf8(h, NO_ROOTS, s)) ??! Unreachable;
+    pass (raw reference_value(ValueKind.String, ref)) ??! Unreachable;
+};
+
+func:accepted = bool(ValueResult:r) never fails {
+    pass r.status == ValueStatus.Ok && r.value.kind == ValueKind.Boolean && r.value.boolean;
+};
+
+func:clean = bool(Program->:p) never fails {
+    pass raw close_program(p) && p.heap.roots.count == 0i64 && !(raw scope_active(@p.heap))
+        && raw collect_heap(@p.heap, NO_ROOTS) && p.heap.live == 0i64 && p.heap.aux_bytes == 0i64
+        && raw verify_heap(@p.heap);
+};
+
+// Use the VM to call the exact function that gained, changed and lost
+// its property. The call target is independent of the current table.
+func:call_after_edit = int32(bool:stress) never fails {
+    Program:p = (raw new_program(32768i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    int64:i = raw add_script(@p, "first", "eval", @d);
+    Value:f = raw execute_program(@p, i, "", @d);
+    if (d.code != OK || (raw builtin_of(@p.heap, f)) != Builtin.Eval) { pass 1i32; }
+    Value:k = raw key(@p.heap, "marker");
+    Descriptor:edit = EMPTY_DESCRIPTOR;
+    edit.value = raw number_value(42.0f64);
+    edit.configurable = true;
+    if (!(raw accepted(raw define_own(@p.heap, NO_ROOTS, f, k, edit)))) { pass 2i32; }
+    edit.value = f;
+    p.heap.alloc.fail_at = p.heap.alloc.requests + 1i64;
+    if ((raw define_own(@p.heap, NO_ROOTS, f, k, edit)).status != ValueStatus.Limit
+        || (raw builtin_of(@p.heap, f)) != Builtin.Eval || !(raw verify_heap(@p.heap))
+        || !(raw property_at(@p.heap, f, 0i64, "marker", raw number_value(42.0f64), false, true))) { pass 3i32; }
+    if (!(raw accepted(raw define_own(@p.heap, NO_ROOTS, f, k, edit)))
+        || !(raw accepted(raw set_prototype(@p.heap, NO_ROOTS, f, p.receiver)))
+        || !(raw collect_heap(@p.heap, NO_ROOTS))) { pass 4i32; }
+    int64:j = raw add_script(@p, "again", "var saved; saved===eval ? saved(42) : 0", @d);
+    Value:v = raw execute_program(@p, j, "saved", @d);
+    if (d.code != OK || v.number != 42.0f64 || !(raw accepted(raw delete_own(@p.heap, NO_ROOTS, f, k)))
+        || !(raw accepted(raw prevent_extensions(@p.heap, NO_ROOTS, f)))
+        || (raw builtin_of(@p.heap, f)) != Builtin.Eval || (raw own_count(@p.heap, f)) != 0i64
+        || (raw prepare_realm(@p)) != ValueStatus.Invalid) { pass 5i32; }
+    p.exported = f;
+    v = raw execute_program(@p, j, "saved", @d);
+    if (d.code != OK || v.number != 42.0f64 || !(raw clean(@p))) { pass 6i32; }
+    pass 0i32;
+};
+
+func:same = bool(Heap->:h, Value:a, Value:b) never fails {
+    pass raw accepted(raw compare_values(h, NO_ROOTS, Comparison.SameValue, a, b));
+};
+
+func:parent = bool(Heap->:h, Value:owner, Value:expected) never fails {
+    ObjectHeader?:header = raw object_header(h, owner);
+    pass header != NIL && raw same(h, raw prototype_value(header ??! Unreachable), expected);
+};
+
+func:property_at = bool(Heap->:h, Value:owner, int64:at, string:name,
+    Value:value, bool:writable, bool:configurable) never fails {
+    Value:k = raw key(h, name);
+    OwnResult:found = raw get_own(h, owner, k);
+    if (found.status != ValueStatus.Ok || found.property == NIL || found.at != at
+        || !(raw same(h, raw own_key(h, owner, at), k))) { pass false; }
+    Descriptor:d = raw describe_property(found.property ??! Unreachable);
+    pass raw same(h, d.value, value) && !(d.enumerable ??! Unreachable)
+        && (d.writable ??! Unreachable) == writable && (d.configurable ??! Unreachable) == configurable;
+};
+
+func:function_shape = bool(Heap->:h, Value:fn, Builtin:target, string:name, Value:base) never fails {
+    flt64:length = is (target == Builtin.FunctionPrototype) : 0.0f64 : 1.0f64;
+    int64:count = is (target == Builtin.Eval) : 2i64 : 3i64;
+    pass (raw builtin_of(h, fn)) == target && raw callable(h, fn) && raw parent(h, fn, base)
+        && (raw own_count(h, fn)) == count
+        && raw property_at(h, fn, 0i64, "length", raw number_value(length), false, true)
+        && raw property_at(h, fn, 1i64, "name", raw key(h, name), false, true);
+};
+
+func:graph = bool(Program->:p) never fails {
+    pass raw check_graph(@p.heap, p.receiver, p.builtins);
+};
+
+func:check_graph = bool(Heap->:h, Value:receiver, Intrinsics:b) never fails {
+    pass raw collect_heap(h, NO_ROOTS) && raw verify_heap(h)
+        && raw parent(h, receiver, b.object_prototype) && raw parent(h, b.object_prototype, JS_NULL)
+        && !(raw callable(h, b.object_prototype)) && (raw own_count(h, b.object_prototype)) == 1i64
+        && raw function_shape(h, b.function_prototype, Builtin.FunctionPrototype, "", b.object_prototype)
+        && raw function_shape(h, b.object_constructor, Builtin.Object, "Object", b.function_prototype)
+        && raw function_shape(h, b.function_constructor, Builtin.Function, "Function", b.function_prototype)
+        && raw function_shape(h, b.evaluator, Builtin.Eval, "eval", b.function_prototype)
+        && raw property_at(h, b.object_constructor, 2i64, "prototype", b.object_prototype, false, false)
+        && raw property_at(h, b.function_constructor, 2i64, "prototype", b.function_prototype, false, false)
+        && raw property_at(h, b.object_prototype, 0i64, "constructor", b.object_constructor, true, true)
+        && raw property_at(h, b.function_prototype, 2i64, "constructor", b.function_constructor, true, true);
+};
+
+func:invoke = Value(Program->:p, Value:fn, string:source, Diagnostic->:d) never fails {
+    int64:index = raw add_script(p, "native", source, d);
+    p.exported = fn;
+    pass raw execute_program(p, index, "f", d);
+};
+
+func:native_calls = int32(bool:stress) never fails {
+    Program:p = (raw new_program(65536i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    RootScope:nested = raw begin_roots(@p.heap);
+    if ((raw prepare_realm(@p)) != ValueStatus.Invalid || !(raw end_roots(@p.heap, nested))
+        || (raw prepare_realm(@p)) != ValueStatus.Ok || !(raw graph(@p))) { pass 11i32; }
+    Intrinsics:b = p.builtins;
+    // Use an unrelated null-prototype object. A rejection due to a cycle
+    // would tell us nothing about the immutable prototype.
+    Value:other = (raw ordinary_object(@p.heap, NO_ROOTS, JS_NULL)).value;
+    ValueResult:r = raw set_prototype(@p.heap, NO_ROOTS, b.object_prototype, other);
+    if (r.status != ValueStatus.Ok || r.value.boolean
+        || !(raw accepted(raw set_prototype(@p.heap, NO_ROOTS, b.object_prototype, JS_NULL)))) { pass 12i32; }
+    r = raw delete_own(@p.heap, NO_ROOTS, b.function_constructor, raw key(@p.heap, "prototype"));
+    if (r.status != ValueStatus.Ok || r.value.boolean) { pass 13i32; }
+    Diagnostic:d = raw no_error();
+    Value:v = raw invoke(@p, b.function_prototype, "var f; f(42)", @d);
+    if (d.code != OK || v.kind != ValueKind.Undefined) { pass 14i32; }
+    v = raw invoke(@p, b.object_constructor, "var f; f(null)", @d);
+    if (d.code != OK || !(raw parent(@p.heap, v, b.object_prototype))) { pass 15i32; }
+    v = raw invoke(@p, b.object_constructor, "var f; f(f)===f && f()!==f()", @d);
+    if (d.code != OK || v.kind != ValueKind.Boolean || !v.boolean) { pass 16i32; }
+    discard(raw invoke(@p, b.object_constructor, "var f; f(1)", @d));
+    if (d.code != UNSUPPORTED || !(raw graph(@p)) || !(raw clean(@p))
+        || (raw prepare_realm(@p)) != ValueStatus.Invalid) { pass 17i32; }
+    pass 0i32;
+};
+
+func:finish = bool(Session->:s) never fails {
+    pass raw close_session(s) && raw collect_heap(@s.program.heap, NO_ROOTS)
+        && s.program.heap.roots.count == 0i64 && s.program.heap.live == 0i64
+        && s.program.heap.aux_bytes == 0i64 && raw verify_heap(@s.program.heap);
+};
+
+// Handle numbers are heap-relative. Mutate one realm, run guest code in
+// both, then tear down the changed one and inspect the survivor.
+func:independent = int32(bool:stress) never fails {
+    Session:a = (raw new_session(131072i64)) ??! Unreachable;
+    Session:b = (raw new_session(131072i64)) ??! Unreachable;
+    a.program.heap.alloc.stress = stress;
+    b.program.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    string:setup = "var saved=eval, ctor=Function, root=this; saved";
+    Value:x = raw execute_script(@a, "first", setup, @d);
+    Value:y = raw execute_script(@b, "first", setup, @d);
+    Intrinsics:original = a.program.builtins;
+    if (d.code != OK || !(raw graph(@a.program)) || !(raw graph(@b.program))
+        || !(raw same(@a.program.heap, x, original.evaluator))
+        || !(raw same(@b.program.heap, y, b.program.builtins.evaluator))) { pass 21i32; }
+    Value:k = raw key(@a.program.heap, "constructor");
+    if (!(raw accepted(raw delete_own(@a.program.heap, NO_ROOTS, original.object_prototype, k)))
+        || !(raw accepted(raw delete_own(@a.program.heap, NO_ROOTS, original.function_prototype, k)))) { pass 22i32; }
+    Descriptor:edit = EMPTY_DESCRIPTOR;
+    edit.value = original.object_constructor;
+    if (!(raw accepted(raw define_own(@a.program.heap, NO_ROOTS, x, raw key(@a.program.heap, "name"), edit)))
+        || !(raw collect_heap(@a.program.heap, NO_ROOTS)) || !(raw verify_heap(@a.program.heap))) { pass 23i32; }
+    int64:before = a.program.heap.alloc.requests;
+    if ((raw prepare_realm(@a.program)) != ValueStatus.Ok || a.program.heap.alloc.requests != before) { pass 24i32; }
+    string:source = "function f(n){return eval('n+1')} globalThis=0; root===this && saved===eval && ctor===Function ? f(40)+Function('return 1')() : 0";
+    Value:v = raw execute_script_with_compilation(@a, "again", source, @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64
+        || !(raw same(@a.program.heap, a.program.builtins.function_constructor, original.function_constructor))
+        || !(raw same(@a.program.heap, a.program.builtins.evaluator, x))
+        || !(raw property_at(@a.program.heap, x, 1i64, "name", original.object_constructor, false, true))
+        || (raw own_count(@a.program.heap, original.object_prototype)) != 0i64
+        || (raw own_count(@a.program.heap, original.function_prototype)) != 2i64
+        || !(raw finish(@a))) { pass 25i32; }
+    v = raw execute_script_with_compilation(@b, "other", "root===globalThis && saved===eval && ctor===Function && saved('6*7')===42", @d);
+    if (d.code != OK || v.kind != ValueKind.Boolean || !v.boolean || !(raw graph(@b.program))
+        || !(raw finish(@b))) { pass 26i32; }
+    pass 0i32;
+};
+
+struct:Cost = { int64:requests; int64:work; };
+
+// Fail each reservation and every prefix of the work meter, collect the
+// partial graph and retry on the same program. No guest roots may escape.
+func:retry = int32(bool:stress, int64:refusal, int64:budget, Cost->:cost) never fails {
+    Program:p = (raw new_program(32768i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    p.heap.alloc.fail_at = refusal;
+    p.heap.work = raw new_work(budget);
+    ValueStatus:s = raw prepare_realm(@p);
+    if (refusal == 0i64 && budget == DEFAULT_WORK_LIMIT) {
+        cost.requests = p.heap.alloc.requests;
+        cost.work = p.heap.work.used;
+        if (cost.requests < 6i64 || cost.work <= 0i64) { pass 31i32; }
+    } else {
+        if (s != ValueStatus.Limit || p.heap.alloc.invalid || !(raw program_ready(@p))
+            || (is (refusal > 0i64) : p.heap.alloc.requests != refusal : !p.heap.work.denied)
+            || p.receiver.kind != ValueKind.Undefined || p.builtins.object_prototype.kind != ValueKind.Undefined
+            || p.builtins.function_prototype.kind != ValueKind.Undefined || p.builtins.object_constructor.kind != ValueKind.Undefined
+            || p.builtins.evaluator.kind != ValueKind.Undefined || p.builtins.function_constructor.kind != ValueKind.Undefined
+            || p.heap.roots.count != 0i64 || !(raw verify_heap(@p.heap)) || !(raw collect_heap(@p.heap, NO_ROOTS))
+            || p.heap.live != 0i64 || p.heap.aux_bytes != 0i64 || !(raw verify_heap(@p.heap))) { pass 32i32; }
+        p.heap.alloc.fail_at = 0i64;
+        p.heap.work = raw new_work(DEFAULT_WORK_LIMIT);
+        s = raw prepare_realm(@p);
+    }
+    if (s != ValueStatus.Ok || p.heap.roots.count != 6i64 || !(raw graph(@p)) || !(raw clean(@p))) { pass 33i32; }
+    pass 0i32;
+};
+
+func:session_retry = int32(bool:stress) never fails {
+    Session:s = (raw new_session(65536i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    s.program.heap.alloc.fail_at = 5i64;
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute_script(@s, "failed", "var missed=42", @d);
+    if (d.code != LIMIT_ERROR || d.source <= 0i32 || v.kind != ValueKind.Empty
+        || s.program.code.units.count != 1i64 || s.program.heap.work.instructions != 0i64
+        || s.program.receiver.kind != ValueKind.Undefined || s.globals.slots.count != 0i64) { pass 41i32; }
+    s.program.heap.alloc.fail_at = 0i64;
+    d = raw no_error();
+    v = raw execute_script(@s, "retry", "typeof missed==='undefined' && this===globalThis", @d);
+    if (d.code != OK || v.kind != ValueKind.Boolean || !v.boolean
+        || !(raw graph(@s.program)) || !(raw finish(@s))) { pass 42i32; }
+    pass 0i32;
+};
+
+pub func:check_realms = int32() never fails {
+    for (int64:i in 0i64...2i64) {
+        bool:stress = i == 1i64;
+        int32:r = raw call_after_edit(stress);
+        if (r != 0i32) { pass r; }
+        r = raw native_calls(stress);
+        if (r != 0i32) { pass r; }
+        r = raw independent(stress);
+        if (r != 0i32) { pass r; }
+        r = raw session_retry(stress);
+        if (r != 0i32) { pass r; }
+        Cost:cost = Cost{ requests: 0i64, work: 0i64 };
+        r = raw retry(stress, 0i64, DEFAULT_WORK_LIMIT, @cost);
+        if (r != 0i32) { pass r; }
+        int64:n = cost.requests;
+        for (int64:j in 1i64...(n + 1i64)) {
+            r = raw retry(stress, j, DEFAULT_WORK_LIMIT, @cost);
+            if (r != 0i32) { pass r; }
+        }
+        int64:used = cost.work;
+        for (int64:j in 0i64...used) {
+            r = raw retry(stress, 0i64, j, @cost);
+            if (r != 0i32) { pass r; }
+        }
+    }
+    pass 0i32;
+};

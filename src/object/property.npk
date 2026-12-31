@@ -22,7 +22,10 @@ pub struct:OwnEntry = { Value:key; Property:property; };
 // The prototype handle is NO_HANDLE for null. Empty objects keep just
 // this header, avoiding a minimum-capacity vector per empty object.
 #[derive(Copy)]
-pub struct:ObjectHeader = { HeapHandle:prototype; bool:extensible; };
+pub struct:ObjectHeader = { HeapHandle:prototype; bool:extensible; bool:immutable_prototype; };
+pub fixed ObjectHeader:EMPTY_OBJECT = ObjectHeader{
+    prototype: NO_HANDLE, extensible: true, immutable_prototype: false
+};
 
 pub struct:PropertyTable = { ObjectHeader:header; List<OwnEntry>:items; };
 
