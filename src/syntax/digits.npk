@@ -8,3 +8,10 @@ pub func:digit_value = int64(uint8:b) never fails {
     if (b >= 97u8 && b <= 102u8) { pass (b => int64) - 87i64; }
     pass -1i64;
 };
+
+pub func:prefix_radix = int64(uint8:b) never fails {
+    if (b == 98u8 || b == 66u8) { pass 2i64; }
+    if (b == 111u8 || b == 79u8) { pass 8i64; }
+    if (b == 120u8 || b == 88u8) { pass 16i64; }
+    pass 10i64;
+};

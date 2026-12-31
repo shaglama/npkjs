@@ -49,16 +49,16 @@ func:rounded_ratio = flt64(Nat->:p, Nat->:q, bool:sticky) never fails {
     pass raw assemble(m, power + 1i64 - keep);
 };
 
-// The scanner has validated the exponent and its separators. Saturate
-// only when no shift of the decimal point in this source can cancel it.
-func:explicit_power = int64(string:s, int64:start, int64:hi) never fails {
-    bool:negative = s.ptr[start] == 45u8;
+// The input grammar has validated the exponent. Saturate only when
+// no shift of the decimal point within this span can cancel it.
+func:explicit_power = int64(fixed uint8[]:bytes, int64:stride, int64:start, int64:hi) never fails {
+    bool:negative = bytes[start * stride] == 45u8;
     int64:e = 0i64;
     for (int64:i in start...hi) {
-        uint8:b = s.ptr[i];
+        uint8:b = bytes[i * stride];
         if (b == 95u8 || b == 43u8 || b == 45u8) { continue; }
         e = e * 10i64 + (b => int64) - 48i64;
-        if (e > s.len + 1000i64) { break; }
+        if (e > hi + 1000i64) { break; }
     }
     pass is (negative) : -e : e;
 };
@@ -70,6 +70,16 @@ func:explicit_power = int64(string:s, int64:start, int64:hi) never fails {
 pub func:number_from_digits = flt64(string:s, int64:lo, int64:hi, int64:base) never fails
     requires lo >= 0i64 && lo < hi && hi <= s.len
     requires base == 10i64 || base == 2i64 || base == 8i64 || base == 16i64 {
+    pass raw number_from_units(string_bytes(s), 1i64, lo, hi, base);
+};
+
+// The caller has validated every digit. At stride 2 the input is UTF-16LE
+// and the high bytes of all units in the span have been checked for zero.
+// This shares the rounding path without allocating a second, ASCII string.
+pub func:number_from_units = flt64(fixed uint8[]:bytes, int64:stride, int64:lo, int64:hi, int64:base) never fails
+    requires stride == 1i64 || stride == 2i64
+    requires lo >= 0i64 && lo < hi && hi <= bytes.len / stride
+    requires base == 10i64 || base == 2i64 || base == 8i64 || base == 16i64 {
     int64:count = 0i64;
     int64:first = lo;
     int64:stop = hi;
@@ -78,11 +88,11 @@ pub func:number_from_digits = flt64(string:s, int64:lo, int64:hi, int64:base) ne
     bool:point = false;
     bool:sticky = false;
     for (int64:i in lo...hi) {
-        uint8:b = s.ptr[i];
+        uint8:b = bytes[i * stride];
         if (b == 95u8) { continue; }
         if (b == 46u8) { point = true; continue; }
         if (base == 10i64 && (b == 69u8 || b == 101u8)) {
-            power += raw explicit_power(s, i + 1i64, hi);
+            power += raw explicit_power(bytes, stride, i + 1i64, hi);
             stop = i;
             break;
         }
@@ -122,7 +132,7 @@ pub func:number_from_digits = flt64(string:s, int64:lo, int64:hi, int64:base) ne
     Nat:p = raw natural(0i64);
     Nat:q = raw natural(1i64);
     for (int64:i in first...stop) {
-        uint8:b = s.ptr[i];
+        uint8:b = bytes[i * stride];
         if (b == 95u8 || b == 46u8) { continue; }
         drop mul_add(@p, base, raw digit_value(b));
         count -= 1i64;

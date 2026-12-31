@@ -3,11 +3,11 @@ mod:big_text;
 use "./value.npk".*;
 use "./limbs.npk".*;
 use "./bigint.npk".*;
+use "./numeric_text.npk".*;
 use "../heap/slots.npk".*;
 use "../heap/collect.npk".*;
 use "../heap/allocate.npk".*;
 use "../heap/utf16.npk".*;
-use "../source/decode.npk".*;
 use "../syntax/digits.npk".*;
 use "../syntax/tokens.npk".*;
 
@@ -103,35 +103,14 @@ pub func:big_from_literal = ValueResult(Heap->:h, RootViews:views, string:s, Tok
     pass raw read_digits(h, views, s, UNDEFINED, lo, t.hi - 1i64, t.radix, false);
 };
 
-func:blank = bool(int64:cp) never fails {
-    pass raw js_space(cp) || raw line_break(cp);
-};
-
 // StringToBigInt returns undefined on invalid syntax. Its callers decide
 // whether that means false, an unordered comparison or a SyntaxError.
 pub func:big_from_string = ValueResult(Heap->:h, RootViews:views, Value:v) never fails {
-    int64:hi = raw unit_count(h, v.handle);
-    if (v.kind != ValueKind.String || hi < 0i64) { pass INVALID_VALUE; }
-    int64:lo = 0i64;
-    while (lo < hi && raw blank(raw unit_at(h, v.handle, lo))) decreases hi - lo { lo += 1i64; }
-    while (hi > lo && raw blank(raw unit_at(h, v.handle, hi - 1i64))) decreases hi - lo { hi -= 1i64; }
-    bool:negative = false;
-    int64:radix = 10i64;
-    if (lo < hi) {
-        int64:first = raw unit_at(h, v.handle, lo);
-        if (first == 43i64 || first == 45i64) {
-            negative = first == 45i64;
-            lo += 1i64;
-        } else if (first == 48i64 && lo + 1i64 < hi) {
-            int64:p = raw unit_at(h, v.handle, lo + 1i64);
-            if (p == 66i64 || p == 98i64) { radix = 2i64; }
-            if (p == 79i64 || p == 111i64) { radix = 8i64; }
-            if (p == 88i64 || p == 120i64) { radix = 16i64; }
-            if (radix != 10i64) { lo += 2i64; }
-        }
-        if (lo == hi) { pass raw value_ok(UNDEFINED); }
-    }
-    pass raw read_digits(h, views, "", v, lo, hi, radix, negative);
+    if (v.kind != ValueKind.String || (raw unit_count(h, v.handle)) < 0i64) { pass INVALID_VALUE; }
+    NumericSpan?:span = raw numeric_span(h, v.handle);
+    if (span == NIL) { pass raw value_ok(UNDEFINED); }
+    NumericSpan:d = span ??! Unreachable;
+    pass raw read_digits(h, views, "", v, d.lo, d.hi, d.radix, d.negative);
 };
 
 fixed string:DIGITS = "0123456789abcdefghijklmnopqrstuvwxyz";

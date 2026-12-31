@@ -68,6 +68,8 @@ Both modes support automatic semicolon insertion. For example, `1` followed by a
 
 The engine has [internal Symbol operations](src/value/symbol.npk). Two local Symbols with the same description are distinct. Looking up the same string in the registry returns the same Symbol across realm tables in one heap. The [tests](tests/unit/symbols.npk) also check that private names stay out of public property keys. The shell can parse calls such as `Symbol.for("x")` with `--check`. Running them still gives an unsupported-feature diagnostic. The public constructor and prototype are planned for [06.01](roadmap/steps/06-library.md).
 
+The [primitive conversion tests](tests/unit/coercions.npk) exercise values directly. For example, converting the string `"010"` to a Number gives 10, and converting `"1_000"` gives NaN. The shell still reports an unsupported feature for expressions like `+"010"`. [Step 03.10](roadmap/steps/03-values.md) will connect these conversions to the VM.
+
 The [guest heap](src/heap/slots.npk) has a temporary 64 MiB budget. A [mark-and-sweep collector](src/heap/collect.npk) reclaims intermediate strings during long chains of `+`. If a guest allocation would exceed the budget, the engine collects and [retries once](src/heap/allocate.npk). A second refusal gives `LimitError` and exit code 6. Configurable limits are planned in [milestone 03](roadmap/steps/03-values.md).
 
 ## Test the engine
@@ -83,6 +85,8 @@ The [collector tests](tests/unit/collection.npk) check every directed graph and 
 The [allocation tests](tests/unit/allocation.npk) force collection before every guest allocation in `'a' + 1 + ('b' + 'c')`. They check the result `a1bc`, then fail each reservation in turn and check the error location and cleanup. An [optional memory test](roadmap/verification.md#heap-teardown) repeats teardown under a process memory limit.
 
 Run `python3 -B tests/unit/bigint_model.py` for an optional [comparison with Python integers](tests/unit/bigint_model.py). It checks both builds on 15,667 cases, including signed division, shifts, powers, bitwise operations, width truncation and output in bases 2 through 36.
+
+With Node.js installed, `python3 -B tests/unit/coercion_model.py` compares 14 [conversion results](tests/unit/coerceprobe.npk) per input for 3,540 UTF-16 strings. These include every midpoint for clamping a byte, strings containing unpaired surrogates and large signed numbers.
 
 After the suite passes, `python3 tests/cli/differential.py` optionally compares both builds with a locally installed Node.js. It checks 3,000 arithmetic expressions, 94 identifier cases, 322 numeric spellings, 289 string and template cases, 1,017 expression syntax cases and 577 statement cases. A [test-only reader](tests/unit/textprobe.npk) compares 1,200 raw and cooked UTF-16 values with Node.js. The script also compares the exact output bytes of 2,416 string expressions.
 

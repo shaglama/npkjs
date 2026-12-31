@@ -1,0 +1,96 @@
+// Optional Node comparison. One unsigned 16-bit length followed by that
+// many raw UTF-16 code units per input, all little-endian.
+mod:coerceprobe;
+
+use "../../.tools/npk/lib/nio.npk".*;
+use "../../src/contracts.npk".*;
+use "../../src/driver/io.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/value/coerce.npk".*;
+use "../../src/value/number.npk".*;
+use "../../src/value/print_number.npk".*;
+use "../../src/value/numeric_text.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/heap/utf16.npk".*;
+
+func:read16 = int64(string:s, int64:i) never fails {
+    pass (s.ptr[i] => int64) + (s.ptr[i + 1i64] => int64) * 256i64;
+};
+
+func:show = string(Heap->:h, RootViews:views, ValueResult:r) never fails {
+    if (r.status == ValueStatus.RangeError) { pass "RangeError"; }
+    if (r.status == ValueStatus.SyntaxError) { pass "SyntaxError"; }
+    if (r.status != ValueStatus.Ok) { !!! Unreachable; }
+    if (r.value.kind == ValueKind.Undefined) { pass "undefined"; }
+    if (r.value.kind == ValueKind.Number) {
+        if ((raw number_class(r.value.number)) == NumberClass.NegativeZero) { pass "-0"; }
+        pass raw number_text(r.value.number, 10i64);
+    }
+    if (r.value.kind != ValueKind.BigInt) { !!! Unreachable; }
+    ValueResult:t = raw convert_primitive(h, views, Conversion.String, r.value);
+    pass (raw to_utf8(h, t.value.handle, Utf8Policy.Strict)) ??! Unreachable;
+};
+
+func:observe = string(fixed uint16[]:units) never fails {
+    Heap:h = (raw new_heap(1048576i64)) ??! Unreachable;
+    h.alloc.stress = true;
+    HeapHandle:ref = (raw intern_string(@h, NO_ROOTS, units)) ??! Unreachable;
+    Value:v = (raw reference_value(ValueKind.String, ref)) ??! Unreachable;
+    Value[1]:inputs = [v];
+    RootViews:views = RootViews{ operands: inputs[0i64...1i64], constants: NIL, realms: NIL };
+    fixed Conversion[13]:ops = [Conversion.Number, Conversion.Int8, Conversion.Uint8, Conversion.Uint8Clamp,
+        Conversion.Int16, Conversion.Uint16, Conversion.Int32, Conversion.Uint32, Conversion.IntegerOrInfinity,
+        Conversion.Length, Conversion.Index, Conversion.BigInt64, Conversion.BigUint64];
+    string:line = raw show(@h, views, raw canonical_numeric_index(@h, v));
+    for (int64:i in 0i64...ops.len) {
+        ValueResult:r = raw convert_primitive(@h, views, ops[i], v);
+        line = line + " " + (raw show(@h, views, r));
+    }
+    if (!(raw verify_heap(@h)) || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64) { !!! Unreachable; }
+    pass move(line);
+};
+
+func:main = int32(cstring[]:_~argv) {
+    string:s = "";
+    int32:status = raw load_bytes(0i32 =>! fd, @s);
+    if (status != OK) { exit status; }
+    int64:pos = 0i64;
+    while (pos < s.len) decreases s.len - pos {
+        if (s.len - pos < 2i64) { exit 2i32; }
+        int64:n = raw read16(s, pos);
+        pos += 2i64;
+        if (n > (s.len - pos) / 2i64) { exit 2i32; }
+        List<uint16>:input = raw list_init::<uint16>(n);
+        for (int64:i in 0i64...n) {
+            drop list_push(@input, (raw read16(s, pos)) =>! uint16);
+            pos += 2i64;
+        }
+        string:line = raw observe(input[0i64...n]);
+        if (!(raw send_text(raw nio_stdout_fd(), line + "\n"))) { exit IO_ERROR; }
+    }
+    exit OK;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (RequiresViolated)  { exit 83i32; },
+        (IntOverflow)       { exit 84i32; },
+        (CastRange)         { exit 91i32; },
+        (LimitViolated)     { exit 90i32; },
+        (OutOfBounds)       { exit 85i32; },
+        (DecreasesViolated) { exit 86i32; },
+        (ShiftRange)        { exit 87i32; },
+        (DivByZero)         { exit 88i32; },
+        (DivOverflow)       { exit 89i32; },
+        (HeapOom)           { exit 92i32; },
+        (HeapBadRequest)    { exit 93i32; },
+        (Unreachable)       { exit 94i32; },
+        (WildLeak)          { exit 95i32; },
+        (StackExhausted)    { exit 96i32; },
+        (MachineFault)      { exit 97i32; },
+        (*)                 { exit 99i32; }
+    }
+    exit 99i32;
+};
