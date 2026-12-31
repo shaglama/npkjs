@@ -33,3 +33,10 @@ for mode in O0 O2; do
     python3 tests/cli/arithmetic.py "build/$mode/npkjs"
     python3 tests/cli/check.py "build/$mode/npkjs"
 done
+
+for mode in O0 O2; do
+    scripts/build.sh "-$mode" tests/test262/parseprobe.npk
+    PYTHONPATH="$PWD" python3 -B tests/test262/check_parse.py "build/$mode/parseprobe"
+done
+PYTHONPATH="$PWD" python3 -B tests/test262/parse_shard.py
+diff -u tests/test262/parse-baseline.json build/test262-parse.json
