@@ -10,6 +10,7 @@ use "../code/program.npk".*;
 use "../heap/slots.npk".*;
 use "../heap/allocate.npk".*;
 use "../heap/collect.npk".*;
+use "../object/ordinary.npk".*;
 use "./operate.npk".*;
 use "./elements.npk".*;
 use "../heap/indexed.npk".*;
@@ -57,11 +58,11 @@ func:global_receiver = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm) never fail
     if (vm.realms.count != 0i64) { pass raw value_ok(vm.realms[0i64]); }
     RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
         operands: vm.operands[0i64...vm.operands.count], realms: NIL };
-    HeapHandle:ref = (raw allocate_slot(h, views, ValueKind.Object, 0i64)) ?? NO_HANDLE;
-    if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
-    Value:v = (raw reference_value(ValueKind.Object, ref)) ??! Unreachable;
-    drop list_push(@vm.realms, v);
-    pass raw value_ok(v);
+    // Realm bootstrap will supply the Object prototype. The receiver
+    // already owns its property table independently of global bindings.
+    ValueResult:r = raw ordinary_object(h, views, JS_NULL);
+    if (r.status == ValueStatus.Ok) { drop list_push(@vm.realms, r.value); }
+    pass r;
 };
 
 // A standalone execution owns a temporary root scope. A registered

@@ -312,7 +312,9 @@ The [heap tests](tests/unit/heap.npk) keep 4,097 references alive while storage 
 
 The [collector tests](tests/unit/collection.npk) check every directed graph and root set on three objects. They also build a chain 32,768 links deep and a group of 8,192 objects with cycles. These tests use internal objects. General object literals and constructors remain pending.
 
-The [property descriptor tests](tests/unit/descriptors.npk) check how the engine creates and updates data properties and accessors. Updating a value alone preserves writability. Setting `writable` to `false` on a non-configurable property freezes its value. With Node.js installed, run `python3 -B tests/unit/descriptor_model.py` to compare 66,402 transitions per build against `Reflect.defineProperty`. This exercises the native validator directly. General property access and the `Object` and `Reflect` APIs are still pending in the shell.
+The global receiver now uses the engine's [ordinary object storage](src/object/ordinary.npk). The [native tests](tests/unit/ordinary_tests.npk) check key order, shadowing and prototype cycles. They also simulate an inherited getter that changes the prototype chain and triggers collection before returning its receiver. The shell still lacks general property access and the `Object` and `Reflect` APIs.
+
+With Node.js installed, run `python3 -B tests/unit/descriptor_model.py` to compare 66,402 transitions per build against `Reflect.defineProperty`. The probe checks the [descriptor validator](src/object/descriptor.npk) and the actual stored property after each operation, including refusals and exceptions. It forces collection before each guest reservation.
 
 The [closure tests](tests/unit/closures.npk) exercise the VM’s binding records directly. They keep a counter alive after its defining scope exits, share updates between sibling closures and give each loop iteration its own captured `let` bindings. The [call tests](tests/unit/calls.npk) verify bytecode after the parse tree is gone and retry after every allocation refusal in a program with escaped loop closures.
 

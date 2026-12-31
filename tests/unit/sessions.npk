@@ -8,6 +8,9 @@ use "./compile.npk".*;
 use "../../src/heap/slots.npk".*;
 use "../../src/heap/collect.npk".*;
 use "../../src/heap/verify.npk".*;
+use "../../src/heap/utf16.npk".*;
+use "../../src/object/ordinary.npk".*;
+use "../../src/object/descriptor.npk".*;
 use "../../src/value/value.npk".*;
 use "../../src/vm/session.npk".*;
 use "../../src/vm/run.npk".*;
@@ -56,6 +59,30 @@ func:isolation = int32(bool:stress) never fails {
     Diagnostic:d = raw no_error();
     discard(raw execute_script(@a, "closed", "1", @d));
     if (d.code != INTERNAL || raw close_session(@a)) { pass 8i32; }
+    pass 0i32;
+};
+
+// A native property survives replacement of the globalThis binding.
+// Each key is allocated in the corresponding session's heap.
+func:receiver_properties = int32(bool:stress) never fails {
+    Session:a = raw fresh(stress);
+    Session:b = raw fresh(stress);
+    if (!(raw number(@a, "var root=this; 0", 0.0f64)) || !(raw number(@b, "0", 0.0f64))) { pass 71i32; }
+    Value:x = (raw reference_value(ValueKind.String,
+        (raw intern_utf8(@a.program.heap, NO_ROOTS, "marker")) ??! Unreachable)) ??! Unreachable;
+    Value:y = (raw reference_value(ValueKind.String,
+        (raw intern_utf8(@b.program.heap, NO_ROOTS, "marker")) ??! Unreachable)) ??! Unreachable;
+    Descriptor:d = EMPTY_DESCRIPTOR;
+    d.value = raw number_value(42.0f64);
+    ValueResult:r = raw define_own(@a.program.heap, NO_ROOTS, a.program.receiver, x, d);
+    if (r.status != ValueStatus.Ok || !r.value.boolean) { pass 72i32; }
+    OwnResult:other = raw get_own(@b.program.heap, b.program.receiver, y);
+    if (other.status != ValueStatus.Ok || other.property != NIL || !(raw finish(@b))) { pass 73i32; }
+    if (!(raw number(@a, "globalThis=7; this===root ? globalThis : 0", 7.0f64))) { pass 74i32; }
+    OwnResult:found = raw get_own(@a.program.heap, a.program.receiver, x);
+    if (found.status != ValueStatus.Ok || found.property == NIL
+        || (raw describe_property(found.property ??! Unreachable)).value.number != 42.0f64
+        || !(raw finish(@a))) { pass 75i32; }
     pass 0i32;
 };
 
@@ -308,6 +335,8 @@ pub func:check_sessions = int32() never fails {
     for (int64:mode in 0i64...2i64) {
         bool:stress = mode != 0i64;
         int32:r = raw isolation(stress);
+        if (r != 0i32) { pass r; }
+        r = raw receiver_properties(stress);
         if (r != 0i32) { pass r; }
         r = raw conflicts(stress);
         if (r != 0i32) { pass r; }

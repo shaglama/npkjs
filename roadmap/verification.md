@@ -320,7 +320,15 @@ Run `scripts/test.sh`. The [native fixtures](../tests/unit/descriptors.npk) exer
 
 In a disposable copy of [the validator](../src/object/descriptor.npk), change `d.writable ?? (previous.writable ?? false)` to `d.writable ?? false`. Build `tests/unit/core.npk` at each level and feed it `build/identifier-flags.bin` from the suite. Both binaries must report `property descriptor fixture failed` and exit 3 on the value-only update. Discard the modified copy.
 
-Run `python3 -B tests/unit/descriptor_model.py` with Node.js. The [driver](../tests/unit/descriptor_model.py) pairs 93 initial states with 357 proposals on both extensible and non-extensible objects. It creates a fresh object per case, applies `Reflect.defineProperty` and reads all six fields back on success. The [Nitpick probe](../tests/unit/descriptorprobe.npk) checks that each initial property round-trips before applying its proposal. Reject a truncated record, a non-digit, an invalid flag and a partial starting property. Compare the complete output in order, including false results and TypeErrors. This is a native comparison and adds no Test262 execution credit.
+Run `python3 -B tests/unit/descriptor_model.py` with Node.js. The [driver](../tests/unit/descriptor_model.py) pairs 93 initial states with 357 proposals on both extensible and non-extensible objects. It creates a fresh object per case, applies `Reflect.defineProperty` and reads the property back even on refusal or TypeError. The [Nitpick probe](../tests/unit/descriptorprobe.npk) checks each initial property, runs validation without guest allocation and repeats the transition on a heap object under forced collection. Compare the direct result, the stored operation's status and every final field. Reject a truncated record, a non-digit, an invalid flag and a partial starting property. This is a native comparison and adds no Test262 execution credit.
+
+### Ordinary objects
+
+Run `scripts/test.sh`. The [object fixtures](../tests/unit/ordinary_tests.npk) check numeric boundaries, distinct Symbols with the same description, equal strings in different cells and deletion followed by recreation. Traverse a chain of 4,097 objects with the exact work budget and one unit less. Corrupt a link to form a cycle. Both the verifier and the bounded lookup must reject it. In a simulated getter detach the receiver from the prototype and collect. Only the receiver and callee should survive. Check nested cleanup, repeated completion and a thrown result.
+
+Refuse insertion, replacement, deletion, a prototype change and prevention of extensions in turn. Compare the header, both entries and all charges after each refusal. Sweep all work budgets below the six-unit insertion. Reserve both old and new one-entry vectors, then try again one byte short. Also check that two live [script sessions](../tests/unit/sessions.npk) have independent receiver properties and that replacing `globalThis` leaves the original receiver intact. Replay `python3 -B tests/cli/session_matrix.py` after changing receiver allocation.
+
+In separate disposable copies run `check_ordinary` at both optimization levels. Give Symbols the same rank as non-index strings in `key_rank` and require exit 12. Replace the setter edge with `UNDEFINED` in `entry_edge` and require exit 31. Discard both copies.
 
 ## Values and heap checkpoint
 

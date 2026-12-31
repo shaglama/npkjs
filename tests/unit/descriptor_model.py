@@ -26,13 +26,16 @@ for (let i = 0; i < input.length; i += 13) {
     if (current !== "000000") Object.defineProperty(obj, "p", decode(current));
     if (input[i] === "0") Object.preventExtensions(obj);
     const proposal = decode(input.slice(i + 7, i + 13));
+    let outcome;
     try {
-        const ok = Reflect.defineProperty(obj, "p", proposal);
-        answers.push(ok ? encode(Object.getOwnPropertyDescriptor(obj, "p")) : "false");
+        outcome = String(Reflect.defineProperty(obj, "p", proposal));
     } catch (error) {
         if (!(error instanceof TypeError)) throw error;
-        answers.push("TypeError");
+        outcome = "TypeError";
     }
+    const stored = Object.getOwnPropertyDescriptor(obj, "p");
+    const state = stored ? encode(stored) : "000000";
+    answers.push([outcome === "true" ? state : outcome, outcome, state].join(" "));
 }
 process.stdout.write(answers.join("\n") + "\n");
 """
@@ -70,9 +73,9 @@ def main():
         for case, want, got in zip(cases, expected, run.stdout.splitlines(), strict=True):
             if want != got:
                 raise AssertionError((mode, case[0], case[1:7], case[7:], want, got))
-        refused = expected.count(b"false")
-        errors = expected.count(b"TypeError")
-        print(mode, len(cases), "descriptor transitions matched Node.js,",
+        refused = sum(row.startswith(b"false ") for row in expected)
+        errors = sum(row.startswith(b"TypeError ") for row in expected)
+        print(mode, len(cases), "descriptor transitions and stored properties matched Node.js,",
               len(cases) - refused - errors, "accepted,", refused, "refused,", errors, "TypeErrors", flush=True)
 
 

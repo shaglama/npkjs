@@ -15,3 +15,27 @@ pub enum:PropertyBody = { Data(DataProperty); Accessor(AccessorProperty); };
 
 #[derive(Copy)]
 pub struct:Property = { PropertyBody:body; bool:enumerable; bool:configurable; };
+
+#[derive(Copy)]
+pub struct:OwnEntry = { Value:key; Property:property; };
+
+// The prototype handle is NO_HANDLE for null. Empty objects keep just
+// this header, avoiding a minimum-capacity vector per empty object.
+#[derive(Copy)]
+pub struct:ObjectHeader = { HeapHandle:prototype; bool:extensible; };
+
+pub struct:PropertyTable = { ObjectHeader:header; List<OwnEntry>:items; };
+
+pub func:prototype_value = Value(ObjectHeader:header) never fails {
+    if (raw absent_handle(header.prototype)) { pass JS_NULL; }
+    pass Value{ kind: ValueKind.Object, handle: header.prototype, number: 0.0f64, boolean: false };
+};
+
+// Use the same edges for a published entry and a pending reservation.
+pub func:entry_edge = Value(OwnEntry:entry, int64:offset) never fails {
+    if (offset == 0i64) { pass entry.key; }
+    pick (entry.property.body) {
+        (PropertyBody.Data(data)) { pass is (offset == 1i64) : data.value : UNDEFINED; },
+        (PropertyBody.Accessor(pair)) { pass is (offset == 1i64) : pair.getter : pair.setter; }
+    }
+};
