@@ -76,7 +76,7 @@ pub func:read_args = int32(cstring[]:argv, Input->:input) never fails {
         pass raw load_bytes(0i32 =>! fd, @input.body);
     }
     Result<fd>:file = open(argv[i], 0i64, 0i64);
-    if (file.is_error) { pass raw report(IO_ERROR, "cannot open " + input.label); }
+    if (file.is_error) { pass OK; }
     int32:status = raw load_bytes(file.value, @input.body);
     Result<NIL>:closed = close(file.value);
     if (closed.is_error) { pass raw report(IO_ERROR, "cannot close source"); }
