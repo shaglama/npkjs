@@ -7,7 +7,9 @@
 
 **Status** · The [first milestone](roadmap/steps/01-shell.md) runs small JavaScript arithmetic programs. It accepts comments, a leading hashbang, Unicode whitespace, decimal integers, unary signs, addition, subtraction, multiplication, parentheses, semicolon-separated expressions and single-argument `console.log`. The engine parses the entire script, verifies its bytecode and executes it without another JavaScript runtime.
 
-The scanner recognizes Unicode identifier names and escapes. For example, `\u0063onsole.l\u{6f}g(42)` prints `42`. Only the built-in `console.log` call is executable by name so far. Variables, strings, functions, modules and async I/O are still ahead. See [progress](roadmap/STATUS.md) and the [implementation plan](roadmap/README.md). Both npkjs and its compiler are experimental. Use trusted inputs.
+The scanner recognizes Unicode identifier names and escapes. For example, `\u0063onsole.l\u{6f}g(42)` prints `42`. Only the built-in `console.log` call is executable by name so far.
+
+The scanner also recognizes [punctuators and the boundaries of regular expressions and template chunks](tests/unit/lexical.npk). The engine still reports division, regular expressions and templates as unsupported. Variables, strings, functions, modules and async I/O are ahead. See [progress](roadmap/STATUS.md) and the [implementation plan](roadmap/README.md). Both npkjs and its compiler are experimental. Use trusted inputs.
 
 ## Build and run
 

@@ -71,6 +71,20 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     fail(r"console.log(1); \u0069f", 17, "escaped reserved word")
     fail(r"console.\u0069f", 9, "unsupported token", 4, "Unsupported")
     fail("1 + /* unterminated", 5, "unterminated block comment")
+    fail("/unterminated", 1, "unterminated regular expression")
+    fail("console.log(1); /[/", 17, "unterminated regular expression")
+    fail("1 + /a\\\nb/", 5, "unterminated regular expression")
+    fail("1 + /a\u2028b/", 5, "unterminated regular expression")
+    fail("console.log(/", 13, "unterminated regular expression")
+    fail("(`unfinished", 2, "unterminated template literal")
+    for source in ("/x/gi", "/[/]/", r"/a\/b/", "/=x/", "`text`", "`a${1}b`"):
+        fail(source, 1, "unsupported token", 4, "Unsupported")
+    for source in ("1/2", "1/=2", "1>>>2", "1>>>=2", "1?.x", "1?.2:3", "1&&=2", "1??=2"):
+        fail(source, 2, "unsupported token", 4, "Unsupported")
+    fail("1 + /x/g", 5, "unsupported token", 4, "Unsupported")
+    fail("(1)/2", 4, "unsupported token", 4, "Unsupported")
+    fail("console.log(1)/2", 15, "unsupported token", 4, "Unsupported")
+    check(["-p", "1\n/2"], code=4, error=b"<eval>:2:1: Unsupported: unsupported token\n")
     fail(" #!late", 2, "hashbang must start at byte zero")
     fail("\ufeff#!late", 2, "hashbang must start at byte zero")
     fail("/*🌍*/)", 7, "expected expression")
@@ -108,7 +122,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     fail("(1+2", 5, "expected ')'")
     fail("1)", 2, "expected ';' between statements")
     fail("1 + *2", 5, "expected expression")
-    for source in ("1/2", "1++2", "1--2", "1**2", "1+=2", "1*=2"):
+    for source in ("1++2", "1--2", "1**2", "1+=2", "1*=2"):
         fail(source, 2, "unsupported token", 4, "Unsupported")
     for source in ("01", "0x10", "1.2", "consoleX.log(3)", "let x = 1"):
         fail(source, 1, "unsupported token", 4, "Unsupported")

@@ -1,0 +1,86 @@
+mod:punctuator;
+
+use "./tokens.npk".*;
+
+// Try a longer operator before using '=' to extend its shorter prefix.
+func:with_assign = Token(string:s, int64:lo, int64:n, Kind:plain, Kind:assign) never fails {
+    int64:hi = lo + n;
+    if (hi < s.len && s.ptr[hi] == 61u8) { pass raw token(assign, lo, hi + 1i64); }
+    pass raw token(plain, lo, hi);
+};
+
+// The caller has already handled comments, patterns and template continuations.
+// Missing lookahead reads as NUL, which cannot extend any punctuator.
+pub func:punctuator = Token(string:s, int64:lo) never fails
+    requires lo >= 0i64
+    requires lo < s.len {
+    int64:hi = lo + 1i64;
+    uint8:b = is (hi < s.len) : s.ptr[hi] : 0u8;
+    uint8:c = is (hi + 1i64 < s.len) : s.ptr[hi + 1i64] : 0u8;
+    pick (s.ptr[lo]) {
+        (123u8) { pass raw token(Kind.LBrace, lo, hi); },
+        (125u8) { pass raw token(Kind.RBrace, lo, hi); },
+        (40u8) { pass raw token(Kind.LParen, lo, hi); },
+        (41u8) { pass raw token(Kind.RParen, lo, hi); },
+        (91u8) { pass raw token(Kind.LBracket, lo, hi); },
+        (93u8) { pass raw token(Kind.RBracket, lo, hi); },
+        (59u8) { pass raw token(Kind.Semi, lo, hi); },
+        (44u8) { pass raw token(Kind.Comma, lo, hi); },
+        (58u8) { pass raw token(Kind.Colon, lo, hi); },
+        (126u8) { pass raw token(Kind.BitNot, lo, hi); },
+        (46u8) {
+            if (b == 46u8 && c == 46u8) { pass raw token(Kind.Ellipsis, lo, lo + 3i64); }
+            pass raw token(Kind.Dot, lo, hi);
+        },
+        (63u8) {
+            if (b == 46u8 && !(raw digit(c))) { pass raw token(Kind.OptionalChain, lo, lo + 2i64); }
+            if (b == 63u8) { pass raw with_assign(s, lo, 2i64, Kind.Coalesce, Kind.CoalesceAssign); }
+            pass raw token(Kind.Question, lo, hi);
+        },
+        (60u8) {
+            if (b == 60u8) { pass raw with_assign(s, lo, 2i64, Kind.ShiftLeft, Kind.ShiftLeftAssign); }
+            pass raw with_assign(s, lo, 1i64, Kind.Less, Kind.LessEq);
+        },
+        (62u8) {
+            if (b == 62u8 && c == 62u8) {
+                pass raw with_assign(s, lo, 3i64, Kind.UnsignedShiftRight, Kind.UnsignedShiftRightAssign);
+            }
+            if (b == 62u8) { pass raw with_assign(s, lo, 2i64, Kind.ShiftRight, Kind.ShiftRightAssign); }
+            pass raw with_assign(s, lo, 1i64, Kind.Greater, Kind.GreaterEq);
+        },
+        (61u8) {
+            if (b == 62u8) { pass raw token(Kind.Arrow, lo, lo + 2i64); }
+            if (b == 61u8) { pass raw with_assign(s, lo, 2i64, Kind.Equal, Kind.StrictEqual); }
+            pass raw token(Kind.Assign, lo, hi);
+        },
+        (33u8) {
+            if (b == 61u8) { pass raw with_assign(s, lo, 2i64, Kind.NotEqual, Kind.StrictNotEqual); }
+            pass raw token(Kind.Not, lo, hi);
+        },
+        (43u8) {
+            if (b == 43u8) { pass raw token(Kind.Increment, lo, lo + 2i64); }
+            pass raw with_assign(s, lo, 1i64, Kind.Plus, Kind.PlusAssign);
+        },
+        (45u8) {
+            if (b == 45u8) { pass raw token(Kind.Decrement, lo, lo + 2i64); }
+            pass raw with_assign(s, lo, 1i64, Kind.Minus, Kind.MinusAssign);
+        },
+        (42u8) {
+            if (b == 42u8) { pass raw with_assign(s, lo, 2i64, Kind.Power, Kind.PowerAssign); }
+            pass raw with_assign(s, lo, 1i64, Kind.Star, Kind.StarAssign);
+        },
+        (47u8) { pass raw with_assign(s, lo, 1i64, Kind.Slash, Kind.SlashAssign); },
+        (37u8) { pass raw with_assign(s, lo, 1i64, Kind.Percent, Kind.PercentAssign); },
+        (94u8) { pass raw with_assign(s, lo, 1i64, Kind.BitXor, Kind.BitXorAssign); },
+        (38u8) {
+            if (b == 38u8) { pass raw with_assign(s, lo, 2i64, Kind.And, Kind.AndAssign); }
+            pass raw with_assign(s, lo, 1i64, Kind.BitAnd, Kind.BitAndAssign);
+        },
+        (124u8) {
+            if (b == 124u8) { pass raw with_assign(s, lo, 2i64, Kind.Or, Kind.OrAssign); }
+            pass raw with_assign(s, lo, 1i64, Kind.BitOr, Kind.BitOrAssign);
+        },
+        (0u8) { pass raw token(Kind.Invalid, lo, hi); },
+        (*) { pass raw token(Kind.Unsupported, lo, hi); }
+    }
+};
