@@ -54,6 +54,16 @@ func:trace = bool(Heap->:h, RootViews:views, Pending?:pending) never fails {
         HeapHandle:ref = h.roots[i];
         if (!(raw mark(h, @gray, ref, ref.kind))) { pass false; }
     }
+    // Registry membership and well-known identities outlive realms.
+    // Their description strings are reached through ordinary field tracing.
+    for (int64:i in 0i64...h.registry.count) {
+        HeapHandle:ref = h.registry[i];
+        if (!(raw absent_handle(ref)) && !(raw mark(h, @gray, ref, ValueKind.Symbol))) { pass false; }
+    }
+    for (int64:i in 0i64...h.known.len) {
+        HeapHandle:ref = h.known[i];
+        if (!(raw absent_handle(ref)) && !(raw mark(h, @gray, ref, ValueKind.Symbol))) { pass false; }
+    }
     if (!(raw mark_values(h, @gray, views.constants))) { pass false; }
     if (!(raw mark_values(h, @gray, views.operands))) { pass false; }
     if (!(raw mark_values(h, @gray, views.realms))) { pass false; }

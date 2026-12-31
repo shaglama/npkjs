@@ -1,0 +1,294 @@
+mod:symbols;
+
+use "../../src/driver/io.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/value/symbol.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/allocate.npk".*;
+use "../../src/heap/utf16.npk".*;
+use "../../src/heap/verify.npk".*;
+
+func:text_value = Value(Heap->:h, string:s) never fails {
+    HeapHandle:ref = (raw intern_utf8(h, NO_ROOTS, s)) ??! Unreachable;
+    pass (raw reference_value(ValueKind.String, ref)) ??! Unreachable;
+};
+
+func:pin = bool(Heap->:h, Value:v) never fails {
+    Value[1]:args = [v];
+    pass raw root_values(h, NO_ROOTS, args[0i64...1i64]);
+};
+
+func:check_locals = int32() never fails {
+    Heap:h = (raw new_heap(65536i64)) ??! Unreachable;
+    h.alloc.stress = true;
+    RootScope:scope = raw begin_roots(@h);
+    Value:desc = raw text_value(@h, "same");
+    Value:a = (raw new_symbol(@h, NO_ROOTS, desc)).value;
+    if (!(raw pin(@h, a))) { pass 1i32; }
+    Value:b = (raw new_symbol(@h, NO_ROOTS, desc)).value;
+    if (!(raw same_symbol(@h, a, a)) || !(raw same_symbol(@h, b, b))
+        || raw same_symbol(@h, a, b) || !(raw pin(@h, b))) { pass 2i32; }
+    if ((raw symbol_key_for(@h, a)).value.kind != ValueKind.Undefined
+        || (raw symbol_key_for(@h, desc)).status != ValueStatus.TypeError
+        || (raw symbol_to_string(@h, NO_ROOTS, a, SymbolConversion.Implicit)).status != ValueStatus.TypeError
+        || !(raw matches_text(@h, raw symbol_to_string(@h, NO_ROOTS, a, SymbolConversion.Explicit), "Symbol(same)"))) {
+        pass 3i32;
+    }
+    if (!(raw end_roots(@h, scope)) || !(raw collect_heap(@h, NO_ROOTS))
+        || h.live != 0i64 || !(raw verify_heap(@h))) { pass 4i32; }
+    pass 0i32;
+};
+
+func:matches_text = bool(Heap->:h, ValueResult:r, string:expected) never fails {
+    if (r.status != ValueStatus.Ok || r.value.kind != ValueKind.String) { pass false; }
+    string:s = (raw to_utf8(h, r.value.handle, Utf8Policy.Strict)) ?? "invalid";
+    pass string_equals(s, expected);
+};
+
+func:check_descriptions = int32() never fails {
+    Heap:h = (raw new_heap(65536i64)) ??! Unreachable;
+    h.alloc.stress = true;
+    RootScope:scope = raw begin_roots(@h);
+    Value:missing = (raw new_symbol(@h, NO_ROOTS, UNDEFINED)).value;
+    if (!(raw pin(@h, missing))) { pass 5i32; }
+    Value:empty = (raw new_symbol(@h, NO_ROOTS, raw text_value(@h, ""))).value;
+    if (!(raw pin(@h, empty)) || (raw symbol_description(@h, missing)).value.kind != ValueKind.Undefined
+        || !(raw matches_text(@h, raw symbol_description(@h, empty), ""))) { pass 6i32; }
+    if (!(raw matches_text(@h, raw symbol_to_string(@h, NO_ROOTS, missing, SymbolConversion.Explicit), "Symbol()"))
+        || !(raw matches_text(@h, raw symbol_to_string(@h, NO_ROOTS, empty, SymbolConversion.Explicit), "Symbol()"))) {
+        pass 7i32;
+    }
+    // Neither an embedded NUL nor an unmatched surrogate can pass through
+    // a host C string or a UTF-8 replacement encoder unchanged.
+    uint16[4]:units = [0u16, 55296u16, 97u16, 57343u16];
+    HeapHandle:ref = (raw intern_string(@h, NO_ROOTS, units[0i64...4i64])) ??! Unreachable;
+    Value:desc = (raw reference_value(ValueKind.String, ref)) ??! Unreachable;
+    Value:v = (raw new_symbol(@h, NO_ROOTS, desc)).value;
+    ValueResult:out = raw symbol_to_string(@h, NO_ROOTS, v, SymbolConversion.Explicit);
+    if (out.status != ValueStatus.Ok || (raw unit_count(@h, out.value.handle)) != 12i64
+        || (raw unit_at(@h, out.value.handle, 11i64)) != 41i64) { pass 8i32; }
+    for (int64:i in 0i64...4i64) {
+        if ((raw unit_at(@h, out.value.handle, i + 7i64)) != (units[i] => int64)) { pass 9i32; }
+    }
+    if (!(raw end_roots(@h, scope)) || !(raw collect_heap(@h, NO_ROOTS))
+        || h.live != 0i64 || h.aux_bytes != 0i64 || !(raw verify_heap(@h))) { pass 10i32; }
+    pass 0i32;
+};
+
+func:check_private = int32() never fails {
+    Heap:h = (raw new_heap(65536i64)) ??! Unreachable;
+    h.alloc.stress = true;
+    Value:desc = raw text_value(@h, "x");
+    Value:a = (raw new_private_name(@h, NO_ROOTS, desc)).value;
+    RootScope:scope = raw begin_roots(@h);
+    if (a.kind != ValueKind.PrivateName || !(raw pin(@h, a))) { pass 11i32; }
+    Value:b = (raw new_private_name(@h, NO_ROOTS, desc)).value;
+    if (b.kind != ValueKind.PrivateName || a.handle.slot.index == b.handle.slot.index
+        || raw is_guest(a) || raw is_property_key(@h, a) || raw same_property_key(@h, a, a)
+        || raw same_property_key(@h, a, desc) || (raw symbol_key_for(@h, a)).status != ValueStatus.Invalid) {
+        pass 12i32;
+    }
+    Value:v = (raw new_symbol(@h, NO_ROOTS, desc)).value;
+    if (!(raw is_property_key(@h, v)) || !(raw is_property_key(@h, desc))
+        || !(raw same_property_key(@h, v, v)) || raw same_property_key(@h, v, desc)
+        || raw same_property_key(@h, v, a) || raw is_property_key(@h, raw number_value(1.0f64))) { pass 13i32; }
+    if (!(raw collect_heap(@h, NO_ROOTS)) || h.live != 2i64 || !(raw valid_value(@h, desc))
+        || raw valid_value(@h, b) || raw is_property_key(@h, v) || !(raw verify_heap(@h))) { pass 14i32; }
+    Value:again = (raw new_symbol(@h, NO_ROOTS, desc)).value;
+    if (again.handle.slot.index != v.handle.slot.index || raw same_symbol(@h, v, again)
+        || raw same_symbol(@h, v, v) || (raw symbol_description(@h, v)).status != ValueStatus.Invalid
+        || !(raw end_roots(@h, scope))) { pass 15i32; }
+    pass 0i32;
+};
+
+func:check_registry = int32() never fails {
+    Heap:h = (raw new_heap(65536i64)) ??! Unreachable;
+    h.alloc.stress = true;
+    Value:desc = raw text_value(@h, "shared");
+    Value:local = (raw new_symbol(@h, NO_ROOTS, desc)).value;
+    Value[1]:first = [local];
+    RootViews:realm_a = RootViews{ realms: first[0i64...1i64], constants: NIL, operands: NIL };
+    Value:registered = (raw symbol_for(@h, realm_a, desc)).value;
+    if (registered.kind != ValueKind.Symbol || raw same_symbol(@h, registered, local)
+        || (raw symbol_key_for(@h, local)).value.kind != ValueKind.Undefined
+        || !(raw matches_text(@h, raw symbol_key_for(@h, registered), "shared"))
+        || raw release_slot(@h, registered.handle)) { pass 16i32; }
+
+    // Drop realm A. Only the agent keeps its registered symbol and key.
+    if (!(raw collect_heap(@h, NO_ROOTS)) || raw valid_value(@h, local) || h.live != 2i64) { pass 17i32; }
+    Value:other = (raw new_symbol(@h, NO_ROOTS, UNDEFINED)).value;
+    Value[1]:second = [other];
+    RootViews:realm_b = RootViews{ realms: second[0i64...1i64], constants: NIL, operands: NIL };
+    HeapHandle:copy = (raw slice_string(@h, realm_b, desc.handle, 0i64, 6i64)) ??! Unreachable;
+    Value:key = (raw reference_value(ValueKind.String, copy)) ??! Unreachable;
+    int64:requests = h.alloc.requests;
+    Value:hit = (raw symbol_for(@h, realm_b, key)).value;
+    if (copy.slot.index == desc.handle.slot.index || !(raw same_property_key(@h, key, desc))
+        || !(raw same_symbol(@h, registered, hit)) || h.alloc.requests != requests
+        || !(raw collect_heap(@h, realm_b)) || !(raw valid_value(@h, other)) || raw valid_value(@h, key)
+        || !(raw verify_heap(@h))) { pass 18i32; }
+
+    // Hash zero for both keys. Register a non-interned one-unit slice
+    // first, then query it with a separate interned string.
+    uint16[2]:units = [0u16, 55296u16];
+    HeapHandle:base = (raw intern_string(@h, NO_ROOTS, units[0i64...2i64])) ??! Unreachable;
+    HeapHandle:zero = (raw slice_string(@h, NO_ROOTS, base, 0i64, 1i64)) ??! Unreachable;
+    Value:one = (raw reference_value(ValueKind.String, zero)) ??! Unreachable;
+    Value:x = (raw symbol_for(@h, NO_ROOTS, one)).value;
+    Value:y = (raw symbol_for(@h, NO_ROOTS, raw text_value(@h, ""))).value;
+    HeapHandle:nul = (raw intern_string(@h, NO_ROOTS, units[0i64...1i64])) ??! Unreachable;
+    Value:z = (raw symbol_for(@h, NO_ROOTS, (raw reference_value(ValueKind.String, nul)) ??! Unreachable)).value;
+    if (raw same_symbol(@h, x, y) || !(raw same_symbol(@h, x, z))
+        || !(raw same_property_key(@h, one, (raw symbol_key_for(@h, z)).value))
+        || h.registered != 3i64 || !(raw verify_heap(@h))) { pass 19i32; }
+    HeapHandle:lone = (raw intern_string(@h, NO_ROOTS, units[1i64...2i64])) ??! Unreachable;
+    Value:isolated = (raw reference_value(ValueKind.String, lone)) ??! Unreachable;
+    Value:original = (raw symbol_for(@h, NO_ROOTS, isolated)).value;
+    Value:replacement = (raw symbol_for(@h, NO_ROOTS, raw text_value(@h, "�"))).value;
+    if (raw same_symbol(@h, original, replacement) || h.registered != 5i64
+        || (raw unit_at(@h, (raw symbol_key_for(@h, original)).value.handle, 0i64)) != 55296i64
+        || !(raw verify_heap(@h))) { pass 19i32; }
+    pass 0i32;
+};
+
+func:check_well_known = int32() never fails {
+    Heap:h = (raw new_heap(65536i64)) ??! Unreachable;
+    h.alloc.stress = true;
+    fixed WellKnown[13]:ids = [WellKnown.AsyncIterator, WellKnown.HasInstance, WellKnown.IsConcatSpreadable,
+        WellKnown.Iterator, WellKnown.Match, WellKnown.MatchAll, WellKnown.Replace, WellKnown.Search,
+        WellKnown.Species, WellKnown.Split, WellKnown.ToPrimitive, WellKnown.ToStringTag, WellKnown.Unscopables];
+    fixed string[13]:names = ["Symbol.asyncIterator", "Symbol.hasInstance", "Symbol.isConcatSpreadable",
+        "Symbol.iterator", "Symbol.match", "Symbol.matchAll", "Symbol.replace", "Symbol.search",
+        "Symbol.species", "Symbol.split", "Symbol.toPrimitive", "Symbol.toStringTag", "Symbol.unscopables"];
+    Value[1]:a = [raw text_value(@h, "realm A")];
+    RootViews:first = RootViews{ constants: NIL, operands: NIL, realms: a[0i64...1i64] };
+    List<Value>:saved = raw list_init::<Value>(ids.len);
+    for (int64:i in 0i64...ids.len) {
+        Value:v = (raw well_known_symbol(@h, first, ids[i])).value;
+        if (v.kind != ValueKind.Symbol || !(raw matches_text(@h, raw symbol_description(@h, v), names[i]))
+            || (raw symbol_key_for(@h, v)).value.kind != ValueKind.Undefined || raw release_slot(@h, v.handle)) {
+            pass 20i32;
+        }
+        drop list_push(@saved, v);
+    }
+    if (!(raw valid_value(@h, a[0i64])) || !(raw collect_heap(@h, NO_ROOTS)) || raw valid_value(@h, a[0i64])
+        || h.live != 26i64 || h.registered != 0i64 || !(raw verify_heap(@h))) { pass 21i32; }
+    Value[1]:b = [raw text_value(@h, "realm B")];
+    RootViews:second = RootViews{ constants: NIL, operands: NIL, realms: b[0i64...1i64] };
+    int64:requests = h.alloc.requests;
+    for (int64:i in 0i64...ids.len) {
+        Value:v = (raw well_known_symbol(@h, second, ids[i])).value;
+        if (!(raw same_symbol(@h, saved[i], v)) || h.alloc.requests != requests) { pass 22i32; }
+    }
+    Value:iterator = (raw well_known_symbol(@h, second, WellKnown.Iterator)).value;
+    Value:desc = (raw symbol_description(@h, iterator)).value;
+    Value:registered = (raw symbol_for(@h, second, desc)).value;
+    if (raw same_symbol(@h, iterator, registered) || (raw symbol_key_for(@h, iterator)).value.kind != ValueKind.Undefined
+        || !(raw matches_text(@h, raw symbol_key_for(@h, registered), "Symbol.iterator"))
+        || !(raw verify_heap(@h))) { pass 23i32; }
+    pass 0i32;
+};
+
+func:check_growth = int32() never fails {
+    Heap:h = (raw new_heap(2097152i64)) ??! Unreachable;
+    List<Value>:saved = raw list_init::<Value>(1i64);
+    for (int64:i in 0i64...1025i64) {
+        h.alloc.stress = i < 17i64 || i == 1024i64;
+        Value:key = raw text_value(@h, int_to_string(i));
+        ValueResult:r = raw symbol_for(@h, NO_ROOTS, key);
+        if (r.status != ValueStatus.Ok || h.registered != i + 1i64
+            || h.registry.count < 2i64 * h.registered) { pass 24i32; }
+        drop list_push(@saved, r.value);
+    }
+    if (h.registry.count != 4096i64 || !(raw collect_heap(@h, NO_ROOTS))
+        || h.live != 2050i64 || h.atoms != 1025i64 || !(raw verify_heap(@h))) { pass 25i32; }
+    int64:requests = h.alloc.requests;
+    for (int64:j in 0i64...saved.count) {
+        int64:i = saved.count - 1i64 - j;
+        Value:key = raw text_value(@h, int_to_string(i));
+        Value:found = (raw symbol_for(@h, NO_ROOTS, key)).value;
+        if (!(raw same_symbol(@h, found, saved[i])) || h.alloc.requests != requests
+            || !(raw same_property_key(@h, (raw symbol_key_for(@h, found)).value, key))) { pass 26i32; }
+    }
+    // A different agent has a separate registry and starts empty.
+    Heap:other = (raw new_heap(4096i64)) ??! Unreachable;
+    Value:first = raw text_value(@other, "0");
+    if (other.registered != 0i64 || (raw symbol_for(@other, NO_ROOTS, first)).status != ValueStatus.Ok
+        || other.registered != 1i64 || h.registered != 1025i64 || !(raw verify_heap(@other))) { pass 27i32; }
+    pass 0i32;
+};
+
+func:check_failures = int32() never fails {
+    // One string, a second cell, and growth from one to two registry
+    // buckets. The pending key has no other owner during a retry.
+    int64:exact = (raw minimum_heap_bytes()) + 2i64 + #size_of<Cell>() + #size_of<HeapHandle>();
+    for (int64:delta in 0i64...2i64) {
+        Heap:h = (raw new_heap(exact - delta)) ??! Unreachable;
+        Value:key = raw text_value(@h, "k");
+        ValueResult:r = raw symbol_for(@h, NO_ROOTS, key);
+        if (!(raw verify_heap(@h)) || h.alloc.invalid || h.roots.count != 0i64
+            || !(raw valid_value(@h, key))) { pass 28i32; }
+        if (delta == 0i64) {
+            if (r.status != ValueStatus.Ok || h.registered != 1i64 || (raw heap_bytes(@h)) != exact
+                || !(raw same_symbol(@h, r.value, (raw symbol_for(@h, NO_ROOTS, key)).value))) { pass 29i32; }
+        } else if (r.status != ValueStatus.Limit || h.alloc.retries != 1i64 || h.live != 1i64
+            || h.registered != 0i64 || h.registry.cap != 1i64 || h.cells.cap != 1i64) { pass 30i32; }
+    }
+    // A failed lazy initialization must not publish a partially built
+    // identity. Discard a surviving weak atom and retry the same name.
+    for (int64:failure in 1i64...3i64) {
+        Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+        h.alloc.stress = true;
+        h.alloc.fail_at = failure;
+        if ((raw well_known_symbol(@h, NO_ROOTS, WellKnown.Match)).status != ValueStatus.Limit
+            || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64 || !(raw verify_heap(@h))) { pass 31i32; }
+        Value:v = (raw well_known_symbol(@h, NO_ROOTS, WellKnown.Match)).value;
+        if (!(raw matches_text(@h, raw symbol_description(@h, v), "Symbol.match"))
+            || !(raw verify_heap(@h))) { pass 32i32; }
+        h.alloc.fail_at = h.alloc.requests + 1i64;
+        if ((raw symbol_to_string(@h, NO_ROOTS, v, SymbolConversion.Explicit)).status != ValueStatus.Limit
+            || raw scope_active(@h) || h.roots.count != 0i64 || !(raw verify_heap(@h))) { pass 33i32; }
+    }
+    pass 0i32;
+};
+
+func:check_verification = int32() never fails {
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    Value:key = raw text_value(@h, "test");
+    Value:v = (raw symbol_for(@h, NO_ROOTS, key)).value;
+    int64:i = raw slot_index(@h, v.handle, ValueKind.Symbol);
+    Identity:info = raw identity_of(h.cells[i].fields);
+    if (!(raw verify_heap(@h))) { pass 34i32; }
+    Identity:bad = info;
+    bad.hash += 1i64;
+    h.cells[i].fields = Fields.Name(bad);
+    if (raw verify_heap(@h)) { pass 35i32; }
+    bad = info;
+    bad.description.generation.serial += 1u32;
+    h.cells[i].fields = Fields.Name(bad);
+    if (raw verify_heap(@h) || raw collect_heap(@h, NO_ROOTS) || h.live != 2i64) { pass 36i32; }
+    h.cells[i].fields = Fields.Name(info);
+    if (!(raw verify_heap(@h)) || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 2i64) { pass 37i32; }
+    pass 0i32;
+};
+
+pub func:check_symbols = int32() never fails {
+    int32:locals = raw check_locals();
+    if (locals != 0i32) { pass raw report(locals, "local Symbol check"); }
+    int32:descriptions = raw check_descriptions();
+    if (descriptions != 0i32) { pass raw report(descriptions, "Symbol description check"); }
+    int32:hidden_keys = raw check_private();
+    if (hidden_keys != 0i32) { pass raw report(hidden_keys, "private name check"); }
+    int32:registry = raw check_registry();
+    if (registry != 0i32) { pass raw report(registry, "Symbol registry check"); }
+    int32:known = raw check_well_known();
+    if (known != 0i32) { pass raw report(known, "well-known Symbol check"); }
+    int32:growth = raw check_growth();
+    if (growth != 0i32) { pass raw report(growth, "Symbol growth check"); }
+    int32:limits = raw check_failures();
+    if (limits != 0i32) { pass raw report(limits, "Symbol allocation check"); }
+    int32:verified = raw check_verification();
+    if (verified != 0i32) { pass raw report(verified, "Symbol verification check"); }
+    pass 0i32;
+};

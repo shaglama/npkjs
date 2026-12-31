@@ -2,9 +2,26 @@ mod:slots;
 
 use "../value/value.npk".*;
 
-// A cell with strong fields owns one exact-size vector. Leaf cells and
-// free slots need no vector allocation. Values only carry handles.
-pub enum:Fields = { None; Strong(List<Value>); };
+// Symbol and private name descriptions are single strong edges. Store
+// the handle inline, including NO_HANDLE for an absent description.
+#[derive(Copy)]
+pub enum:NameRole = { None; Local; Registered; WellKnown; Private; };
+
+#[derive(Copy)]
+pub struct:Identity = {
+    NameRole:role;
+    HeapHandle:description;
+    int64:hash;
+};
+
+pub enum:Fields = { None; Strong(List<Value>); Name(Identity); };
+
+pub func:identity_of = Identity(Fields:f) never fails {
+    pick (f) {
+        (Fields.Name(info)) { pass info; },
+        (*) { pass Identity{ role: NameRole.None, description: NO_HANDLE, hash: 0i64 }; }
+    }
+};
 
 // The table owns each cell. A handle is relative to one heap. Its slot
 // number is one-based so zero can terminate the free list.
@@ -57,6 +74,10 @@ pub struct:Heap = {
     sealed List<HeapHandle>:roots;
     sealed List<HeapSlot>:buckets;
     sealed int64:atoms;
+    // Strong agent roots shared by every realm using this heap.
+    sealed List<HeapHandle>:registry;
+    sealed int64:registered;
+    sealed HeapHandle[13]:known;
     hidden int64:scope_id;
     hidden int64:last_scope_id;
 };
@@ -64,14 +85,19 @@ pub struct:Heap = {
 // Nitpick's list_init allocates at least one element. Charge retained
 // capacity, including unused and retired cells, until the heap drops.
 pub func:minimum_heap_bytes = int64() never fails {
-    pass #size_of<Cell>() + #size_of<HeapHandle>() + #size_of<HeapSlot>();
+    pass #size_of<Cell>() + 2i64 * #size_of<HeapHandle>() + #size_of<HeapSlot>();
 };
 
 pub func:new_heap = Heap?(int64:budget) never fails {
     if (budget < (raw minimum_heap_bytes())) { pass NIL; }
     List<HeapSlot>:heads = raw list_init::<HeapSlot>(1i64);
     drop list_push(@heads, HeapSlot{ index: 0u32 });
+    List<HeapHandle>:registry = raw list_init::<HeapHandle>(1i64);
+    drop list_push(@registry, NO_HANDLE);
+    HeapHandle[13]:known = [];
+    for (int64:i in 0i64...known.len) { known[i] = NO_HANDLE; }
     pass Heap{
+        registry: move(registry), registered: 0i64, known: known,
         alloc: AllocationState{ requests: 0i64, retries: 0i64, stress: false, fail_at: 0i64, invalid: false },
         gc: CollectionStats{ cycles: 0i64, marked: 0i64, freed: 0i64, freed_bytes: 0i64 },
         buckets: move(heads), atoms: 0i64,
@@ -83,7 +109,7 @@ pub func:new_heap = Heap?(int64:budget) never fails {
 };
 
 pub func:heap_bytes = int64(Heap->:h) never fails {
-    pass h.cells.cap * #size_of<Cell>() + h.roots.cap * #size_of<HeapHandle>()
+    pass h.cells.cap * #size_of<Cell>() + (h.roots.cap + h.registry.cap) * #size_of<HeapHandle>()
         + h.buckets.cap * #size_of<HeapSlot>() + h.aux_bytes;
 };
 
@@ -148,6 +174,63 @@ func:reserve_cell = HeapHandle?(Heap->:h, ValueKind:kind, int64:extra, int64:ind
 // refusal can collect and recompute every charge from the current heap.
 pub func:try_slot = HeapHandle?(Heap->:h, ValueKind:kind, int64:extra) never fails {
     pass raw reserve_cell(h, kind, extra, 0i64);
+};
+
+// Append-only, open-addressed registry. Linear probes stop at the first
+// empty bucket. Keep the load at or below one half, with no tombstones.
+func:place_symbol = NIL(List<HeapHandle>->:table, HeapHandle:ref, int64:hash) never fails {
+    int64:b = hash % table.count;
+    int64:left = table.count;
+    while ((<-table)[b].slot.index != 0u32) decreases left {
+        b = (b + 1i64) % table.count;
+        left -= 1i64;
+    }
+    (<-table)[b] = ref;
+    pass NIL;
+};
+
+func:grow_registry = NIL(Heap->:h) never fails {
+    int64:n = 2i64 * h.registry.count;
+    List<HeapHandle>:table = raw list_init::<HeapHandle>(n);
+    for (int64:i in 0i64...n) { drop list_push(@table, NO_HANDLE); }
+    for (int64:i in 0i64...h.registry.count) {
+        HeapHandle:ref = h.registry[i];
+        if (ref.slot.index == 0u32) { continue; }
+        int64:j = raw slot_index(h, ref, ValueKind.Symbol);
+        drop place_symbol(@table, ref, (raw identity_of(h.cells[j].fields)).hash);
+    }
+    h.registry = move(table);
+    drop record_peak(h);
+    pass NIL;
+};
+
+// The caller has checked for an existing key. No guest code or collection
+// may intervene between reserving the slot and publishing its identity.
+pub func:try_identity = HeapHandle?(Heap->:h, Identity:info, int64:known_id) never fails {
+    if (info.role == NameRole.None || info.hash < 0i64
+        || (info.role != NameRole.Registered && info.hash != 0i64)) { pass NIL; }
+    if (raw absent_handle(info.description)) {
+        if (info.role != NameRole.Local) { pass NIL; }
+    } else {
+        int64:i = raw slot_index(h, info.description, ValueKind.String);
+        if (i < 0i64 || !h.cells[i].has_text) { pass NIL; }
+    }
+    if (info.role == NameRole.WellKnown && (known_id < 0i64 || known_id >= h.known.len
+        || h.known[known_id].slot.index != 0u32)) { pass NIL; }
+    bool:grow = info.role == NameRole.Registered && 2i64 * (h.registered + 1i64) > h.registry.count;
+    int64:cost = is (grow) : h.registry.cap * #size_of<HeapHandle>() : 0i64;
+    ValueKind:kind = is (info.role == NameRole.Private) : ValueKind.PrivateName : ValueKind.Symbol;
+    HeapHandle:ref = (raw reserve_cell(h, kind, 0i64, cost)) ?? NO_HANDLE;
+    if (ref.slot.index == 0u32) { pass NIL; }
+    h.cells[(ref.slot.index => int64) - 1i64].fields = Fields.Name(info);
+    if (info.role == NameRole.Registered) {
+        if (grow) { drop grow_registry(h); }
+        drop place_symbol(@h.registry, ref, info.hash);
+        h.registered += 1i64;
+    } else if (info.role == NameRole.WellKnown) {
+        h.known[known_id] = ref;
+    }
+    pass ref;
 };
 
 // The intern table is a weak index. Every link is removed before its slot
@@ -230,6 +313,7 @@ func:reserve_aux = bool(Heap->:h, int64:i, int64:extra) never fails {
 pub func:field_count = int64(Fields:f) never fails {
     pick (f) {
         (Fields.Strong(values)) { pass values.count; },
+        (Fields.Name(info)) { pass 1i64; },
         (Fields.None) { pass 0i64; }
     }
 };
@@ -237,6 +321,10 @@ pub func:field_count = int64(Fields:f) never fails {
 pub func:field_at = Value(Fields:f, int64:i) never fails {
     pick (f) {
         (Fields.Strong(values)) { pass values[i]; },
+        (Fields.Name(info)) {
+            if (raw absent_handle(info.description)) { pass UNDEFINED; }
+            pass Value{ kind: ValueKind.String, handle: info.description, boolean: false, number: 0.0f64 };
+        },
         (Fields.None) { !!! Unreachable; }
     }
 };
@@ -288,6 +376,8 @@ func:destroy_payload = NIL(Heap->:h, int64:i) never fails {
 pub func:release_slot = bool(Heap->:h, HeapHandle:ref) never fails {
     int64:i = raw slot_index(h, ref, ref.kind);
     if (i < 0i64 || h.cells[i].root_count != 0i64) { pass false; }
+    NameRole:role = (raw identity_of(h.cells[i].fields)).role;
+    if (role == NameRole.Registered || role == NameRole.WellKnown) { pass false; }
     drop destroy_payload(h, i);
     h.live -= 1i64;
     h.cells[i].kind = ValueKind.Empty;

@@ -38,7 +38,7 @@ func:check_retry = int32() never fails {
 func:check_vm_retry = int32() never fails {
     for (int64:bytes in 7i64...9i64) {
         int64:budget = 4i64 * #size_of<Cell>() + 2i64 * #size_of<HeapSlot>()
-            + 2i64 * #size_of<HeapHandle>() + bytes;
+            + 3i64 * #size_of<HeapHandle>() + bytes;
         Heap:h = (raw new_heap(budget)) ??! Unreachable;
         Script:p = raw new_script();
         Chunk:c = raw new_chunk();

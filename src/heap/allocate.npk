@@ -37,6 +37,20 @@ pub func:allocate_slot = HeapHandle?(Heap->:h, RootViews:views, ValueKind:kind, 
     pass NIL;
 };
 
+pub func:allocate_identity = HeapHandle?(Heap->:h, RootViews:views, Identity:info, int64:known_id) never fails {
+    Value[1]:args = [UNDEFINED];
+    if (!(raw absent_handle(info.description))) {
+        args[0i64] = (raw reference_value(ValueKind.String, info.description)) ??! Unreachable;
+    }
+    Pending:pending = Pending{ owner: NO_HANDLE, values: args[0i64...1i64] };
+    for (int64:attempt in 0i64...2i64) {
+        if (!(raw permit(h, views, pending, attempt))) { pass NIL; }
+        HeapHandle:ref = (raw try_identity(h, info, known_id)) ?? NO_HANDLE;
+        if (ref.slot.index != 0u32) { pass ref; }
+    }
+    pass NIL;
+};
+
 pub func:allocate_text = HeapHandle?(Heap->:h, RootViews:views, int64:units, int64:hash) never fails {
     if (units < 0i64 || units > 9007199254740991i64) { pass NIL; }
     for (int64:attempt in 0i64...2i64) {

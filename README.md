@@ -64,6 +64,8 @@ For finite values, `-p` and `console.log` use the [shortest decimal](src/value/p
 
 `--check` accepts [BigInt literals](tests/unit/numbers.npk). Executing one produces an unsupported-feature diagnostic. Both modes support automatic semicolon insertion. For example, `1` followed by a newline and `+2` still forms a single expression. Source is limited to 1 MiB, with separate limits of 128 levels for expression and statement nesting.
 
+The engine has [internal Symbol operations](src/value/symbol.npk). Two local Symbols with the same description are distinct. Looking up the same string in the registry returns the same Symbol across realm tables in one heap. The [tests](tests/unit/symbols.npk) also check that private names stay out of public property keys. The shell can parse calls such as `Symbol.for("x")` with `--check`. Running them still gives an unsupported-feature diagnostic. The public constructor and prototype are planned for [06.01](roadmap/steps/06-library.md).
+
 The [guest heap](src/heap/slots.npk) has a temporary 64 MiB budget. A [mark-and-sweep collector](src/heap/collect.npk) reclaims intermediate strings during long chains of `+`. If a guest allocation would exceed the budget, the engine collects and [retries once](src/heap/allocate.npk). A second refusal gives `LimitError` and exit code 6. Configurable limits are planned in [milestone 03](roadmap/steps/03-values.md).
 
 ## Test the engine
