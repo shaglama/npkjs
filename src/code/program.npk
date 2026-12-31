@@ -258,6 +258,14 @@ pub func:register_entry = int64(Program->:p, string:label, string:text, List<int
 func:publish_names = NIL(Plan->:q, SourceView->:s) never fails {
     if (q.eval_code) {
         if (!q.scopes[GLOBAL_OBJECT].eval_visible) { pass NIL; }
+    } else if (q.session) {
+        // A local named eval can receive the intrinsic from another
+        // script. Index its visible scopes even without a global import.
+        bool:local = false;
+        for (int64:i in 2i64...q.scopes.count) {
+            if (q.scopes[i].eval_visible) { local = true; break; }
+        }
+        if (!local) { pass NIL; }
     } else if (!(raw needs_compiler(q))) { pass NIL; }
     int64:size = 2i64 * q.bindings.count + 1i64;
     drop list_reserve(@q.index, size);
@@ -266,6 +274,8 @@ func:publish_names = NIL(Plan->:q, SourceView->:s) never fails {
         Binding:b = q.bindings[i];
         if (b.kind == BindingKind.Receiver || b.kind == BindingKind.WithBase
             || raw free_eval_name(q, b) || raw eval_declaration(q, b)) { continue; }
+        // Session globals have their own persistent index.
+        if (q.session && b.owner <= SCRIPT_SCOPE) { continue; }
         // Indirect eval can always see the two entry script records.
         if (!q.scopes[b.owner].eval_visible && b.owner > SCRIPT_SCOPE) { continue; }
         drop share_binding(q, i);

@@ -13,16 +13,18 @@ use "../heap/collect.npk".*;
 use "../value/value.npk".*;
 use "./environment.npk".*;
 use "./lookup.npk".*;
+use "./roots.npk".*;
+use "./session.npk".*;
 
 // Existing bindings already own a captured cell. Otherwise the new
 // declaration is promoted into the destination table, or into the
-// shell globals if the anchor is undefined. These handles are rooted
+// realm globals if the anchor is undefined. These handles are rooted
 // by the caller's lexical context and the realm throughout entry.
 #[derive(Copy)]
 pub struct:VarTarget = { int64:id; int64:hash; Value:cell; Value:anchor; };
 
 func:destination = VarTarget?(Heap->:h, Dispatch->:code, int64:child, Value:ctx, int32:owner,
-    int64:id, string:w, int64:at, Diagnostic->:d) never fails {
+    int64:id, string:w, int64:at, bool:session, Diagnostic->:d) never fails {
     Registry->:table = code.program ??! Unreachable;
     List<Source>->:sources = table.sources;
     int64:hash = raw name_hash(w);
@@ -30,16 +32,21 @@ func:destination = VarTarget?(Heap->:h, Dispatch->:code, int64:child, Value:ctx,
     // Non-strict eval's own global layout is only a staging record.
     // Nested calls pass through it to the same variable environment.
     while (child > 0i64) decreases child {
+        // An indirect session call starts at the shared table. A
+        // direct call reaches it after exhausting the local scopes.
+        if (session && owner == 0i32) { pass dest; }
         int64:index = raw find_code(code, child, owner);
         if (index < 0i64 || index >= child) { break; }
         child = index;
         Chunk->:chunk = (raw view_code(code, index)).chunk;
         Plan->:q = @chunk.plan;
         int64:source = raw source_index(sources, owner);
-        if (source < 0i64 || q.index.count == 0i64) { break; }
+        if (source < 0i64 || (!q.session && q.index.count == 0i64)) { break; }
         SourceView:s = raw source_view(@(<-sources)[source]);
         int64:layout = raw context_layout(h, ctx);
         while (layout >= GLOBAL_OBJECT && layout < q.scopes.count) decreases layout {
+            if (q.session && layout <= SCRIPT_SCOPE) { pass dest; }
+            if (q.index.count == 0i64) { break; }
             Layout:l = q.scopes[layout];
             int64:k = (raw probe_binding(q, @s, layout, w, hash, @h.work)) ?? -1i64;
             if (k < 0i64) {
@@ -91,8 +98,7 @@ func:destination = VarTarget?(Heap->:h, Dispatch->:code, int64:child, Value:ctx,
 // Finish every lexical check before selecting a restricted global
 // function error. Neither failure may publish even a preceding var.
 pub func:prepare_vars = NIL(Heap->:h, Dispatch->:code, int64:index, Plan->:q, Value:outer,
-    int32:owner, List<VarTarget>->:pending, List<AddedName>->:added, List<Value>->:roots,
-    Diagnostic->:d) never fails {
+    int32:owner, List<VarTarget>->:pending, VmRoots->:vm, GlobalTable->?:globals, Diagnostic->:d) never fails {
     if (!q.eval_code || q.scopes[GLOBAL_OBJECT].strict) { pass NIL; }
     Registry->:table = code.program ??! Unreachable;
     int64:restricted = -1i64;
@@ -106,10 +112,21 @@ pub func:prepare_vars = NIL(Heap->:h, Dispatch->:code, int64:index, Plan->:q, Va
         int64:at = b.token.lo;
         string:w = raw lookup_spelling(code, q.owner, b, @h.work, at, d);
         if (d.code != OK) { pass NIL; }
-        VarTarget?:selection = raw destination(h, code, index, outer, owner, id, w, at, d);
+        VarTarget?:selection = raw destination(h, code, index, outer, owner, id, w, at, globals != NIL, d);
         if (selection == NIL) { pass NIL; }
         VarTarget:dest = selection ??! Unreachable;
         if (dest.anchor.kind == ValueKind.Undefined) {
+            if (globals != NIL) {
+                GlobalTable->:g = globals ??! Unreachable;
+                int64:prior = raw find_global(g, table.sources, w, dest.hash, @h.work);
+                if (h.work.denied) { pass raw diagnose(d, LIMIT_ERROR, at, "work limit exceeded"); }
+                if (prior >= 0i64) {
+                    if (g.slots[prior].lexical) {
+                        pass raw uncaught(d, GuestError.Syntax, at, "eval declaration conflicts with lexical binding");
+                    }
+                    dest.cell = g.slots[prior].cell;
+                }
+            }
             if (string_equals(w, "undefined") || string_equals(w, "Infinity") || string_equals(w, "NaN")) {
                 if (b.kind == BindingKind.Function) { restricted = at; }
                 continue;
@@ -117,9 +134,11 @@ pub func:prepare_vars = NIL(Heap->:h, Dispatch->:code, int64:index, Plan->:q, Va
             if (dest.cell.kind == ValueKind.Undefined) {
                 if (b.kind == BindingKind.Var && (string_equals(w, "globalThis")
                     || string_equals(w, "eval") || string_equals(w, "Function"))) { continue; }
-                int64:prior = raw added_index(h, table.sources, added, w, dest.hash, at, d);
-                if (d.code != OK) { pass NIL; }
-                if (prior >= 0i64) { dest.cell = (<-roots)[prior + 1i64]; }
+                if (globals == NIL) {
+                    int64:prior = raw added_index(h, table.sources, @vm.added, w, dest.hash, at, d);
+                    if (d.code != OK) { pass NIL; }
+                    if (prior >= 0i64) { dest.cell = vm.realms[prior + 1i64]; }
+                }
             }
         }
         drop list_push(pending, dest);
@@ -131,11 +150,26 @@ pub func:prepare_vars = NIL(Heap->:h, Dispatch->:code, int64:index, Plan->:q, Va
 // Normal script entry has created all hoisted functions with the new
 // script's lexical context. Install each winner directly into the var
 // record. Initializers later use ordinary lookup, including with.
-pub func:install_vars = ValueStatus(Heap->:h, Chunk->:script, int64:source, List<VarTarget>->:pending,
-    List<AddedName>->:added, List<Value>->:roots, Value[]:operands) never fails {
+pub func:install_vars = ValueStatus(Heap->:h, Chunk->:script, int64:index, int64:source, List<VarTarget>->:pending,
+    VmRoots->:vm, GlobalTable->?:globals) never fails {
     Plan->:q = @script.plan;
     Value:ctx = raw record_context(h, q, h.records.count - 2i64);
     if (source < 0i64 || (raw context_layout(h, ctx)) != GLOBAL_OBJECT) { pass ValueStatus.Invalid; }
+    if (globals != NIL) {
+        // Root all new globals before changing even an existing cell.
+        // A failed reservation must not replace an earlier function.
+        List<Value>:pins = raw list_init::<Value>(1i64);
+        for (int64:i in 0i64...pending.count) {
+            VarTarget:dest = (<-pending)[i];
+            if (dest.cell.kind != ValueKind.Undefined || dest.anchor.kind != ValueKind.Undefined) { continue; }
+            Value:cell = raw context_link(h, ctx, q.bindings[dest.id].cell + 1i64);
+            if (cell.kind != ValueKind.Captured) { pass ValueStatus.Invalid; }
+            drop list_push(@pins, cell);
+        }
+        RootViews:views = RootViews{ constants: script.constants[0i64...script.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        if (!(raw root_values(h, views, pins[0i64...pins.count]))) { pass (raw allocation_refusal(h)).status; }
+    }
     for (int64:i in 0i64...pending.count) {
         VarTarget:dest = (<-pending)[i];
         Binding:b = q.bindings[dest.id];
@@ -152,14 +186,16 @@ pub func:install_vars = ValueStatus(Heap->:h, Chunk->:script, int64:source, List
         } else if (dest.cell.kind != ValueKind.Undefined) { pass ValueStatus.Invalid; }
         else if (dest.anchor.kind == ValueKind.Captured) {
             RootViews:views = RootViews{ constants: script.constants[0i64...script.constants.count],
-                operands: operands, realms: (<-roots)[0i64...roots.count] };
+                operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
             Extension:item = Extension{ owner: q.owner, binding: dest.id =>! int32, hash: dest.hash, cell: cell };
             ValueStatus:status = raw extend_variables(h, views, dest.anchor.handle, item);
             if (status != ValueStatus.Ok) { pass status; }
+        } else if (globals != NIL) {
+            drop publish_eval_global(globals ??! Unreachable, index, source, dest.id, b.token, dest.hash, cell);
         } else {
-            if (roots.count != added.count + 1i64) { pass ValueStatus.Invalid; }
-            drop list_push(roots, cell);
-            drop list_push(added, AddedName{ source: source, hash: dest.hash, token: b.token });
+            if (vm.realms.count != vm.added.count + 1i64) { pass ValueStatus.Invalid; }
+            drop list_push(@vm.realms, cell);
+            drop list_push(@vm.added, AddedName{ source: source, hash: dest.hash, token: b.token });
         }
     }
     pass ValueStatus.Ok;

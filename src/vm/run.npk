@@ -15,6 +15,7 @@ use "./elements.npk".*;
 use "../heap/indexed.npk".*;
 use "./environment.npk".*;
 use "./lookup.npk".*;
+use "./roots.npk".*;
 use "./session.npk".*;
 use "./eval_vars.npk".*;
 use "./completion.npk".*;
@@ -48,23 +49,6 @@ func:unwind = NIL(Heap->:h, int64:depth) never fails {
         if (!(raw leave_record(h, id))) { !!! Unreachable; }
     }
     pass NIL;
-};
-
-// Realm entry zero holds the script's global receiver once needed.
-// Subsequent entries root individual global cells added by eval.
-pub struct:VmRoots = {
-    List<Value>:operands;
-    List<Value>:realms;
-};
-
-pub func:new_vm_roots = VmRoots(int64:peak) never fails {
-    pass VmRoots{ operands: raw list_init::<Value>(peak), realms: raw list_init::<Value>(1i64) };
-};
-
-pub func:collect_vm = bool(Heap->:h, Chunk->:c, VmRoots->:vm) never fails {
-    RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
-        operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-    pass raw collect_heap(h, views);
 };
 
 // The writable globalThis binding can be replaced. The global receiver
@@ -576,7 +560,6 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         if (d.code != OK) { pass EMPTY_COMPLETION; }
     }
     List<Target>:targets = raw list_init::<Target>(4i64);
-    List<AddedName>:added = raw list_init::<AddedName>(1i64);
     List<Frame>:frames = raw list_init::<Frame>(4i64);
     int64:base = 0i64;
     int64:next_gc = h.byte_limit / 2i64;
@@ -602,9 +585,10 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                         Chunk->:caller = (raw view_code(code, active)).chunk;
                         child.outer = raw current_context(h, @caller.plan);
                         child.outer_owner = caller.plan.owner;
-                    } else {
-                        // Shell entry starts with an empty record stack.
-                        // Its two global records remain live until exit.
+                    } else if (globals == NIL) {
+                        // Only the shell has an entry script whose two
+                        // global records remain live until exit. Indirect
+                        // session calls start at the shared table.
                         Chunk->:root = (raw view_code(code, 0i64)).chunk;
                         child.outer = raw record_context(h, @root.plan, SCRIPT_SCOPE);
                         child.outer_owner = root.plan.owner;
@@ -617,7 +601,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 }
                 List<VarTarget>:declarations = raw list_init::<VarTarget>(1i64);
                 drop prepare_vars(h, code, index, @script.plan, child.outer, child.outer_owner,
-                    @declarations, @added, @vm.realms, d);
+                    @declarations, @vm, globals, d);
                 if (d.code == OK) {
                     drop list_push(@frames, job.caller);
                     drop list_truncate(@vm.operands, slot);
@@ -630,8 +614,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     if (declarations.count > 0i64) {
                         Registry->:table = code.program ??! Unreachable;
                         int64:source = raw source_index(table.sources, script.plan.owner);
-                        ValueStatus:status = raw install_vars(h, script, source, @declarations, @added,
-                            @vm.realms, vm.operands[0i64...vm.operands.count]);
+                        ValueStatus:status = raw install_vars(h, script, index, source, @declarations, @vm, globals);
                         if (status != ValueStatus.Ok) {
                             if (status == ValueStatus.Limit) {
                                 drop diagnose_limit(h, d, 0i64, "eval bindings exceed budget");
@@ -781,14 +764,14 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             continue;
         }
         if (op == Op.Target) {
-            Target:target = raw name_target(h, code, active, @c.plan, ins, @added, @vm.realms, globals, d);
+            Target:target = raw name_target(h, code, active, @c.plan, ins, @vm, globals, d);
             if (d.code == OK) { drop list_push(@targets, target); }
             continue;
         }
         if (op == Op.Load || op == Op.LoadType || op == Op.LoadMethod || op == Op.Read) {
             Target:target;
             if (op == Op.Read) { target = targets[targets.count - 1i64]; }
-            else { target = raw name_target(h, code, active, @c.plan, ins, @added, @vm.realms, globals, d); }
+            else { target = raw name_target(h, code, active, @c.plan, ins, @vm, globals, d); }
             if (d.code != OK) { continue; }
             Value:receiver = UNDEFINED;
             Value:value;
@@ -1198,14 +1181,24 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
 };
 
 // Each host entry compiles a distinct script in the same realm.
-// As with execute, consume the result before
-// any further guest allocation. No implicit import or result root.
+// As with execute, consume the result before any further guest
+// allocation. No implicit import or result root.
 pub func:execute_script = Value(Session->:s, string:label, string:text, Diagnostic->:d) never fails {
+    pass raw session_entry(s, label, text, false, d);
+};
+
+// The host grants compilation for this dispatch only. A closure that
+// survives into another entry uses the permission of that later entry.
+pub func:execute_script_with_compilation = Value(Session->:s, string:label, string:text, Diagnostic->:d) never fails {
+    pass raw session_entry(s, label, text, true, d);
+};
+
+func:session_entry = Value(Session->:s, string:label, string:text, bool:allow, Diagnostic->:d) never fails {
     int64:index = raw register_script(@s.program, label, text, true, d);
     if (index < 0i64) { pass EMPTY_COMPLETION; }
     ExecutionTrace:trace = raw branch_trace(0i64);
     pass raw run_registered(@s.program.code, @s.program.sources, @s.program.heap, index, PLAIN_ENTRY,
-        @s.program.receiver, @s.program.builtins, false, false, d, @trace, @s.globals);
+        @s.program.receiver, @s.program.builtins, allow, false, d, @trace, @s.globals);
 };
 
 // Native multi-script entry. Constants of every script, the global
@@ -1249,9 +1242,9 @@ func:run_program = Value(Program->:p, int64:index, string:input, bool:runner, Di
 };
 
 func:run_registered = Value(CodeTable->:units, List<Source>->:sources, Heap->:h, int64:index,
-    Entry:init, Value->:receiver, Intrinsics->:builtins, bool:shell, bool:print_result,
+    Entry:init, Value->:receiver, Intrinsics->:builtins, bool:allow, bool:print_result,
     Diagnostic->:d, ExecutionTrace->:trace, GlobalTable->?:globals) never fails {
-    Registry:table = Registry{ code: units, sources: sources, allow_compilation: shell };
+    Registry:table = Registry{ code: units, sources: sources, allow_compilation: allow };
     Dispatch:code = Dispatch{ program: @table, single: NIL };
     if ((<-receiver).kind == ValueKind.Undefined) {
         VmRoots:vm = raw new_vm_roots(1i64);

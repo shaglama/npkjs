@@ -1,0 +1,33 @@
+mod:roots;
+
+use "../code/chunk.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/slots.npk".*;
+use "../syntax/tokens.npk".*;
+use "../value/value.npk".*;
+
+// A write to a spelling absent from the entry plan promotes the
+// fallback cell, leaving the rest of the activation collectible. Each
+// name points into a retained source. The parallel realm root is at i+1.
+#[derive(Copy)]
+pub struct:AddedName = { int64:source; int64:hash; Token:token; };
+
+// Realm entry zero holds the script's global receiver once needed.
+// Subsequent entries root individual cells added by eval in the
+// shell. Session globals instead belong to the program root scope.
+pub struct:VmRoots = {
+    List<Value>:operands;
+    List<Value>:realms;
+    List<AddedName>:added;
+};
+
+pub func:new_vm_roots = VmRoots(int64:peak) never fails {
+    pass VmRoots{ operands: raw list_init::<Value>(peak), realms: raw list_init::<Value>(1i64),
+        added: raw list_init::<AddedName>(1i64) };
+};
+
+pub func:collect_vm = bool(Heap->:h, Chunk->:c, VmRoots->:vm) never fails {
+    RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+        operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+    pass raw collect_heap(h, views);
+};
