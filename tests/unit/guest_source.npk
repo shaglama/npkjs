@@ -1,0 +1,280 @@
+mod:guest_source;
+
+use "../../src/contracts.npk".*;
+use "../../src/work.npk".*;
+use "../../src/driver/diagnostics.npk".*;
+use "../../src/code/program.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/utf16.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/vm/run.npk".*;
+
+func:guest = Value(Program->:p, fixed uint16[]:units) never fails {
+    HeapHandle:ref = (raw intern_string(@p.heap, NO_ROOTS, units)) ??! Unreachable;
+    pass (raw reference_value(ValueKind.String, ref)) ??! Unreachable;
+};
+
+func:clean = bool(Program->:p) never fails {
+    pass p.heap.records.count == 0i64 && raw verify_heap(@p.heap) && raw close_program(p)
+        && p.heap.roots.count == 0i64 && !(raw scope_active(@p.heap)) && !p.heap.alloc.invalid
+        && raw collect_heap(@p.heap, NO_ROOTS) && p.heap.live == 0i64 && p.heap.aux_bytes == 0i64
+        && raw verify_heap(@p.heap);
+};
+
+func:lone = int32(bool:stress, uint16:surrogate) never fails {
+    Program:p = (raw new_program(8192i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    uint16[3]:text = [39u16, surrogate, 39u16];
+    Diagnostic:d = raw no_error();
+    Value:input = raw guest(@p, text[0i64...3i64]);
+    int64:index = raw add_guest_script(@p, "guest", input, @d);
+    if (index != 0i64 || d.code != OK || !(raw collect_heap(@p.heap, NO_ROOTS))
+        || raw valid_value(@p.heap, input)) { pass 1i32; }
+    Value:v = raw execute_program(@p, index, "", @d);
+    if (d.code != OK || v.kind != ValueKind.String || (raw unit_count(@p.heap, v.handle)) != 1i64
+        || (raw unit_at(@p.heap, v.handle, 0i64)) != (surrogate => int64)) { pass 2i32; }
+    text[0i64] = 97u16;
+    text[2i64] = 98u16;
+    input = raw guest(@p, text[0i64...3i64]);
+    if ((raw add_guest_script(@p, "bad", input, @d)) != -1i64 || d.code != SYNTAX
+        || d.offset != 1i64 || p.code.units.count != 1i64 || !(raw clean(@p))) { pass 3i32; }
+    pass 0i32;
+};
+
+func:from_text = Value(Program->:p, string:s) never fails {
+    HeapHandle:ref = (raw intern_utf8(@p.heap, NO_ROOTS, s)) ??! Unreachable;
+    pass (raw reference_value(ValueKind.String, ref)) ??! Unreachable;
+};
+
+// Non-ASCII units whose low bytes look like a backtick, a backslash
+// or a newline must stay intact. Decode one raw pair, a lone high
+// surrogate and an escaped low surrogate. Only the CRLF normalizes.
+func:template = int32(bool:stress) never fails {
+    Program:p = (raw new_program(16384i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    uint16[17]:text = [96u16, 352u16, 348u16, 266u16, 0u16, 55357u16, 56832u16, 13u16, 10u16,
+        55296u16, 92u16, 117u16, 100u16, 99u16, 48u16, 48u16, 96u16];
+    uint16[9]:expected = [352u16, 348u16, 266u16, 0u16, 55357u16, 56832u16, 10u16, 55296u16, 56320u16];
+    Diagnostic:d = raw no_error();
+    Value:input = raw guest(@p, text[0i64...text.len]);
+    int64:index = raw add_guest_script(@p, "template", input, @d);
+    if (d.code != OK || index != 0i64 || p.sources[index].starts.count != 2i64
+        || p.sources[index].starts[1i64] != 9i64) { pass 4i32; }
+    Value:v = raw execute_program(@p, index, "", @d);
+    if (d.code != OK || (raw unit_count(@p.heap, v.handle)) != expected.len) { pass 5i32; }
+    for (int64:i in 0i64...expected.len) {
+        if ((raw unit_at(@p.heap, v.handle, i)) != (expected[i] => int64)) { pass 6i32; }
+    }
+    if (!(raw clean(@p))) { pass 7i32; }
+    pass 0i32;
+};
+
+func:names = int32(bool:stress) never fails {
+    Program:p = (raw new_program(16384i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    string:text = "/*π*/ let 𐐀π=1_2; \\u{10400}π + (0x1_en===30n ? 3.0e1 : 0)";
+    Value:input = raw from_text(@p, text);
+    int64:index = raw add_guest_script(@p, "names", input, @d);
+    Value:v = raw execute_program(@p, index, "", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64) { pass 8i32; }
+    input = raw from_text(@p, "'use strict';\nwith(x){}");
+    if ((raw add_guest_script(@p, "strict", input, @d)) != -1i64 || d.code != SYNTAX
+        || d.source != 0i32 || d.offset != 14i64) { pass 9i32; }
+    d = raw no_error();
+    input = raw from_text(@p, "let 𐐀=1;\r\n'😀';\\uD800");
+    if ((raw add_guest_script(@p, "escape", input, @d)) != -1i64 || d.code != SYNTAX
+        || d.offset != 16i64 || p.sources.count != 1i64) { pass 10i32; }
+    d = raw no_error();
+    input = raw from_text(@p, "");
+    index = raw add_guest_script(@p, "empty", input, @d);
+    v = raw execute_program(@p, index, "", @d);
+    if (d.code != OK || index != 1i64 || v.kind != ValueKind.Undefined || !(raw clean(@p))) { pass 11i32; }
+    pass 0i32;
+};
+
+// Render a UTF-16 guest frame and a UTF-8 file frame after closing
+// the code table and collecting the original string and all constants.
+func:mixed = int32(bool:stress) never fails {
+    Program:p = (raw new_program(32768i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    Value:input = raw from_text(@p, "function 𐐀π(){\r\n  '😀';missing\r\n}\r\n\\u{10400}π");
+    int64:a = raw add_guest_script(@p, "guest", input, @d);
+    discard(raw execute_program(@p, a, "", @d));
+    int64:b = raw add_script(@p, "file.js", "var imported;\nimported()", @d);
+    discard(raw execute_program(@p, b, "imported", @d));
+    if (d.code != UNCAUGHT || d.guest != GuestError.Reference || d.source != p.sources[a].id
+        || d.offset != 24i64 || !(raw clean(@p))) { pass 12i32; }
+    string:actual = (raw program_json(@p.sources, raw guest_category(d.guest), @d)) ?? "";
+    string:expected = "{\"phase\":\"runtime\",\"code\":1,\"category\":\"ReferenceError\","
+        + "\"message\":\"name is not defined\",\"source\":\"guest\",\"offset\":24,\"line\":2,\"column\":8,"
+        + "\"frames\":[{\"function\":\"𐐀π\",\"source\":\"guest\",\"offset\":24,\"end\":31,\"line\":2,\"column\":8},"
+        + "{\"function\":\"<script>\",\"source\":\"file.js\",\"offset\":22,\"end\":23,\"line\":2,\"column\":9}],"
+        + "\"truncated\":false}\n";
+    if (!string_equals(actual, expected)) { pass 13i32; }
+    pass 0i32;
+};
+
+func:caller = int32(bool:stress) never fails {
+    Program:p = (raw new_program(16384i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    int64:a = raw add_script(@p, "file.js", "function f(){throw 3}f", @d);
+    discard(raw execute_program(@p, a, "", @d));
+    Value:input = raw from_text(@p, "var \\u{10400};\u{2028}'π';𐐀()");
+    int64:b = raw add_guest_script(@p, "caller", input, @d);
+    discard(raw execute_program(@p, b, "𐐀", @d));
+    if (d.code != UNCAUGHT || d.guest != GuestError.Thrown || d.trace.sites.count != 2i64
+        || d.trace.sites[1i64].source != p.sources[b].id || d.trace.sites[1i64].lo != 21i64
+        || p.sources[b].starts.count != 2i64 || p.sources[b].starts[1i64] != 15i64
+        || !(raw clean(@p))) { pass 14i32; }
+    pass 0i32;
+};
+
+// The VM constructs a script by concatenating a lone surrogate into
+// a quoted literal. Compile that exact result and hand its function to
+// a third script. A display conversion would change the answer to zero.
+func:generated = int32(bool:stress) never fails {
+    Program:p = (raw new_program(32768i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    string:make = "\"function test(x){return x==='\"+'\\uD800'+\"'?42:0}test\"";
+    int64:a = raw add_script(@p, "make.js", make, @d);
+    Value:s = raw execute_program(@p, a, "", @d);
+    if (d.code != OK || s.kind != ValueKind.String) { pass 26i32; }
+    int64:b = raw add_guest_script(@p, "generated", s, @d);
+    Value:fn = raw execute_program(@p, b, "", @d);
+    if (d.code != OK || b != 1i64 || (raw closure_of(@p.heap, fn)) == NIL) { pass 27i32; }
+    int64:c = raw add_script(@p, "call.js", "var imported;imported('\\uD800')", @d);
+    if (!(raw collect_heap(@p.heap, NO_ROOTS))) { pass 28i32; }
+    Value:v = raw execute_program(@p, c, "imported", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64 || !(raw clean(@p))) { pass 29i32; }
+    pass 0i32;
+};
+
+// Every UTF-16 unit in order. Escape only the four ASCII delimiters
+// of this quoted literal. Pad to exactly one MiB of UTF-16 source.
+func:all_units = int32(bool:stress) never fails {
+    Program:p = (raw new_program(4194304i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    int64:max_units = MAX_SOURCE / 2i64;
+    List<uint16>:text = raw list_init::<uint16>(max_units + 1i64);
+    drop list_push(@text, 39u16);
+    for (int64:i in 0i64...65536i64) {
+        uint16:u = i =>! uint16;
+        if (i == 39i64 || i == 92i64 || i == 10i64 || i == 13i64) {
+            drop list_push(@text, 92u16);
+            if (i == 10i64) { u = 110u16; }
+            if (i == 13i64) { u = 114u16; }
+        }
+        drop list_push(@text, u);
+    }
+    drop list_push(@text, 39u16);
+    while (text.count <= max_units) decreases max_units + 1i64 - text.count {
+        drop list_push(@text, 32u16);
+    }
+    Diagnostic:d = raw no_error();
+    Value:input = raw guest(@p, text[0i64...text.count]);
+    int64:before = p.heap.work.used;
+    if ((raw add_guest_script(@p, "large", input, @d)) != -1i64 || d.code != LIMIT_ERROR
+        || p.heap.work.used != before || p.sources.count != 0i64) { pass 15i32; }
+    d = raw no_error();
+    input = raw guest(@p, text[0i64...max_units]);
+    int64:index = raw add_guest_script(@p, "all", input, @d);
+    if (index != 0i64 || d.code != OK) { pass 16i32; }
+    Value:v = raw execute_program(@p, index, "", @d);
+    if (d.code != OK || (raw unit_count(@p.heap, v.handle)) != 65536i64) { pass 17i32; }
+    for (int64:i in 0i64...65536i64) {
+        if ((raw unit_at(@p.heap, v.handle, i)) != i) { pass 18i32; }
+    }
+    if (!(raw clean(@p))) { pass 19i32; }
+    pass 0i32;
+};
+
+// Charge 11 source units and six literal units. Refuse either literal
+// reservation or growth of the scoped root vector. A failed attempt
+// never publishes partial code and can be retried on the same heap.
+func:retry = int32(bool:stress, int64:budget, int64:failure) never fails {
+    Program:p = (raw new_program(8192i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    Value:input = raw from_text(@p, "'one';'two'");
+    int64:before = p.heap.alloc.requests;
+    p.heap.work = raw new_work(budget);
+    if (failure > 0i64) { p.heap.alloc.fail_at = before + failure; }
+    int64:index = raw add_guest_script(@p, "two", input, @d);
+    if (budget < 17i64 || failure > 0i64) {
+        if (index != -1i64 || d.code != LIMIT_ERROR || p.sources.count != 0i64 || p.code.units.count != 0i64
+            || p.heap.roots.count != 0i64 || !(raw collect_heap(@p.heap, NO_ROOTS))
+            || p.heap.live != 0i64 || !(raw verify_heap(@p.heap))
+            || (is (failure > 0i64) : p.heap.alloc.requests != before + failure : !p.heap.work.denied)) {
+            pass 20i32;
+        }
+        p.heap.alloc.fail_at = 0i64;
+        p.heap.work = raw new_work(DEFAULT_WORK_LIMIT);
+        d = raw no_error();
+        input = raw from_text(@p, "'one';'two'");
+        index = raw add_guest_script(@p, "retry", input, @d);
+    } else if (p.heap.work.used != 17i64 || p.heap.alloc.requests != before + 3i64) { pass 21i32; }
+    p.heap.work = raw new_work(DEFAULT_WORK_LIMIT);
+    Value:v = raw execute_program(@p, index, "", @d);
+    if (d.code != OK || index != 0i64 || v.kind != ValueKind.String
+        || !string_equals((raw to_utf8(@p.heap, v.handle, Utf8Policy.Strict)) ?? "", "two")
+        || !(raw clean(@p))) { pass 22i32; }
+    pass 0i32;
+};
+
+// An encoded surrogate is invalid on the file path. A stale handle
+// and a non-string input are both native host errors.
+func:invalid_input = int32() never fails {
+    Program:p = (raw new_program(8192i64)) ??! Unreachable;
+    buffer:buf = buffer_new(5i64);
+    buf[0i64] = 39u8;
+    buf[1i64] = 237u8;
+    buf[2i64] = 160u8;
+    buf[3i64] = 128u8;
+    buf[4i64] = 39u8;
+    Diagnostic:d = raw no_error();
+    string:bad = string_from_bytes(buf.ptr, buf.len);
+    if ((raw add_script(@p, "bad", bad, @d)) != -1i64 || d.code != IO_ERROR || d.offset != 1i64) { pass 23i32; }
+    d = raw no_error();
+    if ((raw add_guest_script(@p, "wrong", JS_NULL, @d)) != -1i64 || d.code != INTERNAL) { pass 24i32; }
+    d = raw no_error();
+    Value:input = raw from_text(@p, "1");
+    if (!(raw collect_heap(@p.heap, NO_ROOTS)) || (raw add_guest_script(@p, "stale", input, @d)) != -1i64
+        || d.code != INTERNAL || p.sources.count != 0i64 || !(raw clean(@p))) { pass 25i32; }
+    pass 0i32;
+};
+
+pub func:check_guest_source = int32() never fails {
+    for (int64:mode in 0i64...2i64) {
+        int32:status = raw lone(mode != 0i64, 55296u16);
+        if (status != 0i32) { pass status; }
+        status = raw lone(mode != 0i64, 57343u16);
+        if (status != 0i32) { pass status; }
+        status = raw template(mode != 0i64);
+        if (status != 0i32) { pass status; }
+        status = raw names(mode != 0i64);
+        if (status != 0i32) { pass status; }
+        status = raw mixed(mode != 0i64);
+        if (status != 0i32) { pass status; }
+        status = raw caller(mode != 0i64);
+        if (status != 0i32) { pass status; }
+        for (int64:i in 0i64...19i64) {
+            status = raw retry(mode != 0i64, i, 0i64);
+            if (status != 0i32) { pass status; }
+        }
+        for (int64:i in 1i64...4i64) {
+            status = raw retry(mode != 0i64, 17i64, i);
+            if (status != 0i32) { pass status; }
+        }
+        status = raw generated(mode != 0i64);
+        if (status != 0i32) { pass status; }
+        status = raw all_units(mode != 0i64);
+        if (status != 0i32) { pass status; }
+    }
+    pass raw invalid_input();
+};

@@ -1,5 +1,6 @@
 mod:operators;
 
+use "../source/view.npk".*;
 use "./tokens.npk".*;
 use "./scan.npk".*;
 
@@ -10,7 +11,7 @@ pub fixed int64:SEQUENCE = 1i64;
 pub fixed int64:ASSIGNMENT = 2i64;
 pub fixed int64:CONDITIONAL = 3i64;
 
-pub func:precedence = int64(string:s, Token:op) never fails {
+pub func:precedence = int64(SourceView->:s, Token:op) never fails {
     Kind:k = op.kind;
     if (k == Kind.Comma) { pass SEQUENCE; }
     if (k == Kind.Assign || k == Kind.PlusAssign || k == Kind.MinusAssign
@@ -41,7 +42,7 @@ pub func:mixed_logical = bool(Kind:a, Kind:b) never fails {
         || (b == Kind.Coalesce && (a == Kind.Or || a == Kind.And));
 };
 
-pub func:unary_operator = bool(string:s, Token:op) never fails {
+pub func:unary_operator = bool(SourceView->:s, Token:op) never fails {
     pass op.kind == Kind.Plus || op.kind == Kind.Minus || op.kind == Kind.BitNot
         || op.kind == Kind.Not || raw is_word(s, op, "typeof") || raw is_word(s, op, "void")
         || raw is_word(s, op, "delete");

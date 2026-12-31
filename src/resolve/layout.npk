@@ -1,5 +1,6 @@
 mod:layout;
 
+use "../source/view.npk".*;
 use "../syntax/tokens.npk".*;
 use "../syntax/scan.npk".*;
 
@@ -163,7 +164,7 @@ pub func:name_hash = int64(string:w) never fails {
 
 // Return the matching bucket or the first free bucket. Inputs are the
 // original source and a decoded identifier. A hash hit is never identity.
-pub func:binding_bucket = int64(Plan->:q, string:s, int64:owner, string:w, int64:h) never fails {
+pub func:binding_bucket = int64(Plan->:q, SourceView->:s, int64:owner, string:w, int64:h) never fails {
     int64:start = (h + 1000000007i64 * owner) % 2147483647i64;
     for (int64:j in 0i64...q.index.count) {
         int64:k = (start + j) % q.index.count;
@@ -177,7 +178,7 @@ pub func:binding_bucket = int64(Plan->:q, string:s, int64:owner, string:w, int64
 
 // The fallback is needed even for a dynamic reference. It can name a
 // captured binding, an implicit arguments object or an absent global.
-pub func:lexical_name = int64(Plan->:q, string:s, int64:start, string:w) never fails {
+pub func:lexical_name = int64(Plan->:q, SourceView->:s, int64:start, string:w) never fails {
     int64:h = raw name_hash(w);
     int64:owner = start;
     while (owner >= 0i64) decreases owner {
@@ -198,7 +199,8 @@ pub func:crosses_with = bool(Plan->:q, int64:scope, int64:id) never fails {
 };
 
 pub func:resolve_name = int64(Plan->:q, string:s, int64:start, string:w) never fails {
-    int64:id = raw lexical_name(q, s, start, w);
+    SourceView:input = raw byte_view(string_bytes(s));
+    int64:id = raw lexical_name(q, @input, start, w);
     pass is (raw crosses_with(q, start, id)) : DYNAMIC_NAME : id;
 };
 

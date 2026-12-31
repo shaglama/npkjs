@@ -1,0 +1,45 @@
+mod:view;
+
+use "./decode.npk".*;
+
+// Borrow exactly one original spelling for a compiler pass. All lengths,
+// advances and spans stay in the source's native offsets, including EOF.
+pub struct:SourceView = {
+    fixed uint8[]:bytes;
+    fixed uint16[]?:units;
+    int64:len;
+};
+
+pub func:byte_view = SourceView(fixed uint8[]:bytes) never fails {
+    pass SourceView{ bytes: bytes, units: NIL, len: bytes.len };
+};
+
+pub func:unit_view = SourceView(List<uint16>->:units) never fails {
+    pass SourceView{ bytes: string_bytes(""), units: (<-units)[0i64...units.count], len: units.count };
+};
+
+// Lookahead for ASCII grammar only. A non-ASCII code unit must never
+// match a delimiter, a digit or NUL through its low byte.
+pub func:ascii_at = uint8(SourceView->:s, int64:i) never fails {
+    if (s.units == NIL) { pass s.bytes[i]; }
+    fixed uint16[]:units = s.units ??! Unreachable;
+    pass is (units[i] < 128u16) : units[i] =>! uint8 : 128u8;
+};
+
+pub func:source_point = Point(SourceView->:s, int64:i) never fails {
+    if (s.units == NIL) { pass raw read_utf8(s.bytes, i); }
+    pass raw read_utf16(s.units ??! Unreachable, i);
+};
+
+// Numbers and the raw strict directive use only ASCII. Extract those
+// spans on demand, leaving all other source in its original storage.
+pub func:ascii_text = string(SourceView->:s, int64:lo, int64:hi) never fails {
+    if (s.units == NIL) { pass string_slice(string_from_bytes(s.bytes.ptr, s.bytes.len), lo, hi) ?| ""; }
+    buffer:buf = buffer_new(hi - lo);
+    for (int64:i in lo...hi) {
+        uint8:b = raw ascii_at(s, i);
+        if (b >= 128u8) { pass ""; }
+        buf[i - lo] = b;
+    }
+    pass string_slice(string_from_bytes(buf.ptr, buf.len), 0i64, buf.len) ?| "";
+};

@@ -1,5 +1,6 @@
 mod:parse;
 
+use "../source/view.npk".*;
 use "../contracts.npk".*;
 use "./tokens.npk".*;
 use "./scan.npk".*;
@@ -11,7 +12,7 @@ use "./bindings.npk".*;
 use "./declarations.npk".*;
 use "./control.npk".*;
 
-func:condition = int64(Script->:p, string:s) never fails {
+func:condition = int64(Script->:p, SourceView->:s) never fails {
     if (!(raw expect(p, s, Kind.LParen, Goal.RegExp, "expected '('"))) { pass -1i64; }
     int64:test = raw value_expr(p, s, SEQUENCE, true);
     if (!(raw expect(p, s, Kind.RParen, Goal.RegExp, "expected ')'"))) { pass -1i64; }
@@ -20,7 +21,7 @@ func:condition = int64(Script->:p, string:s) never fails {
 
 // A brace ending a statement is followed by a possible new statement.
 // A function expression returns to the lexical goal of its caller.
-func:block = int64(Script->:p, string:s, Control:ctx, int64:depth, bool:directives, Goal:after) never fails {
+func:block = int64(Script->:p, SourceView->:s, Control:ctx, int64:depth, bool:directives, Goal:after) never fails {
     Token:t = p.look;
     if (!(raw expect(p, s, Kind.LBrace, Goal.RegExp, "expected '{'"))) { pass -1i64; }
     int64:body = raw statement_list(p, s, ctx, depth + 1i64, directives, false);
@@ -28,7 +29,7 @@ func:block = int64(Script->:p, string:s, Control:ctx, int64:depth, bool:directiv
     pass raw statement_node(p, Stmt.Block, t, body, -1i64, -1i64);
 };
 
-pub func:ordinary_function = int64(Script->:p, string:s, int64:depth, bool:declaration, Goal:after) never fails {
+pub func:ordinary_function = int64(Script->:p, SourceView->:s, int64:depth, bool:declaration, Goal:after) never fails {
     Token:t = p.look;
     drop advance(p, s, Goal.Div);
     if (p.look.kind == Kind.Star) {
@@ -69,7 +70,7 @@ pub func:ordinary_function = int64(Script->:p, string:s, int64:depth, bool:decla
 
 // Keep the enclosing lexical goal and In flag for a concise body.
 // A block, like any function body, starts fresh label and loop state.
-pub func:arrow_body = int64(Script->:p, string:s, int64:params, int64:depth, Goal:after, bool:allow_in) never fails {
+pub func:arrow_body = int64(Script->:p, SourceView->:s, int64:params, int64:depth, Goal:after, bool:allow_in) never fails {
     Token:t = p.look;
     drop advance(p, s, Goal.RegExp);
     bool:inherited = p.strict;
@@ -99,7 +100,7 @@ pub func:arrow_body = int64(Script->:p, string:s, int64:params, int64:depth, Goa
     pass fn;
 };
 
-func:branch = int64(Script->:p, string:s, Control:ctx, int64:depth) never fails {
+func:branch = int64(Script->:p, SourceView->:s, Control:ctx, int64:depth) never fails {
     Token:t = p.look;
     bool:scope = raw is_word(s, t, "with");
     if (scope && p.strict) {
@@ -118,7 +119,7 @@ func:branch = int64(Script->:p, string:s, Control:ctx, int64:depth) never fails 
     pass raw statement_node(p, kind, t, test, yes, no);
 };
 
-func:while_loop = int64(Script->:p, string:s, Control:ctx, int64:depth) never fails {
+func:while_loop = int64(Script->:p, SourceView->:s, Control:ctx, int64:depth) never fails {
     Token:t = p.look;
     ctx.loops += 1i64;
     drop advance(p, s, Goal.RegExp);
@@ -140,7 +141,7 @@ func:while_loop = int64(Script->:p, string:s, Control:ctx, int64:depth) never fa
     pass raw statement_node(p, Stmt.DoWhile, t, test, body, -1i64);
 };
 
-func:for_loop = int64(Script->:p, string:s, Control:ctx, int64:depth) never fails {
+func:for_loop = int64(Script->:p, SourceView->:s, Control:ctx, int64:depth) never fails {
     Token:t = p.look;
     ctx.loops += 1i64;
     drop advance(p, s, Goal.Div);
@@ -192,11 +193,11 @@ func:for_loop = int64(Script->:p, string:s, Control:ctx, int64:depth) never fail
     pass raw statement_node(p, Stmt.For, t, header, body, -1i64);
 };
 
-func:clause_start = bool(string:s, Token:t) never fails {
+func:clause_start = bool(SourceView->:s, Token:t) never fails {
     pass raw is_word(s, t, "case") || raw is_word(s, t, "default");
 };
 
-func:selection = int64(Script->:p, string:s, Control:ctx, int64:depth) never fails {
+func:selection = int64(Script->:p, SourceView->:s, Control:ctx, int64:depth) never fails {
     Token:t = p.look;
     drop advance(p, s, Goal.Div);
     int64:test = raw condition(p, s);
@@ -222,7 +223,7 @@ func:selection = int64(Script->:p, string:s, Control:ctx, int64:depth) never fai
     pass raw statement_node(p, Stmt.Switch, t, test, clauses.first, -1i64);
 };
 
-func:try_stmt = int64(Script->:p, string:s, Control:ctx, int64:depth) never fails {
+func:try_stmt = int64(Script->:p, SourceView->:s, Control:ctx, int64:depth) never fails {
     Token:t = p.look;
     drop advance(p, s, Goal.Div);
     int64:body = raw block(p, s, ctx, depth, false, Goal.RegExp);
@@ -251,7 +252,7 @@ func:try_stmt = int64(Script->:p, string:s, Control:ctx, int64:depth) never fail
     pass raw statement_node(p, Stmt.Try, t, body, handler, cleanup);
 };
 
-func:labelled = int64(Script->:p, string:s, Control:ctx, int64:depth) never fails {
+func:labelled = int64(Script->:p, SourceView->:s, Control:ctx, int64:depth) never fails {
     int64:base = p.labels.count;
     drop push_labels(p, s, ctx, depth);
     int64:body = raw statement(p, s, ctx, depth + p.labels.count - base, false);
@@ -264,7 +265,7 @@ func:labelled = int64(Script->:p, string:s, Control:ctx, int64:depth) never fail
     pass body;
 };
 
-func:statement = int64(Script->:p, string:s, Control:ctx, int64:depth, bool:allow_decl) never fails {
+func:statement = int64(Script->:p, SourceView->:s, Control:ctx, int64:depth, bool:allow_decl) never fails {
     int64:saved = p.statement_depth;
     p.statement_depth = depth;
     int64:id = raw parse_statement(p, s, ctx, depth, allow_decl);
@@ -272,7 +273,7 @@ func:statement = int64(Script->:p, string:s, Control:ctx, int64:depth, bool:allo
     pass id;
 };
 
-func:parse_statement = int64(Script->:p, string:s, Control:ctx, int64:depth, bool:allow_decl) never fails {
+func:parse_statement = int64(Script->:p, SourceView->:s, Control:ctx, int64:depth, bool:allow_decl) never fails {
     if (p.diag.code != OK) { pass -1i64; }
     Token:t = p.look;
     if (depth > MAX_DEPTH) {
@@ -301,7 +302,7 @@ func:parse_statement = int64(Script->:p, string:s, Control:ctx, int64:depth, boo
     if (decl && !allow_decl && raw is_word(s, t, "let")) {
         // In a single-statement position a bare let can be a reference.
         // The lookahead restriction on "let [" still applies.
-        decl = (raw scan_token(s, t.hi, Goal.Div)).kind == Kind.LBracket;
+        decl = (raw scan_view(s, t.hi, Goal.Div)).kind == Kind.LBracket;
     }
     if (decl || raw is_word(s, t, "function")) {
         if (!allow_decl && !(raw is_word(s, t, "var"))) {
@@ -323,12 +324,12 @@ func:parse_statement = int64(Script->:p, string:s, Control:ctx, int64:depth, boo
     pass raw statement_node(p, Stmt.Expression, t, value, -1i64, -1i64);
 };
 
-func:directive = bool(Script->:p, string:s, Statement:stmt, bool:non_simple) never fails {
+func:directive = bool(Script->:p, SourceView->:s, Statement:stmt, bool:non_simple) never fails {
     if (stmt.kind != Stmt.Expression || stmt.token.kind != Kind.Quoted) { pass false; }
     Node:n = p.nodes[stmt.a];
     if (n.kind != Expr.Text || n.token.lo != stmt.token.lo) { pass false; }
     if (!n.token.escaped && n.token.hi - n.token.lo == 12i64) {
-        string:text = string_slice(s, n.token.lo + 1i64, n.token.hi - 1i64) ?| "";
+        string:text = raw ascii_text(s, n.token.lo + 1i64, n.token.hi - 1i64);
         if (string_equals(text, "use strict")) {
             if (non_simple) {
                 drop diagnose(@p.diag, SYNTAX, n.token.lo, "strict directive with non-simple parameters");
@@ -339,7 +340,7 @@ func:directive = bool(Script->:p, string:s, Statement:stmt, bool:non_simple) nev
     pass true;
 };
 
-func:statement_list = int64(Script->:p, string:s, Control:ctx, int64:depth,
+func:statement_list = int64(Script->:p, SourceView->:s, Control:ctx, int64:depth,
     bool:directives, bool:clauses) never fails {
     int64:start = p.nodes.count;
     bool:inherited = p.strict;
@@ -358,7 +359,7 @@ func:statement_list = int64(Script->:p, string:s, Control:ctx, int64:depth,
     pass body.first;
 };
 
-pub func:parse_script = NIL(Script->:p, string:s) never fails {
+pub func:parse_source = NIL(Script->:p, SourceView->:s) never fails {
     drop advance(p, s, Goal.HashbangOrRegExp);
     Control:ctx = raw context(p, false);
     p.body = raw statement_list(p, s, ctx, 0i64, true, false);
@@ -377,4 +378,9 @@ pub func:parse_script = NIL(Script->:p, string:s) never fails {
         id = stmt.next;
     }
     pass NIL;
+};
+
+pub func:parse_script = NIL(Script->:p, string:s) never fails {
+    SourceView:input = raw byte_view(string_bytes(s));
+    pass raw parse_source(p, @input);
 };

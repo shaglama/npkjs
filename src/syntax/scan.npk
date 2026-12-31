@@ -1,5 +1,6 @@
 mod:scan;
 
+use "../source/view.npk".*;
 use "../source/decode.npk".*;
 use "./identifier.npk".*;
 use "./tokens.npk".*;
@@ -9,14 +10,14 @@ use "./digits.npk".*;
 use "./escape.npk".*;
 use "./numeric.npk".*;
 
-func:scan_name = Token(string:s, int64:lo) never fails {
+func:scan_name = Token(SourceView->:s, int64:lo) never fails {
     Token:t = raw token(Kind.Name, lo, lo);
     int64:start = lo;
-    if (s.ptr[lo] == 35u8) { t.kind = Kind.PrivateName; start += 1i64; }
+    if ((raw ascii_at(s, lo)) == 35u8) { t.kind = Kind.PrivateName; start += 1i64; }
     int64:i = start;
     while (i < s.len) decreases s.len - i {
-        bool:escaped = s.ptr[i] == 92u8;
-        Point:cp = is (escaped) : raw unicode_escape(s, i) : raw from_utf8(s, i);
+        bool:escaped = (raw ascii_at(s, i)) == 92u8;
+        Point:cp = is (escaped) : raw unicode_escape(s, i) : raw source_point(s, i);
         bool:valid = is (i == start) : raw id_start(cp.value) : raw id_part(cp.value);
         if (!valid) {
             if (escaped) { pass raw token(Kind.BadEscape, i, i + 1i64); }
@@ -27,7 +28,7 @@ func:scan_name = Token(string:s, int64:lo) never fails {
     }
     if (i == start) {
         int64:hi = start;
-        if (lo == start) { hi = lo + (raw from_utf8(s, lo)).width; }
+        if (lo == start) { hi = lo + (raw source_point(s, lo)).width; }
         pass raw token(Kind.BadStart, lo, hi);
     }
     t.hi = i;
@@ -36,25 +37,25 @@ func:scan_name = Token(string:s, int64:lo) never fails {
 
 // The raw span and the decoded value have different uses. A contextual
 // keyword must be literal, while property lookup uses its decoded spelling.
-pub func:name_value = string(string:s, Token:t) never fails {
-    if (t.escaped) { pass raw decode_name(s, t.lo, t.hi); }
-    pass string_slice(s, t.lo, t.hi) ?| "";
+pub func:name_value = string(SourceView->:s, Token:t) never fails {
+    if (t.escaped || s.units != NIL) { pass raw decode_name(s, t.lo, t.hi); }
+    pass string_slice(string_from_bytes(s.bytes.ptr, s.bytes.len), t.lo, t.hi) ?| "";
 };
 
-pub func:is_word = bool(string:s, Token:t, string:word) never fails {
+pub func:is_word = bool(SourceView->:s, Token:t, string:word) never fails {
     if (t.kind != Kind.Name || t.escaped || t.hi - t.lo != word.len) { pass false; }
     for (int64:i in 0i64...word.len) {
-        if (s.ptr[t.lo + i] != word.ptr[i]) { pass false; }
+        if ((raw ascii_at(s, t.lo + i)) != word.ptr[i]) { pass false; }
     }
     pass true;
 };
 
-func:scan_body = Token(string:s, int64:lo, Goal:goal) never fails {
+func:scan_body = Token(SourceView->:s, int64:lo, Goal:goal) never fails {
     if (lo == s.len) { pass raw token(Kind.Eof, lo, lo); }
-    uint8:b = s.ptr[lo];
+    uint8:b = raw ascii_at(s, lo);
     if (b == 34u8 || b == 39u8) { pass raw quoted_literal(s, lo); }
-    if (raw digit(b) || (b == 46u8 && lo + 1i64 < s.len && raw digit(s.ptr[lo + 1i64]))) {
-        pass raw numeric_literal(s, lo);
+    if (raw digit(b) || (b == 46u8 && lo + 1i64 < s.len && raw digit(raw ascii_at(s, lo + 1i64)))) {
+        pass raw scan_number(s, lo);
     }
     if (b >= 128u8 || b == 35u8 || b == 92u8 || raw id_start(b => int64)) {
         pass raw scan_name(s, lo);
@@ -71,16 +72,16 @@ func:scan_body = Token(string:s, int64:lo, Goal:goal) never fails {
 
 // Consume comments only at token boundaries. A block comment containing
 // a line break has the same effect as a line break before the next token.
-pub func:scan_token = Token(string:s, int64:from, Goal:goal) never fails {
+pub func:scan_view = Token(SourceView->:s, int64:from, Goal:goal) never fails {
     int64:i = from;
     bool:line = false;
     while (i < s.len) decreases s.len - i {
-        Point:cp = raw from_utf8(s, i);
+        Point:cp = raw source_point(s, i);
         if (raw line_break(cp.value)) { line = true; i += cp.width; continue; }
         if (raw js_space(cp.value)) { i += cp.width; continue; }
         if (i + 1i64 >= s.len) { break; }
-        uint8:b = s.ptr[i];
-        uint8:c = s.ptr[i + 1i64];
+        uint8:b = raw ascii_at(s, i);
+        uint8:c = raw ascii_at(s, i + 1i64);
         bool:hashbang = b == 35u8 && c == 33u8;
         if (hashbang && i == 0i64 && goal != Goal.HashbangOrRegExp) { break; }
         if (hashbang && i != 0i64) { pass raw token(Kind.LateHashbang, i, i + 2i64); }
@@ -90,12 +91,12 @@ pub func:scan_token = Token(string:s, int64:from, Goal:goal) never fails {
         i += 2i64;
         bool:closed = false;
         while (i < s.len) decreases s.len - i {
-            if (block && s.ptr[i] == 42u8 && i + 1i64 < s.len && s.ptr[i + 1i64] == 47u8) {
+            if (block && (raw ascii_at(s, i)) == 42u8 && i + 1i64 < s.len && (raw ascii_at(s, i + 1i64)) == 47u8) {
                 i += 2i64;
                 closed = true;
                 break;
             }
-            Point:ch = raw from_utf8(s, i);
+            Point:ch = raw source_point(s, i);
             if (ch.width < 1i64) { pass raw token(Kind.Invalid, i, i + 1i64); }
             if (raw line_break(ch.value)) {
                 line = true;
@@ -108,4 +109,9 @@ pub func:scan_token = Token(string:s, int64:from, Goal:goal) never fails {
     Token:t = raw scan_body(s, i, goal);
     t.line_before = line;
     pass t;
+};
+
+pub func:scan_token = Token(string:s, int64:from, Goal:goal) never fails {
+    SourceView:input = raw byte_view(string_bytes(s));
+    pass raw scan_view(@input, from, goal);
 };

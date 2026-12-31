@@ -141,6 +141,16 @@ In a [program](../src/code/program.npk), run the exported closure from the other
 
 The `rethrow` case compiles and runs both scripts on one budget. Exercise allowances 0–65 and all 29 allocation refusals in ordinary and forced collection modes. Successful dispatch reaches a guest `ReferenceError` in 27 instructions and 64 work units. After closing the program and collecting the heap, compare JSON for three frames in two files, including exact UTF-16 columns. A missing source must prevent rendering. Run `python3 -B tests/cli/trace_matrix.py` for the single-source CLI contract. The indirect-eval fault remains part of 04.09.
 
+### Guest source
+
+The [native fixture](../tests/unit/guest_source.npk) exercises both collection modes. Run `scripts/test.sh`. Check a literal containing each lone surrogate boundary, then use the same unit in an invalid identifier. The three external bytes `ed a0 80` still fail UTF-8 validation. A template containing NUL, an astral pair and non-ASCII units with delimiter-like low bytes checks raw input and CRLF normalization. A quoted string at the 1 MiB source limit must round-trip all 65,536 unit values. Reject the same source with one extra space before charging for the copy.
+
+In `generated`, a VM concatenation produces another script containing U+D800. Compile it, call its exported function from a third script and expect 42. In `mixed` the first frame of a guest error points at offset 24, line 2, column 8. Its file caller points at byte offset 22, line 2, column 9. Render after teardown. For `'one';'two'` charge 11 input units plus six cooked units. Exercise work budgets 0–18 and refuse each of the three allocations during registration. Each failure must leave both tables empty and allow a successful retry on the same heap.
+
+For an additional local matrix, run `build/O0/parseprobe` and `build/O2/parseprobe` on `/*😀*/`, a line break, `let NAME='TEXT';`, the same line break and `NAME`. Use the product of eight names (`a`, `π`, `漢`, `𐐀`, `\u{10400}`, `\u0061`, `a` with U+0301, `a` with U+200C), five line endings (CR, LF, CRLF, LS, PS), eight contents (`a`, `😀`, NUL, `漢𐐀`, U+0127 followed by U+015C, `\uD800`, `\u{10ffff}`, `\x00`) and four suffixes (empty, `+`, `😀`, `;0b2`). Only the empty suffix accepts. The other three errors point to EOF, the emoji and the final digit respectively. Expect 1,280 cases per build.
+
+The existing [Test262 probe](../tests/test262/parseprobe.npk) checks both readers for each selected script and each repaired control. Keep the [external baseline](../tests/test262/parse-baseline.json) unchanged. For a local fault, substitute U+FFFD for unpaired surrogates in the guest branch of [source_point](../src/source/view.npk). Both disposable builds must fail the first literal check with exit 2. The indirect-eval scope fault remains pending.
+
 ### Finalizer results
 
 `python3 -B tests/cli/differential.py` checks 1,920 finalizer cases per build with forced collection. Compare the result, console output and exception class. The generator covers 1,120 combinations of function exits and catch arms, 288 loop exits and 512 nested cleanups using seed 4072.

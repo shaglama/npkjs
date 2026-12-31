@@ -1,5 +1,6 @@
 mod:early;
 
+use "../source/view.npk".*;
 use "../contracts.npk".*;
 use "./tokens.npk".*;
 use "./text.npk".*;
@@ -25,7 +26,7 @@ pub func:always_reserved = bool(string:w) never fails {
 
 // Only non-computed colon properties count for the duplicate prototype
 // setter early error. Compare identifier escapes and cooked string keys.
-pub func:prototype_key = bool(Script->:p, string:s, Node:key) never fails {
+pub func:prototype_key = bool(Script->:p, SourceView->:s, Node:key) never fails {
     string:proto = "__proto__";
     if (key.kind == Expr.Property) { pass string_equals(raw name_value(s, key.token), proto); }
     if (key.kind != Expr.Text) { pass false; }
@@ -39,7 +40,7 @@ pub func:prototype_key = bool(Script->:p, string:s, Node:key) never fails {
 
 // ECMA-262 §8.6.4. The core profile rejects call results as targets.
 // Assignment patterns will be reinterpreted by the cover grammar.
-pub func:target = bool(Script->:p, string:s, int64:id, Token:op) never fails {
+pub func:target = bool(Script->:p, SourceView->:s, int64:id, Token:op) never fails {
     Node:n = raw ungroup(p, id);
     if (n.kind == Expr.Reference) {
         if (p.strict) {
@@ -69,7 +70,7 @@ pub func:strict_reserved = bool(string:w) never fails {
 };
 
 // Check a strict body, including directives preceding "use strict".
-pub func:strict_body = NIL(Script->:p, string:s, int64:start) never fails {
+pub func:strict_body = NIL(Script->:p, SourceView->:s, int64:start) never fails {
     for (int64:i in start...p.nodes.count) {
         Node:n = p.nodes[i];
         if (n.kind == Expr.Numeric && n.token.legacy) {

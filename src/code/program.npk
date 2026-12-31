@@ -6,6 +6,9 @@ use "../heap/collect.npk".*;
 use "../heap/allocate.npk".*;
 use "../value/value.npk".*;
 use "../source/lines.npk".*;
+use "../source/view.npk".*;
+use "../work.npk".*;
+use "../heap/utf16.npk".*;
 use "../syntax/parse.npk".*;
 use "../syntax/scan.npk".*;
 use "../syntax/tree.npk".*;
@@ -57,10 +60,11 @@ pub func:close_program = bool(Program->:p) never fails {
 // reachable only through their own closures.
 pub func:input_binding = int64(Program->:p, int64:index, string:name) never fails {
     Plan->:q = @p.code.units[index].chunk.plan;
+    SourceView:s = raw source_view(@p.sources[index]);
     int64:id = q.scopes[GLOBAL_OBJECT].first;
     while (id >= 0i64) decreases q.bindings.count - id {
         Binding:b = q.bindings[id];
-        if (b.kind == BindingKind.Var && string_equals(raw name_value(p.sources[index].text, b.token), name)) {
+        if (b.kind == BindingKind.Var && string_equals(raw name_value(@s, b.token), name)) {
             pass id;
         }
         id = b.next;
@@ -75,20 +79,60 @@ pub func:pin_values = bool(Heap->:h, fixed Value[]:values, Diagnostic->:d) never
     pass false;
 };
 
+// A failed registration must never inherit the source ID of an
+// earlier successful execution on this program.
+func:begin_script = bool(Program->:p, Diagnostic->:d) never fails {
+    if (d.code != OK) { pass false; }
+    d.source = 0i32;
+    if (!(raw program_ready(p))) { drop diagnose(d, INTERNAL, 0i64, "inactive program scope"); pass false; }
+    pass true;
+};
+
 // Register only a completely verified script. On failure its literals
 // are collectible and the previously published code remains runnable.
 pub func:add_script = int64(Program->:p, string:label, string:s, Diagnostic->:d) never fails {
-    if (d.code != OK) { pass -1i64; }
-    if (!(raw program_ready(p))) { drop diagnose(d, INTERNAL, 0i64, "inactive program scope"); pass -1i64; }
+    if (!(raw begin_script(p, d))) { pass -1i64; }
     if (s.len > MAX_SOURCE) { drop diagnose(d, LIMIT_ERROR, 0i64, "source exceeds 1048576 bytes"); pass -1i64; }
     List<int64>:starts = raw list_init::<int64>(32i64);
     drop index_source(s, @starts, d);
     if (d.code != OK) { pass -1i64; }
+    Source:src = Source{ id: 0i32, label: label + "", text: s + "", units: raw list_init::<uint16>(1i64),
+        guest: false, starts: move(starts) };
+    pass raw publish_script(p, move(src), d);
+};
+
+// Copy before the first guest allocation. The source may be the only
+// reference to a heap string. Subsequent collections can reclaim it
+// without disturbing bytecode, line starts or future diagnostics.
+pub func:add_guest_script = int64(Program->:p, string:label, Value:input, Diagnostic->:d) never fails {
+    if (!(raw begin_script(p, d))) { pass -1i64; }
+    int64:n = raw unit_count(@p.heap, input.handle);
+    if (input.kind != ValueKind.String || n < 0i64) {
+        drop diagnose(d, INTERNAL, 0i64, "invalid guest source");
+        pass -1i64;
+    }
+    if (n > MAX_SOURCE / 2i64) { drop diagnose(d, LIMIT_ERROR, 0i64, "source exceeds 1048576 bytes"); pass -1i64; }
+    if (!(raw charge_work(@p.heap.work, n))) { drop diagnose_limit(@p.heap, d, 0i64, "source exceeds budget"); pass -1i64; }
+    List<uint16>:units = raw list_init::<uint16>(n);
+    for (int64:i in 0i64...n) {
+        drop list_push(@units, (raw unit_at(@p.heap, input.handle, i)) =>! uint16);
+    }
+    List<int64>:starts = raw list_init::<int64>(32i64);
+    drop index_units(@units, @starts);
+    Source:src = Source{ id: 0i32, label: label + "", text: "", units: move(units),
+        guest: true, starts: move(starts) };
+    pass raw publish_script(p, move(src), d);
+};
+
+func:publish_script = int64(Program->:p, move Source:src, Diagnostic->:d) never fails {
     Chunk:c = raw new_chunk();
+    int64:length;
     {
+        SourceView:s = raw source_view(@src);
+        length = s.len;
         Script:tree = raw new_script();
-        drop parse_script(@tree, s);
-        if (tree.diag.code == OK) { drop lower_script(@tree, @c, @p.heap, s); }
+        drop parse_source(@tree, @s);
+        if (tree.diag.code == OK) { drop lower_source(@tree, @c, @p.heap, @s); }
         if (tree.diag.code != OK) { <-d = move(tree.diag); pass -1i64; }
     }
     // Lowering can add implicit globals after capture analysis. A foreign
@@ -100,11 +144,12 @@ pub func:add_script = int64(Program->:p, string:label, string:s, Diagnostic->:d)
     }
     drop link_captures(@c.plan);
     List<StackMap>:maps = raw list_init::<StackMap>(c.instructions.count);
-    int64:peak = raw verify_maps(@c, @p.heap, s.len, @maps);
+    int64:peak = raw verify_maps(@c, @p.heap, length, @maps);
     if (peak == 0i64) { drop diagnose(d, INTERNAL, 0i64, "invalid bytecode"); pass -1i64; }
     if (!(raw pin_values(@p.heap, c.constants[0i64...c.constants.count], d))) { pass -1i64; }
     if (p.code.peak < peak) { p.code.peak = peak; }
-    drop list_push(@p.sources, Source{ id: c.plan.owner, label: label + "", text: s + "", starts: move(starts) });
+    src.id = c.plan.owner;
+    drop list_push(@p.sources, move(src));
     drop list_push(@p.code.units, CodeUnit{ chunk: move(c), maps: move(maps) });
     pass p.code.units.count - 1i64;
 };

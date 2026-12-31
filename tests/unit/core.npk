@@ -27,6 +27,7 @@ use "./finalizers.npk".*;
 use "./diagnostic_tests.npk".*;
 use "./with_tests.npk".*;
 use "./ownership.npk".*;
+use "./guest_source.npk".*;
 use "./values.npk".*;
 use "./conversion.npk".*;
 use "./heap.npk".*;
@@ -49,6 +50,8 @@ use "../../src/code/lower.npk".*;
 use "../../src/vm/run.npk".*;
 
 func:main = int32(cstring[]:argv) {
+    int32:guest_status = raw check_guest_source();
+    if (guest_status != 0i32) { exit (raw report(guest_status, "guest source fixture failed")); }
     int32:owners = raw check_ownership();
     if (owners != 0i32) { exit (raw report(owners, "code ownership fixture failed")); }
     int32:dynamic = raw check_with_scopes();
