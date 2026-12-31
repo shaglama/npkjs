@@ -67,17 +67,17 @@ func:check_storage = int32() never fails {
     ValueResult:outer = raw rest_array(@h, NO_ROOTS, args[0i64...1i64]);
     Value:a = outer.value;
     if (outer.status != ValueStatus.Ok || raw can_set_fields(@h, a.handle)
-        || (raw array_get(@h, child.value, 0i64)).kind != ValueKind.Undefined) { pass 234i32; }
-    if ((raw array_set(@h, NO_ROOTS, a, MAX_LENGTH - 1i64, a)) != ValueStatus.Ok
-        || (raw array_length(@h, a)) != MAX_LENGTH || (raw array_get(@h, a, 2i64)).kind != ValueKind.Missing
-        || (raw array_get(@h, a, 0i64)).kind != ValueKind.Object || !(raw verify_heap(@h))) { pass 235i32; }
+        || (raw indexed_get(@h, child.value, 0i64)).kind != ValueKind.Undefined) { pass 234i32; }
+    if ((raw indexed_set(@h, NO_ROOTS, a, MAX_LENGTH - 1i64, a)) != ValueStatus.Ok
+        || (raw array_length(@h, a)) != MAX_LENGTH || (raw indexed_get(@h, a, 2i64)).kind != ValueKind.Missing
+        || (raw indexed_get(@h, a, 0i64)).kind != ValueKind.Object || !(raw verify_heap(@h))) { pass 235i32; }
     int64:prior = h.aux_bytes;
     h.alloc.fail_at = h.alloc.requests + 1i64;
-    if ((raw array_set(@h, NO_ROOTS, a, LENGTH_KEY, raw number_value(0.0f64))) != ValueStatus.Limit
+    if ((raw indexed_set(@h, NO_ROOTS, a, LENGTH_KEY, raw number_value(0.0f64))) != ValueStatus.Limit
         || h.aux_bytes != prior || (raw array_length(@h, a)) != MAX_LENGTH
         || !(raw valid_value(@h, child.value)) || !(raw verify_heap(@h))) { pass 236i32; }
-    if ((raw array_set(@h, NO_ROOTS, a, 0i64, MISSING)) != ValueStatus.Invalid
-        || (raw array_set(@h, NO_ROOTS, a, LENGTH_KEY, raw number_value(0.0f64))) != ValueStatus.Ok
+    if ((raw indexed_set(@h, NO_ROOTS, a, 0i64, MISSING)) != ValueStatus.Invalid
+        || (raw indexed_set(@h, NO_ROOTS, a, LENGTH_KEY, raw number_value(0.0f64))) != ValueStatus.Ok
         || (raw array_length(@h, a)) != 0i64 || !(raw clean(@h))) { pass 237i32; }
     if ((raw rest_array(@h, NO_ROOTS, args[0i64...1i64])).status != ValueStatus.Invalid) { pass 238i32; }
     pass 0i32;

@@ -40,7 +40,7 @@ func:element_key = int64?(Heap->:h, RootViews:views, Value:key, Diagnostic->:d, 
 pub func:resolve_element = ElementRef(Heap->:h, RootViews:views, int64:width, Diagnostic->:d, int64:at) never fails {
     fixed Value[]:values = views.operands ??! Unreachable;
     ElementRef:ref = ElementRef{ slot: values.len - width, key: LENGTH_KEY };
-    if ((raw array_length(h, values[ref.slot])) < 0i64) {
+    if ((raw indexed_kind(h, values[ref.slot])) == IndexedKind.None) {
         drop diagnose(d, UNSUPPORTED, at, "unsupported property access");
     } else if (width == 2i64) {
         int64?:key = raw element_key(h, views, values[ref.slot + 1i64], d, at);
@@ -51,14 +51,14 @@ pub func:resolve_element = ElementRef(Heap->:h, RootViews:views, int64:width, Di
 };
 
 pub func:read_element = Value(Heap->:h, Value:owner, int64:key) never fails {
-    Value:v = raw array_get(h, owner, key);
+    Value:v = raw indexed_get(h, owner, key);
     pass is (v.kind == ValueKind.Missing) : UNDEFINED : v;
 };
 
 pub func:write_element = NIL(Heap->:h, RootViews:views, ElementRef:ref, Value:v,
     Diagnostic->:d, int64:at) never fails {
     fixed Value[]:values = views.operands ??! Unreachable;
-    if (ref.key == LENGTH_KEY) {
+    if (ref.key == LENGTH_KEY && (raw indexed_kind(h, values[ref.slot])) == IndexedKind.Array) {
         if (v.kind == ValueKind.Object) { pass raw diagnose(d, UNSUPPORTED, at, "unsupported object conversion"); }
         ValueResult:r = raw convert_primitive(h, views, Conversion.Number, v);
         if (r.status == ValueStatus.TypeError) {
@@ -68,9 +68,9 @@ pub func:write_element = NIL(Heap->:h, RootViews:views, ElementRef:ref, Value:v,
         if (r.status != ValueStatus.Ok) { pass raw diagnose(d, INTERNAL, at, "invalid array length"); }
         v = r.value;
     }
-    ValueStatus:status = raw array_set(h, views, values[ref.slot], ref.key, v);
+    ValueStatus:status = raw indexed_set(h, views, values[ref.slot], ref.key, v);
     if (status == ValueStatus.RangeError) { pass raw uncaught(d, GuestError.Range, at, "invalid array length"); }
-    if (status == ValueStatus.Limit) { pass raw diagnose_limit(h, d, at, "array write exceeds budget"); }
-    if (status != ValueStatus.Ok) { pass raw diagnose(d, INTERNAL, at, "invalid array write"); }
+    if (status == ValueStatus.Limit) { pass raw diagnose_limit(h, d, at, "indexed write exceeds budget"); }
+    if (status != ValueStatus.Ok) { pass raw diagnose(d, INTERNAL, at, "invalid indexed write"); }
     pass NIL;
 };

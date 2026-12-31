@@ -1,5 +1,6 @@
 mod:chunk;
 
+use "../contracts.npk".*;
 use "../resolve/layout.npk".*;
 use "../value/number.npk".*;
 use "../value/bigint.npk".*;
@@ -85,6 +86,10 @@ func:body_parent = int64(Plan->:q, int64:body) never fails {
 
 func:valid_layout = bool(Plan->:q, int64:i) never fails {
     Layout:l = q.scopes[i];
+    if (l.arguments != -1i64) {
+        if (l.kind != RecordKind.Function || l.arguments < 0i64 || l.arguments >= q.bindings.count
+            || q.bindings[l.arguments].kind != BindingKind.Arguments || q.bindings[l.arguments].owner != i) { pass false; }
+    }
     if (l.rest < -1i64 || (l.rest >= 0i64 && l.kind != RecordKind.Function)) { pass false; }
     if (i == GLOBAL_OBJECT) {
         pass l.kind == RecordKind.GlobalObject && l.parent == -1i64 && l.variable == i && l.outer == -1i64;
@@ -118,16 +123,23 @@ func:valid_binding = bool(Plan->:q, Binding:b, Layout:l, int64:parameters) never
         if (b.kind != BindingKind.Var || l.kind != RecordKind.Variables || b.copy_from < 0i64
             || b.copy_from >= q.bindings.count) { pass false; }
         Binding:source = q.bindings[b.copy_from];
-        if (source.owner != l.parent || source.kind != BindingKind.Parameter) { pass false; }
+        if (source.owner != l.parent || (source.kind != BindingKind.Parameter
+            && source.kind != BindingKind.Arguments)) { pass false; }
     }
     bool:split = raw separate_vars(q, b.owner);
-    if (l.rest >= 0i64 && b.slot <= l.rest && b.kind != BindingKind.Parameter
-        && b.kind != BindingKind.Function) { pass false; }
-    if (b.kind == BindingKind.Parameter) {
-        pass l.kind == RecordKind.Function && b.function == -1i64 && b.argument >= 0i64
-            && b.argument < parameters && ((!split && l.rest < 0i64) || b.argument == b.slot);
+    if (b.argument != -1i64) {
+        if (l.kind != RecordKind.Function || b.argument < b.slot || b.argument >= parameters
+            || (b.kind != BindingKind.Parameter && b.kind != BindingKind.Function)) { pass false; }
+        if ((split || l.strict || l.rest >= 0i64) && b.argument != b.slot) { pass false; }
+        if (raw mapped_arguments(q, b.owner) && b.cell < 0i64) { pass false; }
+    } else if (l.kind == RecordKind.Function && (split || l.strict || l.rest >= 0i64)
+        && b.slot < parameters) { pass false; }
+    if (b.kind == BindingKind.Parameter) { pass b.function == -1i64 && b.argument >= 0i64; }
+    if (b.kind == BindingKind.Arguments) {
+        pass l.kind == RecordKind.Function && l.arguments >= 0i64 && b.function == -1i64
+            && (!split || b.slot == parameters);
     }
-    if (b.argument != -1i64 || split) { pass false; }
+    if (split) { pass false; }
     if (b.kind == BindingKind.FunctionName) {
         pass l.kind == RecordKind.FunctionName && (raw body_parent(q, b.function)) == b.owner;
     }
@@ -152,6 +164,7 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
     buffer:cells = buffer_new(q.bindings.count);
     for (int64:i in 0i64...cells.len) { cells[i] = 0u8; }
     int64:total = 0i64;
+    int64:remaining = MAX_SOURCE;
     for (int64:i in 0i64...q.scopes.count) {
         Layout:l = q.scopes[i];
         if (!(raw valid_layout(q, i)) || l.count < 0i64 || l.count > q.bindings.count - total
@@ -162,15 +175,22 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
             bool:split = raw separate_vars(q, i);
             int64:body = is (split) : i + 2i64 : i + 1i64;
             BodyCode:code = c.bodies[body];
-            if (split && (code.parameters != l.count || l.count == 0i64)) { pass false; }
+            int64:ordinary = l.count - (is (l.arguments >= 0i64) : 1i64 : 0i64);
+            if (split && (code.parameters != ordinary || ordinary == 0i64)) { pass false; }
+            if ((l.strict || l.rest >= 0i64) && code.parameters > ordinary) { pass false; }
             if (code.pc <= 0i64 || code.pc >= c.instructions.count || c.instructions[code.pc].op != Op.Body
                 || c.instructions[code.pc].operand != body || code.parameters < 0i64
-                || code.parameters > source_len) { pass false; }
+                || code.parameters > source_len || code.parameters > remaining) { pass false; }
+            remaining -= code.parameters;
             if (l.rest >= 0i64 && (l.rest >= l.count || l.rest != code.parameters - 1i64)) { pass false; }
             parameters = code.parameters;
         }
         if (c.bodies.count > 0i64 && (i <= SCRIPT_SCOPE || l.kind != RecordKind.Declarative)
             && (c.bodies[i].pc != -1i64 || c.bodies[i].parameters != 0i64)) { pass false; }
+        // Distinct slots cannot claim the same actual, even when a
+        // declaration has replaced one of the parameter initializers.
+        buffer:positions = buffer_new(parameters);
+        for (int64:j in 0i64...positions.len) { positions[j] = 0u8; }
         int64:id = l.first;
         int64:last = -1i64;
         int64:used = 0i64;
@@ -180,6 +200,11 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
             if (b.slot != j || b.owner != i || b.cell < -1i64 || b.cell >= l.cells
                 || b.token.lo < 0i64 || b.token.hi <= b.token.lo || b.token.hi > source_len
                 || !(raw valid_binding(q, b, l, parameters))) { pass false; }
+            if (b.kind == BindingKind.Arguments && l.arguments != id) { pass false; }
+            if (b.argument >= 0i64) {
+                if (positions[b.argument] != 0u8) { pass false; }
+                positions[b.argument] = 1u8;
+            }
             if (b.cell >= 0i64) {
                 if (cells[total + b.cell] != 0u8) { pass false; }
                 cells[total + b.cell] = 1u8;
@@ -188,6 +213,9 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
             last = id;
             id = b.next;
         }
+        // Duplicate names can leave holes, but the final formal always
+        // wins its position, including when a body function replaces it.
+        if (parameters > 0i64 && positions[parameters - 1i64] == 0u8) { pass false; }
         if (id != -1i64 || last != l.last || used != l.cells) { pass false; }
         total += l.count;
     }
@@ -392,7 +420,8 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
                 if (b.owner != scope || initialized[arg] != 0u8) { pass false; }
                 if (params) {
                     if (!loading || arg != formal || b.kind != BindingKind.Parameter) { pass false; }
-                    formal = b.next;
+                    // The trailing implicit slot was installed by Call.
+                    formal = is (b.next == c.plan.scopes[scope].arguments) : -1i64 : b.next;
                     loading = false;
                 } else if (b.kind != BindingKind.Let && b.kind != BindingKind.Const) { pass false; }
                 initialized[arg] = 1u8;

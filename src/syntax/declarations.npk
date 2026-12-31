@@ -169,7 +169,9 @@ func:declare = NIL(Script->:p, string:s, Declared:n) never fails {
                 p.plan.bindings[id].kind = n.kind;
                 p.plan.bindings[id].declaration = n.id;
                 p.plan.bindings[id].function = n.function;
-                p.plan.bindings[id].argument = n.argument;
+                // Hoisting changes the value, but a mapped arguments entry
+                // still follows this binding at its last formal position.
+                if (n.kind == BindingKind.Parameter) { p.plan.bindings[id].argument = n.argument; }
                 p.plan.bindings[id].copy_from = -1i64;
                 p.plan.bindings[id].token = t;
             }
@@ -195,12 +197,48 @@ func:declare = NIL(Script->:p, string:s, Declared:n) never fails {
     !!! Unreachable;
 };
 
+// Materialize only when a use would reach the implicit binding. An
+// ordinary function shadows even a private expression name or outer
+// parameter called arguments. Local lexicals and formals still win.
+func:resolve_arguments = int64(Plan->:q, string:s, Node:n, int64:id) never fails {
+    int64:fn = raw activation(q, n.left);
+    if (fn == GLOBAL_OBJECT || id == DYNAMIC_NAME) { pass id; }
+    bool:body_var = false;
+    if (id >= 0i64 && (raw activation(q, q.bindings[id].owner)) == fn) {
+        Binding:b = q.bindings[id];
+        if (b.kind != BindingKind.Var || b.copy_from >= 0i64) { pass id; }
+        if (b.owner == fn) {
+            // A simple var redeclaration reuses the implicit binding.
+            q.bindings[id].kind = BindingKind.Arguments;
+            q.scopes[fn].arguments = id;
+            pass id;
+        }
+        body_var = true;
+    }
+    int64:args = q.scopes[fn].arguments;
+    if (args < 0i64) {
+        int64:key = raw binding_bucket(q, s, fn, "arguments", raw name_hash("arguments"));
+        args = raw append_binding(q, Binding{ kind: BindingKind.Arguments, token: n.token, owner: fn,
+            slot: -1i64, next: -1i64, declaration: -1i64, function: -1i64, argument: -1i64,
+            copy_from: -1i64, cell: -1i64 });
+        q.index[key] = args;
+        q.scopes[fn].arguments = args;
+    }
+    if (body_var) {
+        // With defaults the body's var takes a snapshot at StartBody.
+        q.bindings[id].copy_from = args;
+        pass id;
+    }
+    pass args;
+};
+
 pub func:check_declarations = NIL(Script->:p, string:s) never fails {
     List<Declared>:names = raw list_init::<Declared>(8i64);
     int64:global = raw add_layout(@p.plan, RecordKind.GlobalObject, -1i64, p.strict);
     int64:root = raw add_layout(@p.plan, RecordKind.Declarative, global, p.strict);
     drop collect(p, @names, p.body, root);
-    int64:size = 2i64 * names.count + 1i64;
+    // At most one extra arguments binding per function.
+    int64:size = 2i64 * (names.count + p.plan.scopes.count) + 1i64;
     drop list_reserve(@p.plan.index, size);
     for (int64:i in 0i64...size) { drop list_push(@p.plan.index, -1i64); }
     for (int64:phase in 0i64...2i64) {
@@ -216,9 +254,15 @@ pub func:check_declarations = NIL(Script->:p, string:s) never fails {
         if (n.left < SCRIPT_SCOPE) {
             pass raw diagnose(@p.diag, INTERNAL, n.token.lo, "missing reference scope");
         }
-        int64:id = raw resolve_name(@p.plan, s, n.left, raw name_value(s, n.token));
+        string:w = raw name_value(s, n.token);
+        int64:id = raw resolve_name(@p.plan, s, n.left, w);
+        if (string_equals(w, "arguments")) { id = raw resolve_arguments(@p.plan, s, n, id); }
         p.nodes[i].right = id;
         drop note_capture(@p.plan, n.left, id);
+    }
+    for (int64:i in 0i64...p.plan.bindings.count) {
+        Binding:b = p.plan.bindings[i];
+        if (b.argument >= 0i64 && raw mapped_arguments(@p.plan, b.owner)) { drop share_binding(@p.plan, i); }
     }
     drop link_captures(@p.plan);
     pass NIL;

@@ -15,7 +15,7 @@ pub enum:RecordKind = { GlobalObject; Function; Variables; FunctionName; Declara
 
 #[derive(Copy)]
 pub enum:BindingKind = {
-    Var; Let; Const; Parameter; Function; FunctionName; Catch;
+    Var; Let; Const; Parameter; Arguments; Function; FunctionName; Catch;
     Implicit; Undefined; NaN; Infinity;
 };
 
@@ -35,6 +35,8 @@ pub struct:Layout = {
     bool:strict;
     // First actual collected by the final rest parameter, or -1.
     int64:rest;
+    // Binding ID of a referenced implicit arguments object.
+    int64:arguments;
     int64:first;
     int64:last;
     int64:count;
@@ -76,7 +78,7 @@ pub func:add_layout = int64(Plan->:q, RecordKind:kind, int64:parent, bool:strict
     if (kind != RecordKind.GlobalObject && kind != RecordKind.Function && kind != RecordKind.Variables) {
         variable = q.scopes[parent].variable;
     }
-    drop list_push(@q.scopes, Layout{ kind: kind, parent: parent, variable: variable, strict: strict, rest: -1i64,
+    drop list_push(@q.scopes, Layout{ kind: kind, parent: parent, variable: variable, strict: strict, rest: -1i64, arguments: -1i64,
         outer: -1i64, cells: 0i64, first: -1i64, last: -1i64, count: 0i64 });
     pass id;
 };
@@ -86,6 +88,11 @@ pub func:add_layout = int64(Plan->:q, RecordKind:kind, int64:parent, bool:strict
 pub func:separate_vars = bool(Plan->:q, int64:fn) never fails {
     pass fn > SCRIPT_SCOPE && fn < q.scopes.count - 1i64 && q.scopes[fn].kind == RecordKind.Function
         && q.scopes[fn + 1i64].kind == RecordKind.Variables;
+};
+
+pub func:mapped_arguments = bool(Plan->:q, int64:fn) never fails {
+    Layout:l = q.scopes[fn];
+    pass l.arguments >= 0i64 && !l.strict && l.rest < 0i64 && !(raw separate_vars(q, fn));
 };
 
 pub func:activation = int64(Plan->:q, int64:scope) never fails {
@@ -154,15 +161,19 @@ pub func:resolve_name = int64(Plan->:q, string:s, int64:start, string:w) never f
     pass UNRESOLVED;
 };
 
-// Repeated uses and sibling closures share a cell. A nested block in
-// the same function uses the active record directly.
-pub func:note_capture = NIL(Plan->:q, int64:scope, int64:id) never fails {
-    if (id < 0i64 || q.bindings[id].cell >= 0i64) { pass NIL; }
+// Closures and the parameter map share the same mutable cell.
+pub func:share_binding = NIL(Plan->:q, int64:id) never fails {
+    if (q.bindings[id].cell >= 0i64) { pass NIL; }
     int64:owner = q.bindings[id].owner;
-    if ((raw activation(q, scope)) == (raw activation(q, owner))) { pass NIL; }
     q.bindings[id].cell = q.scopes[owner].cells;
     q.scopes[owner].cells += 1i64;
     pass NIL;
+};
+
+// A nested block in the same function can use the active record.
+pub func:note_capture = NIL(Plan->:q, int64:scope, int64:id) never fails {
+    if (id < 0i64 || (raw activation(q, scope)) == (raw activation(q, q.bindings[id].owner))) { pass NIL; }
+    pass raw share_binding(q, id);
 };
 
 // Parents precede children. A function that does not read an outer

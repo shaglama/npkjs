@@ -13,31 +13,55 @@ func:element_bytes = int64(int64:count) never fails {
     pass (is (count > 0i64) : count : 1i64) * #size_of<Element>();
 };
 
-// Copy only the unmatched argument tail. The values are pending roots
-// during reservation. No allocation can intervene before publication.
-pub func:rest_array = ValueResult(Heap->:h, RootViews:views, fixed Value[]:values) never fails {
-    if (values.len > MAX_LENGTH) { pass VALUE_LIMIT; }
-    if (!(raw charge_work(@h.work, values.len))) { pass VALUE_LIMIT; }
+// Values remain pending roots throughout reservation. Fill the private
+// vector and publish it without any intervening guest allocation.
+pub func:reserve_elements = ValueResult(Heap->:h, RootViews:views, fixed Value[]:values, IndexedKind:kind) never fails {
+    if (kind == IndexedKind.None) { pass INVALID_VALUE; }
+    int64:count = values.len + (is (kind == IndexedKind.Array) : 0i64 : 1i64);
+    if (count > MAX_LENGTH || !(raw charge_work(@h.work, count))) { pass VALUE_LIMIT; }
     for (int64:j in 0i64...values.len) {
         if (!(raw is_guest(values[j])) || !(raw valid_value(h, values[j]))) { pass INVALID_VALUE; }
     }
-    HeapHandle:ref = (raw reserve_array(h, views, values, raw element_bytes(values.len))) ?? NO_HANDLE;
+    HeapHandle:ref = (raw reserve_element_slot(h, views, values, raw element_bytes(count))) ?? NO_HANDLE;
     if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
-    List<Element>:items = raw list_init::<Element>(values.len);
-    for (int64:j in 0i64...values.len) {
-        drop list_push(@items, Element{ index: j, value: values[j] });
-    }
-    int64:i = raw slot_index(h, ref, ValueKind.Object);
-    h.cells[i].fields = Fields.Array(Elements{ length: values.len, items: move(items) });
     pass raw value_ok((raw reference_value(ValueKind.Object, ref)) ??! Unreachable);
 };
 
-pub func:array_length = int64(Heap->:h, Value:v) never fails {
-    if (v.kind != ValueKind.Object) { pass -1i64; }
+pub func:initial_elements = Elements(fixed Value[]:values, IndexedKind:kind) never fails {
+    int64:count = values.len + (is (kind == IndexedKind.Array) : 0i64 : 1i64);
+    List<Element>:items = raw list_init::<Element>(count);
+    if (kind != IndexedKind.Array) {
+        drop list_push(@items, Element{ index: LENGTH_KEY, value: raw number_value(values.len =>! flt64) });
+    }
+    for (int64:j in 0i64...values.len) {
+        drop list_push(@items, Element{ index: j, value: values[j] });
+    }
+    pass Elements{ kind: kind, length: values.len, items: move(items) };
+};
+
+pub func:rest_array = ValueResult(Heap->:h, RootViews:views, fixed Value[]:values) never fails {
+    ValueResult:r = raw reserve_elements(h, views, values, IndexedKind.Array);
+    if (r.status != ValueStatus.Ok) { pass r; }
+    int64:i = raw slot_index(h, r.value.handle, ValueKind.Object);
+    h.cells[i].fields = Fields.Indexed(raw initial_elements(values, IndexedKind.Array));
+    pass r;
+};
+
+pub func:indexed_kind = IndexedKind(Heap->:h, Value:v) never fails {
+    if (v.kind != ValueKind.Object) { pass IndexedKind.None; }
     int64:i = raw slot_index(h, v.handle, ValueKind.Object);
-    if (i < 0i64) { pass -1i64; }
+    if (i < 0i64) { pass IndexedKind.None; }
     pick (h.cells[i].fields) {
-        (Fields.Array(a)) { pass a.length; },
+        (Fields.Indexed(a)) { pass a.kind; },
+        (*) { pass IndexedKind.None; }
+    }
+};
+
+pub func:array_length = int64(Heap->:h, Value:v) never fails {
+    int64:i = raw slot_index(h, v.handle, ValueKind.Object);
+    if (v.kind != ValueKind.Object || i < 0i64) { pass -1i64; }
+    pick (h.cells[i].fields) {
+        (Fields.Indexed(a)) { pass is (a.kind == IndexedKind.Array) : a.length : -1i64; },
         (*) { pass -1i64; }
     }
 };
@@ -45,7 +69,8 @@ pub func:array_length = int64(Heap->:h, Value:v) never fails {
 // Dense prefixes permit a direct lookup. Past the first gap, find the
 // insertion point without allocating the missing range.
 func:position = int64(Elements:a, int64:key) never fails {
-    if (key < a.items.count && a.items[key].index == key) { pass key; }
+    int64:direct = key + (is (a.kind == IndexedKind.Array) : 0i64 : 1i64);
+    if (direct >= 0i64 && direct < a.items.count && a.items[direct].index == key) { pass direct; }
     int64:lo = 0i64;
     int64:hi = a.items.count;
     while (lo < hi) decreases hi - lo {
@@ -56,33 +81,43 @@ func:position = int64(Elements:a, int64:key) never fails {
     pass lo;
 };
 
-pub func:array_get = Value(Heap->:h, Value:v, int64:key) never fails {
+pub func:indexed_get = Value(Heap->:h, Value:v, int64:key) never fails {
     int64:i = raw slot_index(h, v.handle, ValueKind.Object);
     if (v.kind != ValueKind.Object || i < 0i64 || key < LENGTH_KEY || key >= MAX_LENGTH) { pass EMPTY_COMPLETION; }
     pick (h.cells[i].fields) {
-        (Fields.Array(a)) {
-            if (key == LENGTH_KEY) { pass raw number_value(a.length =>! flt64); }
+        (Fields.Indexed(a)) {
+            if (a.kind == IndexedKind.Array && key == LENGTH_KEY) { pass raw number_value(a.length =>! flt64); }
             int64:j = raw position(a, key);
             if (j == a.items.count || a.items[j].index != key) { pass MISSING; }
-            pass a.items[j].value;
+            Value:item = a.items[j].value;
+            if (item.kind != ValueKind.Captured) { pass item; }
+            int64:cell = raw slot_index(h, item.handle, ValueKind.Captured);
+            if (cell < 0i64 || a.kind != IndexedKind.MappedArguments) { pass EMPTY_COMPLETION; }
+            pick (h.cells[cell].fields) {
+                (Fields.Captured(value)) { pass value; },
+                (*) { pass EMPTY_COMPLETION; }
+            }
         },
         (*) { pass EMPTY_COMPLETION; }
     }
 };
 
-// The caller converts a length to a valid uint32 before entry. Build a
+// The caller converts an array length to Number before entry. Build a
 // replacement vector privately, so the old edges survive any refusal.
-pub func:array_set = ValueStatus(Heap->:h, RootViews:views, Value:owner, int64:key, Value:v) never fails {
-    int64:length = raw array_length(h, owner);
-    if (length < 0i64 || key < LENGTH_KEY || key >= MAX_LENGTH
+pub func:indexed_set = ValueStatus(Heap->:h, RootViews:views, Value:owner, int64:key, Value:v) never fails {
+    IndexedKind:kind = raw indexed_kind(h, owner);
+    if (kind == IndexedKind.None || key < LENGTH_KEY || key >= MAX_LENGTH
         || !(raw is_guest(v)) || !(raw valid_value(h, v))) { pass ValueStatus.Invalid; }
     int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
     int64:count = raw field_count(h.cells[i].fields);
+    int64:length;
     int64:at = -1i64;
+    Value:prior = MISSING;
     bool:insert = false;
     pick (h.cells[i].fields) {
-        (Fields.Array(a)) {
-            if (key == LENGTH_KEY) {
+        (Fields.Indexed(a)) {
+            length = a.length;
+            if (kind == IndexedKind.Array && key == LENGTH_KEY) {
                 if (v.kind != ValueKind.Number || !(v.number >= 0.0f64 && v.number <= 4294967295.0f64)
                     || ((v.number =>! int64) =>! flt64) != v.number) { pass ValueStatus.RangeError; }
                 if (length == (v.number =>! int64)) { pass ValueStatus.Ok; }
@@ -92,18 +127,27 @@ pub func:array_set = ValueStatus(Heap->:h, RootViews:views, Value:owner, int64:k
                 at = raw position(a, key);
                 insert = at == count || a.items[at].index != key;
                 if (insert) { count += 1i64; }
-                if (key >= length) { length = key + 1i64; }
+                else { prior = a.items[at].value; }
+                if (kind == IndexedKind.Array && key >= length) { length = key + 1i64; }
             }
         },
         (*) { pass ValueStatus.Invalid; }
     }
+    // A mapped write updates the shared cell in place. Replacing the
+    // vector entry would sever the link for every following operation.
+    if (prior.kind == ValueKind.Captured) {
+        int64:cell = raw slot_index(h, prior.handle, ValueKind.Captured);
+        if (cell < 0i64 || kind != IndexedKind.MappedArguments) { pass ValueStatus.Invalid; }
+        h.cells[cell].fields = Fields.Captured(v);
+        pass ValueStatus.Ok;
+    }
     if (!(raw charge_work(@h.work, count))) { pass ValueStatus.Limit; }
     int64:bytes = raw element_bytes(count);
-    if (!(raw reserve_array_edit(h, views, owner.handle, v, bytes))) { pass (raw allocation_refusal(h)).status; }
+    if (!(raw reserve_element_edit(h, views, owner.handle, v, bytes))) { pass (raw allocation_refusal(h)).status; }
     i = raw slot_index(h, owner.handle, ValueKind.Object);
     List<Element>:items = raw list_init::<Element>(count);
     pick (h.cells[i].fields) {
-        (Fields.Array(a)) {
+        (Fields.Indexed(a)) {
             for (int64:j in 0i64...count) {
                 if (j == at) { drop list_push(@items, Element{ index: key, value: v }); }
                 else { drop list_push(@items, a.items[is (insert && j > at) : j - 1i64 : j]); }
@@ -111,7 +155,7 @@ pub func:array_set = ValueStatus(Heap->:h, RootViews:views, Value:owner, int64:k
         },
         (*) { !!! Unreachable; }
     }
-    h.cells[i].fields = Fields.Array(Elements{ length: length, items: move(items) });
-    if (!(raw try_array_bytes(h, owner.handle, bytes))) { !!! Unreachable; }
+    h.cells[i].fields = Fields.Indexed(Elements{ kind: kind, length: length, items: move(items) });
+    if (!(raw try_element_bytes(h, owner.handle, bytes))) { !!! Unreachable; }
     pass ValueStatus.Ok;
 };

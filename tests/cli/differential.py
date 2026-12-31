@@ -777,3 +777,38 @@ for _ in range(384):
                           f"console.log({left} {outer} {right} {inner} {rhs});console.log(i);"
                           "console.log(a[0]);console.log(a[1]);a.length")
 compare_effects("nested assignment", nested_updates)
+
+# A name shares only its final position, and only when supplied. Log
+# the observable values after a write through either side.
+argument_cases = []
+for prefix, formals in (("", "x"), ("", "x,x"), ("", "x,y,x"), ("", "x,y"),
+                        ("'use strict';", "x"), ("", "x=3"), ("", "x,y=4"), ("", "x,...xs")):
+    for actuals in ("", "1", "1,2", "undefined,4,5", "0,2,3", "5n,6n,7n", "'1',null"):
+        for change in ("x=9", "a[0]=8", "a[1]=7", "a[2]=6", "a[0]++", "x+=1", "a[1] ??= ++x",
+                       "a[0]+=++x", "a.length=0", "a.length='3'", "a[7]=a[0]", "x &&= a[0]++"):
+            argument_cases.append(prefix + f"function f({formals}){{let a=arguments;{change};"
+                                  "console.log(x);console.log(a.length);console.log(a[0]);"
+                                  "console.log(a[1]);return a[2]}f(" + actuals + ")")
+
+# Defaults run with an unmapped object even if the body will declare its
+# own arguments. An explicit formal of that name has its own TDZ.
+for formals in ("a=arguments.length", "a=arguments[1]", "a=(arguments[1]=7),b", "a=arguments,...xs",
+                "a=arguments,arguments", "arguments=3,a=arguments", "a=arguments,b=(arguments=5)"):
+    for decl in ("", "var arguments;", "var arguments=3;", "function arguments(){}", "let arguments=6;"):
+        for actuals in ("", "undefined,2", "3,5"):
+            argument_cases.append("let arguments=1;" + f"function f({formals}){{{decl}"
+                                  "console.log(typeof arguments);console.log(a===arguments);"
+                                  "return typeof a==='object'?a[1]:a}f(" + actuals + ")")
+
+# Escape the object and a closure over x, then alternate between them.
+arg_rng = random.Random(4063)
+for _ in range(400):
+    formals = arg_rng.choice(("x", "x,x", "x,x,x", "x=5", "x,...r"))
+    actuals = arg_rng.choice(("", "1", "undefined,2", "1,2,3", "null,5", "3n"))
+    steps = arg_rng.choices(("inc()", "a[0]++", "a[1]=5", "a[2]=4", "a[0] ??= 3",
+                             "a[1]+=inc()", "a.length=0", "a[9]=7", "a[0]"), k=5)
+    argument_cases.append("let inc;" + f"function make({formals}){{inc=function(){{return ++x}};"
+                          "return arguments}let a=make(" + actuals + ");"
+                          + "".join(f"console.log({step});" for step in steps)
+                          + "console.log(inc());console.log(a[0]);console.log(a[1]);a[2]")
+compare_effects("arguments", argument_cases)

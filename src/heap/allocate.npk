@@ -57,12 +57,12 @@ pub func:allocate_slot = HeapHandle?(Heap->:h, RootViews:views, ValueKind:kind, 
     pass raw reserve_slot(h, views, kind, extra, NIL);
 };
 
-pub func:reserve_array = HeapHandle?(Heap->:h, RootViews:views, fixed Value[]:values, int64:bytes) never fails {
+pub func:reserve_element_slot = HeapHandle?(Heap->:h, RootViews:views, fixed Value[]:values, int64:bytes) never fails {
     Pending:pending = Pending{ owner: NO_HANDLE, values: values };
     pass raw reserve_slot(h, views, ValueKind.Object, bytes, pending);
 };
 
-pub func:reserve_array_edit = bool(Heap->:h, RootViews:views, HeapHandle:ref, Value:v, int64:bytes) never fails {
+pub func:reserve_element_edit = bool(Heap->:h, RootViews:views, HeapHandle:ref, Value:v, int64:bytes) never fails {
     int64:i = raw slot_index(h, ref, ValueKind.Object);
     if (i < 0i64 || bytes < 0i64 || bytes > 9223372036854775807i64 - h.cells[i].aux_bytes) { pass false; }
     int64:total = h.cells[i].aux_bytes + bytes;
@@ -70,7 +70,7 @@ pub func:reserve_array_edit = bool(Heap->:h, RootViews:views, HeapHandle:ref, Va
     Pending:pending = Pending{ owner: ref, values: args[0i64...1i64] };
     for (int64:attempt in 0i64...2i64) {
         if (!(raw permit(h, views, pending, attempt))) { pass false; }
-        if (raw try_array_bytes(h, ref, total)) { pass true; }
+        if (raw try_element_bytes(h, ref, total)) { pass true; }
     }
     h.alloc.denied = true;
     pass false;

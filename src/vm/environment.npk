@@ -269,6 +269,45 @@ pub func:enter_closure = ValueStatus(Heap->:h, RootViews:views, Plan->:q, Value:
     pass r;
 };
 
+// Entry has installed the simple parameters and any winning function
+// declarations. With defaults, only the function record exists so far.
+// Actuals are still rooted at the end of the caller's operand stack.
+pub func:install_arguments = ValueStatus(Heap->:h, RootViews:views, Plan->:q,
+    int64:record, int64:argc) never fails {
+    int64:fn = h.records[record].layout;
+    Layout:l = q.scopes[fn];
+    if (l.arguments < 0i64) { pass ValueStatus.Ok; }
+    bool:mapped = raw mapped_arguments(q, fn);
+    if (mapped && !(raw charge_work(@h.work, l.count))) { pass ValueStatus.Limit; }
+    IndexedKind:kind = is (mapped) : IndexedKind.MappedArguments : IndexedKind.Arguments;
+    fixed Value[]:operands = views.operands ??! Unreachable;
+    fixed Value[]:values = operands[operands.len - argc...operands.len];
+    ValueResult:r = raw reserve_elements(h, views, values, kind);
+    if (r.status != ValueStatus.Ok) { pass r.status; }
+    Elements:a = raw initial_elements(values, kind);
+    if (mapped) {
+        // A repeated parameter has just one slot, with its final index.
+        // Omitting that actual leaves all earlier positions independent.
+        int64:id = l.first;
+        while (id >= 0i64) decreases q.bindings.count - id {
+            Binding:b = q.bindings[id];
+            if (b.argument >= 0i64 && b.argument < argc) {
+                Value:ctx = h.records[record].slots[l.count];
+                Value:cell = raw context_link(h, ctx, b.cell + 1i64);
+                if (cell.kind != ValueKind.Captured) {
+                    if (!(raw release_slot(h, r.value.handle))) { !!! Unreachable; }
+                    pass ValueStatus.Invalid;
+                }
+                a.items[b.argument + 1i64].value = cell;
+            }
+            id = b.next;
+        }
+    }
+    int64:i = raw slot_index(h, r.value.handle, ValueKind.Object);
+    h.cells[i].fields = Fields.Indexed(move(a));
+    pass raw write_binding(h, q, l.arguments, r.value, true);
+};
+
 // Both paths read from the same rooted slice. In a default initializer
 // the saved actuals end below the operands of the new invocation.
 pub func:parameter_value = ValueResult(Heap->:h, RootViews:views, Plan->:q, Binding:b,

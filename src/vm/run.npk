@@ -102,8 +102,11 @@ func:show = NIL(Heap->:h, RootViews:views, Value:v, Instruction:ins, Diagnostic-
             line = is (v.boolean) : "true" : "false";
         } else if (v.kind == ValueKind.Null) { line = "null"; }
         else if ((raw closure_of(h, v)) != NIL) { line = "[Function]"; }
-        else if ((raw array_length(h, v)) >= 0i64) { line = "[Array]"; }
-        else if (v.kind != ValueKind.Undefined) {
+        else if (v.kind == ValueKind.Object) {
+            IndexedKind:kind = raw indexed_kind(h, v);
+            if (kind == IndexedKind.None) { pass raw diagnose(d, INTERNAL, ins.lo, "unexpected object for display"); }
+            line = is (kind == IndexedKind.Array) : "[Array]" : "[Arguments]";
+        } else if (v.kind != ValueKind.Undefined) {
             pass raw diagnose(d, INTERNAL, ins.lo, "unexpected completion value");
         }
         if (!(raw charge_work(@h.work, line.len))) {
@@ -392,6 +395,9 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
                     int64:vars = c.plan.scopes[body].variable;
                     split = c.plan.scopes[vars].kind == RecordKind.Variables;
                     if (!split) { status = raw instantiate(h, views, @c.plan, vars, ins.operand); }
+                    if (status == ValueStatus.Ok) {
+                        status = raw install_arguments(h, views, @c.plan, records, ins.operand);
+                    }
                 }
             }
             if (status != ValueStatus.Ok) {
