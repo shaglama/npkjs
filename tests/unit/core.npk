@@ -5,6 +5,7 @@ use "../../src/source/lines.npk".*;
 use "../../src/source/decode.npk".*;
 use "./identifiers.npk".*;
 use "./lexical.npk".*;
+use "./numbers.npk".*;
 use "../../src/syntax/tokens.npk".*;
 use "../../src/syntax/scan.npk".*;
 use "../../src/syntax/parse.npk".*;
@@ -17,6 +18,8 @@ func:main = int32(cstring[]:_~argv) {
     if (names != 0i32) { exit names; }
     int32:lex = raw check_lexical();
     if (lex != 0i32) { exit lex; }
+    int32:numbers = raw check_numbers();
+    if (numbers != 0i32) { exit numbers; }
     // Neither a CRLF nor an astral character advances the column by its byte length.
     string:s = "a\r\n🌍\r1";
     List<int64>:starts = raw list_init::<int64>(1i64);
@@ -58,7 +61,7 @@ func:main = int32(cstring[]:_~argv) {
 
     string:input = "\r\n12+3";
     Token:t = raw scan_token(input, 0i64, Goal.Div);
-    if (t.kind != Kind.Number || t.lo != 2i64 || t.hi != 4i64 || t.number != 12i64) { exit 12i32; }
+    if (t.kind != Kind.Number || t.lo != 2i64 || t.hi != 4i64 || t.radix != 10i64) { exit 12i32; }
     Token:plus = raw scan_token(input, t.hi, Goal.Div);
     if (plus.kind != Kind.Plus || plus.lo != 4i64 || plus.hi != 5i64) { exit 13i32; }
     Token:eof = raw scan_token(input, input.len, Goal.Div);
@@ -69,13 +72,15 @@ func:main = int32(cstring[]:_~argv) {
     if (tree.diag.code != OK || tree.roots.count != 1i64 || tree.nodes.count != 5i64) { exit 15i32; }
     Node:root = tree.nodes[tree.roots[0i64]];
     if (root.kind != Expr.Sub || root.left != 2i64 || root.right != 3i64) { exit 16i32; }
-    if (tree.nodes[root.left].kind != Expr.Sub || tree.nodes[root.right].token.number != 2i64) { exit 17i32; }
+    if (tree.nodes[root.left].kind != Expr.Sub || tree.nodes[root.right].kind != Expr.Numeric
+        || tree.nodes[root.right].token.lo != 4i64) { exit 17i32; }
 
     Script:p = raw new_script();
-    drop parse_script(@p, "2+3*4");
+    string:formula = "2+3*4";
+    drop parse_script(@p, formula);
     if (p.diag.code != OK) { exit 18i32; }
     Chunk:c = raw new_chunk();
-    drop lower_script(@p, @c, 5i64);
+    drop lower_script(@p, @c, formula);
     if ((raw verify(@c, 5i64)) != 3i64 || c.instructions.count != 6i64) { exit 19i32; }
     for (int64:i in 0i64...3i64) {
         if (c.instructions[i].op != Op.Const || c.instructions[i].operand != i) { exit 20i32; }

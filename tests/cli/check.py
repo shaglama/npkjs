@@ -124,10 +124,45 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     fail("1 + *2", 5, "expected expression")
     for source in ("1++2", "1--2", "1**2", "1+=2", "1*=2"):
         fail(source, 2, "unsupported token", 4, "Unsupported")
-    for source in ("01", "0x10", "1.2", "consoleX.log(3)", "let x = 1"):
+    for source in ("consoleX.log(3)", "let x = 1"):
         fail(source, 1, "unsupported token", 4, "Unsupported")
     fail("console.log(7)*4", 15, "arithmetic on undefined", 4, "Unsupported", b"7\n")
 
+    check(["-p", "0x2a + 0b1_0 * 0o10 - 1_6"], b"42\n")
+    check(["-p", "-0X0_0"], b"-0\n")
+    check(["-p", "0B1010 * 0O11"], b"90\n")
+    for source in ("2_147_483_647", "0x7fff_FfFf", "0o17_777_777_777", "0b" + "1" * 31):
+        check(["-p", source], b"2147483647\n")
+    for source in ("01", "08", "00078.1", "1.2", ".1_0", "1.", ".3E+5", "1.e-3",
+                   "1_0.0_1e1_2", "0n", "1_000n", "0xAn", "0b1_0n", "0O7n", "9" * 300 + "n"):
+        check(["--check", "-"], data=source.encode())
+        fail(source, 1, "unsupported numeric literal", 4, "Unsupported")
+    check(["--check", "-"], data=b"2147483648 + 0x8000_0000")
+    fail("console.log(7); 0n", 17, "unsupported numeric literal", 4, "Unsupported")
+    fail("console.log(7); 2147483648", 26, "integer literal out of range", 6, "LimitError")
+    fail("2147483648 +", 13, "expected expression")
+    fail("1..x", 3, "unsupported token", 4, "Unsupported")
+    fail("1..", 4, "expected property name")
+    fail("0xA.1", 4, "expected ';' between statements")
+    fail("1n.2", 3, "expected ';' between statements")
+    check(["--check", "-"], data=b"9" * 1048575 + b"n")
+    check(["-"], data=b"9" * 1048575 + b"_", code=1,
+          error=b"<stdin>:1:1048576: SyntaxError: invalid numeric separator\n")
+    for source, col in (("0x_FF", 3), ("0b_1", 3), ("0O_7", 3), ("0_0", 2), ("01_2", 3),
+                        ("08_2", 3), ("1__2", 2), ("1_", 2), ("1_n", 2), ("1_.1", 2),
+                        ("1._0", 3), ("1.1_e1", 4), ("1e_2", 3), ("1e+_2", 4), ("0x1_", 4)):
+        fail(source, col, "invalid numeric separator")
+    for source in ("0x", "0b2", "0O8", "0Xn"):
+        fail(source, 3, "expected digit after base prefix")
+    for source in ("1e", "1E+", ".2e-", "1.e+"):
+        fail(source, len(source) + 1, "expected exponent digits")
+    for source in (".2n", "0.n", "2.3n", "1e2n", "00n", "08n"):
+        fail(source, len(source), "invalid BigInt suffix")
+    for source, col in (("1.x", 3), ("1π", 2), ("3in", 2), (r"1\u0061", 2), ("1n0", 3),
+                        ("0xABg", 5), ("0b12", 4), ("0o78", 4), ("1nn", 3), ("1e-1e", 5),
+                        ("9" * 40 + "x", 41)):
+        fail(source, col, "invalid character after numeric literal")
+    fail("0x8000_0000", 11, "integer literal out of range", 6, "LimitError")
     for code in ("2147483647", "-2147483647"):
         check(["-p", code], (code + "\n").encode())
     fail("2147483648", 10, "integer literal out of range", 6, "LimitError")

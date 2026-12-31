@@ -1,21 +1,50 @@
 mod:lower;
 
+use "../contracts.npk".*;
+use "../syntax/digits.npk".*;
 use "../syntax/tokens.npk".*;
 use "../syntax/parse.npk".*;
 use "./chunk.npk".*;
 
+// Temporary exact subset. Check the bound before each multiply. Deferring
+// conversion until lowering keeps syntax checks independent of VM limits.
+func:integer_constant = int64(string:s, Token:t, Diagnostic->:diag) never fails {
+    if (t.kind == Kind.BigInt || t.legacy || t.decimal_tail) {
+        drop diagnose(diag, UNSUPPORTED, t.lo, "unsupported numeric literal");
+        pass 0i64;
+    }
+    int64:start = is (t.radix == 10i64) : t.lo : t.lo + 2i64;
+    int64:value = 0i64;
+    for (int64:i in start...t.hi) {
+        if (s.ptr[i] == 95u8) { continue; }
+        int64:d = raw digit_value(s.ptr[i]);
+        if (d < 0i64 || d >= t.radix) {
+            drop diagnose(diag, INTERNAL, i, "invalid integer token");
+            pass 0i64;
+        }
+        if (value > (MAX_INTEGER - d) / t.radix) {
+            drop diagnose(diag, LIMIT_ERROR, i, "integer literal out of range");
+            pass 0i64;
+        }
+        value = value * t.radix + d;
+    }
+    pass value;
+};
+
 // Node IDs increase in postorder, including for long left-associated
 // expressions. Root IDs delimit statements and hence the Pop instructions.
-pub func:lower_script = NIL(Script->:p, Chunk->:c, int64:eof) never fails {
+pub func:lower_script = NIL(Script->:p, Chunk->:c, string:s) never fails {
     int64:statement = 0i64;
     for (int64:i in 0i64...p.nodes.count) {
         Node:n = p.nodes[i];
         Token:t = n.token;
         Op:op = Op.Const;
         int64:arg = 0i64;
-        if (n.kind == Expr.Integer) {
+        if (n.kind == Expr.Numeric) {
+            int64:value = raw integer_constant(s, t, @p.diag);
+            if (p.diag.code != OK) { pass NIL; }
             arg = c.constants.count;
-            drop list_push(@c.constants, t.number);
+            drop list_push(@c.constants, value);
         } else if (n.kind == Expr.Positive) { op = Op.Pos; }
         else if (n.kind == Expr.Negative) { op = Op.Neg; }
         else if (n.kind == Expr.Mul) { op = Op.Mul; }
@@ -28,7 +57,7 @@ pub func:lower_script = NIL(Script->:p, Chunk->:c, int64:eof) never fails {
             if (statement < p.roots.count) { drop emit(c, Op.Pop, 0i64, t.lo, t.hi); }
         }
     }
-    if (p.roots.count == 0i64) { drop emit(c, Op.Undefined, 0i64, eof, eof); }
-    drop emit(c, Op.End, 0i64, eof, eof);
+    if (p.roots.count == 0i64) { drop emit(c, Op.Undefined, 0i64, s.len, s.len); }
+    drop emit(c, Op.End, 0i64, s.len, s.len);
     pass NIL;
 };

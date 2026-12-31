@@ -1,6 +1,7 @@
 mod:punctuator;
 
 use "./tokens.npk".*;
+use "./digits.npk".*;
 
 // Try a longer operator before using '=' to extend its shorter prefix.
 func:with_assign = Token(string:s, int64:lo, int64:n, Kind:plain, Kind:assign) never fails {

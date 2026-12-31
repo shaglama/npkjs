@@ -4,11 +4,11 @@ The [CI bootstrap](https://github.com/shaglama/npkjs/pull/1) and [plan](https://
 
 ## In progress
 
-Next is **02.06** in [Source and conformance tools](steps/02-source.md). Replace the small decimal reader in `src/syntax/scan.npk` with a numeric scanner, including the dot followed by a digit in `a?.3:0`. Preserve raw spans and strict-only legacy markers in `src/syntax/tokens.npk`. Keep the current integer execution bounds until 03.02. The parser explicitly selects lexical goals and admits only the current subset. `src/syntax/literal.npk` scans template boundaries for 02.07 and leaves pattern grammar for 07. See [verification](verification.md) for replaying the core binary with its Unicode input.
+Next is **02.07** in [Source and conformance tools](steps/02-source.md). Start with `src/syntax/literal.npk` and `unicode_escape` in `src/syntax/identifier.npk`. Decode strings and template chunks to UTF-16 units, retaining raw spans and lone surrogates. Test CRLF normalization, line continuations, nested substitutions and invalid escapes in tagged versus untagged templates. Keep syntax checks separate from unsupported execution. Numeric conversion now takes place in `src/code/lower.npk`. Follow that boundary until the heap and value types are ready.
 
 [Milestone 01](https://github.com/shaglama/npkjs/pull/6) passed its hosted gates and three negative controls. [Test262 discovery](https://github.com/shaglama/npkjs/pull/10) counts 54,112 test paths, including one without a .js suffix, and 314 fixtures. All 103,972 variants remain pending. Only synthetic outcomes exercise the runner so far.
 
-The VM began using `flt64` ahead of 03.01 after the [optional differential test](../tests/cli/differential.py) exposed lost negative zero. Keep integer bounds until 03.02 replaces formatting and literal conversion. Parsing builds a postorder arena, so lowering stays iterative even on long left-associative expressions.
+The VM began using `flt64` ahead of 03.01 after the [optional differential test](../tests/cli/differential.py) exposed lost negative zero. Keep integer execution bounds until 03.02 replaces formatting and literal conversion. Apply strict-mode restrictions to the legacy numeric flag in 02.09. Parsing builds a postorder arena, so lowering stays iterative even on long left-associative expressions.
 
 ## Completed steps
 
@@ -26,3 +26,4 @@ The VM began using `flt64` ahead of 03.01 after the [optional differential test]
 | 02.03 | `tests/unit/core.npk` | `scripts/test.sh` checks strict UTF-8, sliced surrogate pairs, UTF-16 columns, hashbangs and line endings in comments. Counting bytes instead failed with exit 11. |
 | 02.04 | `tests/unit/identifiers.npk` | `scripts/test.sh` regenerates Unicode 18.0.0 tables and compares all 1,114,112 code points in both builds. Allowing a continuation at the start failed with exit 58. `python3 tests/cli/differential.py` checked 94 syntax cases with Node v22.22.1 and exposed an invalid character masked by an unsupported reference. |
 | 02.05 | `tests/unit/lexical.npk` | `scripts/test.sh` checks all 57 punctuators, comment line breaks, regex and template boundaries, and repeated offsets under different goals. An offset-only cache failed with exit 60 for a slash and 61 for a brace. Removing the optional chain digit guard failed with 68. |
+| 02.06 | `tests/unit/numbers.npk` | `scripts/test.sh` checks raw spelling, base, legacy flags, numeric errors and 512 generated integer conversions per build. Allowing a separator after a prefix evaluated `0x_FF` as 255 and failed the unit check with exit 80. `python3 tests/cli/differential.py` matched Node v22.22.1 on 322 numeric syntax cases. |

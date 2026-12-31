@@ -1,0 +1,10 @@
+mod:digits;
+
+pub func:digit = bool(uint8:b) never fails { pass b >= 48u8 && b <= 57u8; };
+
+pub func:digit_value = int64(uint8:b) never fails {
+    if (b >= 48u8 && b <= 57u8) { pass (b => int64) - 48i64; }
+    if (b >= 65u8 && b <= 70u8) { pass (b => int64) - 55i64; }
+    if (b >= 97u8 && b <= 102u8) { pass (b => int64) - 87i64; }
+    pass -1i64;
+};

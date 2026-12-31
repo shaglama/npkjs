@@ -5,7 +5,7 @@ use "./tokens.npk".*;
 use "./scan.npk".*;
 
 #[derive(Copy)]
-pub enum:Expr = { Integer; Positive; Negative; Add; Sub; Mul; Log; };
+pub enum:Expr = { Numeric; Positive; Negative; Add; Sub; Mul; Log; };
 
 #[derive(Copy)]
 pub struct:Node = {
@@ -33,7 +33,11 @@ pub func:new_script = Script() never fails {
 func:advance = NIL(Script->:p, string:s, Goal:goal) never fails {
     Token:t = raw scan_token(s, p.look.hi, goal);
     p.look = t;
-    if (t.kind == Kind.TooBig) { drop diagnose(@p.diag, LIMIT_ERROR, t.lo, "integer literal out of range"); }
+    if (t.kind == Kind.BadSeparator) { drop diagnose(@p.diag, SYNTAX, t.lo, "invalid numeric separator"); }
+    if (t.kind == Kind.BadBigInt) { drop diagnose(@p.diag, SYNTAX, t.lo, "invalid BigInt suffix"); }
+    if (t.kind == Kind.BadNumberEnd) { drop diagnose(@p.diag, SYNTAX, t.lo, "invalid character after numeric literal"); }
+    if (t.kind == Kind.MissingBaseDigit) { drop diagnose(@p.diag, SYNTAX, t.lo, "expected digit after base prefix"); }
+    if (t.kind == Kind.MissingExponent) { drop diagnose(@p.diag, SYNTAX, t.lo, "expected exponent digits"); }
     if (t.kind == Kind.OpenRegExp) { drop diagnose(@p.diag, SYNTAX, t.lo, "unterminated regular expression"); }
     if (t.kind == Kind.OpenTemplate) { drop diagnose(@p.diag, SYNTAX, t.lo, "unterminated template literal"); }
     if (t.kind == Kind.BadStart) { drop diagnose(@p.diag, SYNTAX, t.lo, "invalid identifier start"); }
@@ -44,7 +48,7 @@ func:advance = NIL(Script->:p, string:s, Goal:goal) never fails {
     // Until the expression and statement grammar expands, refuse new tokens
     // explicitly. A recognized operator must never run as its shorter prefix.
     Kind:k = t.kind;
-    if (p.diag.code == OK && k != Kind.Eof && k != Kind.Number && k != Kind.Name
+    if (p.diag.code == OK && k != Kind.Eof && k != Kind.Number && k != Kind.BigInt && k != Kind.Name
         && k != Kind.Plus && k != Kind.Minus && k != Kind.Star && k != Kind.Dot
         && k != Kind.LParen && k != Kind.RParen && k != Kind.Semi) {
         drop diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token");
@@ -102,8 +106,8 @@ func:expression = int64(Script->:p, string:s, int64:minimum, int64:depth) never 
         pass -1i64;
     }
     int64:left = -1i64;
-    if (t.kind == Kind.Number) {
-        left = raw node(p, Expr.Integer, t, -1i64, -1i64);
+    if (t.kind == Kind.Number || t.kind == Kind.BigInt) {
+        left = raw node(p, Expr.Numeric, t, -1i64, -1i64);
         drop advance(p, s, Goal.Div);
     } else if (t.kind == Kind.Plus || t.kind == Kind.Minus) {
         drop advance(p, s, Goal.RegExp);
@@ -144,6 +148,13 @@ func:expression = int64(Script->:p, string:s, int64:minimum, int64:depth) never 
     // Every turn consumes a binary operator and its right operand.
     while (p.diag.code == OK) unbounded {
         Token:op = p.look;
+        if (op.kind == Kind.Dot) {
+            // In 1..x the second dot starts a member expression.
+            drop advance(p, s, Goal.Div);
+            if (p.look.kind == Kind.Name) { drop diagnose(@p.diag, UNSUPPORTED, op.lo, "unsupported token"); }
+            else { drop diagnose(@p.diag, SYNTAX, p.look.lo, "expected property name"); }
+            pass -1i64;
+        }
         int64:prec = raw precedence(op.kind);
         if (prec < minimum) { break; }
         drop advance(p, s, Goal.RegExp);
