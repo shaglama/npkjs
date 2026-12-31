@@ -38,7 +38,7 @@ def metadata(path, body, known_features, helpers):
         raise ValueError(f"{path}: {exc}") from exc
     if not isinstance(data, dict) or "description" not in data or data.keys() - FIELDS:
         raise ValueError(f"{path}: missing description or unclassified metadata")
-    case = {"kind": "test", "path": path, "status": "pending", "reason": "no execution adapter"}
+    case = {"kind": "test", "path": path, "status": "pending", "reason": "discovery only"}
     for key in ("features", "flags", "includes", "locale"):
         items = data.get(key, [])
         if not isinstance(items, list) or not all(isinstance(x, str) for x in items):

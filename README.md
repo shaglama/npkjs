@@ -302,7 +302,9 @@ The first command uses exactly seven units. Two digits cost two units, four inst
 
 ## Test the engine
 
-Install curl and CPython 3.10–3.14 with pip on a glibc system. Run `scripts/test.sh` to build and check both `-O0` and `-O2`. The first run downloads the pinned Unicode properties, Test262 archive and a hashed PyYAML wheel. The [Test262 parser checks](tests/test262/README.md) cover 116 variants from 65 upstream files. Each build must accept 49 scripts and report 67 syntax errors at the expected byte positions. Each error also has a repaired script that must parse. The runner has yet to evaluate upstream JavaScript.
+Install curl and CPython 3.10–3.14 with pip on a glibc system. Run `scripts/test.sh` to build and check both `-O0` and `-O2`. The first run downloads the pinned Unicode properties, Test262 archive and a hashed PyYAML wheel. The [Test262 parser checks](tests/test262/README.md) cover 116 variants from 65 upstream files. Each build must accept 49 scripts and report 67 syntax errors at the expected byte positions. Each error also has a repaired script that must parse. The [execution checks](tests/test262/README.md#script-execution) revisit seven of those variants. Four raw hashbang scripts run to completion. Three invalid scripts must stop during parsing. Separate repaired controls must reach their `throw` statements.
+
+The execution selection leaves 103,965 variants pending. The standard Test262 harness still needs object operations that npkjs lacks. Separate synthetic scripts test harness order, shared globals and isolation without counting toward Test262 coverage.
 
 The suite checks [byte I/O](tests/seed.npk), [identifier properties for every code point](tests/unit/identifiers.npk), [tokens, syntax trees and bytecode](tests/unit/core.npk), [CLI behavior](tests/cli/check.py) and [generated arithmetic and conversion cases](tests/cli/arithmetic.py). These include exact rounding ties and their neighbours near zero and the largest finite value, plus 11,319 powers checked against exact integer, rational or high-precision decimal results.
 

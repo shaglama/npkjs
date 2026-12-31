@@ -9,7 +9,8 @@ from unittest.mock import patch
 
 from lexical import Case, Production
 from parse_adapter import decode, observe
-from parse_shard import REVISION, check_source, digest, inventory, run_case, selection, validate_case
+from corpus import REVISION, digest, inventory, selection, validate_case
+from parse_shard import check_source, run_case
 from runner import Observation, verdict
 
 NEGATIVE = {"flags": [], "negative": {"phase": "parse", "type": "SyntaxError"}}
@@ -104,7 +105,7 @@ class SelectionTests(unittest.TestCase):
             (line, baseline | {"tests": 2}, "inventory counts"),
             (line * 2, baseline | {"manifest_sha256": digest(line * 2)}, "duplicate inventory"),
         ]:
-            with self.subTest(error=error), patch("parse_shard.MANIFEST") as manifest:
+            with self.subTest(error=error), patch("corpus.MANIFEST") as manifest:
                 manifest.read_bytes.return_value = data
                 with self.assertRaisesRegex(ValueError, error):
                     inventory(selected, expected)

@@ -34,6 +34,17 @@ class Production:
     cases: tuple[Case, ...]
 
 
+HASHBANG = Production("12.5", "comments/hashbang", ("hashbang",), (
+    Case("not-empty"),
+    Case("line-terminator-carriage-return"),
+    Case("line-terminator-line-separator"),
+    Case("line-terminator-paragraph-separator"),
+    Case("preceding-empty-statement", ";#!\n", "#!\n", 1),
+    Case("preceding-whitespace", " #!\n", "#!\n", 1),
+    Case("preceding-hashbang", "#!\n#!", "#!\n//", 3),
+))
+
+
 LEXICAL = (
     Production("12.2", "white-space", ("u180e",), (
         Case("between-space"),
@@ -51,15 +62,7 @@ LEXICAL = (
         Case("S7.4_A4_T2"),
         Case("S7.4_A2_T2", "/*CHECK#1/", "/*CHECK#1*/"),
     )),
-    Production("12.5", "comments/hashbang", ("hashbang",), (
-        Case("not-empty"),
-        Case("line-terminator-carriage-return"),
-        Case("line-terminator-line-separator"),
-        Case("line-terminator-paragraph-separator"),
-        Case("preceding-empty-statement", ";#!\n", "#!\n", 1),
-        Case("preceding-whitespace", " #!\n", "#!\n", 1),
-        Case("preceding-hashbang", "#!\n#!", "#!\n//", 3),
-    )),
+    HASHBANG,
     Production("12.7", "identifiers", ("numeric-separator-literal",), (
         Case("other_id_start"),
         Case("other_id_start-escaped"),

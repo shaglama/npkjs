@@ -41,3 +41,10 @@ for mode in O0 O2; do
 done
 PYTHONPATH="$PWD" python3 -B tests/test262/parse_shard.py
 diff -u tests/test262/parse-baseline.json build/test262-parse.json
+
+for mode in O0 O2; do
+    scripts/build.sh "-$mode" tests/test262/executeprobe.npk
+    PYTHONPATH="$PWD" python3 -B tests/test262/check_execute.py "build/$mode/executeprobe"
+done
+PYTHONPATH="$PWD" python3 -B tests/test262/execute_shard.py
+diff -u tests/test262/execute-baseline.json build/test262-execute.json

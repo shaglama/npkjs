@@ -1,4 +1,4 @@
-"""Test262 invocation and verdict rules. Guest execution is a later adapter."""
+"""Test262 invocation and verdict rules. Adapters supply observations."""
 
 from dataclasses import dataclass
 
@@ -68,6 +68,12 @@ def variant_source(case, variant, source):
     return STRICT_PREFIX + source if variant == "strict" else source
 
 
+@dataclass(frozen=True)
+class Outcome:
+    observation: Observation
+    result: str
+
+
 def run_variant(adapter, case, variant, source):
     """Adapters allocate and tear down one realm per call, including on failure."""
     source = variant_source(case, variant, source)
@@ -75,4 +81,4 @@ def run_variant(adapter, case, variant, source):
     goal = "module" if variant == "module" else "script"
     with adapter.realm(case, variant) as realm:
         seen = realm.observe(goal, files, source, "async" in case["flags"])
-    return verdict(case, seen)
+    return Outcome(seen, verdict(case, seen))
