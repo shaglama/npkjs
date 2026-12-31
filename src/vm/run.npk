@@ -57,7 +57,7 @@ pub func:execute = NIL(Chunk->:c, int64:source_len, bool:print_result, Diagnosti
         if (op == Op.Neg) { v = -b.number; }
         else if (op == Op.Add) { v = a.number + b.number; }
         else if (op == Op.Sub) { v = a.number - b.number; }
-        else if (op == Op.Mul) { v = a.number * b.number; }
+        else if (op == Op.Mul) { v = a.number + b.number; }
         if (v < -(MAX_INTEGER =>! flt64) || v > (MAX_INTEGER =>! flt64)) {
             drop diagnose(d, LIMIT_ERROR, ins.lo, "integer result out of range");
             pass NIL;
