@@ -5,13 +5,13 @@
 
 **npkjs is an experimental JavaScript engine and command-line runtime written in [Nitpick](https://github.com/alternative-intelligence-cp/nitpick).** The goal is a single static executable for x86-64 Linux that can run a script, start a REPL, load modules and serve HTTP. The parser, bytecode interpreter, garbage collector and event loop will all exercise the Nitpick compiler.
 
-**Status** · The [shell](roadmap/runtime.md) runs small JavaScript programs with `var`, `let` and `const` declarations, nested blocks, assignments, `typeof`, `++` and `--`. You can calculate with Numbers and BigInts, compare values, use bitwise operators, build strings and choose a result with `?:`, `&&`, `||` or `??`. It executes `if`, `while`, `do…while`, classic `for`, `switch`, labels, `break` and `continue`. You can now [call functions](tests/cli/functions.py), pass callbacks, recurse and return closures. The engine parses the whole script, verifies its bytecode and executes it without another JavaScript runtime.
+**Status** · The [shell](roadmap/runtime.md) runs small JavaScript programs with `var`, `let` and `const` declarations, nested blocks, assignments, `typeof`, `++` and `--`. You can calculate with Numbers and BigInts, compare values, use bitwise operators, build strings and choose a result with `?:`, `&&`, `||` or `??`. It executes `if`, `while`, `do…while`, classic `for`, `switch`, labels, `break` and `continue`. You can [call functions](tests/cli/functions.py), write [arrows](tests/cli/arrows.py), pass callbacks, recurse and return closures. The engine parses the whole script, verifies its bytecode and executes it without another JavaScript runtime.
 
 The shell accepts a leading hashbang, comments, Unicode whitespace and escaped identifiers. For example, `\u0063onsole.l\u{6f}g(42)` prints `42`. The shell supplies a single-argument `console.log` intrinsic. Declaring a local `console` hides it.
 
 The scanner also recognizes [punctuators and regular expression boundaries](tests/unit/lexical.npk). The syntax checker handles [quoted strings and templates](tests/unit/strings.npk), including nested substitutions. It also checks [expression precedence](tests/unit/expressions.npk), assignment targets, calls, `new`, optional chains and spread in calls, arrays and data objects.
 
-`--check` parses [statements](tests/unit/statements.npk) including blocks, declarations with simple names, conditionals, loops, switches and exception handling. It accepts ordinary function declarations and [named and anonymous function expressions](tests/cli/functions.py) with [default values](tests/cli/parameters.py) and a final [rest parameter](tests/cli/rest.py). It checks labels, strict directives and conflicting bindings. `for…in`, `for…of`, exception handling and general property access are syntax-only. Destructuring, arrows, classes, regular expression validation, modules and async I/O are ahead. See [progress](roadmap/STATUS.md) and the [implementation plan](roadmap/README.md). Both npkjs and its compiler are experimental. Use trusted inputs.
+`--check` parses [statements](tests/unit/statements.npk) including blocks, declarations with simple names, conditionals, loops, switches and exception handling. It accepts ordinary function declarations and [named and anonymous function expressions](tests/cli/functions.py) with [default values](tests/cli/parameters.py) and a final [rest parameter](tests/cli/rest.py). It checks labels, strict directives and conflicting bindings. `for…in`, `for…of`, exception handling and general property access are syntax-only. Destructuring, async arrows, classes, regular expression validation, modules and async I/O are ahead. See [progress](roadmap/STATUS.md) and the [implementation plan](roadmap/README.md). Both npkjs and its compiler are experimental. Use trusted inputs.
 
 ## Build and run
 
@@ -76,6 +76,12 @@ build/O2/npkjs -p 'function area(width = 5, height = width) { return width * hei
 build/O2/npkjs examples/median.js
 # Morning median = 11 ms
 # Evening median = 13 ms
+build/O2/npkjs examples/pipeline.js
+# 0 °C = 32 °F = 273.15 K
+# 25 °C = 77 °F = 298.15 K
+# 50 °C = 122 °F = 323.15 K
+# 75 °C = 167 °F = 348.15 K
+# 100 °C = 212 °F = 373.15 K
 build/O2/npkjs examples/operators.js
 build/O2/npkjs examples/strings.js
 build/O2/npkjs examples/numbers.js
@@ -115,9 +121,9 @@ A final `...xs` gathers the remaining arguments into a fresh array. For example,
 
 Ordinary functions can read the values supplied by the caller through the [`arguments` object](tests/cli/arguments.py). In `function f(x) { arguments[0] = 7; return x } f(1)` the result is 7. The same call returns 1 if the body starts with `"use strict"` or the parameter has a default. Indexed writes leave `arguments.length` alone. The shell displays the object as `[Arguments]`.
 
-A bare `return` and reaching the end of the body both return `undefined`. The shell displays a function as `[Function]`. A plain call sets `this` to the global object in non-strict functions and to `undefined` in strict functions. At script level, `this` is the global object even in strict mode. The writable name `globalThis` initially refers to that object.
+A bare `return` and reaching the end of the body both return `undefined`. The shell displays a function as `[Function]`. A plain call to an ordinary function sets `this` to the global object in non-strict functions and to `undefined` in strict functions. At script level, `this` is the global object even in strict mode. The writable name `globalThis` initially refers to that object.
 
-Calling a function through an index gives it the array or arguments object as its receiver. Try this example with `build/O2/npkjs -p`.
+Calling an ordinary function through an index gives it the array or arguments object as its receiver. Try this example with `build/O2/npkjs -p`.
 
 ```js
 function run(...items) {
@@ -126,7 +132,21 @@ function run(...items) {
 run(function () { return this[1] + this[2] }, 19, 23)
 ```
 
-The result is `42`. Parenthesizing `(items[0])()` keeps the receiver. Assigning `items[0]` to a local and calling that local makes a plain call. Arrow functions, general object properties and object-to-primitive conversion are pending.
+The result is `42`. Parenthesizing `(items[0])()` keeps the receiver. Assigning `items[0]` to a local and calling that local makes a plain call. General object properties and object-to-primitive conversion are pending.
+
+An [arrow](tests/cli/arrows.py) keeps `this` and `arguments` from its enclosing scope. Here the outer function returns before the addition runs.
+
+```js
+function build(...items) {
+    return (items[0])(20)
+}
+const add = build(function () {
+    return extra => this[1] + arguments[0] + extra
+}, 19)
+add(3)
+```
+
+The result is `42`. An expression body returns its value. Use `return` inside a block body. The [temperature converter](examples/pipeline.js) combines both forms to build reusable pipelines from small functions.
 
 The engine has [internal Symbol operations](src/value/symbol.npk). Two local Symbols with the same description are distinct. Looking up the same string in the registry returns the same Symbol across realm tables in one heap. The [tests](tests/unit/symbols.npk) also check that private names stay out of public property keys. The shell can parse calls such as `Symbol.for("x")` with `--check`. Running them still gives an unsupported-feature diagnostic. The public constructor and prototype are planned for [06.01](roadmap/steps/06-library.md).
 
@@ -164,7 +184,7 @@ Run `python3 -B tests/unit/bigint_model.py` for an optional [comparison with Pyt
 
 With Node.js installed, `python3 -B tests/unit/coercion_model.py` compares 14 [conversion results](tests/unit/coerceprobe.npk) per input for 3,540 UTF-16 strings. These include every midpoint for clamping a byte, strings containing unpaired surrogates and large signed numbers.
 
-After the suite passes, `python3 tests/cli/differential.py` optionally compares both builds with a locally installed Node.js. It checks 1,101 binding cases, 1,280 expression branches, 1,255 statement cases, 1,020 call cases, 1,000 defaults, 1,000 rest cases, 384 nested assignments, 1,177 `arguments` cases and 2,088 receiver cases under forced collection for matching results, output order and error classes. The suite covers primitive comparisons, shifts, BigInt operations and special powers, plus 3,000 arithmetic expressions, 94 identifier cases, 322 numeric spellings, 289 string and template cases, 1,017 expression syntax cases, 1,040 function expression syntax cases, 480 default parameter syntax cases, 512 rest signatures and 577 statement syntax cases. A [test-only reader](tests/unit/textprobe.npk) compares 1,200 raw and cooked UTF-16 values with Node.js. The script also compares the exact output bytes of 2,416 string expressions.
+After the suite passes, `python3 tests/cli/differential.py` optionally compares both builds with a locally installed Node.js. It checks 1,101 binding cases, 1,280 expression branches, 1,255 statement cases, 1,020 call cases, 1,000 defaults, 1,000 rest cases, 384 nested assignments, 1,177 `arguments` cases, 2,088 receiver cases and 1,920 arrow cases under forced collection for matching results, output order and error classes. The suite covers primitive comparisons, shifts, BigInt operations and special powers, plus 3,000 arithmetic expressions, 94 identifier cases, 322 numeric spellings, 289 string and template cases, 1,017 expression syntax cases, 1,040 function expression syntax cases, 480 default parameter syntax cases, 512 rest signatures, 1,136 arrow syntax cases and 577 statement syntax cases. A [test-only reader](tests/unit/textprobe.npk) compares 1,200 raw and cooked UTF-16 values with Node.js. The script also compares the exact output bytes of 2,416 string expressions.
 
 The same script checks decimal output on both sides of every positive, representable power of two. A [Number probe](tests/unit/numberprobe.npk) compares arithmetic, equality and decimal round trips on 2,624 pairs of binary64 values, including subnormals, infinities and NaNs. An independent rational model checks nondecimal output. The script also checks agreement between builds on 1,000 byte inputs.
 

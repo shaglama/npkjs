@@ -21,6 +21,7 @@ use "./parameters.npk".*;
 use "./rest.npk".*;
 use "./arguments.npk".*;
 use "./receivers.npk".*;
+use "./arrows.npk".*;
 use "./values.npk".*;
 use "./conversion.npk".*;
 use "./heap.npk".*;
@@ -43,6 +44,8 @@ use "../../src/code/lower.npk".*;
 use "../../src/vm/run.npk".*;
 
 func:main = int32(cstring[]:argv) {
+    int32:arrows = raw check_arrows();
+    if (arrows != 0i32) { exit (raw report(arrows, "arrow fixture failed")); }
     int32:receivers = raw check_receivers();
     if (receivers != 0i32) { exit (raw report(receivers, "receiver fixture failed")); }
     int32:args = raw check_arguments();

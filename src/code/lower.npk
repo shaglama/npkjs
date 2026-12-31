@@ -292,7 +292,10 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e,
         int64:arg = 0i64;
         bool:output = true;
         if (n.kind == Expr.Keyword && raw is_word(s, t, "this")) {
-            op = Op.This;
+            if (n.right >= 0i64) {
+                op = Op.Load;
+                arg = n.right;
+            } else { op = Op.This; }
         } else if (n.kind == Expr.Keyword && raw is_word(s, t, "null")) {
             arg = c.constants.count;
             drop list_push(@c.constants, JS_NULL);

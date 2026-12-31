@@ -47,6 +47,7 @@ func:collect_function = NIL(Script->:p, List<Declared>->:names, int64:id, int64:
     int64:fn = raw add_layout(@p.plan, RecordKind.Function, owner, n.strict);
     int64:vars = fn;
     Formals:list = raw formals(p, n.b);
+    p.plan.scopes[fn].arrow = n.token.kind == Kind.Arrow;
     p.plan.scopes[fn].rest = list.rest;
     if (list.has_default) {
         vars = raw add_layout(@p.plan, RecordKind.Variables, fn, n.strict);
@@ -67,7 +68,7 @@ func:collect_expression = NIL(Script->:p, List<Declared>->:names, int64:root, in
     int64:i = p.nodes[root].start;
     while (i <= root) decreases p.nodes.count - i {
         Node:n = p.nodes[i];
-        if (n.kind == Expr.Reference) { p.nodes[i].left = owner; }
+        if (n.kind == Expr.Reference || n.kind == Expr.Keyword) { p.nodes[i].left = owner; }
         if (n.kind == Expr.Function) { drop collect_function(p, names, n.left, owner, true); }
         i = raw next_node(n, i);
     }
@@ -160,7 +161,8 @@ func:declare = NIL(Script->:p, string:s, Declared:n) never fails {
         if (id >= 0i64) {
             Binding:b = p.plan.bindings[id];
             bool:unique = n.kind == BindingKind.Parameter
-                && (distinct || p.plan.scopes[target].strict || p.plan.scopes[target].rest >= 0i64);
+                && (distinct || p.plan.scopes[target].strict || p.plan.scopes[target].arrow
+                    || p.plan.scopes[target].rest >= 0i64);
             if (n.lexical || owner != target || unique) {
                 int64:at = is (t.lo > b.token.lo) : t.lo : b.token.lo;
                 pass raw diagnose(@p.diag, SYNTAX, at, "duplicate binding");
@@ -202,7 +204,14 @@ func:declare = NIL(Script->:p, string:s, Declared:n) never fails {
 // parameter called arguments. Local lexicals and formals still win.
 func:resolve_arguments = int64(Plan->:q, string:s, Node:n, int64:id) never fails {
     int64:fn = raw activation(q, n.left);
-    if (fn == GLOBAL_OBJECT || id == DYNAMIC_NAME) { pass id; }
+    if (id == DYNAMIC_NAME) { pass id; }
+    // A local declaration in any intervening arrow wins. Otherwise
+    // lookup continues in the enclosing invocation, even after return.
+    while (q.scopes[fn].arrow) decreases fn {
+        if (id >= 0i64 && (raw activation(q, q.bindings[id].owner)) == fn) { pass id; }
+        fn = raw activation(q, q.scopes[fn].parent);
+    }
+    if (fn == GLOBAL_OBJECT) { pass id; }
     bool:body_var = false;
     if (id >= 0i64 && (raw activation(q, q.bindings[id].owner)) == fn) {
         Binding:b = q.bindings[id];
@@ -230,6 +239,31 @@ func:resolve_arguments = int64(Plan->:q, string:s, Node:n, int64:id) never fails
         pass id;
     }
     pass args;
+};
+
+// Only an arrow's this requires a lexical edge. Append a hidden binding
+// after all parameters and arguments slots, outside the name index.
+func:capture_receivers = NIL(Script->:p, string:s) never fails {
+    for (int64:i in 0i64...p.nodes.count) {
+        Node:n = p.nodes[i];
+        if (n.kind != Expr.Keyword || !(raw is_word(s, n.token, "this"))) { continue; }
+        if (n.left < SCRIPT_SCOPE) {
+            pass raw diagnose(@p.diag, INTERNAL, n.token.lo, "missing receiver scope");
+        }
+        int64:fn = raw activation(@p.plan, n.left);
+        if (!p.plan.scopes[fn].arrow) { continue; }
+        int64:owner = raw receiver_owner(@p.plan, n.left);
+        int64:id = p.plan.scopes[owner].receiver;
+        if (id < 0i64) {
+            id = raw append_binding(@p.plan, Binding{ kind: BindingKind.Receiver, token: n.token, owner: owner,
+                slot: -1i64, next: -1i64, declaration: -1i64, function: -1i64, argument: -1i64,
+                copy_from: -1i64, cell: -1i64 });
+            p.plan.scopes[owner].receiver = id;
+            drop share_binding(@p.plan, id);
+        }
+        p.nodes[i].right = id;
+    }
+    pass NIL;
 };
 
 pub func:check_declarations = NIL(Script->:p, string:s) never fails {
@@ -264,6 +298,7 @@ pub func:check_declarations = NIL(Script->:p, string:s) never fails {
         Binding:b = p.plan.bindings[i];
         if (b.argument >= 0i64 && raw mapped_arguments(@p.plan, b.owner)) { drop share_binding(@p.plan, i); }
     }
+    drop capture_receivers(p, s);
     drop link_captures(@p.plan);
     pass NIL;
 };

@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 from arguments import check_arguments
+from arrows import check_arrows
 from branches import check_branches
 from control import check_control
 from functions import check_functions
@@ -52,6 +53,7 @@ def fail(source, col, reason, code=1, category="SyntaxError", output=b""):
 
 with tempfile.TemporaryDirectory(dir="build") as directory:
     work = Path(directory).resolve()
+    check_arrows(check, fail)
     check_receivers(check, fail)
     check_arguments(check, fail)
     check_functions(check, fail)
@@ -161,7 +163,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     fail("async function f(){}", 1, "unsupported async function", 4, "Unsupported")
     fail("function* f(){}", 1, "unsupported generator", 4, "Unsupported")
     fail("async x => x", 1, "unsupported async function", 4, "Unsupported")
-    fail("() => x", 2, "unsupported arrow parameters", 4, "Unsupported")
+    check(["-p", "() => x"], b"[Function]\n")
     fail("x = async function(){}", 5, "unsupported async function", 4, "Unsupported")
     fail("for (let.x of xs);", 6, "invalid for-of target")
     check(["--check", "-"], data=b"if(x) let\ny=1")

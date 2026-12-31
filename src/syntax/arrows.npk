@@ -1,0 +1,122 @@
+mod:arrows;
+
+use "../contracts.npk".*;
+use "./tokens.npk".*;
+use "./scan.npk".*;
+use "./tree.npk".*;
+use "./operators.npk".*;
+use "./expression.npk".*;
+use "./parse.npk".*;
+
+// Parse the common prefix once. Keep the usual left-associated comma
+// tree until the token following ')' decides between a group and a
+// parameter list. Empty lists, a trailing comma and rest require =>.
+pub func:parenthesized = int64(Script->:p, string:s, int64:depth, Goal:after) never fails {
+    Token:open = p.look;
+    Token:comma = open;
+    drop advance(p, s, Goal.RegExp);
+    int64:last = -1i64;
+    bool:only_head = true;
+    while (p.diag.code == OK && p.look.kind != Kind.RParen) decreases s.len - p.look.lo {
+        Token:t = p.look;
+        bool:rest = t.kind == Kind.Ellipsis;
+        if (rest) { drop advance(p, s, Goal.RegExp); }
+        int64:item = raw parse_expr(p, s, ASSIGNMENT, depth + 1i64, Goal.Div, true);
+        if (p.diag.code != OK) { pass -1i64; }
+        if (rest) { item = raw node(p, Expr.Spread, t, -1i64, item); }
+        if (last >= 0i64) { item = raw node(p, Expr.Sequence, comma, last, item); }
+        last = item;
+        only_head = rest;
+        if (p.look.kind != Kind.Comma) { break; }
+        if (rest) {
+            drop diagnose(@p.diag, SYNTAX, p.look.lo, "rest parameter must be last");
+            pass -1i64;
+        }
+        comma = p.look;
+        drop advance(p, s, Goal.RegExp);
+        only_head = true;
+    }
+    Token:close = p.look;
+    if (!(raw expect(p, s, Kind.RParen, after, "expected ')'"))) { pass -1i64; }
+    if (p.look.kind == Kind.Arrow) { pass raw node(p, Expr.Cover, open, last, -1i64); }
+    if (only_head) {
+        drop diagnose(@p.diag, SYNTAX, close.lo, "expected expression");
+        pass -1i64;
+    }
+    pass raw node(p, Expr.Group, open, last, -1i64);
+};
+
+// Flatten the comma spine before emitting bindings in source order.
+// Absorbed nodes must no longer act as uses, targets or comma breaks.
+// A default's complete expression starts immediately after its name.
+func:convert_head = int64(Script->:p, int64:head) never fails {
+    if (head < 0i64) { pass -1i64; }
+    List<int64>:items = raw list_init::<int64>(1i64);
+    int64:id = head;
+    while (p.nodes[id].kind == Expr.Sequence) decreases id {
+        drop list_push(@items, p.nodes[id].right);
+        p.nodes[id].kind = Expr.Cover;
+        id = p.nodes[id].left;
+    }
+    drop list_push(@items, id);
+    Chain:args = raw new_chain();
+    while (items.count > 0i64) decreases items.count {
+        int64:item = raw list_pop(@items);
+        bool:rest = p.nodes[item].kind == Expr.Spread;
+        if (rest) {
+            p.nodes[item].kind = Expr.Cover;
+            item = p.nodes[item].right;
+        }
+        int64:init = -1i64;
+        if (p.nodes[item].kind == Expr.Assignment && p.nodes[item].token.kind == Kind.Assign) {
+            if (rest) {
+                drop diagnose(@p.diag, SYNTAX, p.nodes[item].token.lo, "rest parameter cannot have a default");
+                pass -1i64;
+            }
+            init = p.nodes[item].right;
+            p.nodes[item].kind = Expr.Cover;
+            item = p.nodes[item].left;
+        }
+        Node:n = p.nodes[item];
+        if (n.kind == Expr.Array || n.kind == Expr.Object) {
+            drop diagnose(@p.diag, UNSUPPORTED, n.token.lo, "unsupported binding pattern");
+            pass -1i64;
+        }
+        if (n.kind != Expr.Reference) {
+            drop diagnose(@p.diag, SYNTAX, n.token.lo, "invalid arrow parameter");
+            pass -1i64;
+        }
+        p.nodes[item].kind = Expr.Cover;
+        if (init >= 0i64) { p.nodes[init].start = item + 1i64; }
+        Stmt:kind = is (rest) : Stmt.Rest : Stmt.Binding;
+        int64:binding = raw statement_node(p, kind, n.token, init, -1i64, -1i64);
+        drop append_stmt(p, @args, binding);
+    }
+    pass args.first;
+};
+
+pub func:arrow_expression = int64(Script->:p, string:s, int64:start, int64:left, int64:depth,
+    Goal:after, bool:allow_in) never fails {
+    Token:t = p.look;
+    Node:n = p.nodes[left];
+    if (t.line_before) {
+        drop diagnose(@p.diag, SYNTAX, t.lo, "line break before arrow");
+        pass -1i64;
+    }
+    if (n.kind == Expr.Call && !n.token.line_before && p.nodes[n.left].kind == Expr.Reference
+        && raw is_word(s, p.nodes[n.left].token, "async")) {
+        drop diagnose(@p.diag, UNSUPPORTED, p.nodes[n.left].token.lo, "unsupported async function");
+        pass -1i64;
+    }
+    if (n.kind != Expr.Cover && n.kind != Expr.Reference) {
+        drop diagnose(@p.diag, SYNTAX, t.lo, "invalid arrow parameters");
+        pass -1i64;
+    }
+    int64:params = raw convert_head(p, is (n.kind == Expr.Cover) : n.left : left);
+    if (p.diag.code != OK) { pass -1i64; }
+    int64:fn = raw arrow_body(p, s, params, depth, after, allow_in);
+    if (p.diag.code != OK) { pass -1i64; }
+    // A single function leaf skips the defaults and body in parent walks.
+    p.nodes[start] = Node{ kind: Expr.Function, start: -1i64, token: t, left: fn, right: p.nodes.count, chain: false };
+    pass start;
+};
