@@ -44,6 +44,9 @@ pub struct:Layout = {
     bool:strict;
     // A syntactic direct eval site can name every binding in this scope.
     bool:eval_visible;
+    // A non-strict direct call can add names to its variable record.
+    bool:extensible;
+    bool:under_eval;
     // Arrow functions have their own activation but inherit this and
     // do not supply an implicit arguments object.
     bool:arrow;
@@ -107,7 +110,7 @@ pub func:add_layout = int64(Plan->:q, RecordKind:kind, int64:parent, bool:strict
     int64:nearest = is (parent < 0i64) : -1i64 : q.scopes[parent].with_scope;
     if (kind == RecordKind.With) { nearest = id; }
     drop list_push(@q.scopes, Layout{ kind: kind, parent: parent, variable: variable, strict: strict,
-        with_scope: nearest, eval_visible: false,
+        with_scope: nearest, eval_visible: false, extensible: false, under_eval: false,
         arrow: false, receiver: -1i64, rest: -1i64, arguments: -1i64,
         outer: -1i64, cells: 0i64, first: -1i64, last: -1i64, count: 0i64 });
     pass id;
@@ -177,6 +180,13 @@ pub func:name_hash = int64(string:w) never fails {
 pub func:binding_name = string(SourceView->:s, Binding:b) never fails {
     if (b.kind == BindingKind.Arguments) { pass "arguments"; }
     pass raw name_value(s, b.token);
+};
+
+// A non-strict eval uses its own slots only to stage declarations.
+// References, including var initializers, resolve in the outer chain.
+pub func:eval_declaration = bool(Plan->:q, Binding:b) never fails {
+    pass q.eval_code && b.owner == GLOBAL_OBJECT && !q.scopes[GLOBAL_OBJECT].strict
+        && (b.kind == BindingKind.Var || b.kind == BindingKind.Function);
 };
 
 // An unresolved name in eval has a fallback slot for missing names
@@ -252,12 +262,19 @@ pub func:note_capture = NIL(Plan->:q, int64:scope, int64:id) never fails {
     pass raw share_binding(q, id);
 };
 
+// Extensible variable records need an anchor even when a call in an
+// arrow or a split body has no static locals to capture.
+pub func:context_cells = int64(Layout:l) never fails {
+    pass l.cells + (is (l.extensible) : 1i64 : 0i64);
+};
+
 // Parents precede children. A function that does not read an outer
 // binding can still create a child that needs it after both have escaped.
 pub func:link_captures = NIL(Plan->:q) never fails {
     for (int64:i in 1i64...q.scopes.count) {
         int64:parent = q.scopes[i].parent;
-        q.scopes[i].outer = is (q.scopes[parent].cells > 0i64) : parent : q.scopes[parent].outer;
+        q.scopes[i].outer = is ((raw context_cells(q.scopes[parent])) > 0i64) : parent : q.scopes[parent].outer;
+        q.scopes[i].under_eval = q.scopes[i].extensible || q.scopes[parent].under_eval;
     }
     pass NIL;
 };

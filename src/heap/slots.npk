@@ -51,7 +51,14 @@ pub struct:SavedError = {
 #[derive(Copy)]
 pub enum:Builtin = { None; ScriptRunner; Eval; };
 
+// A non-strict eval can extend one invocation's variable record.
+// The name belongs to a published declaration and its cell is traced
+// independently of the eval that first allocated it.
+#[derive(Copy)]
+pub struct:Extension = { int32:owner; int32:binding; int64:hash; Value:cell; };
+
 pub enum:Fields = {
+    Extensions(List<Extension>);
     Indexed(Elements); Builtin(Builtin);
     None; Strong(List<Value>); Name(Identity); BigInt(Integer);
     Closure(Closure); Context(CapturedScope); Captured(Value); Exception(SavedError);
@@ -380,6 +387,7 @@ pub func:field_count = int64(Fields:f) never fails {
         (Fields.Indexed(a)) { pass a.items.count; },
         (Fields.Exception(info)) { pass 0i64; },
         (Fields.Closure(fn)) { pass 1i64; },
+        (Fields.Extensions(names)) { pass names.count; },
         (Fields.Context(ctx)) { pass ctx.links.count; },
         (Fields.Captured(v)) { pass 1i64; },
         (Fields.Strong(values)) { pass values.count; },
@@ -395,6 +403,7 @@ pub func:field_at = Value(Fields:f, int64:i) never fails {
         (Fields.Indexed(a)) { pass a.items[i].value; },
         (Fields.Exception(info)) { !!! Unreachable; },
         (Fields.Closure(fn)) { pass fn.outer; },
+        (Fields.Extensions(names)) { pass names[i].cell; },
         (Fields.Context(ctx)) { pass ctx.links[i]; },
         (Fields.Captured(v)) { pass v; },
         (Fields.Strong(values)) { pass values[i]; },
@@ -524,6 +533,20 @@ pub func:bare_slot = bool(Heap->:h, int64:i) never fails {
         (Fields.None) { pass true; },
         (*) { pass false; }
     }
+};
+
+// The final capture of an extensible layout starts uninitialized and
+// becomes its name table on first insertion. Reserve old and new tables
+// together until the replacement has been published.
+pub func:try_extension_bytes = bool(Heap->:h, HeapHandle:ref, int64:bytes) never fails {
+    int64:i = raw slot_index(h, ref, ValueKind.Captured);
+    if (i < 0i64 || bytes <= 0i64) { pass false; }
+    pick (h.cells[i].fields) {
+        (Fields.Captured(v)) { if (v.kind != ValueKind.Uninitialized) { pass false; } },
+        (Fields.Extensions(names)) {},
+        (*) { pass false; }
+    }
+    pass raw reserve_aux(h, i, bytes);
 };
 
 // Account for both vectors during a replacement. Only the old vector

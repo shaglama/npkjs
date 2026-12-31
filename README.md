@@ -131,9 +131,13 @@ build/O2/npkjs -p 'function counter(n){return eval("()=>++n")} let next=counter(
 # 42
 build/O2/npkjs -p 'let x=3; function f(){let x=7; return eval("x")*10+(0,eval)("x")} f()'
 # 73
+build/O2/npkjs -p 'function make(n){let read=()=>value; eval("var value=n"); return read} let a=make(40), b=make(2); a()+b()'
+# 42
 ```
 
-Direct `eval` sees the caller's local variables, strictness and `this`. Indirect calls such as `(0,eval)("x")` or `let e=eval; e("x")` see the script globals. Non-string arguments pass through unchanged. Strings can declare local `let` and `const` bindings. Strict eval also supports local `var` and function declarations. Non-strict declarations that would affect the caller or globals, the shell's special `console.log` syntax inside strings and the `Function` constructor still exit 4.
+Direct `eval` sees the caller's local variables, strictness and `this`. Indirect calls such as `(0,eval)("x")` or `let e=eval; e("x")` see the script globals. Non-string arguments pass through unchanged.
+
+In `make`, each call adds its own `value` binding. Even the function created before `eval` can read it. Non-strict `eval` can declare `var` and functions in the caller or, for an indirect call, in the global scope. Conflicts with intervening lexical bindings throw `SyntaxError` before the string runs. Strict declarations, `let` and `const` stay local to the string. The shell's special `console.log` form in strings, non-strict eval declarations that would introduce `console` into the caller or globals, and the `Function` constructor still exit 4.
 
 A missing argument supplies `undefined`. [Default parameters](tests/cli/parameters.py) run from left to right whenever an argument is missing or explicitly `undefined`. For example, `area(7)` above uses the width for both dimensions, while `area(7, 0)` gives zero. A default can use an earlier parameter. Reading a later one throws `ReferenceError`, even when the caller supplied its value.
 
@@ -186,7 +190,7 @@ console.log(pop())
 console.log(pop())
 ```
 
-The output is `second` followed by `first`. Strict code rejects `with` during parsing. The [current lookup rules](roadmap/runtime.md#object-environments) cover `length`, outer bindings and the initial array exclusions. General objects, custom `Symbol.unscopables` and lookup through an enclosing `with` from inside `eval` are pending.
+The output is `second` followed by `first`. Strict code rejects `with` during parsing. The [current lookup rules](roadmap/runtime.md#object-environments) cover `length`, outer bindings and the initial array exclusions. A direct `eval` also searches enclosing `with` statements. General objects and custom `Symbol.unscopables` are pending.
 
 `throw` passes a value to the nearest active `catch`, even across a function call. The [order demo](examples/orders.js) uses this to reject an order without stopping the queue. Try this smaller example with `build/O2/npkjs -p`.
 
@@ -252,7 +256,7 @@ Run `python3 -B tests/unit/bigint_model.py` for an optional [comparison with Pyt
 
 With Node.js installed, `python3 -B tests/unit/coercion_model.py` compares 14 [conversion results](tests/unit/coerceprobe.npk) per input for 3,540 UTF-16 strings. These include every midpoint for clamping a byte, strings containing unpaired surrogates and large signed numbers.
 
-After the suite passes, `python3 tests/cli/differential.py` optionally compares both builds with a locally installed Node.js. It checks 1,101 binding cases, 1,280 expression branches, 1,255 statement cases, 1,020 call cases, 1,000 defaults, 1,000 rest cases, 384 nested assignments, 1,177 `arguments` cases, 2,088 receiver cases, 1,920 arrow cases, 1,312 exception cases, 1,920 `finally` cases, 2,000 `with` cases, 1,216 non-string `eval` cases and 1,024 string `eval` cases under forced collection for matching results, output order and error classes. Two additional [script results](roadmap/verification.md#finalizer-results) follow ECMAScript and differ from Node.js v22.22.1. The suite covers primitive comparisons, shifts, BigInt operations and special powers, plus 3,000 arithmetic expressions, 94 identifier cases, 322 numeric spellings, 289 string and template cases, 1,017 expression syntax cases, 1,040 function expression syntax cases, 480 default parameter syntax cases, 512 rest signatures, 1,136 arrow syntax cases and 577 statement syntax cases. A [test-only reader](tests/unit/textprobe.npk) compares 1,200 raw and cooked UTF-16 values with Node.js. The script also compares the exact output bytes of 2,416 string expressions.
+After the suite passes, `python3 tests/cli/differential.py` optionally compares both builds with a locally installed Node.js. It checks 1,101 binding cases, 1,280 expression branches, 1,255 statement cases, 1,020 call cases, 1,000 defaults, 1,000 rest cases, 384 nested assignments, 1,177 `arguments` cases, 2,088 receiver cases, 1,920 arrow cases, 1,312 exception cases, 1,920 `finally` cases, 2,000 `with` cases, 1,216 non-string `eval` cases, 1,024 string `eval` cases, 1,288 name lookups and 1,608 declaration cases under forced collection for matching results, output order and error classes. Six results differ from Node.js v22.22.1. The comparison checks [two finalizers](roadmap/verification.md#finalizer-results), [one strict assignment](roadmap/verification.md#eval-name-lookup) and [three declaration cases](roadmap/verification.md#eval-declarations) separately against ECMAScript. The suite covers primitive comparisons, shifts, BigInt operations and special powers, plus 3,000 arithmetic expressions, 94 identifier cases, 322 numeric spellings, 289 string and template cases, 1,017 expression syntax cases, 1,040 function expression syntax cases, 480 default parameter syntax cases, 512 rest signatures, 1,136 arrow syntax cases and 577 statement syntax cases. A [test-only reader](tests/unit/textprobe.npk) compares 1,200 raw and cooked UTF-16 values with Node.js. The script also compares the exact output bytes of 2,416 string expressions.
 
 The same script checks decimal output on both sides of every positive, representable power of two. A [Number probe](tests/unit/numberprobe.npk) compares arithmetic, equality and decimal round trips on 2,624 pairs of binary64 values, including subnormals, infinities and NaNs. An independent rational model checks nondecimal output. The script also checks agreement between builds on 1,000 byte inputs.
 

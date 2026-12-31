@@ -998,12 +998,15 @@ for _ in range(512):
 compare_effects("finally", finalizers)
 
 # Check these against the specified results independently. Node v22.22.1
-# differs on two finalizers and a strict assignment whose RHS creates the
-# absent global after the assignment target has already been evaluated.
+# differs on two finalizers, two assignments whose RHS creates a new
+# binding, global declaration preflight and a default parameter conflict.
 for source, expected, observed in (
     ("for(let i=0;i<1;i++)try{4}finally{inner:{break inner}}", "4", "undefined"),
     ("try{try{4}finally{throw 3}}catch{}", "undefined", "4"),
     ('"use strict";try{x=(0,eval)("x=2")+1}catch{}x', "2", "3"),
+    ('let x=7;function f(){x=eval("var x=1;3");return x}f()+":"+x', "1:3", "3:7"),
+    ('let x=1;try{(0,eval)("function y(){};var x")}catch{}typeof y', "undefined", "function"),
+    ('function f(x=eval("var arguments=4")){return arguments}try{f()}catch{42}', "42", "4"),
 ):
     for binary in BINARIES:
         actual = subprocess.run([binary, "--gc-stress", "-p", source], capture_output=True, timeout=5)
@@ -1147,3 +1150,31 @@ for write in ("created=2", r"\u0063reated=2", "try{created=missing}catch{}", "cr
         for callee in ("eval", "(0,eval)"):
             lookup_cases.append("eval(" + json.dumps(write) + ");" + callee + "(" + json.dumps(read) + ")")
 compare_effects("eval lookup", lookup_cases)
+
+# Compare declarations in fresh contexts. Read from a closure that
+# already exists when eval runs, even when the declaration fails.
+declaration_cases = []
+for mode in ("", "'use strict';"):
+    for callee in ("eval", "((eval))", "(0,eval)", "alias"):
+        for outer in ("", "var x=7;", "let x=7;"):
+            for local in ("", "var x=8;", "let x=8;", "const x=8;"):
+                for body in (
+                    "var x", r"var \u0078=42", "if(false){var x}", "var x=40;x+=2",
+                    "var x;var x=2;var x", "var x=2;eval('var x=42')", "let x=42",
+                    "'use strict';var x=42", "function x(){return 42}", "x();function x(){return 42}",
+                    "var y=1;var x=2", "var y=1;function x(){}",
+                    "function x(){return 1};function x(){return 2};var y=x()",
+                    "throw 0;var x=7", "var x=missing", "var x;eval('x=42')",
+                ):
+                    call = callee + "(" + json.dumps(body) + ", console.log(1))"
+                    declaration_cases.append(mode + outer + "let alias=eval;function f(){" + local
+                                             + "let read=()=>typeof x;try{" + call
+                                             + "}finally{console.log(read());console.log(typeof y)}"
+                                             + "return typeof x==='number'?x:0}f()")
+for body in ("var x", "var x=42", "var y=42", "function x(){return 3}", "var z=42", "var x;var y"):
+    for place in ("x", "y", "z"):
+        call = "eval(" + json.dumps(body) + ")"
+        for setup in ("function f(x=2,y=" + call + "){", "function f(x=2,y=4){" + call + ";",
+                      "function f(x,y){" + call + ";", "let f=(x=2,y=" + call + ")=>{"):
+            declaration_cases.append(setup + "return typeof " + place + "};f()")
+compare_effects("eval declarations", declaration_cases)

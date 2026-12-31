@@ -90,20 +90,6 @@ pub struct:Compilation = { SourceKind:kind; bool:strict; };
 pub fixed Compilation:SCRIPT_INPUT = Compilation{ kind: SourceKind.Script, strict: false };
 pub fixed Compilation:RUNNER_INPUT = Compilation{ kind: SourceKind.Runner, strict: false };
 
-// Non-strict var and function declarations need instantiation in
-// the caller's variable environment before any instruction executes.
-func:check_eval_scope = NIL(Script->:p) never fails {
-    int64:id = p.plan.scopes[GLOBAL_OBJECT].first;
-    while (id >= 0i64) decreases p.plan.bindings.count - id {
-        Binding:b = p.plan.bindings[id];
-        if (!p.strict && (b.kind == BindingKind.Var || b.kind == BindingKind.Function)) {
-            pass raw diagnose(@p.diag, UNSUPPORTED, b.token.lo, "unsupported non-strict eval declaration");
-        }
-        id = b.next;
-    }
-    pass NIL;
-};
-
 // The host may pass a previous completion to a declared global var.
 // Entry initializes fresh script records, leaving other scripts' globals
 // reachable only through their own closures.
@@ -217,7 +203,6 @@ func:publish_script = int64(CodeTable->:table, List<Source>->:sources, Heap->:h,
         tree.plan.eval_code = goal.kind == SourceKind.Direct || goal.kind == SourceKind.Indirect;
         tree.strict = goal.strict;
         drop parse_source(@tree, @s);
-        if (tree.diag.code == OK && tree.plan.eval_code) { drop check_eval_scope(@tree); }
         if (tree.diag.code == OK) { drop lower_with_roots(@tree, @c, h, @s, live); }
         problem = move(tree.diag);
     }
@@ -265,7 +250,8 @@ func:publish_names = NIL(Plan->:q, SourceView->:s) never fails {
     for (int64:i in 0i64...size) { drop list_push(@q.index, -1i64); }
     for (int64:i in 0i64...q.bindings.count) {
         Binding:b = q.bindings[i];
-        if (b.kind == BindingKind.Receiver || b.kind == BindingKind.WithBase || raw free_eval_name(q, b)) { continue; }
+        if (b.kind == BindingKind.Receiver || b.kind == BindingKind.WithBase
+            || raw free_eval_name(q, b) || raw eval_declaration(q, b)) { continue; }
         // Indirect eval can always see the two entry script records.
         if (!q.scopes[b.owner].eval_visible && b.owner > SCRIPT_SCOPE) { continue; }
         drop share_binding(q, i);

@@ -132,8 +132,62 @@ def check_eval(check, fail):
         check(["--stats", "--gc-stress", "-p", source], (result + "\n").encode(), stats={})
 
     fail("function f(n){return n?f(n-1):eval('1')}f(255)", 35, "call depth limit exceeded", 6, "LimitError")
-    for body in ("var x=1", "if(false){var x}", "function x(){}"):
-        fail(f'eval("{body}")', 5, "unsupported non-strict eval declaration", 4, "Unsupported")
+    for source, result in (
+        ('function f(){eval("var y=3");return y}f()', "3"),
+        ('function f(){let x=4;try{eval("var y=2;var x=1")}catch{return typeof y}}f()', "undefined"),
+        ('let x=2;function f(){let x=8;(0,eval)("var y=x")}f();y', "2"),
+        ('function f(){eval("function g(){return 42}");return g()}f()', "42"),
+        # A declaration survives a throw, a skipped initializer and return.
+        ('function f(){eval("if(false){var y=1}");return y}f()', "undefined"),
+        ('function f(){try{eval("var y=40;throw 2")}catch(n){return y+n}}f()', "42"),
+        ('function f(){eval("var y=40");return ()=>++y}let g=f();g();g()', "42"),
+        ('function f(n){eval("var y=n");return n?y+f(n-1)+y:y}f(3)', "12"),
+        ('function f(n){let g=()=>x;eval("var x=n");return g}let a=f(40),b=f(2);a()+b()', "42"),
+        ('let x=3;function f(){let g=()=>x;eval("var x=7");return g}f()()*10+x', "73"),
+        ('let x=7;function f(){x=eval("var x=1;3");return x}f()+":"+x', "1:3"),
+        ('let f=function g(){eval("var g=42");return g};f()', "42"),
+        ('let f=()=>{eval("var x=42");return x};f()+":"+typeof x', "42:undefined"),
+        ('function f(){eval("var x=1");eval("var x; x+=41");return x}f()', "42"),
+        (r'function f(){eval("var \\u0078=41");eval("var x; ++x");return x}f()', "42"),
+        ('function f(){eval("var 雪=41");return eval("()=>++雪")}f()()', "42"),
+        # Both names hash to 599395108. A hit still needs an exact spelling.
+        ('function f(){eval("var v3fcvd1q=40,v23948qs=2");return ()=>v3fcvd1q+v23948qs}f()()', "42"),
+        ('function f(){eval("var y=2;eval(\'var z=y+40\')");return z}f()', "42"),
+        ('function f(){eval("var x=1");return eval("()=>x+=eval(\'x=7;41\')")}f()()', "42"),
+        ('function f(){eval("g();function g(){y=42}var y");return y}f()', "42"),
+        ('function f(){eval("function g(){return 1}function g(){return 42}");return g()}f()', "42"),
+        ('function f(){eval("var g=1");eval("let x=42;function g(){return x}");return g}f()()', "42"),
+        ('function f(x){eval("var x=42");return arguments[0]}f(1)', "42"),
+        ('function f(x){eval("function x(){return 42}");return arguments[0]()}f(1)', "42"),
+        ('function f(x=eval("var y=41"),read=()=>y){var y=1;return read()+y}f()', "42"),
+        ('function f(x=41,read=()=>x){eval("var x=1");return read()+x}f()', "42"),
+        ('function f(x=42){eval("var x");return x}f()', "undefined"),
+        ('function f(x=eval("var x=1")){}try{f()}catch(e){e}',
+         "SyntaxError: eval declaration conflicts with lexical binding"),
+        ('function f(x=eval("var arguments=4")){return arguments}try{f()}catch{42}', "42"),
+        ('function f(){eval("var undefined=42");return undefined}f()', "42"),
+        ('function f(){eval("var eval");return typeof eval}f()', "undefined"),
+        ('function f(){eval("function eval(){return 42}");return eval()}f()', "42"),
+        ('let saved=eval;eval("var eval");eval===saved', "true"),
+        ('let e=eval;e("var a=(function(...a){return a})(42)");a[0]', "42"),
+        ('eval("var globalThis");eval("globalThis===this")', "true"),
+        ('eval("function globalThis(){return 42}");eval("globalThis()")', "42"),
+        ('eval("var NaN=1,Infinity=0,undefined=42");NaN!==NaN&&Infinity>0&&undefined===void 0', "true"),
+        ('try{eval("var y;function Infinity(){}")}catch(e){e}', "TypeError: restricted global function"),
+        ('let x;try{eval("function NaN(){};var x")}catch(e){e}',
+         "SyntaxError: eval declaration conflicts with lexical binding"),
+        ('let x=1;try{(0,eval)("function y(){};var x")}catch{}typeof y', "undefined"),
+        ('function f(){try{throw 1}catch(x){eval("var x=2")}}try{f()}catch(e){e}',
+         "SyntaxError: eval declaration conflicts with lexical binding"),
+        ('function f(){try{eval("let x;eval(\'var x\')")}catch(e){return e}}f()',
+         "SyntaxError: eval declaration conflicts with lexical binding"),
+        ('function f(){let n=0;{const x=1;try{eval("n++;var x",n+=42)}catch{}}return n}f()', "42"),
+        ('function f(...a){with(a){eval("var length=1")}return a.length+":"+length}f(1,2,3)', "1:undefined"),
+        ('function f(...a){with(a){eval("function length(){return 42}")}return length()}f(1)', "42"),
+        ('function f(...a){with(a){return ()=>{eval("var length=42");return length}}}f(1)()', "42"),
+        ('function f(){eval("var x=1");eval("\'use strict\';var x=42");return x}f()', "1"),
+    ):
+        check(["--stats", "--gc-stress", "-p", source], (result + "\n").encode(), stats={})
     check(["-p", "try{eval('throw 3;()=>x',console.log(7))}catch{4}finally{console.log(5)}"], b"7\n5\n4\n")
     check(["-p", 'function run(x){return eval("x+1")}run(6)'], b"7\n")
     check(["-p", 'let x=3;function f(){let x=7;return (0,eval)("x")}f()'], b"3\n")
@@ -144,6 +198,8 @@ def check_eval(check, fail):
     check(["-p", 'function f(...a){with(a){return eval("map")}}f()'], code=4,
           error=b"<eval:1>:1:1: Unsupported: unsupported with property\n")
     fail('eval("console.log(1)")', 5, "unsupported token", 4, "Unsupported")
+    check(["-p", 'eval("var console",console.log(7))'], b"7\n", code=4,
+          error=b"<eval>:1:5: Unsupported: unsupported token\n")
     check(["-p", 'eval("typeof x");let x'], code=1,
           error=b"<eval:1>:1:8: ReferenceError: cannot access binding before initialization\n")
     # Reuse the caller's live bindings, even when they only occur in
@@ -231,3 +287,13 @@ def check_eval(check, fail):
                 assert counts["collections"] == counts["requests"]
             else:
                 assert counts["retries"] > 0
+        # The second insertion has to reserve both the old table and
+        # the replacement while the first invocation is still reachable.
+        source = ('function make(n){let g=()=>x+y;eval("var x=n,y=2");return g}'
+                  'let read=make(40);for(let i=0;i<100;i++){void make(i)}read()')
+        check(["--stats", "--heap-bytes", "10533", *flags, "-p", source], code=6,
+              error=b"<eval:2>:1:1: LimitError: heap byte limit exceeded\n", stats={})
+        counts = check(["--stats", "--heap-bytes", "10534", *flags, "-p", source], b"42\n",
+                       stats={"peakBytes": 10534})
+        if flags:
+            assert counts["collections"] == counts["requests"]

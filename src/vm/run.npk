@@ -15,6 +15,7 @@ use "./elements.npk".*;
 use "../heap/indexed.npk".*;
 use "./environment.npk".*;
 use "./lookup.npk".*;
+use "./eval_vars.npk".*;
 use "./completion.npk".*;
 use "../resolve/layout.npk".*;
 use "../value/coerce.npk".*;
@@ -562,14 +563,31 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     child.inherited = raw eval_receiver(h, @source.plan, call, d);
                     if (d.code != OK) { pass EMPTY_COMPLETION; }
                 }
-                Frame:caller = raw call_frame(active, pc, slot, base, @targets, h.records.count, call.op);
-                drop list_push(@frames, caller);
-                drop list_truncate(@vm.operands, slot);
-                base = slot;
-                active = index;
-                pc = 0i64;
-                if (!(raw start_script(h, script, @vm, child, evaluator, d))) {
-                    pass EMPTY_COMPLETION;
+                List<VarTarget>:declarations = raw list_init::<VarTarget>(1i64);
+                drop prepare_vars(h, code, index, @script.plan, child.outer, child.outer_owner,
+                    @declarations, @added, @vm.realms, d);
+                if (d.code == OK) {
+                    Frame:caller = raw call_frame(active, pc, slot, base, @targets, h.records.count, call.op);
+                    drop list_push(@frames, caller);
+                    drop list_truncate(@vm.operands, slot);
+                    base = slot;
+                    active = index;
+                    pc = 0i64;
+                    if (!(raw start_script(h, script, @vm, child, evaluator, d))) {
+                        pass EMPTY_COMPLETION;
+                    }
+                    if (declarations.count > 0i64) {
+                        Registry->:table = code.program ??! Unreachable;
+                        int64:source = raw source_index(table.sources, script.plan.owner);
+                        ValueStatus:status = raw install_vars(h, script, source, @declarations, @added,
+                            @vm.realms, vm.operands[0i64...vm.operands.count]);
+                        if (status != ValueStatus.Ok) {
+                            if (status == ValueStatus.Limit) {
+                                drop diagnose_limit(h, d, 0i64, "eval bindings exceed budget");
+                            } else { drop diagnose(d, INTERNAL, 0i64, "invalid eval declarations"); }
+                            pass EMPTY_COMPLETION;
+                        }
+                    }
                 }
             }
         }

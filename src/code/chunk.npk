@@ -94,6 +94,8 @@ func:body_parent = int64(Plan->:q, int64:body) never fails {
 
 func:valid_layout = bool(Plan->:q, int64:i) never fails {
     Layout:l = q.scopes[i];
+    if (l.extensible && (l.strict || !l.eval_visible
+        || (l.kind != RecordKind.Function && l.kind != RecordKind.Variables))) { pass false; }
     if (l.arrow && (l.kind != RecordKind.Function || l.arguments != -1i64)) { pass false; }
     if (l.receiver != -1i64) {
         if (l.arrow || (i != GLOBAL_OBJECT && (l.kind != RecordKind.Function || l.last != l.receiver))
@@ -106,11 +108,14 @@ func:valid_layout = bool(Plan->:q, int64:i) never fails {
     }
     if (l.rest < -1i64 || (l.rest >= 0i64 && l.kind != RecordKind.Function)) { pass false; }
     if (i == GLOBAL_OBJECT) {
-        pass l.kind == RecordKind.GlobalObject && l.parent == -1i64 && l.variable == i && l.outer == -1i64 && l.with_scope == -1i64;
+        pass l.kind == RecordKind.GlobalObject && !l.under_eval && l.parent == -1i64
+            && l.variable == i && l.outer == -1i64 && l.with_scope == -1i64;
     }
     if (l.parent < 0i64 || l.parent >= i) { pass false; }
     Layout:p = q.scopes[l.parent];
-    if (l.outer != (is (p.cells > 0i64) : l.parent : p.outer) || (p.strict && !l.strict)) { pass false; }
+    if (l.under_eval != (l.extensible || p.under_eval)
+        || l.outer != (is ((raw context_cells(p)) > 0i64) : l.parent : p.outer)
+        || (p.strict && !l.strict)) { pass false; }
     if (l.with_scope != (is (l.kind == RecordKind.With) : i : p.with_scope)) { pass false; }
     bool:statement = p.kind == RecordKind.Block || p.kind == RecordKind.Declarative || p.kind == RecordKind.With;
     bool:site = statement || raw separate_vars(q, l.parent);
@@ -238,6 +243,7 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
             if (b.kind == BindingKind.Receiver && l.receiver != id) { pass false; }
             if (b.kind == BindingKind.Arguments && l.arguments != id) { pass false; }
             if (raw free_eval_name(q, b) && b.cell < 0i64) { pass false; }
+            if (raw eval_declaration(q, b) && (b.cell < 0i64 || b.eval_name)) { pass false; }
             if (b.kind == BindingKind.Eval && !b.eval_name) { pass false; }
             if (b.eval_name) {
                 if (b.kind == BindingKind.WithBase || b.kind == BindingKind.Arguments
@@ -538,7 +544,10 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             region += 1i64;
         } else if (op == Op.Load || op == Op.LoadType || op == Op.LoadMethod || op == Op.Target || op == Op.Init) {
             if (!(raw visible(@c.plan, scope, arg))) { pass false; }
-            if (c.plan.bindings[arg].kind == BindingKind.WithBase) { pass false; }
+            // Staged declarations have no bytecode uses. A generated
+            // reference must search its enclosing variable environment.
+            if (c.plan.bindings[arg].kind == BindingKind.WithBase
+                || raw eval_declaration(@c.plan, c.plan.bindings[arg])) { pass false; }
             if (op == Op.LoadMethod && !c.plan.bindings[arg].eval_name
                 && !(raw free_eval_name(@c.plan, c.plan.bindings[arg]))
                 && !(raw crosses_with(@c.plan, scope, arg))) { pass false; }
