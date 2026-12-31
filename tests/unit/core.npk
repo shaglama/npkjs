@@ -9,6 +9,7 @@ use "./numbers.npk".*;
 use "./strings.npk".*;
 use "./expressions.npk".*;
 use "./statements.npk".*;
+use "./environments.npk".*;
 use "./values.npk".*;
 use "./conversion.npk".*;
 use "./heap.npk".*;
@@ -31,6 +32,8 @@ use "../../src/code/lower.npk".*;
 use "../../src/vm/run.npk".*;
 
 func:main = int32(cstring[]:argv) {
+    int32:environment_status = raw check_environments();
+    if (environment_status != 0i32) { exit environment_status; }
     int32:budget_status = raw check_budgets();
     if (budget_status != 0i32) { exit budget_status; }
     int32:values = raw check_values();

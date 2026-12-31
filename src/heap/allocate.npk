@@ -129,3 +129,12 @@ pub func:root_values = bool(Heap->:h, RootViews:views, fixed Value[]:values) nev
     }
     pass true;
 };
+
+pub func:allocate_record = bool(Heap->:h, RootViews:views, int64:layout, int64:count) never fails {
+    for (int64:attempt in 0i64...2i64) {
+        if (!(raw permit(h, views, NIL, attempt))) { pass false; }
+        if (raw try_record(h, layout, count)) { pass true; }
+    }
+    h.alloc.denied = true;
+    pass false;
+};

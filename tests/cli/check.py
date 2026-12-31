@@ -117,6 +117,21 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     fail("function f(eval){'use strict'}", 12, "invalid binding in strict mode")
     fail(r"function f(){'\1';'use strict'}", 15, "legacy escape in strict mode")
     fail("const x", 7, "missing const initializer")
+    fail("if(false){const bad;}", 17, "missing const initializer")
+    # Check declaration instantiation before any preceding effects can run.
+    for prefix, suffix in (("var x; let ", "x"), ("let x; function ", "x(){}"),
+                           ("if(false){{var x;}} const ", "x=1"),
+                           ("function f(){return; let x; var ", "x;}"),
+                           ("function f(a){if(false){var x;} let ", "x;}"),
+                           ("function f(a){const ", r"\u0061=1}"),
+                           ("{function f(){} let ", "f;}"),
+                           ("switch(0){case 1: var x; case 2: let ", "x;}")):
+        prefix = "console.log(1); " + prefix
+        fail(prefix + suffix, len(prefix) + 1, "duplicate binding")
+    for source in ("var x; {let x; {let x;}}", "{let x} var x", "let x; function f(){var x}",
+                   "function f(a,a){var a; function a(){} }", "function a(){} var a; function a(){}",
+                   "for(const x of xs){let x;}", r"let \u{10400}; {let 𐐀;}", "{let a;}{const a=1}"):
+        check(["--check", "-"], data=source.encode())
     for source, col in (("let a;{var a}", 12), ("if(false){let a;let a}", 21),
                         (r"let a;const \u0061=2", 13), ("function f(a){let a}", 19),
                         ("function f(a,a){'use strict'}", 14), ("try{}catch(x){var x}", 19),
@@ -142,6 +157,10 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
         fail(start * 129 + ";" + stop * 129, len(start) * 129 + 1,
              "statement nesting exceeds 128", 6, "LimitError")
     check(["--check", "-"], data=b"var x;\n" * 10000)
+    names = "let " + ",".join(f"entry{i}" for i in range(4096)) + ";"
+    check(["--check", "-"], data=names.encode())
+    check(["--check", "-"], data=(names + "{var entry4095}").encode(), code=1,
+          error=f"<stdin>:1:{len(names) + 6}: SyntaxError: duplicate binding\n".encode())
     check(["-e", ""])
     check(["-p", "\ufeff1\ufeff+\u00a02"], b"3\n")
     check(["-p", "#! /usr/bin/env npkjs\r\n1+2"], b"3\n")

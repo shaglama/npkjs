@@ -29,7 +29,7 @@ pub func:finish_stats = bool(Heap->:h, Stats->:stats) never fails {
     stats.requests = h.alloc.requests;
     stats.retries = h.alloc.retries;
     stats.collections = h.gc.cycles;
-    if (h.alloc.invalid || h.roots.count != 0i64 || raw scope_active(h)
+    if (h.alloc.invalid || h.records.count != 0i64 || h.roots.count != 0i64 || raw scope_active(h)
         || !(raw verify_heap(h)) || !(raw collect_heap(h, NO_ROOTS)) || !(raw verify_heap(h))) { pass false; }
     stats.live_after_gc = h.live;
     pass true;

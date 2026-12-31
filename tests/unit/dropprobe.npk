@@ -7,12 +7,12 @@ use "../../src/heap/slots.npk".*;
 use "../../src/heap/allocate.npk".*;
 use "../../src/heap/collect.npk".*;
 
-// Each turn owns a 1 MiB UTF-16 buffer, a 1 MiB magnitude and a
-// 32,768-element field vector. Rotate between leaving all live, releasing them
-// individually and collecting them. Run under the process address-space
+// Each turn owns a 1 MiB UTF-16 buffer, a 1 MiB magnitude and two
+// 32,768-element vectors for fields and bindings. Leave the owners live,
+// release them or sweep and pop. Run under the process address-space
 // limit in roadmap/verification.md to catch missing host-side drops.
 func:exercise_drop = bool(fixed Value[]:data, int64:mode) never fails {
-    Heap:h = (raw new_heap(4194304i64)) ??! Unreachable;
+    Heap:h = (raw new_heap(5242880i64)) ??! Unreachable;
     HeapHandle:object = (raw allocate_slot(@h, NO_ROOTS, ValueKind.Object, 0i64)) ??! Unreachable;
     if (!(raw set_fields(@h, NO_ROOTS, object, data))) { pass false; }
     HeapHandle:text = (raw allocate_text(@h, NO_ROOTS, 524288i64, -1i64)) ??! Unreachable;
@@ -22,12 +22,14 @@ func:exercise_drop = bool(fixed Value[]:data, int64:mode) never fails {
     large.words[131071i64] = 1i64;
     large.used = 131072i64;
     if ((raw finish_integer(@h, number, move(large))).status != ValueStatus.Ok) { pass false; }
-    if (h.aux_bytes != 2097152i64 + data.len * #size_of<Value>()) { pass false; }
+    if (!(raw allocate_record(@h, NO_ROOTS, 0i64, data.len))
+        || h.aux_bytes != 2097152i64 + 2i64 * data.len * #size_of<Value>()) { pass false; }
     if (mode == 1i64) {
-        if (!(raw release_slot(@h, object)) || !(raw release_slot(@h, text))
+        if (!(raw leave_record(@h, 0i64)) || !(raw release_slot(@h, object)) || !(raw release_slot(@h, text))
             || !(raw release_slot(@h, number))) { pass false; }
     } else if (mode == 2i64) {
-        if (!(raw collect_heap(@h, NO_ROOTS))) { pass false; }
+        if (!(raw collect_heap(@h, NO_ROOTS)) || h.aux_bytes != data.len * #size_of<Value>()
+            || !(raw leave_record(@h, 0i64))) { pass false; }
     }
     pass mode == 0i64 || (h.live == 0i64 && h.aux_bytes == 0i64);
 };
