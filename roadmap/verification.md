@@ -314,6 +314,14 @@ Two additional results are checked separately against [TryStatement evaluation](
 | `for(let i=0;i<1;i++)try{4}finally{inner:{break inner}}` | `4` | `undefined` | The label consumes the break inside cleanup. The finalizer finishes normally, so the loop receives 4. |
 | `try{try{4}finally{throw 3}}catch{}` | `undefined` | `4` | The throw replaces 4. The outer catch is empty and supplies undefined. |
 
+### Property descriptors
+
+Run `scripts/test.sh`. The [native fixtures](../tests/unit/descriptors.npk) exercise creation, conversion between data and accessor properties, explicit clearing of a getter, a closure with the same code but a different identity, and a final write that freezes a property. They also reject stale handles, incomplete strings and internal sentinels. Redefine a frozen string from a distinct ten-unit copy. Nine work units must fail without consuming any, and ten must succeed while retaining the first handle. Repeat with equal two-limb BigInts. Neither comparison may allocate guest storage.
+
+In a disposable copy of [the validator](../src/object/descriptor.npk), change `d.writable ?? (previous.writable ?? false)` to `d.writable ?? false`. Build `tests/unit/core.npk` at each level and feed it `build/identifier-flags.bin` from the suite. Both binaries must report `property descriptor fixture failed` and exit 3 on the value-only update. Discard the modified copy.
+
+Run `python3 -B tests/unit/descriptor_model.py` with Node.js. The [driver](../tests/unit/descriptor_model.py) pairs 93 initial states with 357 proposals on both extensible and non-extensible objects. It creates a fresh object per case, applies `Reflect.defineProperty` and reads all six fields back on success. The [Nitpick probe](../tests/unit/descriptorprobe.npk) checks that each initial property round-trips before applying its proposal. Reject a truncated record, a non-digit, an invalid flag and a partial starting property. Compare the complete output in order, including false results and TypeErrors. This is a native comparison and adds no Test262 execution credit.
+
 ## Values and heap checkpoint
 
 Run `python3 -B tests/limits/replay.py` immediately after `scripts/test.sh` to capture the [milestone 03 results](../research/values.md). The [CLI cases](../tests/cli/limits.py) enforce exact counters, positions, exit codes and output around both boundaries. The [Nitpick checks](../tests/limits/budgets.npk) exercise each intermediate work cutoff, verify constant and result types, force reclamation during evaluation and check that a final collection removes every cell. Refusing one charge must leave the accepted total unchanged. The [allocation checks](../tests/unit/allocation.npk) ensure that a retry never repeats a work charge.

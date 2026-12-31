@@ -312,6 +312,8 @@ The [heap tests](tests/unit/heap.npk) keep 4,097 references alive while storage 
 
 The [collector tests](tests/unit/collection.npk) check every directed graph and root set on three objects. They also build a chain 32,768 links deep and a group of 8,192 objects with cycles. These tests use internal objects. General object literals and constructors remain pending.
 
+The [property descriptor tests](tests/unit/descriptors.npk) check how the engine creates and updates data properties and accessors. Updating a value alone preserves writability. Setting `writable` to `false` on a non-configurable property freezes its value. With Node.js installed, run `python3 -B tests/unit/descriptor_model.py` to compare 66,402 transitions per build against `Reflect.defineProperty`. This exercises the native validator directly. General property access and the `Object` and `Reflect` APIs are still pending in the shell.
+
 The [closure tests](tests/unit/closures.npk) exercise the VM’s binding records directly. They keep a counter alive after its defining scope exits, share updates between sibling closures and give each loop iteration its own captured `let` bindings. The [call tests](tests/unit/calls.npk) verify bytecode after the parse tree is gone and retry after every allocation refusal in a program with escaped loop closures.
 
 The [resource tests](tests/limits/budgets.npk) sweep every work allowance from 0 to 121 for a program combining Unicode, BigInts, signed zero and comparison. Run `python3 -B tests/limits/replay.py` after the suite to reproduce the [milestone 03 checkpoint](roadmap/verification.md#values-and-heap-checkpoint).

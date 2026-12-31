@@ -454,6 +454,16 @@ Guest constructors use [allocate.npk](../src/heap/allocate.npk). The `try_` func
 * The [string operations](../src/heap/utf16.npk) pin conversion inputs and transfer the converted temporary to the join without an intervening allocation. The join pins its inputs before allocating the destination and validates them again afterwards. Releasing a cell unlinks weak entries and overwrites the owning fields, which drops their Nitpick storage before reuse. Live fields drop with the enclosing heap at teardown.
 * `Heap.alloc.requests` counts logical guest reservations. `retries` counts attempts after budget refusals. The `--gc-stress` option moves collection before each request and omits the redundant second collection. `fail_at` models terminal failure of a one-based request. The host allocator, compiler arenas and bytecode lists are outside this fault model.
 
+### Property descriptors
+
+A [proposal](../src/object/descriptor.npk) uses `ABSENT_FIELD` for an omitted value, getter or setter, and `NIL` for an omitted Boolean. Explicit `undefined` can clear an accessor. A [complete property](../src/object/property.npk) has enumerable and configurable flags plus either a value and writable flag or a getter and setter. A missing own property is `NIL`. An empty proposal can create a property.
+
+Call `validate_descriptor` with a snapshot of the current property and the owner's extensibility. It follows [ValidateAndApplyPropertyDescriptor](https://262.ecma-international.org/17.0/#sec-validateandapplypropertydescriptor) up to publication. New properties take the [field defaults](https://262.ecma-international.org/17.0/#sec-completepropertydescriptor). A generic update preserves the existing kind. Changing kind keeps omitted common flags and defaults the new kind's fields. A non-configurable writable property can receive its last value and become read-only together. An equal proposal for a frozen value keeps the original, including the original NaN representation. [SameValue](../src/value/compare.npk) charges work for strings and BigInts.
+
+Only `Ok` with a property permits publication. `Ok` with `NIL` means the definition returned false. Mixed data and accessor fields or non-callable endpoints other than `undefined` give `TypeError`. Invalid handles and internal values give `Invalid`. A failed comparison charge gives `Limit`. Validation makes no guest reservations and invokes no guest code. Its inputs and result are borrowed. A caller that may collect before publication must protect the owner, key and new edges.
+
+For [ToPropertyDescriptor](https://262.ecma-international.org/17.0/#sec-topropertydescriptor) in 05.06, perform the observable presence checks and reads in order. Check each endpoint as soon as it is read. A bad getter must stop the operation before the setter is read. Acquire the current property after those guest effects.
+
 ### Further heap work
 
 Extend the [milestone 03](steps/03-values.md) contracts as new owners and value kinds enter the VM.

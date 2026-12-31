@@ -1,0 +1,17 @@
+mod:property;
+
+use "../value/value.npk".*;
+
+// A stored property is complete. The collector visits one guest value
+// for data or both endpoints for an accessor.
+#[derive(Copy)]
+pub struct:DataProperty = { Value:value; bool:writable; };
+
+#[derive(Copy)]
+pub struct:AccessorProperty = { Value:getter; Value:setter; };
+
+#[derive(Copy)]
+pub enum:PropertyBody = { Data(DataProperty); Accessor(AccessorProperty); };
+
+#[derive(Copy)]
+pub struct:Property = { PropertyBody:body; bool:enumerable; bool:configurable; };

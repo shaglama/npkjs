@@ -4,10 +4,17 @@ The [CI bootstrap](https://github.com/shaglama/npkjs/pull/1) and [plan](https://
 
 ## In progress
 
-**05.01** in [Object model and classes](steps/05-objects.md) is next. The [execution checkpoint](../research/execution.md) records the starting behavior. Begin with native fixtures and replay them through JavaScript as member access and built-ins land.
+**05.01** in [Object model and classes](steps/05-objects.md) is in progress. The [execution checkpoint](../research/execution.md) records the starting behavior.
 
-1. Model descriptor presence separately from field values. Start with a writable data property. Updating only its value must preserve writability. Explicitly setting `writable` to false must change it. Check frozen values with [SameValue](../src/value/compare.npk), including NaN and signed zero. In a disposable copy default an omitted field to false and require the fixture to fail.
-2. Add ordinary property storage, prototype links and extensibility to the [heap](../src/heap/slots.npk). Trace keys, values and accessor functions, account for table storage, and test refused updates under forced collection. Reuse [property key equality](../src/value/symbol.npk) and [array index recognition](../src/value/numeric_text.npk). Exercise deletion and recreation, numeric key order, prototype cycles and inherited accessors with the original receiver. See [heap contracts](engine.md#further-heap-work).
+On `feat/property-descriptors`, [validate_descriptor](../src/object/descriptor.npk) accepts a partial descriptor and returns a [complete property](../src/object/property.npk) for publication, a refusal or an error. See the [contract](engine.md#property-descriptors). No known failing fixture or blocker. Replay the [native fixtures](../tests/unit/descriptors.npk) through JavaScript as member access and built-ins land.
+
+* `scripts/test.sh` passed at both optimization levels. `python3 -B tests/limits/replay.py` matched six observations per build and `python3 -B tests/cli/trace_matrix.py` matched 300 stack traces.
+* `python3 -B tests/unit/descriptor_model.py` matched Node.js v22.22.1 on 66,402 cases per build, with 36,355 accepted, 28,931 refused and 1,116 TypeErrors. Defaulting an omitted writable flag to false in a disposable copy failed the value-only update with exit 3 in both builds. See [verification](verification.md#property-descriptors).
+
+Remaining work for 05.01
+
+1. Next, store complete own properties in the [heap](../src/heap/slots.npk). Start with a native create, read and refused redefinition. Reuse [property key equality](../src/value/symbol.npk) and [array index recognition](../src/value/numeric_text.npk). Keep indices sorted, then other strings and symbols in creation order. Check deletion and recreation. Trace keys, values and both accessor functions. Protect incoming edges through reservation, charge old and new storage until publication and compare the entire table before and after each forced refusal. See [indexed writes](../src/heap/indexed.npk) and [heap contracts](engine.md#further-heap-work).
+2. Add prototype links and extensibility. Refuse cycles. Look up an inherited accessor with the original receiver, then exercise a getter that mutates the chain. Keep callable, indexed and exception payloads intact when adding properties.
 3. Allocate intrinsic identities per realm before wiring links and properties. Preserve the [program's](../src/code/program.npk) existing eval and Function identities. Check isolation across two live sessions and teardown after each failed reservation. Keep the [session matrix](../tests/cli/session_matrix.py) and the [Test262 adapter](../tests/test262/README.md#script-execution) passing. The unmodified upstream `assert.js` and `sta.js` still require unsupported object operations. Step 05.12 covers the realm hooks.
 
 ### Dynamic code and follow-up work

@@ -1,0 +1,140 @@
+mod:descriptor;
+
+use "./property.npk".*;
+use "../value/value.npk".*;
+use "../value/coerce.npk".*;
+use "../value/compare.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/collect.npk".*;
+
+// A proposal can omit any field. In particular, undefined is a present
+// value and can explicitly remove a getter or setter.
+pub struct:Descriptor = {
+    Value:value; bool?:writable;
+    Value:getter; Value:setter;
+    bool?:enumerable; bool?:configurable;
+};
+
+pub fixed Descriptor:EMPTY_DESCRIPTOR = Descriptor{
+    value: ABSENT_FIELD, writable: NIL, getter: ABSENT_FIELD, setter: ABSENT_FIELD,
+    enumerable: NIL, configurable: NIL
+};
+
+// Ok with no property is the ordinary false result of [[DefineOwnProperty]].
+// Only the caller can publish a replacement or turn false into a throw.
+pub struct:Definition = { ValueStatus:status; Property?:property; };
+
+fixed Definition:REFUSED = Definition{ status: ValueStatus.Ok, property: NIL };
+fixed Definition:INVALID = Definition{ status: ValueStatus.Invalid, property: NIL };
+
+pub func:describe_property = Descriptor(Property:p) never fails {
+    Descriptor:d = EMPTY_DESCRIPTOR;
+    d.enumerable = p.enumerable;
+    d.configurable = p.configurable;
+    pick (p.body) {
+        (PropertyBody.Data(data)) { d.value = data.value; d.writable = data.writable; },
+        (PropertyBody.Accessor(pair)) { d.getter = pair.getter; d.setter = pair.setter; }
+    }
+    pass d;
+};
+
+func:present = bool(Value:v) never fails { pass v.kind != ValueKind.AbsentField; };
+
+func:data_descriptor = bool(Descriptor:d) never fails {
+    pass d.writable != NIL || raw present(d.value);
+};
+
+func:accessor_descriptor = bool(Descriptor:d) never fails {
+    pass raw present(d.getter) || raw present(d.setter);
+};
+
+func:valid_field = bool(Heap->:h, Value:v) never fails {
+    if (!(raw present(v))) { pass raw absent_handle(v.handle); }
+    pass raw ready_value(h, v);
+};
+
+func:endpoint = bool(Heap->:h, Value:v) never fails {
+    pass v.kind == ValueKind.Undefined || raw callable(h, v);
+};
+
+pub func:valid_property = bool(Heap->:h, Property:p) never fails {
+    pick (p.body) {
+        (PropertyBody.Data(data)) { pass raw ready_value(h, data.value); },
+        (PropertyBody.Accessor(pair)) {
+            pass raw ready_value(h, pair.getter) && raw endpoint(h, pair.getter)
+                && raw ready_value(h, pair.setter) && raw endpoint(h, pair.setter);
+        }
+    }
+};
+
+// Merge only fields of the selected kind. On a kind change the previous
+// descriptor has no matching fields, so each omitted one takes its default.
+func:merged_value = Value(Value:proposed, Value:previous) never fails {
+    if (raw present(proposed)) { pass proposed; }
+    if (raw present(previous)) { pass previous; }
+    pass UNDEFINED;
+};
+
+func:merge_descriptor = Property(Descriptor:d, Descriptor:previous) never fails {
+    PropertyBody:body;
+    if (raw accessor_descriptor(d) || (!(raw data_descriptor(d)) && raw accessor_descriptor(previous))) {
+        body = PropertyBody.Accessor(AccessorProperty{
+            getter: raw merged_value(d.getter, previous.getter), setter: raw merged_value(d.setter, previous.setter)
+        });
+    } else {
+        body = PropertyBody.Data(DataProperty{
+            value: raw merged_value(d.value, previous.value), writable: d.writable ?? (previous.writable ?? false)
+        });
+    }
+    pass Property{ body: body, enumerable: d.enumerable ?? (previous.enumerable ?? false),
+        configurable: d.configurable ?? (previous.configurable ?? false) };
+};
+
+// SameValue never allocates or calls guest code. Frozen string and BigInt
+// comparisons can exhaust work. Preserve the original even on equality.
+func:unchanged = Definition(Heap->:h, Property:p, Value:proposed, Value:previous) never fails {
+    ValueResult:r = raw compare_values(h, NO_ROOTS, Comparison.SameValue, proposed, previous);
+    if (r.status != ValueStatus.Ok) { pass Definition{ status: r.status, property: NIL }; }
+    if (!r.value.boolean) { pass REFUSED; }
+    pass Definition{ status: ValueStatus.Ok, property: p };
+};
+
+// ValidateAndApplyPropertyDescriptor on a snapshot. The proposal already
+// contains the results of any observable reads and Boolean conversions.
+pub func:validate_descriptor = Definition(Heap->:h, Property?:current, bool:extensible, Descriptor:d) never fails {
+    if (current != NIL && !(raw valid_property(h, current ??! Unreachable))) { pass INVALID; }
+    if (!(raw valid_field(h, d.value)) || !(raw valid_field(h, d.getter))
+        || !(raw valid_field(h, d.setter))) { pass INVALID; }
+    if ((raw accessor_descriptor(d) && raw data_descriptor(d))
+        || (raw present(d.getter) && !(raw endpoint(h, d.getter)))
+        || (raw present(d.setter) && !(raw endpoint(h, d.setter)))) {
+        pass Definition{ status: ValueStatus.TypeError, property: NIL };
+    }
+    if (current == NIL) {
+        if (!extensible) { pass REFUSED; }
+        pass Definition{ status: ValueStatus.Ok, property: raw merge_descriptor(d, EMPTY_DESCRIPTOR) };
+    }
+    Property:p = current ??! Unreachable;
+    if (!p.configurable) {
+        if ((d.configurable ?? false) || (d.enumerable ?? p.enumerable) != p.enumerable) { pass REFUSED; }
+        pick (p.body) {
+            (PropertyBody.Data(data)) {
+                if (raw accessor_descriptor(d)) { pass REFUSED; }
+                if (!data.writable) {
+                    if (d.writable ?? false) { pass REFUSED; }
+                    if (raw present(d.value)) { pass raw unchanged(h, p, d.value, data.value); }
+                }
+            },
+            (PropertyBody.Accessor(pair)) {
+                if (raw data_descriptor(d)) { pass REFUSED; }
+                if (raw present(d.getter)) {
+                    Definition:r = raw unchanged(h, p, d.getter, pair.getter);
+                    if (r.property == NIL) { pass r; }
+                }
+                if (raw present(d.setter)) { pass raw unchanged(h, p, d.setter, pair.setter); }
+                pass Definition{ status: ValueStatus.Ok, property: p };
+            }
+        }
+    }
+    pass Definition{ status: ValueStatus.Ok, property: raw merge_descriptor(d, raw describe_property(p)) };
+};
