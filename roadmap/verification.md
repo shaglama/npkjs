@@ -151,6 +151,14 @@ In a [program](../src/code/program.npk), run the exported closure from the other
 
 The `rethrow` case compiles and runs both scripts on one budget. Exercise allowances 0–65 and all 29 allocation refusals in ordinary and forced collection modes. Successful dispatch reaches a guest `ReferenceError` in 27 instructions and 64 work units. After closing the program and collecting the heap, compare JSON for three frames in two files, including exact UTF-16 columns. A missing source must prevent rendering. Run `python3 -B tests/cli/trace_matrix.py` for the single-source CLI contract. The indirect-eval fault remains part of 04.09.
 
+### Persistent script sessions
+
+Run `scripts/test.sh`. The [session fixture](../tests/unit/sessions.npk) alternates two live heaps and collects between entries. Check isolation, escaped names, lexical conflicts, function replacement, reads before initialization, strict writes, captured arrays, source ownership across a throw and growth through 48 additional scripts. Reject a candidate that clears the declaration flag on a top-level lexical. Verify zero active records between entries and zero live cells after closing and collecting, including immediately after an uncaught exception or exhausted work budget.
+
+In `retry` the second script needs 69 work units and 21 guest reservations on the pinned build. Deny each smaller allowance and each allocation separately in both collection modes. Check that either all declarations are present or none were published. Resume with a new work meter and verify the old or replacement function accordingly. In a disposable copy of `isolation` pass `@a` in place of `@b` to the first `typeof sum` check. Reusing the first realm exposes its function to the second case. Both builds returned fixture code 3.
+
+Run `python3 -B tests/cli/session_matrix.py` with a local Node.js. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Node.js v22.22.1 agreed on 4,480 observations per build. The cases vary strictness, escaped spelling and declaration order. Host errors and unexpected values fail the comparison.
+
 ### Guest source
 
 The [native fixture](../tests/unit/guest_source.npk) exercises both collection modes. Run `scripts/test.sh`. Check a literal containing each lone surrogate boundary, then use the same unit in an invalid identifier. The three external bytes `ed a0 80` still fail UTF-8 validation. A template containing NUL, an astral pair and non-ASCII units with delimiter-like low bytes checks raw input and CRLF normalization. A quoted string at the 1 MiB source limit must round-trip all 65,536 unit values. Reject the same source with one extra space before charging for the copy.

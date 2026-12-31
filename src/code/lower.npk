@@ -204,6 +204,7 @@ func:global_kind = BindingKind(string:w) never fails {
 // after the syntax tree and the compiler's name index have been dropped.
 func:copy_layouts = NIL(Script->:p, Chunk->:c, SourceView->:s) never fails {
     c.plan.eval_code = p.plan.eval_code;
+    c.plan.session = p.plan.session;
     for (int64:i in 0i64...p.plan.scopes.count) {
         drop list_push(@c.plan.scopes, p.plan.scopes[i]);
         drop list_push(@c.bodies, BodyCode{ pc: -1i64, parameters: 0i64, name: SCRIPT_NAME });
@@ -257,7 +258,7 @@ func:global_slot = int64(Plan->:q, SourceView->:s, Token:t, string:w, int64:node
     int64:k = raw binding_bucket(q, s, GLOBAL_OBJECT, w, raw name_hash(w));
     if (q.index[k] >= 0i64) { pass q.index[k]; }
     int64:id = raw append_binding(q, Binding{ kind: raw global_kind(w), with_key: WithKey.Absent, token: t,
-        owner: GLOBAL_OBJECT, slot: -1i64, next: -1i64, eval_name: string_equals(w, "eval"),
+        owner: GLOBAL_OBJECT, slot: -1i64, next: -1i64, eval_name: string_equals(w, "eval"), declared: false,
         function: -1i64, argument: -1i64,
         copy_from: -1i64, cell: -1i64 });
     q.index[k] = id;
@@ -266,7 +267,7 @@ func:global_slot = int64(Plan->:q, SourceView->:s, Token:t, string:w, int64:node
 
 func:emit_name = NIL(Script->:p, Chunk->:c, SourceView->:s, Token:t, int64:scope, int64:id, Role:role) never fails {
     string:w = raw name_value(s, t);
-    if (role == Role.Console && id == UNRESOLVED && !p.plan.eval_code) { pass NIL; }
+    if (role == Role.Console && id == UNRESOLVED && !p.plan.eval_code && !p.plan.session) { pass NIL; }
     if (role == Role.Console || role == Role.Unsupported
         || (id == UNRESOLVED && string_equals(w, "console"))) {
         pass raw diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token");

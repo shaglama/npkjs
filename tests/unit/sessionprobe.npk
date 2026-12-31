@@ -1,0 +1,60 @@
+// Optional comparison of separate scripts in one realm. Accept only
+// observations used in the matrix, and stop on host failures.
+mod:sessionprobe;
+
+use "../../.tools/npk/lib/nio.npk".*;
+use "../../src/contracts.npk".*;
+use "../../src/driver/io.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/value/print_number.npk".*;
+use "../../src/vm/session.npk".*;
+use "../../src/vm/run.npk".*;
+
+func:probe = int32(Session->:s, cstring[]:argv) never fails {
+    for (int64:i in 1i64...argv.len) {
+        string:text = string_from_bytes(argv[i].ptr, argv[i].len);
+        Diagnostic:d = raw no_error();
+        Value:v = raw execute_script(s, int_to_string(i) + ".js", text, @d);
+        string:line = "undefined";
+        if (d.code == UNCAUGHT) { line = raw guest_category(d.guest); }
+        else if (d.code != OK) { pass raw report(d.code, d.message); }
+        else if (v.kind == ValueKind.Number) { line = raw number_text(v.number, 10i64); }
+        else if (v.kind != ValueKind.Undefined) { pass raw report(INTERNAL, "unexpected observation"); }
+        if (!(raw send_text(raw nio_stdout_fd(), line + "\n"))) { pass IO_ERROR; }
+        if (!(raw collect_heap(@s.program.heap, NO_ROOTS)) || !(raw verify_heap(@s.program.heap))) { pass INTERNAL; }
+    }
+    pass OK;
+};
+
+func:main = int32(cstring[]:argv) {
+    Session:s = (raw new_session(131072i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = true;
+    int32:status = raw probe(@s, argv);
+    if (!(raw close_session(@s)) || !(raw collect_heap(@s.program.heap, NO_ROOTS))
+        || s.program.heap.live != 0i64 || !(raw verify_heap(@s.program.heap))) { exit INTERNAL; }
+    exit status;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (RequiresViolated)  { exit 83i32; },
+        (IntOverflow)       { exit 84i32; },
+        (CastRange)         { exit 91i32; },
+        (LimitViolated)     { exit 90i32; },
+        (OutOfBounds)       { exit 85i32; },
+        (DecreasesViolated) { exit 86i32; },
+        (ShiftRange)        { exit 87i32; },
+        (DivByZero)         { exit 88i32; },
+        (DivOverflow)       { exit 89i32; },
+        (HeapOom)           { exit 92i32; },
+        (HeapBadRequest)    { exit 93i32; },
+        (Unreachable)       { exit 94i32; },
+        (WildLeak)          { exit 95i32; },
+        (StackExhausted)    { exit 96i32; },
+        (MachineFault)      { exit 97i32; },
+        (*)                 { exit 99i32; }
+    }
+    exit 99i32;
+};

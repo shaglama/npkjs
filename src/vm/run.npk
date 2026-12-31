@@ -15,6 +15,7 @@ use "./elements.npk".*;
 use "../heap/indexed.npk".*;
 use "./environment.npk".*;
 use "./lookup.npk".*;
+use "./session.npk".*;
 use "./eval_vars.npk".*;
 use "./completion.npk".*;
 use "./trace.npk".*;
@@ -524,7 +525,7 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
     Intrinsics:builtins = NO_INTRINSICS;
     RootScope:scope = raw begin_roots(h);
     defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
-    pass raw dispatch(@code, 0i64, peak, PLAIN_ENTRY, UNDEFINED, @builtins, h, print_result, d, trace);
+    pass raw dispatch(@code, 0i64, peak, PLAIN_ENTRY, UNDEFINED, @builtins, h, print_result, d, trace, NIL);
 };
 
 // A CLI entry uses the same registry and dispatch loop as the native
@@ -541,7 +542,7 @@ pub func:execute_shell_traced = Value(Program->:p, bool:print_result, Diagnostic
         drop diagnose(d, INTERNAL, 0i64, "missing shell entry");
         pass EMPTY_COMPLETION;
     }
-    pass raw run_registered(@p.code, @p.sources, @p.heap, 0i64, PLAIN_ENTRY, @p.receiver, @p.builtins, true, print_result, d, trace);
+    pass raw run_registered(@p.code, @p.sources, @p.heap, 0i64, PLAIN_ENTRY, @p.receiver, @p.builtins, true, print_result, d, trace, NIL);
 };
 
 func:allows_compilation = bool(Dispatch->:code) never fails {
@@ -551,7 +552,12 @@ func:allows_compilation = bool(Dispatch->:code) never fails {
 };
 
 func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Value:receiver,
-    Intrinsics->:builtins, Heap->:h, bool:print_result, Diagnostic->:d, ExecutionTrace->:trace) never fails {
+    Intrinsics->:builtins, Heap->:h, bool:print_result, Diagnostic->:d, ExecutionTrace->:trace,
+    GlobalTable->?:globals) never fails {
+    if ((raw view_code(code, active)).chunk.plan.session != (globals != NIL)) {
+        drop diagnose(d, INTERNAL, 0i64, "invalid script entry mode");
+        pass EMPTY_COMPLETION;
+    }
     trace.started = true;
     int64:depth = h.records.count;
     defer {
@@ -565,6 +571,10 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
     VmRoots:vm = raw new_vm_roots(peak);
     if (receiver.kind != ValueKind.Undefined) { drop list_push(@vm.realms, receiver); }
     if (!(raw start_script(h, (raw view_code(code, active)).chunk, @vm, init, builtins, d))) { pass EMPTY_COMPLETION; }
+    if (globals != NIL) {
+        drop link_script(h, code, active, globals ??! Unreachable, d);
+        if (d.code != OK) { pass EMPTY_COMPLETION; }
+    }
     List<Target>:targets = raw list_init::<Target>(4i64);
     List<AddedName>:added = raw list_init::<AddedName>(1i64);
     List<Frame>:frames = raw list_init::<Frame>(4i64);
@@ -771,14 +781,14 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             continue;
         }
         if (op == Op.Target) {
-            Target:target = raw name_target(h, code, active, @c.plan, ins, @added, @vm.realms, d);
+            Target:target = raw name_target(h, code, active, @c.plan, ins, @added, @vm.realms, globals, d);
             if (d.code == OK) { drop list_push(@targets, target); }
             continue;
         }
         if (op == Op.Load || op == Op.LoadType || op == Op.LoadMethod || op == Op.Read) {
             Target:target;
             if (op == Op.Read) { target = targets[targets.count - 1i64]; }
-            else { target = raw name_target(h, code, active, @c.plan, ins, @added, @vm.realms, d); }
+            else { target = raw name_target(h, code, active, @c.plan, ins, @added, @vm.realms, globals, d); }
             if (d.code != OK) { continue; }
             Value:receiver = UNDEFINED;
             Value:value;
@@ -1187,6 +1197,17 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
     pass EMPTY_COMPLETION;
 };
 
+// Each host entry compiles a distinct script in the same realm.
+// As with execute, consume the result before
+// any further guest allocation. No implicit import or result root.
+pub func:execute_script = Value(Session->:s, string:label, string:text, Diagnostic->:d) never fails {
+    int64:index = raw register_script(@s.program, label, text, true, d);
+    if (index < 0i64) { pass EMPTY_COMPLETION; }
+    ExecutionTrace:trace = raw branch_trace(0i64);
+    pass raw run_registered(@s.program.code, @s.program.sources, @s.program.heap, index, PLAIN_ENTRY,
+        @s.program.receiver, @s.program.builtins, false, false, d, @trace, @s.globals);
+};
+
 // Native multi-script entry. Constants of every script, the global
 // receiver and exported results are pinned in the program's root scope.
 pub func:execute_program = Value(Program->:p, int64:index, string:input, Diagnostic->:d) never fails {
@@ -1219,7 +1240,7 @@ func:run_program = Value(Program->:p, int64:index, string:input, bool:runner, Di
     init.input = p.exported;
     init.runner = runner;
     ExecutionTrace:trace = raw branch_trace(0i64);
-    Value:v = raw run_registered(@p.code, @p.sources, @p.heap, index, init, @p.receiver, @p.builtins, false, false, d, @trace);
+    Value:v = raw run_registered(@p.code, @p.sources, @p.heap, index, init, @p.receiver, @p.builtins, false, false, d, @trace, NIL);
     if (d.code != OK) { pass EMPTY_COMPLETION; }
     Value[1]:exported = [v];
     if (!(raw pin_values(@p.heap, NO_ROOTS, exported[0i64...1i64], d))) { pass EMPTY_COMPLETION; }
@@ -1229,7 +1250,7 @@ func:run_program = Value(Program->:p, int64:index, string:input, bool:runner, Di
 
 func:run_registered = Value(CodeTable->:units, List<Source>->:sources, Heap->:h, int64:index,
     Entry:init, Value->:receiver, Intrinsics->:builtins, bool:shell, bool:print_result,
-    Diagnostic->:d, ExecutionTrace->:trace) never fails {
+    Diagnostic->:d, ExecutionTrace->:trace, GlobalTable->?:globals) never fails {
     Registry:table = Registry{ code: units, sources: sources, allow_compilation: shell };
     Dispatch:code = Dispatch{ program: @table, single: NIL };
     if ((<-receiver).kind == ValueKind.Undefined) {
@@ -1243,5 +1264,5 @@ func:run_registered = Value(CodeTable->:units, List<Source>->:sources, Heap->:h,
         if (!(raw pin_values(h, NO_ROOTS, vm.realms[0i64...vm.realms.count], d))) { pass EMPTY_COMPLETION; }
         <-receiver = r.value;
     }
-    pass raw dispatch(@code, index, units.peak, init, <-receiver, builtins, h, print_result, d, trace);
+    pass raw dispatch(@code, index, units.peak, init, <-receiver, builtins, h, print_result, d, trace, globals);
 };

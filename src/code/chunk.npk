@@ -281,6 +281,7 @@ func:valid_binding = bool(Plan->:q, Binding:b, Layout:l, int64:parameters) never
 func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
     Plan->:q = @c.plan;
     if (c.bodies.count != 0i64 && c.bodies.count != q.scopes.count) { pass false; }
+    if (q.session && (q.eval_code || q.scopes.count == 0i64)) { pass false; }
     if (q.scopes.count == 0i64) { pass q.bindings.count == 0i64; }
     if (q.scopes.count < 2i64) { pass false; }
     buffer:cells = buffer_new(q.bindings.count);
@@ -332,6 +333,16 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
                 || !(raw valid_binding(q, b, l, parameters))) { pass false; }
             if (b.kind == BindingKind.Receiver && l.receiver != id) { pass false; }
             if (b.kind == BindingKind.Arguments && l.arguments != id) { pass false; }
+            if (q.session && i <= SCRIPT_SCOPE) {
+                if (b.cell < 0i64) { pass false; }
+                // globalThis and fixed globals may be referenced or
+                // explicitly redeclared. Only the latter is a var.
+                if (b.kind != BindingKind.GlobalThis && !(raw fixed_global(b.kind))) {
+                    bool:declared = i == SCRIPT_SCOPE || b.kind == BindingKind.Var
+                        || b.kind == BindingKind.Function || b.kind == BindingKind.ConstructorVar;
+                    if (b.declared != declared) { pass false; }
+                }
+            }
             if (raw free_eval_name(q, b) && b.cell < 0i64) { pass false; }
             if (raw eval_declaration(q, b) && (b.cell < 0i64 || b.eval_name)) { pass false; }
             if (b.kind == BindingKind.Eval && !b.eval_name) { pass false; }

@@ -131,6 +131,19 @@ build/O2/npkjs --heap-bytes 4096 examples/circle.js
 
 The [native VM tests](tests/unit/ownership.npk) pass a closure between separately compiled scripts. In the [generated source example](tests/unit/guest_source.npk), one script builds a string containing a lone UTF-16 surrogate. The host compiles that string and passes the resulting function to a third script. Comparing the original code unit succeeds and the call returns `42`. A native host can also [supply a script runner](roadmap/engine.md#compilation-during-execution) to a declared variable. The [VM test](tests/unit/active_compile.npk) compiles and runs 20 scripts while the caller is active, then calls a generated closure after garbage collection.
 
+Native hosts can also run [separate scripts in one session](roadmap/engine.md#persistent-script-sessions). In this [test probe](tests/unit/sessionprobe.npk) each argument is a new script. The first defines a closure. The second calls it. The third attempts to redeclare a lexical binding, and the fourth shows that the original closure still works.
+
+```sh
+scripts/build.sh -O2 tests/unit/sessionprobe.npk
+build/O2/sessionprobe 'var x=40;let y=2;function sum(){return x+y}' 'sum()' 'var y=9' 'sum()'
+# undefined
+# 42
+# SyntaxError
+# 42
+```
+
+Each session owns its heap and globals. The probe reports numbers, undefined and exception categories. The session API currently refuses string compilation and the shell's special `console.log` syntax. Regular `npkjs` invocations still run one script each.
+
 A function created by direct [eval](roadmap/runtime.md#eval-calls) can keep using a local variable after its caller returns. The [sequences demo](examples/sequences.js) compiles two recurrence formulas. Each returned function remembers its own pair of numbers, so you can alternate calls to produce Fibonacci and Pell numbers.
 
 ```sh
@@ -296,6 +309,8 @@ The [resource tests](tests/limits/budgets.npk) sweep every work allowance from 0
 The [allocation tests](tests/unit/allocation.npk) force collection before every guest allocation in `'a' + 1 + ('b' + 'c')`. They check the result `a1bc`, then fail each reservation in turn and check the error location and cleanup. An [optional memory test](roadmap/verification.md#heap-teardown) repeats teardown under a process memory limit.
 
 Run `python3 -B tests/unit/bigint_model.py` for an optional [comparison with Python integers](tests/unit/bigint_model.py). It checks both builds on 15,667 cases, including signed division, shifts, powers, bitwise operations, width truncation and output in bases 2 through 36.
+
+For an optional [session comparison](tests/cli/session_matrix.py) with a local Node.js, run `python3 -B tests/cli/session_matrix.py`. It checks 640 sequences of seven scripts on each build, with collection between scripts and before guest reservations.
 
 The [trace model](tests/cli/trace_model.py) independently evaluates 1,200 generated programs in the CLI suite. It checks each result or throw, every branch decision and the order of handler entries and resumptions. To replay a seed, run `python3 -B tests/cli/trace_model.py build/O2/npkjs 411000`. See [trace verification](roadmap/verification.md#execution-traces) for the failure files.
 

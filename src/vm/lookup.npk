@@ -13,6 +13,7 @@ use "../resolve/layout.npk".*;
 use "../value/value.npk".*;
 use "./elements.npk".*;
 use "./environment.npk".*;
+use "./session.npk".*;
 
 // A saved target may span compilation of the RHS. Keep registry
 // indices and rooted handles here, never a pointer into a code unit.
@@ -275,7 +276,7 @@ func:outer_target = Target(Heap->:h, Dispatch->:code, Located:local, Binding:b, 
 // Like a captured name, a selected with property stays rooted through
 // the active lexical context, including during calls on the RHS.
 pub func:name_target = Target(Heap->:h, Dispatch->:code, int64:active, Plan->:q, Instruction:ins,
-    List<AddedName>->:added, List<Value>->:roots, Diagnostic->:d) never fails {
+    List<AddedName>->:added, List<Value>->:roots, GlobalTable->?:globals, Diagnostic->:d) never fails {
     Target?:near = raw intervening(h, code, q, ins.operand, ins.lo, d);
     if (near != NIL) {
         if (d.code == OK) { drop note_resolution(@h.work); }
@@ -284,6 +285,20 @@ pub func:name_target = Target(Heap->:h, Dispatch->:code, int64:active, Plan->:q,
     if (d.code != OK) { pass Target.Unresolvable; }
     Located:local = Located{ code_index: active, ref: raw resolve_binding(h, q, ins.operand) };
     Binding:b = q.bindings[ins.operand];
+    // A with property or a nearer variable extension takes priority.
+    // Select the binding type at the declaration and strictness at the use.
+    if (q.session && b.owner == GLOBAL_OBJECT && b.kind != BindingKind.Receiver && !(raw fixed_global(b.kind))) {
+        GlobalSlot?:slot = NIL;
+        if (globals != NIL) { slot = raw session_slot(globals ??! Unreachable, active, b.slot); }
+        if (slot == NIL) {
+            drop diagnose(d, INTERNAL, ins.lo, "missing session binding");
+            pass Target.Unresolvable;
+        }
+        GlobalSlot:entry = slot ??! Unreachable;
+        local.code_index = entry.code_index;
+        local.ref.binding = entry.binding;
+        local.ref.context = entry.cell.handle;
+    }
     Target:target = Target.Name(local);
     if (raw free_eval_name(q, b)) { target = raw outer_target(h, code, local, b, d, ins, added, roots); }
     // A nested call on the RHS may create a missing global. A strict
