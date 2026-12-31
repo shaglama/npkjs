@@ -10,6 +10,7 @@ use "../../src/heap/slots.npk".*;
 use "../../src/heap/verify.npk".*;
 use "../../src/heap/collect.npk".*;
 use "../../src/vm/run.npk".*;
+use "../../src/vm/trace.npk".*;
 
 func:check_methods = int32() never fails {
     string:s = "function f(...a){return (a[0])(this)}";
@@ -65,11 +66,11 @@ func:trace_methods = int32() never fails {
     List<StackMap>:maps = raw list_init::<StackMap>(c.instructions.count);
     if ((raw verify_maps(@c, @h, s.len, @maps)) == 0i64) { pass 17i32; }
     Diagnostic:d = raw no_error();
-    BranchTrace:trace = raw branch_trace(1i64);
+    ExecutionTrace:trace = raw branch_trace(1i64);
     Value:v = raw execute_traced(@c, @h, s.len, false, @d, @trace);
     if (d.code != OK || v.kind != ValueKind.Number || v.number != 11.0f64
         || trace.truncated || trace.steps.count != 1i64 || !(raw reclaimed(@h))) { pass 18i32; }
-    BranchStep:b = trace.steps[0i64];
+    TraceStep:b = trace.steps[0i64];
     if (b.height != maps[b.next].height || b.targets != 3i64) { pass 19i32; }
     int64:id = maps[b.next].target;
     for (int64:i in 0i64...2i64) {

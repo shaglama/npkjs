@@ -10,6 +10,7 @@ use "../../src/heap/slots.npk".*;
 use "../../src/heap/verify.npk".*;
 use "../../src/heap/collect.npk".*;
 use "../../src/vm/run.npk".*;
+use "../../src/vm/trace.npk".*;
 
 func:find_pc = int64(Chunk->:c, Op:op, int64:start) never fails {
     for (int64:i in start...c.instructions.count) {
@@ -113,12 +114,12 @@ func:trace_calls = int32() never fails {
     List<StackMap>:maps = raw list_init::<StackMap>(1i64);
     if ((raw verify_maps(@c, @h, s.len, @maps)) == 0i64) { pass 196i32; }
     Diagnostic:d = raw no_error();
-    BranchTrace:trace = raw branch_trace(16i64);
+    ExecutionTrace:trace = raw branch_trace(16i64);
     Value:v = raw execute_traced(@c, @h, s.len, false, @d, @trace);
     if (d.code != OK || v.kind != ValueKind.Number || v.number != 36.0f64
         || trace.truncated || trace.steps.count != 9i64 || !(raw clean(@h))) { pass 197i32; }
     for (int64:i in 0i64...trace.steps.count) {
-        BranchStep:b = trace.steps[i];
+        TraceStep:b = trace.steps[i];
         if (b.height != maps[b.next].height || b.targets != 0i64 || maps[b.next].body == SCRIPT_SCOPE) {
             pass 198i32;
         }

@@ -181,7 +181,15 @@ For `a[i++] += f()`, [resolve the element](../src/vm/elements.npk) once. Both th
 
 For `(a[i])(x, y)`, [classification](../src/code/lower.npk) looks through groups around the callee and marks both the member and its call. A comma, assignment or conditional stops that search. `GetMethod` replaces the key with the selected function, or pushes the function for a named `length` access. The protected height is the original height minus the member width plus two. `LoadMethod` consumes no operands and increases the protected height by two. `CallMethod` requires exactly the declared argument count above that height. A plain call, store or branch join cannot consume the pair. The [trace fixture](../tests/unit/receivers.npk) checks a branch with two pending methods and an assignment.
 
-The [VM](../src/vm/run.npk) charges each dispatched instruction, including every backward jump. The internal `execute_traced` entry point accepts a bounded branch trace. Each event records the source span, PC, selected successor, taken flag and outgoing operand and reference depths relative to the current frame. The trace holds no guest values. A full trace marks truncation and execution continues. [Tests](../tests/unit/branches.npk) compare actual transfers to the verifier maps.
+The [VM](../src/vm/run.npk) charges each dispatched instruction, including every backward jump. [Branch tests](../tests/unit/branches.npk) compare the source span, PC, successor and taken flag with the expected path. They check outgoing operand and reference depths against the verifier maps for the current frame.
+
+### Execution traces
+
+The [trace recorder](../src/vm/trace.npk) supports a branch-only view for native verifier tests and an instruction view for the [shell](runtime.md#execution-traces). Use `instruction_trace(n)` with `execute_traced` for a single chunk or `execute_shell_traced` for a registered entry. Use a fresh trace for each run. The default `branch_trace(0)` disables recording. The CLI bounds host storage independently of the guest heap and work allowance.
+
+Record the instruction after the work charge, before changing the PC. Copy the instruction, source ID and call depth so growing the code registry cannot invalidate them. For `Catch` and `Finally` take the incoming flow. For `Resume` read the saved completion before popping it. Resolve its owner while its code unit is live. A restored throw can point to another script. Mark a replaced call only after operand movement succeeds.
+
+Complete a branch on the recorded step after choosing the successor and unwinding any exited scopes. A labelled transfer crossing two finalizers produces a `Transfer` and two `Resume` branches. Preserve the original transfer site on each cleanup event. Once the trace has omitted an instruction, no branch or tail replacement can update the retained prefix. Counters keep advancing. The trace contains no guest handles, so the [driver](../src/npkjs.npk) can render it after teardown.
 
 ### Statement control flow
 
@@ -209,7 +217,7 @@ Apply the [direct eval test](https://262.ecma-international.org/17.0/#sec-functi
 
 ### Executing eval source
 
-The [CLI](../src/npkjs.npk) uses `needs_compiler` after lowering. Scripts with an implicit `eval` or `Function` binding or a global `var` redeclaration of either use [register_entry](../src/code/program.npk) to publish their existing chunk, label and line index. Other scripts use the single-chunk VM entry. Both paths parse the entry once. Only `execute_shell` enables string compilation through these intrinsics during dispatch. The ordinary native program and standalone execution paths still refuse strings. The shell grants no runner and only prints the outer completion for `-p`.
+The [CLI](../src/npkjs.npk) uses `needs_compiler` after lowering. Scripts with an implicit `eval` or `Function` binding or a global `var` redeclaration of either use [register_entry](../src/code/program.npk) to publish their existing chunk, label and line index. Other scripts use the single-chunk VM entry. Both paths parse the entry once. Only `execute_shell` and its traced entry point enable string compilation through these intrinsics during dispatch. The ordinary native program and standalone execution paths still refuse strings. The shell grants no runner and only prints the outer completion for `-p`.
 
 The [VM](../src/vm/run.npk) suspends the call after argument effects. It records a compilation goal, the instruction and the surviving caller's frame. The next iteration calls the [guest compiler](#compilation-during-execution) after the caller's code view expires. A strict direct call starts the parser in strict mode, including the final check of literals and identifiers. The string can also supply a strict directive. Indirect calls start with no inherited strictness. See [PerformEval](https://262.ecma-international.org/17.0/#sec-performeval).
 

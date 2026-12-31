@@ -17,6 +17,7 @@ use "./environment.npk".*;
 use "./lookup.npk".*;
 use "./eval_vars.npk".*;
 use "./completion.npk".*;
+use "./trace.npk".*;
 use "../resolve/layout.npk".*;
 use "../value/coerce.npk".*;
 use "../value/big_text.npk".*;
@@ -225,31 +226,8 @@ func:needs_conversion = bool(Op:op, Value:a, Value:b) never fails {
     pass true;
 };
 
-// A bounded branch trace stores positions and stack depths only. Keeping
-// it for inspection must never keep a guest object alive.
-#[derive(Copy)]
-pub struct:BranchStep = {
-    int64:pc; int64:next; int64:lo; int64:hi;
-    int64:height; int64:targets; bool:taken;
-};
-
-pub struct:BranchTrace = { List<BranchStep>:steps; int64:max_steps; bool:truncated; };
-
-pub func:branch_trace = BranchTrace(int64:max_steps) never fails {
-    pass BranchTrace{ steps: raw list_init::<BranchStep>(1i64), max_steps: max_steps, truncated: false };
-};
-
 func:saved_targets = int64(List<Frame>->:frames) never fails {
     pass is (frames.count == 0i64) : 0i64 : (<-frames)[frames.count - 1i64].targets;
-};
-
-func:trace_jump = NIL(BranchTrace->:trace, Instruction:ins, int64:at, int64:pc,
-    int64:height, int64:targets, bool:taken) never fails {
-    if (trace.steps.count < trace.max_steps) {
-        drop list_push(@trace.steps, BranchStep{ pc: at, next: pc, lo: ins.lo, hi: ins.hi,
-            height: height, targets: targets, taken: taken });
-    } else if (trace.max_steps > 0i64) { trace.truncated = true; }
-    pass NIL;
 };
 
 #[derive(Copy)]
@@ -529,12 +507,12 @@ func:route_abrupt = int64(Heap->:h, Dispatch->:code, int64->:active, VmRoots->:v
 // The completion is an unpinned value. Its caller must publish it before
 // the next guest allocation. Errors leave the first diagnostic intact.
 pub func:execute = Value(Chunk->:c, Heap->:h, int64:source_len, bool:print_result, Diagnostic->:d) never fails {
-    BranchTrace:trace = raw branch_trace(0i64);
+    ExecutionTrace:trace = raw branch_trace(0i64);
     pass raw execute_traced(c, h, source_len, print_result, d, @trace);
 };
 
 pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:print_result,
-    Diagnostic->:d, BranchTrace->:trace) never fails {
+    Diagnostic->:d, ExecutionTrace->:trace) never fails {
     if (d.code != OK) { pass EMPTY_COMPLETION; }
     List<StackMap>:maps = raw list_init::<StackMap>(c.instructions.count);
     int64:peak = raw verify_maps(c, h, source_len, @maps);
@@ -552,12 +530,18 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
 // A CLI entry uses the same registry and dispatch loop as the native
 // runner. It prints only the outer completion and exports no result.
 pub func:execute_shell = Value(Program->:p, bool:print_result, Diagnostic->:d) never fails {
+    ExecutionTrace:trace = raw branch_trace(0i64);
+    pass raw execute_shell_traced(p, print_result, d, @trace);
+};
+
+pub func:execute_shell_traced = Value(Program->:p, bool:print_result, Diagnostic->:d,
+    ExecutionTrace->:trace) never fails {
     if (d.code != OK) { pass EMPTY_COMPLETION; }
     if (!(raw program_ready(p)) || p.code.units.count == 0i64) {
         drop diagnose(d, INTERNAL, 0i64, "missing shell entry");
         pass EMPTY_COMPLETION;
     }
-    pass raw run_registered(@p.code, @p.sources, @p.heap, 0i64, PLAIN_ENTRY, @p.receiver, @p.builtins, true, print_result, d);
+    pass raw run_registered(@p.code, @p.sources, @p.heap, 0i64, PLAIN_ENTRY, @p.receiver, @p.builtins, true, print_result, d, trace);
 };
 
 func:allows_compilation = bool(Dispatch->:code) never fails {
@@ -567,7 +551,8 @@ func:allows_compilation = bool(Dispatch->:code) never fails {
 };
 
 func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Value:receiver,
-    Intrinsics->:builtins, Heap->:h, bool:print_result, Diagnostic->:d, BranchTrace->:trace) never fails {
+    Intrinsics->:builtins, Heap->:h, bool:print_result, Diagnostic->:d, ExecutionTrace->:trace) never fails {
+    trace.started = true;
     int64:depth = h.records.count;
     defer {
         drop unwind(h, depth);
@@ -657,7 +642,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             if (pc < 0i64) { pass EMPTY_COMPLETION; }
             if (flow.kind == CompletionKind.Transfer) {
                 if (pc <= from) { drop note_backedge(@h.work); }
-                drop trace_jump(trace, (raw view_code(code, active)).chunk.instructions[from], from, pc, vm.operands.count - base,
+                drop trace_jump(trace, pc, vm.operands.count - base,
                     targets.count - (raw saved_targets(@frames)), true);
             }
         }
@@ -675,6 +660,9 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         if (!(raw begin_instruction(@h.work))) {
             drop diagnose(d, LIMIT_ERROR, ins.lo, "work limit exceeded");
             pass EMPTY_COMPLETION;
+        }
+        if (trace.full || trace.max_steps > 0i64) {
+            drop trace_instruction(trace, code, c.plan.owner, pc, ins, frames.count, incoming, @pending);
         }
         Op:op = ins.op;
         int64:at = pc;
@@ -743,7 +731,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 pc = ins.operand;
                 if (pc <= at) { drop note_backedge(@h.work); }
             }
-            drop trace_jump(trace, ins, at, pc, vm.operands.count - base,
+            drop trace_jump(trace, pc, vm.operands.count - base,
                 targets.count - (raw saved_targets(@frames)), taken);
             continue;
         }
@@ -947,6 +935,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 }
                 frame = prior ??! Unreachable;
                 slot = frame.callee;
+                if (trace.full && !trace.truncated) { trace.steps[trace.steps.count - 1i64].tail = true; }
             }
             if (fn == NIL) {
                 // Compilation can throw before the script gets an
@@ -1229,7 +1218,8 @@ func:run_program = Value(Program->:p, int64:index, string:input, bool:runner, Di
     init.binding = binding;
     init.input = p.exported;
     init.runner = runner;
-    Value:v = raw run_registered(@p.code, @p.sources, @p.heap, index, init, @p.receiver, @p.builtins, false, false, d);
+    ExecutionTrace:trace = raw branch_trace(0i64);
+    Value:v = raw run_registered(@p.code, @p.sources, @p.heap, index, init, @p.receiver, @p.builtins, false, false, d, @trace);
     if (d.code != OK) { pass EMPTY_COMPLETION; }
     Value[1]:exported = [v];
     if (!(raw pin_values(@p.heap, NO_ROOTS, exported[0i64...1i64], d))) { pass EMPTY_COMPLETION; }
@@ -1238,7 +1228,8 @@ func:run_program = Value(Program->:p, int64:index, string:input, bool:runner, Di
 };
 
 func:run_registered = Value(CodeTable->:units, List<Source>->:sources, Heap->:h, int64:index,
-    Entry:init, Value->:receiver, Intrinsics->:builtins, bool:shell, bool:print_result, Diagnostic->:d) never fails {
+    Entry:init, Value->:receiver, Intrinsics->:builtins, bool:shell, bool:print_result,
+    Diagnostic->:d, ExecutionTrace->:trace) never fails {
     Registry:table = Registry{ code: units, sources: sources, allow_compilation: shell };
     Dispatch:code = Dispatch{ program: @table, single: NIL };
     if ((<-receiver).kind == ValueKind.Undefined) {
@@ -1252,6 +1243,5 @@ func:run_registered = Value(CodeTable->:units, List<Source>->:sources, Heap->:h,
         if (!(raw pin_values(h, NO_ROOTS, vm.realms[0i64...vm.realms.count], d))) { pass EMPTY_COMPLETION; }
         <-receiver = r.value;
     }
-    BranchTrace:trace = raw branch_trace(0i64);
-    pass raw dispatch(@code, index, units.peak, init, <-receiver, builtins, h, print_result, d, @trace);
+    pass raw dispatch(@code, index, units.peak, init, <-receiver, builtins, h, print_result, d, trace);
 };
