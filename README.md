@@ -75,7 +75,19 @@ Both modes support automatic semicolon insertion. For example, `1` followed by a
 
 The engine has [internal Symbol operations](src/value/symbol.npk). Two local Symbols with the same description are distinct. Looking up the same string in the registry returns the same Symbol across realm tables in one heap. The [tests](tests/unit/symbols.npk) also check that private names stay out of public property keys. The shell can parse calls such as `Symbol.for("x")` with `--check`. Running them still gives an unsupported-feature diagnostic. The public constructor and prototype are planned for [06.01](roadmap/steps/06-library.md).
 
-The [guest heap](src/heap/slots.npk) has a temporary 64 MiB budget. A [mark-and-sweep collector](src/heap/collect.npk) reclaims intermediate strings during long chains of `+`. If a guest allocation would exceed the budget, the engine collects and [retries once](src/heap/allocate.npk). A second refusal gives `LimitError` and exit code 6. Configurable limits are planned in [milestone 03](roadmap/steps/03-values.md).
+## Limit a run
+
+Set options before the input. The defaults are **64 MiB of guest heap** and **67,108,864 work units**. Work includes literal conversions, bytecode and the cost of operations such as copying strings. A run that exhausts either budget reports `LimitError` and exits 6. Earlier output is preserved.
+
+```sh
+build/O2/npkjs --heap-bytes 4096 --work-limit 7 -p '1+2'
+# 3
+build/O2/npkjs --stats --gc-stress examples/operators.js
+```
+
+The first command uses exactly seven units. Two digits cost two units, four instructions cost four, and printing `3` costs one. Change the limit to six to stop before printing.
+
+`--stats` appends a [JSON counter record](roadmap/runtime.md#resource-limits) to stderr. `--gc-stress` collects before each guest reservation to exercise the [collector](src/heap/collect.npk). The [accounting rules](roadmap/engine.md#work-accounting) exclude parser storage, native allocations and elapsed time. Use trusted scripts.
 
 ## Test the engine
 
@@ -86,6 +98,8 @@ The suite checks [byte I/O](tests/seed.npk), [identifier properties for every co
 The [heap tests](tests/unit/heap.npk) keep 4,097 references alive while storage grows, then release and reuse alternating slots. They check that stale handles fail and that a refused allocation leaves the byte counts intact. The [string tests](tests/unit/guest_strings.npk) cover slicing, joining, interning and stale constants. A separate CLI check sends all 65,536 UTF-16 units through the output encoder.
 
 The [collector tests](tests/unit/collection.npk) check every directed graph and root set on three objects. They also build a chain 32,768 links deep and a group of 8,192 objects with cycles. These are internal heap tests. JavaScript object creation is still ahead.
+
+The [resource tests](tests/limits/budgets.npk) sweep every work allowance from 0 to 121 for a program combining Unicode, BigInts, signed zero and comparison. Run `python3 -B tests/limits/replay.py` after the suite to reproduce the [milestone 03 checkpoint](roadmap/verification.md#values-and-heap-checkpoint).
 
 The [allocation tests](tests/unit/allocation.npk) force collection before every guest allocation in `'a' + 1 + ('b' + 'c')`. They check the result `a1bc`, then fail each reservation in turn and check the error location and cleanup. An [optional memory test](roadmap/verification.md#heap-teardown) repeats teardown under a process memory limit.
 

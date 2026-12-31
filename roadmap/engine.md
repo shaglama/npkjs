@@ -75,7 +75,24 @@ The [BigInt entry points](../src/value/bigint.npk) operate on values after primi
 * [Arithmetic](../src/value/big_arithmetic.npk) follows [ECMA-262 §6.1.6.2](https://262.ecma-international.org/17.0/#sec-ecmascript-language-types-bigint-type). Divide magnitudes, truncate the quotient toward zero and give the remainder the dividend’s sign. Division or remainder by zero and negative exponents give RangeError. For exponentiation, square from the high bit down. Handle zero, ±1 and ±2 directly. An exponent of zero always gives one.
 * [Bit operations](../src/value/big_bits.npk) apply sign extension in two’s complement. Account for any lost bits when shifting a negative value right, which rounds toward negative infinity. Reverse direction for negative shift counts. Counts larger than two limbs can exceed every possible bit position in this heap. Keep their parity for powers of −1. Reject mixed Number arithmetic and unsigned right shift with TypeError. [Width conversion](https://262.ecma-international.org/17.0/#sec-bigint.asintn) takes a width after ToIndex, retains the low bits and interprets the high bit according to the requested signedness.
 * The [text operations](../src/value/big_text.npk) distinguish source spans validated by the scanner from [StringToBigInt](https://262.ecma-international.org/17.0/#sec-stringtobigint). The latter trims ECMAScript whitespace and line terminators. Empty text gives zero. A sign is legal only with decimal digits. Invalid syntax returns `Ok` with `undefined` so callers can select the appropriate comparison or exception behavior. Read decimal digits nine at a time. Pack binary, octal and hexadecimal directly. Print bases 2 through 36 using lowercase digits. Power-of-two radices read bit groups directly.
-* The guest byte budget covers limb capacity, conversion buffers and scratch space. Until 03.11, `fits_big_work` also rejects quadratic work estimates above 2²⁶. Estimates count word pairs for multiplication, dividend bits times scratch words for long division, squared output capacity for repeated squaring, squared decimal group count for parsing and twice the squared limb count for grouped printing. The estimates are conservative. Exhaustion returns `Limit` and must stay distinct from a language exception.
+* The guest byte budget covers limb capacity, conversion buffers and scratch space. The cumulative work budget also charges the estimates below. Both refusals produce `ValueStatus.Limit`, distinct from guest exceptions and defects.
+
+### Work accounting
+
+Each execution has a [work counter](../src/work.npk) on its heap. Check a charge against the remaining allowance before the corresponding conversion or result allocation. For a product with a nonzero row count, divide the remaining allowance by that count and reject any larger column count before multiplying. Keep successful charges even if a later part of the operation fails. A rejected charge adds nothing. Storage retries leave prior work intact and never charge it again.
+
+| Operation | Units |
+| --- | --- |
+| Literal conversion | One per source byte of a Number or BigInt token, including prefixes, separators and suffixes. One per cooked UTF-16 unit for strings, including atom hits. |
+| Verified bytecode | One before each instruction, including `Pop`, logging and `End`. Stop at its span before performing effects if this charge fails. |
+| String operations | One per input UTF-16 unit for numeric conversion, per input byte for UTF-8 interning and per output unit for slicing or joining. Charge a comparison for the shorter string. |
+| Number operations | Fixed-width arithmetic is covered by the instruction. Number exponentiation adds 64 for the bounded kernel. Comparing a finite Number and BigInt adds 35 for the maximum number of 30-bit digits. |
+| BigInt operations | Charge initialized output and scratch limbs. Binary operations that compute a new magnitude also pay for both input lengths. Compare two BigInts for the shorter limb count. |
+| BigInt conversions | Parsing decimal digits adds the square of the number of nine-digit groups after leading zeros. Formatting charges the digit capacity and sign. Grouped output also pays twice the square of the input limb count. |
+| BigInt arithmetic with variable products | Charge the product of operand limb counts for multiplication, dividend bits times scratch limbs for multiword long division and squared output capacity for repeated squaring. Direct small-base powers use the linear path. |
+| Display | One per UTF-16 unit including a BigInt suffix, excluding the terminal newline. Charge before UTF-8 encoding and before writing any part of a line. |
+
+These deterministic estimates bound guest work at the indicated operations. They exclude source parsing, bytecode verification, collection, diagnostic reporting and host I/O time. The [CLI limits](runtime.md#resource-limits) apply to one loaded input. The host allocator, parser arena, bytecode, VM lists and native formatting buffers are outside the current guest byte budget.
 
 ### Heap contracts
 
@@ -123,11 +140,11 @@ Guest constructors use [allocate.npk](../src/heap/allocate.npk). The `try_` func
 * During lowering, include the partial constant pool. During execution, include the full pool, operands and realm entries. Keep a host argument on the stack until the call returns. The VM returns a non-owning completion. A caller retaining it must root it before another allocation.
 * Pass an entire argument group to `root_values` inside one deferred scope. During stack growth the pending group itself supplies roots, including arguments that have no other owner. Field replacement likewise protects the owner and incoming values. After validating the group, reserve capacity for all references before pushing any of them. A failed registration leaves the scope unchanged.
 * The [string operations](../src/heap/utf16.npk) pin conversion inputs and transfer the converted temporary to the join without an intervening allocation. The join pins its inputs before allocating the destination and validates them again afterwards. Releasing a cell unlinks weak entries and overwrites the owning fields, which drops their Nitpick storage before reuse. Live fields drop with the enclosing heap at teardown.
-* `Heap.alloc.requests` counts logical guest reservations. `retries` counts attempts after budget refusals. Internal stress mode moves collection before each request and omits the redundant second collection. `fail_at` models terminal failure of a one-based request. The host allocator, compiler arenas and bytecode lists are outside this fault model.
+* `Heap.alloc.requests` counts logical guest reservations. `retries` counts attempts after budget refusals. The `--gc-stress` option moves collection before each request and omits the redundant second collection. `fail_at` models terminal failure of a one-based request. The host allocator, compiler arenas and bytecode lists are outside this fault model.
 
 ### Further heap work
 
-The remaining heap work follows [milestone 03](steps/03-values.md).
+Extend the [milestone 03](steps/03-values.md) contracts as new owners and value kinds enter the VM.
 
 1. Each entry owns its variable storage exactly once. Handles contain no owning Nitpick strings or lists.
 2. Extend the root views as new owners land. Include all frames and code, realm intrinsics, locals, captures, pending completions, handles held by native code, jobs, registered I/O, live modules and suspended continuations. A scoped root stack must unwind to its saved length on every exit, including exceptions. Push temporaries before an operation that can allocate. Mark before following edges. Avoid guest calls while collecting.
