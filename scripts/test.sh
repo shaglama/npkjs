@@ -28,7 +28,7 @@ for mode in O0 O2; do
     }
     cmp build/core.expected "build/$mode/core.actual"
     cmp /dev/null "build/$mode/core.stderr"
-    echo "Source, Unicode identifiers, AST, bytecode, values, binary64 and VM checks passed at -$mode"
+    echo "Source, Unicode identifiers, AST, bytecode, values, binary64, heap and VM checks passed at -$mode"
 
     scripts/build.sh "-$mode" src/npkjs.npk
     python3 tests/cli/arithmetic.py "build/$mode/npkjs"

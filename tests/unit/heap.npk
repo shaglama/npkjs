@@ -1,0 +1,209 @@
+mod:heap;
+
+use "../../src/value/value.npk".*;
+use "../../src/heap/slots.npk".*;
+
+func:check_reuse = int32() never fails {
+    Heap:h = (raw new_heap(1048576i64)) ??! Unreachable;
+    HeapHandle:first = (raw allocate_slot(@h, ValueKind.String, 13i64)) ?? NO_HANDLE;
+    if (first.slot.index != 1u32 || first.generation.serial != 1u32 || first.kind != ValueKind.String
+        || (raw slot_index(@h, first, ValueKind.String)) != 0i64) { pass 178i32; }
+    if (!(raw release_slot(@h, first)) || raw release_slot(@h, first)
+        || (raw slot_index(@h, first, ValueKind.String)) >= 0i64) { pass 179i32; }
+    HeapHandle:free = first;
+    free.kind = ValueKind.Empty;
+    if (raw release_slot(@h, free) || h.live != 0i64) { pass 179i32; }
+    // Reuse for the same kind. Only the generation distinguishes the copy.
+    HeapHandle:second = (raw allocate_slot(@h, ValueKind.String, 7i64)) ?? NO_HANDLE;
+    if (second.slot.index != first.slot.index || second.generation.serial != 2u32
+        || (raw slot_index(@h, second, ValueKind.String)) != 0i64) { pass 180i32; }
+    if ((raw slot_index(@h, first, ValueKind.String)) >= 0i64 || raw release_slot(@h, first)
+        || raw resize_aux(@h, first, 5i64) || h.aux_bytes != 7i64 || h.live != 1i64) { pass 181i32; }
+
+    HeapHandle:wrong = second;
+    wrong.kind = ValueKind.Object;
+    if ((raw slot_index(@h, second, ValueKind.Object)) >= 0i64
+        || (raw slot_index(@h, wrong, ValueKind.Object)) >= 0i64
+        || (raw slot_index(@h, wrong, ValueKind.String)) >= 0i64
+        || raw release_slot(@h, wrong) || raw resize_aux(@h, wrong, 2i64)) { pass 182i32; }
+    wrong = second;
+    wrong.slot.index = 4294967295u32;
+    if (raw release_slot(@h, wrong)) { pass 183i32; }
+    wrong.slot.index = 0u32;
+    if (raw release_slot(@h, wrong) || raw release_slot(@h, NO_HANDLE)) { pass 184i32; }
+    wrong = second;
+    wrong.generation.serial = 0u32;
+    if (raw release_slot(@h, wrong) || h.live != 1i64 || h.aux_bytes != 7i64) { pass 185i32; }
+
+    // Place one live slot just before the last possible reuse.
+    h.cells[0i64].generation.serial = 4294967294u32;
+    second.generation.serial = 4294967294u32;
+    if (!(raw release_slot(@h, second))) { pass 186i32; }
+    HeapHandle:last = (raw allocate_slot(@h, ValueKind.Symbol, 1i64)) ?? NO_HANDLE;
+    if (last.slot.index != 1u32 || last.generation.serial != 4294967295u32
+        || !(raw release_slot(@h, last)) || h.retired != 1i64) { pass 187i32; }
+    HeapHandle:next = (raw allocate_slot(@h, ValueKind.Symbol, 4i64)) ?? NO_HANDLE;
+    if (next.slot.index != 2u32 || next.generation.serial != 1u32
+        || (raw slot_index(@h, last, ValueKind.Symbol)) >= 0i64 || raw release_slot(@h, last)
+        || h.live != 1i64 || h.aux_bytes != 4i64 || h.cells.count != 2i64) { pass 188i32; }
+    pass 0i32;
+};
+
+func:check_budget = int32() never fails {
+    int64:initial = #size_of<Cell>() + #size_of<HeapHandle>();
+    if ((raw new_heap(initial - 1i64)) != NIL || (raw new_heap(0i64)) != NIL) { pass 189i32; }
+    Heap:small = (raw new_heap(initial)) ??! Unreachable;
+    if ((raw allocate_slot(@small, ValueKind.String, 1i64)) != NIL
+        || (raw allocate_slot(@small, ValueKind.Object, 0i64)) == NIL
+        || (raw heap_bytes(@small)) != initial) { pass 189i32; }
+    int64:budget = initial + #size_of<Cell>() + 9i64;
+    Heap:h = (raw new_heap(budget)) ??! Unreachable;
+    if ((raw heap_bytes(@h)) != initial || h.peak_bytes != initial || h.cells.count != 0i64
+        || (raw allocate_slot(@h, ValueKind.Number, 0i64)) != NIL
+        || (raw allocate_slot(@h, ValueKind.Object, -1i64)) != NIL
+        || (raw allocate_slot(@h, ValueKind.Object, 9223372036854775807i64)) != NIL) { pass 189i32; }
+    HeapHandle:a = (raw allocate_slot(@h, ValueKind.Object, 6i64)) ?? NO_HANDLE;
+    // 4 bytes would fit on their own. The new cell makes this one byte over.
+    if ((raw allocate_slot(@h, ValueKind.Object, 4i64)) != NIL || h.live != 1i64
+        || h.cells.count != 1i64 || h.cells.cap != 1i64 || h.aux_bytes != 6i64
+        || h.peak_bytes != initial + 6i64 || (raw heap_bytes(@h)) != h.peak_bytes) { pass 190i32; }
+    HeapHandle:b = (raw allocate_slot(@h, ValueKind.BigInt, 3i64)) ?? NO_HANDLE;
+    if (b.slot.index != 2u32 || (raw heap_bytes(@h)) != budget || h.peak_bytes != budget
+        || (raw allocate_slot(@h, ValueKind.Object, 0i64)) != NIL
+        || raw resize_aux(@h, a, 7i64) || raw resize_aux(@h, a, -1i64)
+        || raw resize_aux(@h, a, 9223372036854775807i64) || h.cells[0i64].aux_bytes != 6i64
+        || h.aux_bytes != 9i64 || h.live != 2i64) { pass 191i32; }
+    if (!(raw resize_aux(@h, a, 1i64)) || !(raw resize_aux(@h, b, 8i64))
+        || !(raw release_slot(@h, b)) || (raw heap_bytes(@h)) != budget - 8i64) { pass 192i32; }
+    if ((raw allocate_slot(@h, ValueKind.String, 9i64)) != NIL || h.free_head.index != 2u32
+        || h.cells[1i64].generation.serial != 1u32 || h.live != 1i64 || h.aux_bytes != 1i64
+        || h.peak_bytes != budget || h.retired != 0i64) { pass 193i32; }
+    HeapHandle:c = (raw allocate_slot(@h, ValueKind.String, 8i64)) ?? NO_HANDLE;
+    if (c.slot.index != 2u32 || c.generation.serial != 2u32 || (raw heap_bytes(@h)) != budget
+        || !(raw release_slot(@h, c)) || !(raw release_slot(@h, a)) || h.live != 0i64
+        || h.aux_bytes != 0i64 || (raw heap_bytes(@h)) != budget - 9i64 || h.peak_bytes != budget) { pass 194i32; }
+
+    // Simulated reservations at INT64_MAX exercise the sum without allocating it.
+    Heap:huge = (raw new_heap(9223372036854775807i64)) ??! Unreachable;
+    HeapHandle:full = (raw allocate_slot(@huge, ValueKind.String, huge.byte_limit - initial)) ?? NO_HANDLE;
+    if ((raw heap_bytes(@huge)) != huge.byte_limit || raw resize_aux(@huge, full, huge.byte_limit)
+        || !(raw resize_aux(@huge, full, 0i64)) || (raw heap_bytes(@huge)) != initial) { pass 195i32; }
+    pass 0i32;
+};
+
+pub error:RootRefusal;
+
+// Refuse the second push under a tight budget. Deferred restoration must
+// happen on an error just as it does on a successful early return.
+func:push_twice = int32(Heap->:h, Value:v) {
+    RootScope:scope = raw begin_roots(h);
+    defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
+    if (!(raw root_value(h, v))) { pass 1i32; }
+    if (!(raw root_value(h, v))) { fail RootRefusal; }
+    if (h.roots.count != 2i64 || h.cells[0i64].root_count != 2i64) { pass 2i32; }
+    pass 0i32;
+};
+
+func:check_roots = int32() never fails {
+    int64:budget = (raw minimum_heap_bytes()) + #size_of<HeapHandle>();
+    Heap:h = (raw new_heap(budget)) ??! Unreachable;
+    HeapHandle:ref = (raw allocate_slot(@h, ValueKind.Object, 1i64)) ?? NO_HANDLE;
+    Value:v = (raw reference_value(ValueKind.Object, ref)) ?? UNDEFINED;
+    if (raw root_value(@h, v)) { pass 196i32; }
+    Result<int32>:failed = push_twice(@h, v);
+    if (!failed.is_error) { pass 197i32; }
+    if (failed.err != RootRefusal || h.roots.count != 0i64 || h.roots.cap != 1i64
+        || h.cells[0i64].root_count != 0i64 || h.peak_bytes != (raw minimum_heap_bytes()) + 1i64
+        || raw root_value(@h, v)) { pass 197i32; }
+    if (!(raw resize_aux(@h, ref, 0i64))) { pass 198i32; }
+    Result<int32>:ok = push_twice(@h, v);
+    if (ok.is_error) { pass 199i32; }
+    if (ok.value != 0i32 || h.roots.count != 0i64 || h.roots.cap != 2i64
+        || h.cells[0i64].root_count != 0i64 || (raw heap_bytes(@h)) != budget) { pass 199i32; }
+
+    RootScope:outer = raw begin_roots(@h);
+    RootScope:empty = raw begin_roots(@h);
+    if (raw end_roots(@h, outer) || !(raw end_roots(@h, empty)) || raw end_roots(@h, empty)
+        || !(raw root_value(@h, JS_NULL)) || !(raw root_value(@h, raw number_value(3.0f64)))
+        || h.roots.count != 0i64 || !(raw root_value(@h, v))) { pass 200i32; }
+    RootScope:inner = raw begin_roots(@h);
+    if (raw end_roots(@h, empty) || !(raw root_value(@h, v)) || raw release_slot(@h, ref)
+        || raw end_roots(@h, outer) || h.roots.count != 2i64 || h.cells[0i64].root_count != 2i64
+        || !(raw end_roots(@h, inner)) || h.cells[0i64].root_count != 1i64
+        || h.roots.count != 1i64 || raw release_slot(@h, ref)) { pass 201i32; }
+    if (!(raw end_roots(@h, outer)) || !(raw release_slot(@h, ref))) { pass 202i32; }
+
+    RootScope:fresh = raw begin_roots(@h);
+    HeapHandle:other = (raw allocate_slot(@h, ValueKind.Object, 0i64)) ?? NO_HANDLE;
+    Value:forged = v;
+    forged.handle = other;
+    forged.kind = ValueKind.String;
+    if (raw end_roots(@h, outer) || raw root_value(@h, forged)) { pass 203i32; }
+    forged.kind = ValueKind.Number;
+    if (raw root_value(@h, forged) || raw root_value(@h, v)
+        || h.roots.count != 0i64 || h.cells[0i64].root_count != 0i64
+        || !(raw end_roots(@h, fresh)) || !(raw release_slot(@h, other))) { pass 203i32; }
+    pass 0i32;
+};
+
+// Retain every handle across repeated relocation of both lists. Release
+// the even indices, then check the entire free chain in reverse order.
+func:check_growth = int32() never fails {
+    Heap:h = (raw new_heap(8388608i64)) ??! Unreachable;
+    int64:n = 4097i64;
+    List<HeapHandle>:handles = raw list_init::<HeapHandle>(n);
+    ValueKind[5]:kinds = [ValueKind.String, ValueKind.Symbol, ValueKind.BigInt,
+        ValueKind.Object, ValueKind.PrivateName];
+    RootScope:scope = raw begin_roots(@h);
+    for (int64:i in 0i64...n) {
+        ValueKind:k = kinds[i % kinds.len];
+        HeapHandle:ref = (raw allocate_slot(@h, k, i % 16i64)) ?? NO_HANDLE;
+        Value:v = (raw reference_value(k, ref)) ?? UNDEFINED;
+        if (ref.slot.index != ((i + 1i64) =>! uint32) || ref.generation.serial != 1u32
+            || !(raw root_value(@h, v))) { pass 204i32; }
+        drop list_push(@handles, ref);
+    }
+    // 256 complete runs of 0..15 plus a zero. The odd entries in each
+    // run account for 64 of its 120 reserved bytes.
+    int64:capacity_bytes = 8192i64 * (#size_of<Cell>() + #size_of<HeapHandle>());
+    int64:payload = 256i64 * 120i64;
+    if (h.roots.count != n || h.live != n || h.aux_bytes != payload
+        || (raw heap_bytes(@h)) != capacity_bytes + h.aux_bytes || h.peak_bytes != (raw heap_bytes(@h))) {
+        pass 205i32;
+    }
+    for (int64:i in 0i64...n) {
+        HeapHandle:ref = handles[i];
+        if ((raw slot_index(@h, ref, kinds[i % kinds.len])) != i || h.cells[i].aux_bytes != i % 16i64
+            || h.roots[i].slot.index != ref.slot.index || h.cells[i].root_count != 1i64
+            || raw release_slot(@h, ref)) { pass 206i32; }
+    }
+    if (!(raw end_roots(@h, scope))) { pass 207i32; }
+    for (int64:i in 0i64...n) {
+        if (i % 2i64 == 0i64 && !(raw release_slot(@h, handles[i]))) { pass 208i32; }
+    }
+    if (h.live != 2048i64 || h.aux_bytes != 256i64 * 64i64) { pass 209i32; }
+    for (int64:j in 0i64...2049i64) {
+        int64:i = n - 1i64 - 2i64 * j;
+        HeapHandle:ref = (raw allocate_slot(@h, ValueKind.Object, 0i64)) ?? NO_HANDLE;
+        if ((raw slot_index(@h, ref, ValueKind.Object)) != i || ref.generation.serial != 2u32
+            || raw release_slot(@h, handles[i])) { pass 210i32; }
+        handles[i] = ref;
+    }
+    if (h.free_head.index != 0u32 || h.cells.count != n || h.live != n) { pass 211i32; }
+    for (int64:i in 0i64...n) {
+        if (!(raw release_slot(@h, handles[i]))) { pass 212i32; }
+    }
+    if (h.live != 0i64 || h.aux_bytes != 0i64 || h.roots.count != 0i64
+        || (raw heap_bytes(@h)) != capacity_bytes || h.peak_bytes != capacity_bytes + payload) { pass 213i32; }
+    pass 0i32;
+};
+
+pub func:check_heap = int32() never fails {
+    int32:reuse = raw check_reuse();
+    if (reuse != 0i32) { pass reuse; }
+    int32:budget = raw check_budget();
+    if (budget != 0i32) { pass budget; }
+    int32:roots = raw check_roots();
+    if (roots != 0i32) { pass roots; }
+    pass raw check_growth();
+};

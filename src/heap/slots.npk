@@ -1,0 +1,178 @@
+mod:slots;
+
+use "../value/value.npk".*;
+
+// The table owns each cell. A handle is relative to one heap. Its slot
+// number is one-based so zero can terminate the free list.
+pub struct:Cell = {
+    ValueKind:kind;
+    Generation:generation;
+    HeapSlot:next_free;
+    int64:aux_bytes;
+    int64:root_count;
+};
+
+pub struct:Heap = {
+    List<Cell>:cells;
+    sealed HeapSlot:free_head;
+    sealed int64:live;
+    sealed int64:retired;
+    sealed int64:byte_limit;
+    sealed int64:aux_bytes;
+    sealed int64:peak_bytes;
+    sealed List<HeapHandle>:roots;
+    hidden int64:scope_id;
+    hidden int64:last_scope_id;
+};
+
+// Nitpick's list_init allocates at least one element. Charge retained
+// capacity, including unused and retired cells, until the heap drops.
+pub func:minimum_heap_bytes = int64() never fails {
+    pass #size_of<Cell>() + #size_of<HeapHandle>();
+};
+
+pub func:new_heap = Heap?(int64:budget) never fails {
+    if (budget < (raw minimum_heap_bytes())) { pass NIL; }
+    pass Heap{
+        cells: raw list_init::<Cell>(1i64), free_head: HeapSlot{ index: 0u32 },
+        live: 0i64, retired: 0i64, byte_limit: budget, aux_bytes: 0i64,
+        peak_bytes: raw minimum_heap_bytes(), roots: raw list_init::<HeapHandle>(1i64),
+        scope_id: 0i64, last_scope_id: 0i64
+    };
+};
+
+pub func:heap_bytes = int64(Heap->:h) never fails {
+    pass h.cells.cap * #size_of<Cell>() + h.roots.cap * #size_of<HeapHandle>() + h.aux_bytes;
+};
+
+func:record_peak = NIL(Heap->:h) never fails {
+    int64:used = raw heap_bytes(h);
+    if (used > h.peak_bytes) { h.peak_bytes = used; }
+    pass NIL;
+};
+
+// The pinned prelude doubles a full list for a single push. Both lists
+// start at one and stop at uint32 counts, so the product fits int64.
+func:push_cost = int64(int64:count, int64:capacity, int64:width) never fails {
+    if (count < capacity) { pass 0i64; }
+    pass capacity * width;
+};
+
+// Return a table index only for immediate access. Retain the handle and
+// look up again after any operation that can grow or reclaim the table.
+pub func:slot_index = int64(Heap->:h, HeapHandle:ref, ValueKind:expected) never fails {
+    if (ref.kind != expected || !(raw is_reference_kind(expected))) { pass -1i64; }
+    int64:i = (ref.slot.index => int64) - 1i64;
+    if (i < 0i64 || i >= h.cells.count) { pass -1i64; }
+    if (h.cells[i].kind != expected) { pass -1i64; }
+    if (h.cells[i].generation.serial != ref.generation.serial) { pass -1i64; }
+    pass i;
+};
+
+pub func:allocate_slot = HeapHandle?(Heap->:h, ValueKind:kind, int64:extra) never fails {
+    if (!(raw is_reference_kind(kind)) || extra < 0i64) { pass NIL; }
+    // Check both charges before changing capacity or unlinking a free slot.
+    // Subtract from the available budget so even INT64_MAX is safe to try.
+    int64:room = h.byte_limit - (raw heap_bytes(h));
+    if (extra > room) { pass NIL; }
+    HeapSlot:slot = h.free_head;
+    Generation:gen = Generation{ serial: 1u32 };
+    bool:fresh = slot.index == 0u32;
+    if (fresh) {
+        if (h.cells.count >= 4294967295i64
+            || (raw push_cost(h.cells.count, h.cells.cap, #size_of<Cell>())) > room - extra) { pass NIL; }
+        slot.index = (h.cells.count + 1i64) =>! uint32;
+    } else {
+        int64:i = (slot.index => int64) - 1i64;
+        h.free_head = h.cells[i].next_free;
+        gen.serial = h.cells[i].generation.serial + 1u32;
+    }
+    Cell:cell = Cell{
+        kind: kind, generation: gen, next_free: HeapSlot{ index: 0u32 },
+        aux_bytes: extra, root_count: 0i64
+    };
+    if (fresh) { drop list_push(@h.cells, move(cell)); }
+    else { h.cells[(slot.index => int64) - 1i64] = move(cell); }
+    h.live += 1i64;
+    h.aux_bytes += extra;
+    drop record_peak(h);
+    pass HeapHandle{ slot: slot, generation: gen, kind: kind };
+};
+
+// Change the reservation for storage owned by a live cell. The caller
+// reserves before growing its backing store and returns bytes after shrink.
+pub func:resize_aux = bool(Heap->:h, HeapHandle:ref, int64:extra) never fails {
+    int64:i = raw slot_index(h, ref, ref.kind);
+    if (i < 0i64 || extra < 0i64) { pass false; }
+    int64:delta = extra - h.cells[i].aux_bytes;
+    if (delta > h.byte_limit - (raw heap_bytes(h))) { pass false; }
+    h.cells[i].aux_bytes = extra;
+    h.aux_bytes += delta;
+    drop record_peak(h);
+    pass true;
+};
+
+pub func:release_slot = bool(Heap->:h, HeapHandle:ref) never fails {
+    int64:i = raw slot_index(h, ref, ref.kind);
+    if (i < 0i64 || h.cells[i].root_count != 0i64) { pass false; }
+    h.live -= 1i64;
+    h.aux_bytes -= h.cells[i].aux_bytes;
+    h.cells[i].aux_bytes = 0i64;
+    h.cells[i].kind = ValueKind.Empty;
+    if (ref.generation.serial == 4294967295u32) {
+        // Keep the slot permanently off the free list. Never wrap to one.
+        h.retired += 1i64;
+    } else {
+        h.cells[i].next_free = h.free_head;
+        h.free_head = ref.slot;
+    }
+    pass true;
+};
+
+// Pair begin_roots with a deferred end_roots in the same frame. Distinct
+// tokens prevent a stale or outer scope from unwinding a newer one, even
+// when their saved stack lengths coincide.
+#[derive(Copy)]
+pub struct:RootScope = {
+    hidden int64:base;
+    hidden int64:parent;
+    hidden int64:id;
+};
+
+pub func:begin_roots = RootScope(Heap->:h) never fails
+    requires h.last_scope_id < 9223372036854775807i64 {
+    int64:parent = h.scope_id;
+    h.last_scope_id += 1i64;
+    h.scope_id = h.last_scope_id;
+    pass RootScope{ base: h.roots.count, parent: parent, id: h.scope_id };
+};
+
+// Immediates have no edges to trace. A root may occur more than once,
+// including in nested scopes. Only the last pop unpins its cell.
+pub func:root_value = bool(Heap->:h, Value:v) never fails {
+    if (h.scope_id == 0i64) { pass false; }
+    if (!(raw is_reference_kind(v.kind))) {
+        pass v.handle.slot.index == 0u32 && v.handle.generation.serial == 0u32
+            && v.handle.kind == ValueKind.Empty;
+    }
+    int64:i = raw slot_index(h, v.handle, v.kind);
+    if (i < 0i64 || h.roots.count >= 4294967295i64) { pass false; }
+    int64:cost = raw push_cost(h.roots.count, h.roots.cap, #size_of<HeapHandle>());
+    if (cost > h.byte_limit - (raw heap_bytes(h))) { pass false; }
+    drop list_push(@h.roots, v.handle);
+    h.cells[i].root_count += 1i64;
+    drop record_peak(h);
+    pass true;
+};
+
+pub func:end_roots = bool(Heap->:h, RootScope:scope) never fails {
+    if (scope.id == 0i64 || h.scope_id != scope.id || scope.base > h.roots.count) { pass false; }
+    while (h.roots.count > scope.base) decreases h.roots.count - scope.base {
+        HeapHandle:ref = raw list_pop(@h.roots);
+        // A pinned cell cannot be released or change its generation.
+        int64:i = raw slot_index(h, ref, ref.kind);
+        h.cells[i].root_count -= 1i64;
+    }
+    h.scope_id = scope.parent;
+    pass true;
+};
