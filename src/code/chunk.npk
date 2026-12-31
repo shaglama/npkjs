@@ -15,7 +15,7 @@ pub enum:Op = {
     Try; Catch; Throw; Finally; Resume;
     Jump; JumpFalse; And; Or; Coalesce; AndAssign; OrAssign; CoalesceAssign;
     Begin; Clear; Complete; Mark; Clause; Go; Unless; Transfer; Case; NoMatch;
-    EnterSwitch; Enter; Leave; Init; Load; LoadType; Target; Read; Store;
+    EnterSwitch; EnterWith; Enter; Leave; Init; Load; LoadType; LoadMethod; Target; Read; Store;
     GetElement; ElementTarget; GetMethod; CallMethod;
     PreInc; PreDec; PostInc; PostDec;
     Pos; Neg; Not; BitNot; Void; TypeOf;
@@ -106,12 +106,14 @@ func:valid_layout = bool(Plan->:q, int64:i) never fails {
     }
     if (l.rest < -1i64 || (l.rest >= 0i64 && l.kind != RecordKind.Function)) { pass false; }
     if (i == GLOBAL_OBJECT) {
-        pass l.kind == RecordKind.GlobalObject && l.parent == -1i64 && l.variable == i && l.outer == -1i64;
+        pass l.kind == RecordKind.GlobalObject && l.parent == -1i64 && l.variable == i && l.outer == -1i64 && l.with_scope == -1i64;
     }
     if (l.parent < 0i64 || l.parent >= i) { pass false; }
     Layout:p = q.scopes[l.parent];
     if (l.outer != (is (p.cells > 0i64) : l.parent : p.outer) || (p.strict && !l.strict)) { pass false; }
-    bool:site = p.kind == RecordKind.Block || p.kind == RecordKind.Declarative || raw separate_vars(q, l.parent);
+    if (l.with_scope != (is (l.kind == RecordKind.With) : i : p.with_scope)) { pass false; }
+    bool:statement = p.kind == RecordKind.Block || p.kind == RecordKind.Declarative || p.kind == RecordKind.With;
+    bool:site = statement || raw separate_vars(q, l.parent);
     if (l.kind == RecordKind.Function) {
         int64:body = is (raw separate_vars(q, i)) : i + 2i64 : i + 1i64;
         pass l.variable == i && (site || (!l.arrow && p.kind == RecordKind.FunctionName && l.parent == i - 1i64
@@ -128,8 +130,10 @@ func:valid_layout = bool(Plan->:q, int64:i) never fails {
     if (l.kind == RecordKind.FunctionName) {
         pass site && l.count == 1i64 && i + 1i64 < q.scopes.count && q.scopes[i + 1i64].kind == RecordKind.Function;
     }
-    pass l.kind == RecordKind.Block && (p.kind == RecordKind.Declarative || p.kind == RecordKind.Block)
-        && l.strict == p.strict;
+    if (l.kind == RecordKind.With) {
+        pass statement && !l.strict && l.count == 1i64 && l.cells == 1i64;
+    }
+    pass l.kind == RecordKind.Block && statement && l.strict == p.strict;
 };
 
 func:valid_binding = bool(Plan->:q, Binding:b, Layout:l, int64:parameters) never fails {
@@ -148,6 +152,9 @@ func:valid_binding = bool(Plan->:q, Binding:b, Layout:l, int64:parameters) never
         if (raw mapped_arguments(q, b.owner) && b.cell < 0i64) { pass false; }
     } else if (l.kind == RecordKind.Function && (split || l.strict || l.arrow || l.rest >= 0i64)
         && b.slot < parameters) { pass false; }
+    if (b.kind == BindingKind.WithBase) {
+        pass l.kind == RecordKind.With && b.cell == 0i64 && b.function == -1i64 && b.with_key == WithKey.Absent;
+    }
     if (b.kind == BindingKind.Parameter) { pass b.function == -1i64 && b.argument >= 0i64; }
     if (b.kind == BindingKind.Receiver) {
         pass l.receiver >= 0i64 && b.cell >= 0i64 && b.function == -1i64;
@@ -275,7 +282,7 @@ pub func:statement_jump = bool(Op:op) never fails {
 
 func:statement_op = bool(Op:op) never fails {
     pass op == Op.Begin || op == Op.Clear || op == Op.Complete || op == Op.Mark
-        || op == Op.Clause || op == Op.EnterSwitch || op == Op.Try || op == Op.Catch
+        || op == Op.Clause || op == Op.EnterSwitch || op == Op.EnterWith || op == Op.Try || op == Op.Catch
         || op == Op.Throw || op == Op.Finally || op == Op.Resume || raw statement_jump(op);
 };
 
@@ -457,11 +464,12 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             if (arg < 0i64 || arg >= c.constants.count) { pass false; }
         } else if (op == Op.Log) {
             if (arg != 1i64) { pass false; }
-        } else if (op == Op.Enter || op == Op.EnterSwitch || op == Op.Try || op == Op.Catch
+        } else if (op == Op.Enter || op == Op.EnterSwitch || op == Op.EnterWith || op == Op.Try || op == Op.Catch
             || op == Op.Finally || op == Op.Leave || op == Op.Resume) {
             if (arg < 2i64 || arg >= c.plan.scopes.count) { pass false; }
             if (op != Op.Leave && op != Op.Resume) {
-                if (entered[arg] != 0u8 || c.plan.scopes[arg].kind != RecordKind.Block
+                RecordKind:kind = is (op == Op.EnterWith) : RecordKind.With : RecordKind.Block;
+                if (entered[arg] != 0u8 || c.plan.scopes[arg].kind != kind
                     || c.plan.scopes[arg].parent != scope) { pass false; }
                 int64:first = c.plan.scopes[arg].first;
                 bool:bound = first >= 0i64 && c.plan.bindings[first].kind == BindingKind.Catch;
@@ -515,8 +523,10 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
                 scope = c.plan.scopes[arg].parent;
             }
             region += 1i64;
-        } else if (op == Op.Load || op == Op.LoadType || op == Op.Target || op == Op.Init) {
+        } else if (op == Op.Load || op == Op.LoadType || op == Op.LoadMethod || op == Op.Target || op == Op.Init) {
             if (!(raw visible(@c.plan, scope, arg))) { pass false; }
+            if (c.plan.bindings[arg].kind == BindingKind.WithBase) { pass false; }
+            if (op == Op.LoadMethod && !(raw crosses_with(@c.plan, scope, arg))) { pass false; }
             if (c.plan.bindings[arg].kind == BindingKind.Receiver) {
                 // An arrow can only read its nearest lexical receiver.
                 if (op != Op.Load || !c.plan.scopes[raw activation(@c.plan, scope)].arrow
@@ -564,7 +574,8 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
         pass false;
     }
     for (int64:i in 0i64...entered.len) {
-        if (c.plan.scopes[i].kind == RecordKind.Block && entered[i] == 0u8) { pass false; }
+        RecordKind:k = c.plan.scopes[i].kind;
+        if ((k == RecordKind.Block || k == RecordKind.With) && entered[i] == 0u8) { pass false; }
     }
     for (int64:i in 0i64...initialized.len) {
         BindingKind:k = c.plan.bindings[i].kind;
@@ -621,8 +632,12 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
         int64:base = is (target < 0i64) : floor : (<-maps)[target].height;
         // GetMethod consumes either the receiver or receiver and key,
         // then protects the receiver and callee through all arguments.
-        bool:method = target >= 0i64 && c.instructions[target].op == Op.GetMethod;
-        if (method) { base += 2i64 - c.instructions[target].operand; }
+        bool:method = target >= 0i64 && (c.instructions[target].op == Op.GetMethod
+            || c.instructions[target].op == Op.LoadMethod);
+        if (method) {
+            int64:consumed = is (c.instructions[target].op == Op.GetMethod) : c.instructions[target].operand : 0i64;
+            base += 2i64 - consumed;
+        }
         bool:read = target >= 0i64 && c.instructions[target].op == Op.Read;
         // The Read map points at its corresponding Target.
         int64:origin = is (read) : (<-maps)[target].target : target;
@@ -641,7 +656,8 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
             int64:need = 1i64;
             if (op == Op.Begin || op == Op.Body) { need = 0i64; }
             else if (op == Op.Case) { need = 3i64; }
-            else if (op == Op.Catch || op == Op.Unless || op == Op.Complete || op == Op.EnterSwitch || op == Op.NoMatch) {
+            else if (op == Op.Catch || op == Op.Unless || op == Op.Complete
+                || op == Op.EnterSwitch || op == Op.EnterWith || op == Op.NoMatch) {
                 need = 2i64;
             }
             if (height != need) { pass 0i64; }
@@ -682,6 +698,9 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
                 target = pc;
                 height = height - ins.operand + 2i64;
             } else { height = height - ins.operand + 1i64; }
+        } else if (op == Op.LoadMethod) {
+            target = pc;
+            height += 2i64;
         } else if (op == Op.Target) {
             target = pc;
         } else if (op == Op.Read) {

@@ -66,13 +66,12 @@ pub func:read_element = Value(Heap->:h, Value:owner, ElementRef:ref, Diagnostic-
     pass is (v.kind == ValueKind.Missing) : UNDEFINED : v;
 };
 
-pub func:write_element = NIL(Heap->:h, RootViews:views, ElementRef:ref, Value:v,
+pub func:write_element = NIL(Heap->:h, RootViews:views, Value:owner, int64:key, int64:site, Value:v,
     Diagnostic->:d, int64:at) never fails {
-    fixed Value[]:values = views.operands ??! Unreachable;
-    if (raw nullish_base(values[ref.slot])) {
-        pass raw uncaught(d, GuestError.Type, ref.at, "cannot set property of null or undefined");
+    if (raw nullish_base(owner)) {
+        pass raw uncaught(d, GuestError.Type, site, "cannot set property of null or undefined");
     }
-    if (ref.key == LENGTH_KEY && (raw indexed_kind(h, values[ref.slot])) == IndexedKind.Array) {
+    if (key == LENGTH_KEY && (raw indexed_kind(h, owner)) == IndexedKind.Array) {
         if (v.kind == ValueKind.Object) { pass raw diagnose(d, UNSUPPORTED, at, "unsupported object conversion"); }
         ValueResult:r = raw convert_primitive(h, views, Conversion.Number, v);
         if (r.status == ValueStatus.TypeError) {
@@ -82,7 +81,7 @@ pub func:write_element = NIL(Heap->:h, RootViews:views, ElementRef:ref, Value:v,
         if (r.status != ValueStatus.Ok) { pass raw diagnose(d, INTERNAL, at, "invalid array length"); }
         v = r.value;
     }
-    ValueStatus:status = raw indexed_set(h, views, values[ref.slot], ref.key, v);
+    ValueStatus:status = raw indexed_set(h, views, owner, key, v);
     if (status == ValueStatus.RangeError) { pass raw uncaught(d, GuestError.Range, at, "invalid array length"); }
     if (status == ValueStatus.Limit) { pass raw diagnose_limit(h, d, at, "indexed write exceeds budget"); }
     if (status != ValueStatus.Ok) { pass raw diagnose(d, INTERNAL, at, "invalid indexed write"); }

@@ -16,8 +16,13 @@ pub enum:RecordKind = { GlobalObject; Function; Variables; FunctionName; Declara
 #[derive(Copy)]
 pub enum:BindingKind = {
     Var; Let; Const; Parameter; Arguments; Receiver; Function; FunctionName; Catch;
-    Implicit; GlobalThis; Undefined; NaN; Infinity;
+    Implicit; GlobalThis; Undefined; NaN; Infinity; WithBase;
 };
+
+// Distinguish the indexed objects' supported own property from names
+// that require prototype access. A missing name continues lexical lookup.
+#[derive(Copy)]
+pub enum:WithKey = { Absent; Length; ObjectMember; ArrayMember; Blocked; Callee; };
 
 pub func:fixed_global = bool(BindingKind:k) never fails {
     pass k == BindingKind.Undefined || k == BindingKind.NaN || k == BindingKind.Infinity;
@@ -28,6 +33,8 @@ pub struct:Layout = {
     RecordKind:kind;
     int64:parent;
     int64:variable;
+    // Nearest lexical object environment including this layout, or -1.
+    int64:with_scope;
     // A closure follows only ancestors with captured slots. Both fields
     // are finalized after resolving references in all nested bodies.
     int64:outer;
@@ -53,6 +60,7 @@ pub struct:Layout = {
 #[derive(Copy)]
 pub struct:Binding = {
     BindingKind:kind;
+    WithKey:with_key;
     Token:token;
     int64:owner;
     int64:slot;
@@ -83,7 +91,10 @@ pub func:add_layout = int64(Plan->:q, RecordKind:kind, int64:parent, bool:strict
     if (kind != RecordKind.GlobalObject && kind != RecordKind.Function && kind != RecordKind.Variables) {
         variable = q.scopes[parent].variable;
     }
+    int64:nearest = is (parent < 0i64) : -1i64 : q.scopes[parent].with_scope;
+    if (kind == RecordKind.With) { nearest = id; }
     drop list_push(@q.scopes, Layout{ kind: kind, parent: parent, variable: variable, strict: strict,
+        with_scope: nearest,
         arrow: false, receiver: -1i64, rest: -1i64, arguments: -1i64,
         outer: -1i64, cells: 0i64, first: -1i64, last: -1i64, count: 0i64 });
     pass id;
@@ -162,11 +173,12 @@ pub func:binding_bucket = int64(Plan->:q, string:s, int64:owner, string:w, int64
     !!! Unreachable;
 };
 
-pub func:resolve_name = int64(Plan->:q, string:s, int64:start, string:w) never fails {
+// The fallback is needed even for a dynamic reference. It can name a
+// captured binding, an implicit arguments object or an absent global.
+pub func:lexical_name = int64(Plan->:q, string:s, int64:start, string:w) never fails {
     int64:h = raw name_hash(w);
     int64:owner = start;
     while (owner >= 0i64) decreases owner {
-        if (q.scopes[owner].kind == RecordKind.With) { pass DYNAMIC_NAME; }
         if (q.index.count > 0i64) {
             int64:id = q.index[raw binding_bucket(q, s, owner, w, h)];
             if (id >= 0i64) { pass id; }
@@ -174,6 +186,18 @@ pub func:resolve_name = int64(Plan->:q, string:s, int64:start, string:w) never f
         owner = q.scopes[owner].parent;
     }
     pass UNRESOLVED;
+};
+
+// Parents precede children. Both scopes are on the same lexical path.
+pub func:crosses_with = bool(Plan->:q, int64:scope, int64:id) never fails {
+    if (scope < 0i64) { pass false; }
+    int64:nearest = q.scopes[scope].with_scope;
+    pass nearest >= 0i64 && (id < 0i64 || nearest > q.bindings[id].owner);
+};
+
+pub func:resolve_name = int64(Plan->:q, string:s, int64:start, string:w) never fails {
+    int64:id = raw lexical_name(q, s, start, w);
+    pass is (raw crosses_with(q, start, id)) : DYNAMIC_NAME : id;
 };
 
 // Closures and the parameter map share the same mutable cell.

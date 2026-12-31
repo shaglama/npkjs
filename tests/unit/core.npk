@@ -25,6 +25,7 @@ use "./arrows.npk".*;
 use "./exceptions.npk".*;
 use "./finalizers.npk".*;
 use "./diagnostic_tests.npk".*;
+use "./with_tests.npk".*;
 use "./values.npk".*;
 use "./conversion.npk".*;
 use "./heap.npk".*;
@@ -47,6 +48,8 @@ use "../../src/code/lower.npk".*;
 use "../../src/vm/run.npk".*;
 
 func:main = int32(cstring[]:argv) {
+    int32:dynamic = raw check_with_scopes();
+    if (dynamic != 0i32) { exit (raw report(dynamic, "with fixture failed")); }
     int32:diagnostics = raw check_diagnostics();
     if (diagnostics != 0i32) { exit (raw report(diagnostics, "diagnostic fixture failed")); }
     int32:finalizers = raw check_finalizers();

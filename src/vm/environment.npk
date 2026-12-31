@@ -1,6 +1,7 @@
 mod:environment;
 
 use "../resolve/layout.npk".*;
+use "../contracts.npk".*;
 use "../work.npk".*;
 use "../value/value.npk".*;
 use "../value/coerce.npk".*;
@@ -47,7 +48,7 @@ func:store_slot = NIL(Heap->:h, int64:record, int64:slot, int64:cell, Value:v) n
 
 func:open_record = ValueStatus(Heap->:h, RootViews:views, Plan->:q, int64:id, Value:outer) never fails {
     Layout:l = q.scopes[id];
-    if (l.kind == RecordKind.With || l.cells < 0i64 || l.cells > l.count || l.count > 4294967294i64
+    if (l.cells < 0i64 || l.cells > l.count || l.count > 4294967294i64
         || l.outer < -1i64 || (raw context_layout(h, outer)) != l.outer) { pass ValueStatus.Invalid; }
     if (!(raw charge_work(@h.work, 1i64 + l.count + l.cells))) { pass ValueStatus.Limit; }
     int64:top = h.records.count;
@@ -91,7 +92,7 @@ pub func:enter_record = ValueStatus(Heap->:h, RootViews:views, Plan->:q, int64:i
     if (id < 0i64 || id >= q.scopes.count) { pass ValueStatus.Invalid; }
     int64:top = h.records.count;
     int64:parent = is (top == 0i64) : -1i64 : h.records[top - 1i64].layout;
-    if (q.scopes[id].parent != parent) { pass ValueStatus.Invalid; }
+    if (q.scopes[id].parent != parent || q.scopes[id].kind == RecordKind.With) { pass ValueStatus.Invalid; }
     Value:outer = raw current_context(h, q);
     pass raw open_record(h, views, q, id, outer);
 };
@@ -220,6 +221,81 @@ pub func:read_binding = ValueResult(Heap->:h, Plan->:q, int64:id, bool:for_typeo
 pub func:write_binding = ValueStatus(Heap->:h, Plan->:q, int64:id, Value:v, bool:initialize) never fails {
     Reference:r = raw resolve_binding(h, q, id);
     pass raw write_reference(h, q, r, v, initialize);
+};
+
+// The base remains on the operand stack throughout reservation. Only
+// this entry point may open a With layout, and it leaves no empty record
+// behind on failure.
+pub func:enter_with = ValueStatus(Heap->:h, RootViews:views, Plan->:q, int64:id, Value:base) never fails {
+    if (id < 0i64 || id >= q.scopes.count || h.records.count == 0i64
+        || (raw indexed_kind(h, base)) == IndexedKind.None) { pass ValueStatus.Invalid; }
+    Layout:l = q.scopes[id];
+    if (l.kind != RecordKind.With || l.strict || l.parent != h.records[h.records.count - 1i64].layout
+        || l.count != 1i64 || l.cells != 1i64 || l.first < 0i64 || l.first >= q.bindings.count
+        || q.bindings[l.first].kind != BindingKind.WithBase) { pass ValueStatus.Invalid; }
+    Value:outer = raw current_context(h, q);
+    ValueStatus:status = raw open_record(h, views, q, id, outer);
+    if (status != ValueStatus.Ok) { pass status; }
+    status = raw write_binding(h, q, l.first, base, true);
+    if (status != ValueStatus.Ok && !(raw leave_record(h, id))) { !!! Unreachable; }
+    pass status;
+};
+
+// The indexed profile has no guest-defined named properties. Keep
+// property presence separate from visibility so the array's initial
+// Symbol.unscopables mask never hides a name on an arguments object.
+pub func:has_member = bool(IndexedKind:kind, WithKey:key) never fails {
+    if (kind == IndexedKind.None) { pass false; }
+    if (key == WithKey.Length || key == WithKey.ObjectMember) { pass true; }
+    if (kind == IndexedKind.Array) { pass key == WithKey.ArrayMember || key == WithKey.Blocked; }
+    pass key == WithKey.Callee;
+};
+
+pub func:with_member = bool(IndexedKind:kind, WithKey:key) never fails {
+    if (!(raw has_member(kind, key))) { pass false; }
+    pass !(kind == IndexedKind.Array && key == WithKey.Blocked);
+};
+
+// Walk the captured chain down to the lexical fallback, never the
+// dynamic call stack. The first visible property supplies the base.
+// Undefined means that resolution must continue at the fallback.
+pub func:with_base = Value(Heap->:h, Plan->:q, int64:id, Diagnostic->:d, int64:at) never fails {
+    int64:scope = h.records[h.records.count - 1i64].layout;
+    Binding:b = q.bindings[id];
+    if (b.kind == BindingKind.Receiver || !(raw crosses_with(q, scope, id))) { pass UNDEFINED; }
+    Value:ctx = raw current_context(h, q);
+    int64:layout = raw context_layout(h, ctx);
+    int64:nearest = q.scopes[scope].with_scope;
+    while (layout >= nearest) decreases layout {
+        if (layout >= q.scopes.count) { break; }
+        if (!(raw charge_work(@h.work, 1i64))) {
+            drop diagnose(d, LIMIT_ERROR, at, "work limit exceeded");
+            pass EMPTY_COMPLETION;
+        }
+        if (layout == nearest) {
+            int64:cell = raw cell_index(h, ctx, 0i64);
+            if (cell < 0i64) { break; }
+            Value:base = raw field_at(h.cells[cell].fields, 0i64);
+            IndexedKind:kind = raw indexed_kind(h, base);
+            if (kind == IndexedKind.None) { break; }
+            if (raw with_member(kind, b.with_key)) {
+                if (b.with_key != WithKey.Length) {
+                    drop diagnose(d, UNSUPPORTED, at, "unsupported with property");
+                    pass EMPTY_COMPLETION;
+                }
+                drop note_resolution(@h.work);
+                pass base;
+            }
+            nearest = q.scopes[q.scopes[layout].parent].with_scope;
+            if (nearest <= b.owner) { pass UNDEFINED; }
+        }
+        ctx = raw context_link(h, ctx, 0i64);
+        int64:next = raw context_layout(h, ctx);
+        if (next >= layout || next != q.scopes[layout].outer) { break; }
+        layout = next;
+    }
+    drop diagnose(d, INTERNAL, at, "invalid with environment");
+    pass EMPTY_COMPLETION;
 };
 
 pub func:make_closure = ValueResult(Heap->:h, RootViews:views, Plan->:q, int64:body) never fails {

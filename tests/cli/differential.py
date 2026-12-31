@@ -1012,3 +1012,56 @@ for source, expected, observed in (
         if reference != observed:
             raise AssertionError((source, expected, reference))
         print(source, "evaluates to", expected, "Node reports", reference)
+
+# Vary object environment presence, lexical shadowing and closure lifetime.
+# The two records are distinct, even when they have the same shape.
+with_cases = []
+factory = ("function array(...a){return a}function args(){return arguments}"
+           "function other(x=0){return arguments}")
+objects = ("array()", "array(3,4)", "args(1)", "other(5,6,7)")
+for outer in objects:
+    for inner in (*objects, "null"):
+        for decl in ("", "let length=5;", "const length=6;", "let x=7;"):
+            for expr in ("length", "typeof length", "typeof unknown", "++length", "length--",
+                         "length+=(x=4)", "length=(x++,1)", "length=(b=null,2)", "length||=9",
+                         "length&&=0", "length??=unknown", "x+=length", "values++"):
+                with_cases.append(factory + f"let a={outer},b={inner},x=2,values=3,action;"
+                                  "with(a){with(b){" + decl + "action=()=>(" + expr + ")}}"
+                                  "console.log(action());console.log(a.length);console.log(b&&b.length);"
+                                  "console.log(x);console.log(values);action()")
+
+for strict in ("", "'use strict';"):
+    for callee in ("length", "(length)", "(0,length)", "(true?length:0)", "read", "(read)"):
+        for argument in ("0", "x++", "length=9", "read(2)"):
+            for body in ("return this===a", "return this===undefined", "return x+y", "throw x"):
+                with_cases.append(factory + "let x=1,a=args(4);function read(y){" + strict + body + "}"
+                                  "a.length=read;try{with(a){console.log(" + callee + "(" + argument + "))}}"
+                                  "catch(e){console.log('caught');console.log(e)}x")
+
+# Interleave closures, catches, finalizers and fresh object environments.
+# A function expression adds an arguments object while an arrow inherits one.
+scope_rng = random.Random(40901)
+operations = ("length", "x", "x+=length", "x=arguments[0]", "length++", "++length", "++x",
+              "length+=length--", "length+=x", "length ||= 1", "length ??= 1", "length &&= 4",
+              "length=1.5", "typeof length", "typeof unknown", "length += (x++, x+1)",
+              "length = (x++, length? 4:5)", "typeof arguments", "arguments.length", "++values")
+for _ in range(768):
+    action = "return " + scope_rng.choice(operations) + ";"
+    for _level in range(scope_rng.randint(2, 9)):
+        kind = scope_rng.randrange(8)
+        if kind == 0:
+            action = "return (()=>{" + action + "})();"
+        elif kind == 1:
+            action = "return (function named(){" + action + "})(4,5);"
+        elif kind == 2:
+            name = scope_rng.choice(("length", "x", "values"))
+            action = f"{{let {name}={scope_rng.randrange(6)};" + action + "}"
+        elif kind == 3:
+            action = "try{" + action + "}finally{console.log(x)}"
+        elif kind == 4:
+            action = "try{throw 3}catch(" + scope_rng.choice(("x", "length")) + "){" + action + "}"
+        else:
+            action = "with(" + scope_rng.choice(("a", "b", "c", "arguments")) + "){" + action + "}"
+    with_cases.append(factory + "function test(y,...a){let x=2,length=9,values=10,b=args(1,2),c=array(1);"
+                      "with(a){" + action + "}}test(5,6,7,8)")
+compare_effects("with", with_cases)

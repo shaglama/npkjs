@@ -19,6 +19,7 @@ from parameters import check_parameters
 from receivers import check_receivers
 from references import check_references
 from rest import check_rest
+from with_scope import check_with
 
 binary = Path(sys.argv[1]).resolve()
 example = Path("examples/first.js").resolve()
@@ -56,6 +57,7 @@ def fail(source, col, reason, code=1, category="SyntaxError", output=b""):
 
 with tempfile.TemporaryDirectory(dir="build") as directory:
     work = Path(directory).resolve()
+    check_with(check, fail)
     check_diagnostics(check, fail, work)
     check_finalizers(check, fail)
     check_exceptions(check, fail)
