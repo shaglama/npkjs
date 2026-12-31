@@ -115,7 +115,9 @@ Functions are truthy. `typeof` reports `"function"` and equality between two fun
 
 [Throw and catch](../tests/cli/exceptions.py) work across nested blocks, calls and parameter defaults. On success the `try` block supplies the result and the catch block is skipped. A thrown value goes to the nearest active catch. An empty arm gives `undefined` even if an earlier statement produced a value. The optional catch name is mutable and local to that arm. A closure can keep it alive. Throwing again from the arm looks for an enclosing handler.
 
-A caught runtime `ReferenceError`, `TypeError` or `RangeError` has object identity. The shell displays its class and message without calling guest code. Rethrowing the same object preserves the original diagnostic location. Public error properties, constructors and stacks are pending. An uncaught explicit value reports `Uncaught` at its `throw` with the shell display of the value. In that diagnostic, as in filenames, ASCII controls and DEL appear as `\xNN`. Both kinds of uncaught exception exit 1. Syntax and lowering failures, unsupported operations, host I/O errors, resource limits and internal errors bypass catch.
+[Cleanup](../tests/cli/finalizers.py) runs once when control leaves a `try` or its `catch`, including by `return`, `throw`, `break` or `continue`. A jump that stays inside the block does not trigger cleanup. A normally completed `finally` preserves the previous result, so `try{7}finally{8}` gives 7. A new abrupt exit from `finally` replaces the pending one. A catch handles only exceptions from its own `try` block. In the [checkout example](../examples/checkout.js) an outer catch sees the error after the inner cleanup has restored the stock.
+
+A caught runtime `ReferenceError`, `TypeError` or `RangeError` has object identity. The shell displays its class and message without calling guest code. Rethrowing the same object preserves the original diagnostic location. Public error properties, constructors and stacks are pending. An uncaught explicit value reports `Uncaught` at its `throw` with the shell display of the value. In that diagnostic, as in filenames, ASCII controls and DEL appear as `\xNN`. Both kinds of uncaught exception exit 1. Syntax and lowering failures, unsupported operations, host I/O errors, resource limits and internal errors bypass both `catch` and `finally`.
 
 Unsupported statements still prevent all execution, including inside uncalled bodies. For example, executing `console.log(7); function f(){debugger}` exits 4 with empty stdout. A syntax error in the same position still exits 1. A script or function may nest statements up to 128 levels.
 
@@ -125,7 +127,7 @@ Display Numbers with the [decimal formatter](engine.md#number-conversion) and pr
 
 The [heap budget](engine.md#heap-contracts) defaults to 64 MiB. After an allocating instruction publishes its result, the VM checks the collection threshold. It starts at half the configured byte limit. Each [collection](engine.md#garbage-collection) moves it halfway from retained bytes to the limit. If a reservation would exceed the budget, [collect and retry](engine.md#allocation-and-recovery) the reservation once. A collection during an instruction also satisfies the threshold check at its end. A stale traced handle gives `InternalError`. Exhausting the heap or work allowance reports `LimitError` and exits 6. A compile-time refusal produces no output. A runtime refusal preserves effects of already executed instructions.
 
-Limit expression depth to 128 and input to 1 MiB. Async arrows, spread arguments, `for…in`, `for…of`, `finally` and optional chains still produce an unsupported-feature diagnostic before the first effect.
+Limit expression depth to 128 and input to 1 MiB. Async arrows, spread arguments, `for…in`, `for…of` and optional chains still produce an unsupported-feature diagnostic before the first effect.
 
 | Invocation or input | Observable result |
 | --- | --- |

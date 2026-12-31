@@ -437,7 +437,6 @@ func:statements = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, i
             drop expression(p, c, h, s, e, n.a);
             drop emit(c, Op.Throw, 0i64, n.token.lo, n.token.hi);
         } else if (n.kind == Stmt.Try) {
-            if (n.c >= 0i64) { pass raw diagnose(@p.diag, UNSUPPORTED, n.token.lo, "unsupported finally"); }
             drop protected_block(p, c, h, s, e, n);
         } else if (n.kind == Stmt.Return) {
             if (n.a >= 0i64) { drop expression(p, c, h, s, e, n.a); }
@@ -470,26 +469,37 @@ func:statements = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, i
     pass NIL;
 };
 
-// Both entries start with a fresh completion. A successful try skips
-// the catch. The verifier indexes throwing sites by their nearest range.
+// A normal exit skips the catch but runs the same finalizer as an
+// abrupt exit. Keep one copy of each arm, including nested finalizers.
 func:protected_block = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, Statement:n) never fails {
     Statement:body = p.statements[n.a];
-    Statement:arm = p.statements[n.b];
     int64:id = c.handlers.count;
-    drop list_push(@c.handlers, Handler{ start: c.instructions.count, catch_pc: -1i64, after: -1i64 });
+    drop list_push(@c.handlers, Handler{ start: c.instructions.count, catch_pc: -1i64,
+        finally_pc: -1i64, after: -1i64 });
     drop emit(c, Op.Try, body.scope, n.token.lo, n.token.hi);
     drop statements(p, c, h, s, e, body.a);
     if (p.diag.code != OK) { pass NIL; }
     drop emit(c, Op.Leave, body.scope, body.token.lo, body.token.hi);
-    int64:skip = c.instructions.count;
-    drop emit(c, Op.Go, -1i64, n.token.lo, n.token.hi);
-    c.handlers[id].catch_pc = c.instructions.count;
-    drop emit(c, Op.Catch, arm.scope, arm.token.lo, arm.token.hi);
-    drop statements(p, c, h, s, e, p.statements[arm.b].a);
-    if (p.diag.code != OK) { pass NIL; }
-    drop emit(c, Op.Leave, arm.scope, arm.token.lo, arm.token.hi);
+    if (n.b >= 0i64) {
+        Statement:arm = p.statements[n.b];
+        int64:skip = c.instructions.count;
+        drop emit(c, Op.Go, -1i64, n.token.lo, n.token.hi);
+        c.handlers[id].catch_pc = c.instructions.count;
+        drop emit(c, Op.Catch, arm.scope, arm.token.lo, arm.token.hi);
+        drop statements(p, c, h, s, e, p.statements[arm.b].a);
+        if (p.diag.code != OK) { pass NIL; }
+        drop emit(c, Op.Leave, arm.scope, arm.token.lo, arm.token.hi);
+        c.instructions[skip].operand = c.instructions.count;
+    }
+    if (n.c >= 0i64) {
+        Statement:cleanup = p.statements[n.c];
+        c.handlers[id].finally_pc = c.instructions.count;
+        drop emit(c, Op.Finally, cleanup.scope, cleanup.token.lo, cleanup.token.hi);
+        drop statements(p, c, h, s, e, cleanup.a);
+        if (p.diag.code != OK) { pass NIL; }
+        drop emit(c, Op.Resume, cleanup.scope, cleanup.token.lo, cleanup.token.hi);
+    }
     int64:after = raw mark(c, n.token);
-    c.instructions[skip].operand = after;
     c.handlers[id].after = after;
     pass NIL;
 };

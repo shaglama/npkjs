@@ -955,3 +955,60 @@ for _ in range(500):
                       "let a=pack(plus,3),b=pack(rescue,5);try{console.log(" + store + expr +
                       ")}catch(e){console.log(e);n+=e}console.log(a[1]);console.log(b[1]);n")
 compare_effects("exception", exceptions)
+
+# Capture a completion before cleanup. Log both the mutation order and
+# the eventual result, including a throw replaced by a return or vice versa.
+finalizers = []
+for value in ("2", "-0", "null", "undefined"):
+    for action in ("", "return", "return x", "throw x", "return fail(x)", "return missing", "return ()=>x"):
+        for arm in ("", "catch{n+=2}", "catch(e){n+=3;return e}", "catch(e){n+=4;throw e}",
+                    "catch(e){n+=5;return ()=>e}"):
+            for cleanup in ("", "return x", "throw x", "return ()=>x", "fail(n)", "try{fail(n)}catch{n++}",
+                            "try{return 9}finally{n++}", "try{throw 8}finally{return n}"):
+                finalizers.append("let n=0;function fail(x){throw x}function f(x){try{n++;" + action + "}" + arm +
+                                  "finally{console.log(n);x=7;n+=10;" + cleanup + "}}"
+                                  "function see(v){if(typeof v==='function')v=v();"
+                                  "console.log(v!==null&&typeof v==='object'?'error':v)}"
+                                  "try{see(f(" + value + "))}catch(e){console.log('caught');see(e)}n")
+
+# The final script result can also be the value before a break or
+# continue. Test transfers within a cleanup and out to an ancestor.
+for action in ("", "1", "let t=2", "throw 3", "4;break", "5;continue", "6;break outer", "7;continue outer"):
+    for arm in ("", "catch{8}", "catch(e){e;continue outer}", "catch(e){e;break outer}"):
+        for cleanup in ("", "9", "10;break", "11;continue", "12;break outer", "13;continue outer",
+                        "inner:{14;break inner}", "try{throw 15}catch(e){e}", "if(j)throw 16"):
+            finalizers.append("try{outer:for(let i=0;i<2;++i){for(let j=0;j<2;++j){console.log(i*10+j);"
+                              "99;try{" + action + "}" + arm + "finally{console.log(-1);" + cleanup +
+                              "}}}}catch(x){console.log('caught');x}")
+
+# Vary nested finalizers, catches inside cleanup, and calls with pending
+# indexed references. Keep the generator bounded and deterministic.
+cleanup_rng = random.Random(4072)
+for _ in range(512):
+    body = cleanup_rng.choice(("return n", "return ()=>n", "throw n", "throw ()=>n", "return bad(n)", "++n"))
+    for level in range(cleanup_rng.randint(1, 6)):
+        arm = cleanup_rng.choice(("", "catch(e){n+=2;return e}", "catch(e){n++;throw e}", "catch{++n}"))
+        effect = cleanup_rng.choice(("", "return n", "throw n", "return ()=>n", "bad(n)", "if(n%3)return -n",
+                                     "try{bad(n)}catch(e){n=e+1}", "try{n++}finally{n+=2}"))
+        body = "try{" + body + "}" + arm + "finally{console.log(" + str(level) + ");++n;" + effect + "}"
+    finalizers.append("function bad(x){throw x}function f(n){" + body + "}"
+                      "function pack(...r){return r}function add(x){return this[1]+x}"
+                      "function read(x){return typeof x==='function'?x():x}"
+                      "let a=pack(add,2);try{a[1]+=a[0](read(f(1)))}catch(x){console.log(read(x))}a[1]")
+compare_effects("finally", finalizers)
+
+# Test the specified script results independently. Node v22.22.1 loses
+# the first value and restores a discarded value in the second case.
+for source, expected, observed in (
+    ("for(let i=0;i<1;i++)try{4}finally{inner:{break inner}}", "4", "undefined"),
+    ("try{try{4}finally{throw 3}}catch{}", "undefined", "4"),
+):
+    for binary in BINARIES:
+        actual = subprocess.run([binary, "--gc-stress", "-p", source], capture_output=True, timeout=5)
+        if actual.returncode or actual.stderr or actual.stdout != (expected + "\n").encode():
+            raise AssertionError((binary, source, expected, actual))
+    reference = subprocess.check_output(["node", "-p", source], text=True, timeout=5).strip()
+    if reference != expected:
+        if reference != observed:
+            raise AssertionError((source, expected, reference))
+        print(source, "evaluates to", expected, "Node reports", reference)
