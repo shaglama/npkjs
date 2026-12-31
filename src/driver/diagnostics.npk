@@ -61,6 +61,7 @@ func:quoted = string(string:s) never fails {
 func:frame_name = string(SourceView->:s, FrameName:name) never fails {
     pick (name.kind) {
         (FrameKind.Script) { pass "<script>"; },
+        (FrameKind.Generated) { pass "<generated>"; },
         (FrameKind.Arrow) { pass "<arrow>"; },
         (FrameKind.Anonymous) { pass "<anonymous>"; },
         (FrameKind.Named) {

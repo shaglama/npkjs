@@ -47,7 +47,7 @@ pub struct:SavedError = {
 };
 
 pub enum:Fields = {
-    Indexed(Elements);
+    Indexed(Elements); ScriptRunner;
     None; Strong(List<Value>); Name(Identity); BigInt(Integer);
     Closure(Closure); Context(CapturedScope); Captured(Value); Exception(SavedError);
 };
@@ -380,6 +380,7 @@ pub func:field_count = int64(Fields:f) never fails {
         (Fields.Strong(values)) { pass values.count; },
         (Fields.Name(info)) { pass 1i64; },
         (Fields.BigInt(integer)) { pass 0i64; },
+        (Fields.ScriptRunner) { pass 0i64; },
         (Fields.None) { pass 0i64; }
     }
 };
@@ -397,6 +398,7 @@ pub func:field_at = Value(Fields:f, int64:i) never fails {
             if (raw absent_handle(info.description)) { pass UNDEFINED; }
             pass Value{ kind: ValueKind.String, handle: info.description, boolean: false, number: 0.0f64 };
         },
+        (Fields.ScriptRunner) { !!! Unreachable; },
         (Fields.None) { !!! Unreachable; }
     }
 };
@@ -424,6 +426,22 @@ pub func:exception_info = bool(Heap->:h, Value:v, Diagnostic->:d) never fails {
         },
         (*) { pass false; }
     }
+};
+
+// Only a host can supply this callable. Guest code can pass it around
+// just like a closure, including through method calls and captures.
+pub func:script_runner = bool(Heap->:h, Value:v) never fails {
+    if (v.kind != ValueKind.Object) { pass false; }
+    int64:i = raw slot_index(h, v.handle, ValueKind.Object);
+    if (i < 0i64) { pass false; }
+    pick (h.cells[i].fields) {
+        (Fields.ScriptRunner) { pass true; },
+        (*) { pass false; }
+    }
+};
+
+pub func:callable = bool(Heap->:h, Value:v) never fails {
+    pass (raw closure_of(h, v)) != NIL || raw script_runner(h, v);
 };
 
 pub func:closure_of = Closure?(Heap->:h, Value:v) never fails {

@@ -1,0 +1,235 @@
+mod:active_compile;
+
+use "../../src/contracts.npk".*;
+use "../../src/work.npk".*;
+use "../../src/driver/diagnostics.npk".*;
+use "../../src/code/program.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/vm/run.npk".*;
+
+func:clean = bool(Program->:p) never fails {
+    pass p.heap.records.count == 0i64 && raw verify_heap(@p.heap) && raw close_program(p)
+        && p.heap.roots.count == 0i64 && !(raw scope_active(@p.heap)) && !p.heap.alloc.invalid
+        && raw collect_heap(@p.heap, NO_ROOTS) && p.heap.live == 0i64 && p.heap.aux_bytes == 0i64
+        && raw verify_heap(@p.heap);
+};
+
+// Grow the table repeatedly with a suspended return, a live arithmetic
+// operand, a pending element assignment and a method receiver. Only the
+// operand stack owns the two computed BigInts while lowering runs.
+func:growth = int32(bool:stress) never fails {
+    Program:p = (raw new_program(131072i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    string:s = "var run;let n=0;function f(...a){try{return 20n+1n}finally{"
+        + "for(let i=0;i<18;i++){a[1]=(2n+3n)+a[0](\"'inside';16n\");"
+        + "if(a[1]===21n)n++}}}"
+        + "let result=f(run);if(n===18 && result===21n && run('this')===this"
+        + " && typeof run==='function')run('let v=41; x=>v+x')";
+    int64:a = raw add_script(@p, "entry.js", s, @d);
+    if (a != 0i64 || p.code.units.cap != 1i64) { pass 1i32; }
+    Value:fn = raw execute_with_runner(@p, a, "run", @d);
+    if (d.code != OK) { pass 2i32; }
+    if (p.code.units.count != 21i64 || p.sources.count != 21i64 || p.code.units.cap < 21i64
+        || (raw closure_of(@p.heap, fn)) == NIL || !(raw program_ready(@p))
+        || !(raw collect_heap(@p.heap, NO_ROOTS)) || !(raw verify_heap(@p.heap))) { pass 3i32; }
+    int64:b = raw add_script(@p, "call.js", "var imported;imported(1)", @d);
+    Value:v = raw execute_program(@p, b, "imported", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64 || !(raw clean(@p))) { pass 4i32; }
+    pass 0i32;
+};
+
+// Failed syntax still has a source ID. Transfer the error object to a
+// later entry, then rethrow after the first execution has been collected.
+func:syntax_trace = int32(bool:stress) never fails {
+    Program:p = (raw new_program(65536i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    string:s = "var run;function f(){try{run(\"'😀';\\r\\n)\")}catch(e){"
+        + "if(run(\"'again';42\")===42)return e}}f()";
+    int64:a = raw add_script(@p, "entry.js", s, @d);
+    Value:err = raw execute_with_runner(@p, a, "run", @d);
+    if (d.code != OK || err.kind != ValueKind.Object || p.code.units.count != 2i64 || p.sources.count != 3i64
+        || p.sources[1i64].starts.count != 2i64 || p.sources[1i64].starts[1i64] != 7i64 || !(raw collect_heap(@p.heap, NO_ROOTS))
+        || !(raw verify_heap(@p.heap))) { pass 5i32; }
+    int64:b = raw add_script(@p, "rethrow.js", "var imported;throw imported", @d);
+    discard(raw execute_program(@p, b, "imported", @d));
+    if (b != 2i64 || d.code != UNCAUGHT || d.guest != GuestError.Syntax || d.source != p.sources[1i64].id
+        || d.offset != 7i64 || d.trace.sites.count != 3i64 || d.trace.sites[0i64].name.kind != FrameKind.Generated
+        || d.trace.sites[0i64].lo != d.offset || d.trace.sites[0i64].source != d.source
+        || d.trace.sites[1i64].source != p.sources[0i64].id || d.trace.sites[1i64].name.kind != FrameKind.Named
+        || d.trace.sites[2i64].name.kind != FrameKind.Script || !(raw clean(@p))) { pass 6i32; }
+    if ((raw program_json(@p.sources, "SyntaxError", @d)) == NIL) { pass 7i32; }
+    pass 0i32;
+};
+
+// A generated closure calls back into the runner. A new registration
+// in the outer finalizer must not replace the first throw's trace.
+func:runtime_trace = int32(bool:stress) never fails {
+    Program:p = (raw new_program(65536i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    string:s = "var run;function f(){try{run(\"r=>r('missing')\")(run)}finally{run('42')}}f()";
+    int64:a = raw add_script(@p, "entry.js", s, @d);
+    discard(raw execute_with_runner(@p, a, "run", @d));
+    if (p.code.units.count != 4i64 || d.code != UNCAUGHT || d.guest != GuestError.Reference
+        || d.source != p.sources[2i64].id || d.offset != 0i64 || d.trace.sites.count != 4i64
+        || d.trace.sites[0i64].name.kind != FrameKind.Generated || d.trace.sites[0i64].source != d.source
+        || d.trace.sites[1i64].name.kind != FrameKind.Arrow || d.trace.sites[1i64].source != p.sources[1i64].id
+        || d.trace.sites[2i64].source != p.sources[0i64].id || d.trace.sites[3i64].source != p.sources[0i64].id
+        || !(raw clean(@p)) || (raw program_json(@p.sources, "ReferenceError", @d)) == NIL) { pass 8i32; }
+    pass 0i32;
+};
+
+func:capability = int32(bool:stress) never fails {
+    Program:p = (raw new_program(65536i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    string:s = "var run;let n=0;if(typeof run==='function'){let r=run;run=x=>x+1;"
+        + "try{r()}catch(e){n++}try{r(17)}catch(e){n++}try{r('1',n++)}catch(e){n++}"
+        + "let x=22;if(r('typeof x')==='undefined')n+=run(37)}n";
+    int64:a = raw add_script(@p, "entry.js", s, @d);
+    Value:v = raw execute_program(@p, a, "", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 0.0f64) { pass 9i32; }
+    v = raw execute_with_runner(@p, a, "run", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64 || p.code.units.count != 2i64) { pass 10i32; }
+    discard(raw execute_with_runner(@p, a, "", @d));
+    if (d.code != INTERNAL || !(raw clean(@p))) { pass 11i32; }
+    pass 0i32;
+};
+
+// Costs for the retry fixture on the pinned x86-64 target.
+fixed int64:ENTRY_BYTES = 5915i64;
+fixed int64:PAIR_BYTES = 9902i64;
+fixed int64:RUN_WORK = 76i64;
+fixed int64:RUN_REQUESTS = 20i64;
+
+// Count from the first execution, after the host has installed code.
+// Every failed reservation or work charge must unwind all active records.
+// A verified unit published before a later failure remains complete.
+func:retry = int32(bool:stress, int64:budget, int64:refusal, int64:space) never fails {
+    Program:p = (raw limited_program(65536i64, space)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    string:s = "var run;function f(){try{return run(\"let x='one';'two';41n;42\")}"
+        + "catch(e){return -1}finally{if(!run)return -2}}f()";
+    int64:a = raw add_script(@p, "entry.js", s, @d);
+    if (a != 0i64 || d.code != OK || p.code.used != ENTRY_BYTES) { pass 12i32; }
+    int64:before = p.code.used;
+    int64:prior = p.heap.alloc.requests;
+    p.heap.work = raw new_work(budget);
+    if (refusal > 0i64) { p.heap.alloc.fail_at = prior + refusal; }
+    Value:v = raw execute_with_runner(@p, a, "run", @d);
+    if (budget < RUN_WORK || refusal > 0i64 || space < PAIR_BYTES) {
+        if (d.code != LIMIT_ERROR || v.kind != ValueKind.Empty || d.trace.sites.count != 0i64
+            || !(raw program_ready(@p)) || p.sources.count != p.code.units.count
+            || !(raw collect_heap(@p.heap, NO_ROOTS)) || !(raw verify_heap(@p.heap))) { pass 13i32; }
+        if (p.code.units.count == 1i64) {
+            if (p.code.used != before) { pass 14i32; }
+        } else if (p.code.units.count != 2i64 || p.code.used != PAIR_BYTES) { pass 15i32; }
+        if (refusal > 0i64 && p.heap.alloc.requests != prior + refusal) { pass 16i32; }
+        if (budget < RUN_WORK && !p.heap.work.denied) { pass 17i32; }
+        p.heap.alloc.fail_at = 0i64;
+        p.heap.work = raw new_work(DEFAULT_WORK_LIMIT);
+        if (space < PAIR_BYTES) {
+            if (p.code.used != before || !string_equals(d.message, "program code limit exceeded")
+                || d.source != p.sources[0i64].id || (raw program_json(@p.sources, "Limit", @d)) == NIL) { pass 18i32; }
+            // Reuse the same entry without granting the runner.
+            d = raw no_error();
+            v = raw execute_program(@p, a, "", @d);
+            if (d.code != OK || v.kind != ValueKind.Number || v.number != -2.0f64 || !(raw clean(@p))) { pass 19i32; }
+            pass 0i32;
+        }
+        d = raw no_error();
+        v = raw execute_with_runner(@p, a, "run", @d);
+    } else if (p.heap.work.used != RUN_WORK || p.heap.alloc.requests != prior + RUN_REQUESTS || p.code.used != PAIR_BYTES) {
+        pass 20i32;
+    }
+    if (v.kind != ValueKind.Number || v.number != 42.0f64 || d.code != OK || !(raw clean(@p))) { pass 21i32; }
+    pass 0i32;
+};
+
+// A host refusal bypasses both arms even if the finalizer would return.
+func:refuse = int32(bool:stress) never fails {
+    Program:p = (raw new_program(65536i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    string:s = "var run;function f(){try{run('({})')}catch(e){return 1}finally{return 2}}f()";
+    int64:a = raw add_script(@p, "entry.js", s, @d);
+    Value:v = raw execute_with_runner(@p, a, "run", @d);
+    if (v.kind != ValueKind.Empty || d.code != UNSUPPORTED || d.source != p.sources[0i64].id
+        || d.offset != 28i64 || p.code.units.count != 1i64 || p.sources.count != 1i64
+        || d.trace.sites.count != 0i64 || !(raw clean(@p))) { pass 22i32; }
+    pass 0i32;
+};
+
+// Restricted global function declarations fail in lowering. They must
+// point to the generated name even though the guest exception is Type.
+func:declaration = int32(bool:stress) never fails {
+    Program:p = (raw new_program(65536i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    string:s = "var run;try{run('function undefined(){}')}catch(e){throw e}";
+    int64:a = raw add_script(@p, "entry.js", s, @d);
+    discard(raw execute_with_runner(@p, a, "run", @d));
+    if (p.code.units.count != 1i64 || p.sources.count != 2i64 || d.code != UNCAUGHT
+        || d.guest != GuestError.Type || d.offset != 9i64 || d.source != p.sources[1i64].id
+        || d.trace.sites.count != 2i64 || d.trace.sites[0i64].name.kind != FrameKind.Generated
+        || d.trace.sites[0i64].source != d.source || d.trace.sites[1i64].source != p.sources[0i64].id
+        || !(raw clean(@p))) { pass 23i32; }
+    pass 0i32;
+};
+
+// Retained sources from repeated syntax errors count against the same
+// limit. The last failure is a host refusal and cannot reach the catch.
+func:source_limit = int32(bool:stress) never fails {
+    Program:p = (raw limited_program(65536i64, 12288i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    string:s = "var run;let n=0;for(let i=0;i<40;i++){try{run(')')}catch(e){n++}}n";
+    int64:a = raw add_script(@p, "entry.js", s, @d);
+    int64:before = p.code.used;
+    Value:v = raw execute_with_runner(@p, a, "run", @d);
+    if (v.kind != ValueKind.Empty || d.code != LIMIT_ERROR || d.source != p.sources[0i64].id
+        || !string_equals(d.message, "program code limit exceeded") || p.code.units.count != 1i64
+        || p.sources.count <= 1i64 || p.sources.count >= 41i64 || p.code.used <= before
+        || p.code.used > p.code.byte_limit || !(raw clean(@p))) { pass 24i32; }
+    pass 0i32;
+};
+
+pub func:check_active_compile = int32() never fails {
+    for (int64:mode in 0i64...2i64) {
+        int32:status = raw growth(mode != 0i64);
+        if (status != 0i32) { pass status; }
+        status = raw source_limit(mode != 0i64);
+        if (status != 0i32) { pass status; }
+        status = raw declaration(mode != 0i64);
+        if (status != 0i32) { pass status; }
+        status = raw refuse(mode != 0i64);
+        if (status != 0i32) { pass status; }
+        for (int64:i in 0i64...(RUN_WORK + 2i64)) {
+            status = raw retry(mode != 0i64, i, 0i64, DEFAULT_CODE_BYTES);
+            if (status != 0i32) { pass status; }
+        }
+        for (int64:i in 1i64...(RUN_REQUESTS + 1i64)) {
+            status = raw retry(mode != 0i64, RUN_WORK, i, DEFAULT_CODE_BYTES);
+            if (status != 0i32) { pass status; }
+        }
+        for (int64:i in (PAIR_BYTES - 1i64)...(PAIR_BYTES + 2i64)) {
+            status = raw retry(mode != 0i64, RUN_WORK, 0i64, i);
+            if (status != 0i32) { pass status; }
+        }
+        status = raw retry(mode != 0i64, RUN_WORK, 0i64, ENTRY_BYTES);
+        if (status != 0i32) { pass status; }
+        status = raw syntax_trace(mode != 0i64);
+        if (status != 0i32) { pass status; }
+        status = raw runtime_trace(mode != 0i64);
+        if (status != 0i32) { pass status; }
+        status = raw capability(mode != 0i64);
+        if (status != 0i32) { pass status; }
+    }
+    pass 0i32;
+};

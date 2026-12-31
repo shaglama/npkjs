@@ -3,9 +3,9 @@ mod:collect;
 use "../value/value.npk".*;
 use "./slots.npk".*;
 
-// These views are only valid for the duration of an operation. A compiler
-// building a pool has no operands yet. Standalone operations can omit all
-// three tables and use scoped roots alone.
+// These views are valid for one operation. A compiler can build a new
+// pool while a suspended VM owns operands and receivers. Standalone
+// operations can omit all three tables and use scoped roots alone.
 pub struct:RootViews = {
     fixed Value[]?:constants;
     fixed Value[]?:operands;

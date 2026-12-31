@@ -96,6 +96,14 @@ pub func:allocate_exception = ValueResult(Heap->:h, RootViews:views, Diagnostic-
     pass raw value_ok((raw reference_value(ValueKind.Object, ref)) ??! Unreachable);
 };
 
+pub func:allocate_runner = ValueResult(Heap->:h, RootViews:views) never fails {
+    HeapHandle:ref = (raw allocate_slot(h, views, ValueKind.Object, 0i64)) ?? NO_HANDLE;
+    if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
+    int64:i = raw slot_index(h, ref, ValueKind.Object);
+    h.cells[i].fields = Fields.ScriptRunner;
+    pass raw value_ok((raw reference_value(ValueKind.Object, ref)) ??! Unreachable);
+};
+
 pub func:allocate_closure = ValueResult(Heap->:h, RootViews:views, int32:owner, int64:body, Value:outer) never fails {
     if (owner <= 0i32 || owner > h.last_code || body < 0i64 || body > 2147483647i64
         || (raw context_layout(h, outer)) < -1i64) { pass INVALID_VALUE; }

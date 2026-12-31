@@ -54,7 +54,7 @@ pub func:unary = ValueResult(Heap->:h, RootViews:views, Op:op, Value:v) never fa
         if (!(raw ready_value(h, v))) { pass INVALID_VALUE; }
         string:name = raw type_name(v.kind);
         if (v.kind == ValueKind.Object) {
-            name = is ((raw closure_of(h, v)) != NIL) : "function" : "object";
+            name = is (raw callable(h, v)) : "function" : "object";
         }
         if (name.len == 0i64) { pass INVALID_VALUE; }
         HeapHandle:ref = (raw intern_utf8(h, views, name)) ?? NO_HANDLE;

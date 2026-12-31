@@ -205,6 +205,7 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
             int64:body = is (split) : i + 2i64 : i + 1i64;
             BodyCode:code = c.bodies[body];
             if (!(raw valid_name_span(code.name, source_len)) || code.name.kind == FrameKind.Script
+                || code.name.kind == FrameKind.Generated
                 || (code.name.kind == FrameKind.Arrow) != l.arrow) { pass false; }
             int64:ordinary = l.count - (is (l.arguments >= 0i64) : 1i64 : 0i64);
             if (l.receiver >= 0i64) { ordinary -= 1i64; }

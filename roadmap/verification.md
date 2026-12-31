@@ -151,6 +151,32 @@ For an additional local matrix, run `build/O0/parseprobe` and `build/O2/parsepro
 
 The existing [Test262 probe](../tests/test262/parseprobe.npk) checks both readers for each selected script and each repaired control. Keep the [external baseline](../tests/test262/parse-baseline.json) unchanged. For a local fault, substitute U+FFFD for unpaired surrogates in the guest branch of [source_point](../src/source/view.npk). Both disposable builds must fail the first literal check with exit 2. The indirect-eval scope fault remains pending.
 
+### Compilation during execution
+
+Run `scripts/test.sh`. The [native fixture](../tests/unit/active_compile.npk) exercises both collection modes. In `growth`, a function returns a computed BigInt through a finalizer. Each loop iteration has another BigInt and an assignment target live across a method call to the runner. The table grows from one script to 21. After collection, pass the returned closure into another entry and require 42. In a disposable copy replace both `operands: e.live.operands` entries in [lowering](../src/code/lower.npk) with `operands: NIL`. Require the active compilation fixture to exit 2 at both optimization levels.
+
+The `retry` case starts its counters after the first registration. Execution takes 76 work units and 20 guest reservations on the pinned target. Sweep allowances 0–77 and refuse each reservation. After a refusal, verify that all frames unwound, only verified code remains and the same heap can run the entry again. The entry costs 5,915 retained bytes. Both scripts together cost 9,902. Check both thresholds and the adjacent values around the second one. Repeated caught syntax errors must eventually exhaust a 12,288-byte allowance while leaving just the original code unit.
+
+Check a rethrown syntax error at UTF-16 offset 7 after an astral character and CRLF, a restricted global function at offset 9, and a generated reference error passing through a finalizer that compiles another script. Verify that invalid arguments are catchable and that an unsupported expression bypasses both catch and finally. The CLI still uses its single-chunk entry. Run `python3 -B tests/limits/replay.py` and `python3 -B tests/cli/trace_matrix.py` to compare counters and diagnostics across builds.
+
+An optional local comparison covers 320 programs per build in each collection mode. Substitute a quoted script for `child`, one callee expression for `runner` and a cleanup statement for `cleanup` in this template. Compare the integer completion with Node.js `vm.runInNewContext`. Give the outer context a `run` binding that calls `vm.runInNewContext` with the child source and a fresh context. These cases exercise only results independent of receiver identity.
+
+```js
+var run
+let x = 123, n = 0
+function call(...a) {
+    try { return 1 + runner(child) }
+    catch (e) { return e === 3 ? 64 : 72 }
+    finally { cleanup }
+}
+call(run) + n
+```
+
+* Run with and without a top-level `"use strict"` directive.
+* Use `run`, `a[0]`, `(0,run)` and `(s=>run(s))` as the callee.
+* Use `let x=40;x+2`, `function f(n){return n*2}f(17)`, `try{throw 17}catch(e){e+3}finally{4}`, `throw 3`, `missing`, `)`, `typeof x==='undefined'?5:0` and `'undo';5n+7n===12n?9:0` as child sources.
+* Leave cleanup empty or use `n++`, `n+=run('2')`, `return run('11')` or `try{run('throw 7')}catch(e){n+=e}`.
+
 ### Finalizer results
 
 `python3 -B tests/cli/differential.py` checks 1,920 finalizer cases per build with forced collection. Compare the result, console output and exception class. The generator covers 1,120 combinations of function exits and catch arms, 288 loop exits and 512 nested cleanups using seed 4072.

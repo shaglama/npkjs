@@ -20,10 +20,16 @@ use "./lower.npk".*;
 // maps and their literal pools survive until the host closes the program.
 // Only source metadata needs to outlive that boundary.
 pub struct:CodeUnit = { Chunk:chunk; List<StackMap>:maps; };
-pub struct:CodeTable = { sealed List<CodeUnit>:units; sealed int64:peak; };
+pub fixed int64:DEFAULT_CODE_BYTES = 67108864i64;
+pub struct:CodeTable = {
+    sealed List<CodeUnit>:units;
+    sealed int64:peak;
+    sealed int64:used;
+    sealed int64:byte_limit;
+    hidden RootScope:scope;
+};
 pub struct:Program = {
     Heap:heap;
-    hidden RootScope:scope;
     sealed bool:open;
     CodeTable:code;
     List<Source>:sources;
@@ -32,22 +38,28 @@ pub struct:Program = {
 };
 
 pub func:new_program = Program?(int64:budget) never fails {
-    if (budget < (raw minimum_heap_bytes())) { pass NIL; }
+    pass raw limited_program(budget, DEFAULT_CODE_BYTES);
+};
+
+pub func:limited_program = Program?(int64:budget, int64:byte_limit) never fails {
+    if (budget < (raw minimum_heap_bytes()) || byte_limit < 0i64) { pass NIL; }
     Heap:h = (raw new_heap(budget)) ??! Unreachable;
     RootScope:scope = raw begin_roots(@h);
-    pass Program{ heap: move(h), scope: scope, open: true,
-        code: CodeTable{ units: raw list_init::<CodeUnit>(1i64), peak: 0i64 }, sources: raw list_init::<Source>(1i64),
+    pass Program{ heap: move(h), open: true,
+        code: CodeTable{ units: raw list_init::<CodeUnit>(1i64), peak: 0i64, scope: scope,
+            used: 0i64, byte_limit: byte_limit },
+        sources: raw list_init::<Source>(1i64),
         receiver: UNDEFINED, exported: UNDEFINED };
 };
 
 // Publishing under a nested temporary scope would silently unpin the
 // program's new roots as soon as that scope exits.
 pub func:program_ready = bool(Program->:p) never fails {
-    pass p.open && p.heap.records.count == 0i64 && raw current_roots(@p.heap, p.scope);
+    pass p.open && p.heap.records.count == 0i64 && raw current_roots(@p.heap, p.code.scope);
 };
 
 pub func:close_program = bool(Program->:p) never fails {
-    if (!p.open || p.heap.records.count != 0i64 || !(raw end_roots(@p.heap, p.scope))) { pass false; }
+    if (!p.open || p.heap.records.count != 0i64 || !(raw end_roots(@p.heap, p.code.scope))) { pass false; }
     p.open = false;
     drop list_clear(@p.code.units);
     p.receiver = UNDEFINED;
@@ -60,7 +72,9 @@ pub func:close_program = bool(Program->:p) never fails {
 // reachable only through their own closures.
 pub func:input_binding = int64(Program->:p, int64:index, string:name) never fails {
     Plan->:q = @p.code.units[index].chunk.plan;
-    SourceView:s = raw source_view(@p.sources[index]);
+    int64:source = raw source_index(@p.sources, q.owner);
+    if (source < 0i64) { pass -1i64; }
+    SourceView:s = raw source_view(@p.sources[source]);
     int64:id = q.scopes[GLOBAL_OBJECT].first;
     while (id >= 0i64) decreases q.bindings.count - id {
         Binding:b = q.bindings[id];
@@ -72,8 +86,8 @@ pub func:input_binding = int64(Program->:p, int64:index, string:name) never fail
     pass -1i64;
 };
 
-pub func:pin_values = bool(Heap->:h, fixed Value[]:values, Diagnostic->:d) never fails {
-    if (raw root_values(h, NO_ROOTS, values)) { pass true; }
+pub func:pin_values = bool(Heap->:h, RootViews:live, fixed Value[]:values, Diagnostic->:d) never fails {
+    if (raw root_values(h, live, values)) { pass true; }
     if (h.alloc.invalid) { drop diagnose(d, INTERNAL, 0i64, "invalid program root"); }
     else { drop diagnose_limit(h, d, 0i64, "program roots exceed budget"); }
     pass false;
@@ -98,7 +112,7 @@ pub func:add_script = int64(Program->:p, string:label, string:s, Diagnostic->:d)
     if (d.code != OK) { pass -1i64; }
     Source:src = Source{ id: 0i32, label: label + "", text: s + "", units: raw list_init::<uint16>(1i64),
         guest: false, starts: move(starts) };
-    pass raw publish_script(p, move(src), d);
+    pass raw publish_script(@p.code, @p.sources, @p.heap, NO_ROOTS, move(src), false, d);
 };
 
 // Copy before the first guest allocation. The source may be the only
@@ -106,34 +120,81 @@ pub func:add_script = int64(Program->:p, string:label, string:s, Diagnostic->:d)
 // without disturbing bytecode, line starts or future diagnostics.
 pub func:add_guest_script = int64(Program->:p, string:label, Value:input, Diagnostic->:d) never fails {
     if (!(raw begin_script(p, d))) { pass -1i64; }
-    int64:n = raw unit_count(@p.heap, input.handle);
+    pass raw compile_guest(@p.code, @p.sources, @p.heap, NO_ROOTS, label, input, false, d);
+};
+
+func:compile_guest = int64(CodeTable->:table, List<Source>->:sources, Heap->:h, RootViews:live,
+    string:label, Value:input, bool:active, Diagnostic->:d) never fails {
+    if (!(raw current_roots(h, table.scope))) {
+        drop diagnose(d, INTERNAL, 0i64, "inactive program scope");
+        pass -1i64;
+    }
+    int64:n = raw unit_count(h, input.handle);
     if (input.kind != ValueKind.String || n < 0i64) {
         drop diagnose(d, INTERNAL, 0i64, "invalid guest source");
         pass -1i64;
     }
     if (n > MAX_SOURCE / 2i64) { drop diagnose(d, LIMIT_ERROR, 0i64, "source exceeds 1048576 bytes"); pass -1i64; }
-    if (!(raw charge_work(@p.heap.work, n))) { drop diagnose_limit(@p.heap, d, 0i64, "source exceeds budget"); pass -1i64; }
+    if (!(raw charge_work(@h.work, n))) { drop diagnose_limit(h, d, 0i64, "source exceeds budget"); pass -1i64; }
     List<uint16>:units = raw list_init::<uint16>(n);
     for (int64:i in 0i64...n) {
-        drop list_push(@units, (raw unit_at(@p.heap, input.handle, i)) =>! uint16);
+        drop list_push(@units, (raw unit_at(h, input.handle, i)) =>! uint16);
     }
     List<int64>:starts = raw list_init::<int64>(32i64);
     drop index_units(@units, @starts);
     Source:src = Source{ id: 0i32, label: label + "", text: "", units: move(units),
         guest: true, starts: move(starts) };
-    pass raw publish_script(p, move(src), d);
+    pass raw publish_script(table, sources, h, live, move(src), active, d);
 };
 
-func:publish_script = int64(Program->:p, move Source:src, Diagnostic->:d) never fails {
+// Reserve two headers per entry to cover the slack of doubling lists.
+// Guest objects reached from constants are charged to the heap separately.
+func:source_bytes = int64(Source->:src) never fails {
+    pass 2i64 * #size_of<Source>() + src.label.len + src.text.len
+        + src.units.cap * #size_of<uint16>() + src.starts.cap * #size_of<int64>();
+};
+
+func:code_bytes = int64(Chunk->:c, List<StackMap>->:maps) never fails {
+    pass 2i64 * #size_of<CodeUnit>() + maps.cap * #size_of<StackMap>()
+        + c.instructions.cap * #size_of<Instruction>() + c.constants.cap * #size_of<Value>()
+        + c.bodies.cap * #size_of<BodyCode>() + c.handlers.cap * #size_of<Handler>()
+        + c.plan.scopes.cap * #size_of<Layout>() + c.plan.bindings.cap * #size_of<Binding>()
+        + c.plan.index.cap * #size_of<int64>();
+};
+
+func:fits = bool(CodeTable->:table, int64:bytes, Diagnostic->:d) never fails {
+    if (bytes <= table.byte_limit - table.used) { pass true; }
+    drop diagnose(d, LIMIT_ERROR, 0i64, "program code limit exceeded");
+    pass false;
+};
+
+func:publish_script = int64(CodeTable->:table, List<Source>->:sources, Heap->:h, RootViews:live,
+    move Source:src, bool:active, Diagnostic->:d) never fails {
+    int64:bytes = raw source_bytes(@src);
+    if (!(raw fits(table, bytes, d))) { pass -1i64; }
     Chunk:c = raw new_chunk();
     int64:length;
+    Diagnostic:problem = raw no_error();
     {
         SourceView:s = raw source_view(@src);
         length = s.len;
         Script:tree = raw new_script();
         drop parse_source(@tree, @s);
-        if (tree.diag.code == OK) { drop lower_source(@tree, @c, @p.heap, @s); }
-        if (tree.diag.code != OK) { <-d = move(tree.diag); pass -1i64; }
+        if (tree.diag.code == OK) { drop lower_with_roots(@tree, @c, h, @s, live); }
+        problem = move(tree.diag);
+    }
+    if (problem.code != OK) {
+        // A guest error during compilation can be rethrown after any
+        // number of registrations. Keep the source without publishing code.
+        if (active && problem.code == UNCAUGHT) {
+            src.id = raw issue_code(h);
+            if (src.id == 0i32) { drop diagnose(d, LIMIT_ERROR, 0i64, "code identity limit exceeded"); pass -1i64; }
+            problem.source = src.id;
+            table.used += bytes;
+            drop list_push(sources, move(src));
+        }
+        <-d = move(problem);
+        pass -1i64;
     }
     // Lowering can add implicit globals after capture analysis. A foreign
     // call cannot fall back to the caller's record zero for these names.
@@ -144,25 +205,47 @@ func:publish_script = int64(Program->:p, move Source:src, Diagnostic->:d) never 
     }
     drop link_captures(@c.plan);
     List<StackMap>:maps = raw list_init::<StackMap>(c.instructions.count);
-    int64:peak = raw verify_maps(@c, @p.heap, length, @maps);
+    int64:peak = raw verify_maps(@c, h, length, @maps);
     if (peak == 0i64) { drop diagnose(d, INTERNAL, 0i64, "invalid bytecode"); pass -1i64; }
-    if (!(raw pin_values(@p.heap, c.constants[0i64...c.constants.count], d))) { pass -1i64; }
-    if (p.code.peak < peak) { p.code.peak = peak; }
+    bytes += raw code_bytes(@c, @maps);
+    if (!(raw fits(table, bytes, d))) { pass -1i64; }
+    if (!(raw pin_values(h, live, c.constants[0i64...c.constants.count], d))) { pass -1i64; }
+    table.used += bytes;
+    if (table.peak < peak) { table.peak = peak; }
     src.id = c.plan.owner;
-    drop list_push(@p.sources, move(src));
-    drop list_push(@p.code.units, CodeUnit{ chunk: move(c), maps: move(maps) });
-    pass p.code.units.count - 1i64;
+    drop list_push(sources, move(src));
+    drop list_push(@table.units, CodeUnit{ chunk: move(c), maps: move(maps) });
+    pass table.units.count - 1i64;
 };
 
-// Borrow verified code only for this run. No table grows while these
-// views exist. Frames and saved completions hold indices, never pointers.
+// A dispatch borrows the table itself. Take a view of one unit only
+// inside an operation that cannot append code. The CLI borrows its
+// single chunk and maps directly and never creates a registry.
+pub struct:Registry = { CodeTable->:code; List<Source>->:sources; };
 pub struct:CodeView = { Chunk->:chunk; List<StackMap>->:maps; };
-pub struct:Dispatch = { List<CodeView>:units; int64:peak; };
+pub struct:Dispatch = { Registry->?:program; CodeView?:single; };
 
-pub func:borrow_code = Dispatch(CodeTable->:p) never fails {
-    Dispatch:code = Dispatch{ units: raw list_init::<CodeView>(p.units.count), peak: p.peak };
-    for (int64:i in 0i64...p.units.count) {
-        drop list_push(@code.units, CodeView{ chunk: @p.units[i].chunk, maps: @p.units[i].maps });
+pub func:view_code = CodeView(Dispatch->:code, int64:index) never fails {
+    if (code.single != NIL) { pass code.single ??! Unreachable; }
+    Registry->:r = code.program ??! Unreachable;
+    pass raw registered_view(r.code, index);
+};
+
+func:registered_view = CodeView(CodeTable->:table, int64:index) never fails {
+    pass CodeView{ chunk: @table.units[index].chunk, maps: @table.units[index].maps };
+};
+
+pub func:code_count = int64(Dispatch->:code) never fails {
+    if (code.single != NIL) { pass 1i64; }
+    Registry->:r = code.program ??! Unreachable;
+    pass r.code.units.count;
+};
+
+pub func:compile_active = int64(Dispatch->:code, Heap->:h, RootViews:live, Value:input, Diagnostic->:d) never fails {
+    if (code.program == NIL) {
+        drop diagnose(d, INTERNAL, 0i64, "missing code registry");
+        pass -1i64;
     }
-    pass move(code);
+    Registry->:r = code.program ??! Unreachable;
+    pass raw compile_guest(r.code, r.sources, h, live, "<generated>", input, true, d);
 };
