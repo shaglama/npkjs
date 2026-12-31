@@ -1,0 +1,46 @@
+mod:stats;
+
+use "../heap/slots.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/verify.npk".*;
+
+#[derive(Copy)]
+pub struct:Stats = {
+    int64:work;
+    int64:instructions;
+    int64:peak_bytes;
+    int64:requests;
+    int64:retries;
+    int64:collections;
+    int64:live_after_gc;
+};
+
+pub fixed Stats:NO_STATS = Stats{
+    work: 0i64, instructions: 0i64, peak_bytes: 0i64, requests: 0i64,
+    retries: 0i64, collections: 0i64, live_after_gc: 0i64
+};
+
+// The caller has discarded the completion and constant pool. Exclude
+// the final diagnostic collection from the execution counters.
+pub func:finish_stats = bool(Heap->:h, Stats->:stats) never fails {
+    stats.work = h.work.used;
+    stats.instructions = h.work.instructions;
+    stats.peak_bytes = h.peak_bytes;
+    stats.requests = h.alloc.requests;
+    stats.retries = h.alloc.retries;
+    stats.collections = h.gc.cycles;
+    if (h.alloc.invalid || h.roots.count != 0i64 || raw scope_active(h)
+        || !(raw verify_heap(h)) || !(raw collect_heap(h, NO_ROOTS)) || !(raw verify_heap(h))) { pass false; }
+    stats.live_after_gc = h.live;
+    pass true;
+};
+
+pub func:stats_line = string(Stats:s) never fails {
+    pass "{\"work\":" + int_to_string(s.work)
+        + ",\"instructions\":" + int_to_string(s.instructions)
+        + ",\"peakBytes\":" + int_to_string(s.peak_bytes)
+        + ",\"requests\":" + int_to_string(s.requests)
+        + ",\"retries\":" + int_to_string(s.retries)
+        + ",\"collections\":" + int_to_string(s.collections)
+        + ",\"liveAfterGC\":" + int_to_string(s.live_after_gc) + "}\n";
+};

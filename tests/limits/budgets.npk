@@ -1,0 +1,122 @@
+mod:budgets;
+
+use "../../src/contracts.npk".*;
+use "../../src/work.npk".*;
+use "../../src/code/chunk.npk".*;
+use "../../src/code/lower.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/heap/utf16.npk".*;
+use "../../src/syntax/tree.npk".*;
+use "../../src/syntax/parse.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/vm/run.npk".*;
+
+// A supplementary character occupies two UTF-16 units. The initial
+// slot and bucket suffice, leaving just four bytes of payload.
+func:check_literal = int32() never fails {
+    string:s = "'🌍'";
+    int64:exact = (raw minimum_heap_bytes()) + 4i64;
+    for (int64:i in 0i64...3i64) {
+        Heap:h = (raw new_heap(exact + i - 1i64)) ??! Unreachable;
+        Script:p = raw new_script();
+        Chunk:c = raw new_chunk();
+        drop parse_script(@p, s);
+        drop lower_script(@p, @c, @h, s);
+        if (i == 0i64) {
+            if (p.diag.code != LIMIT_ERROR || p.diag.offset != 0i64 || c.constants.count != 0i64
+                || h.alloc.requests != 1i64 || h.alloc.retries != 1i64 || h.live != 0i64) { pass 201i32; }
+        } else {
+            Value:v = raw execute(@c, @h, s.len, false, @p.diag);
+            if (p.diag.code != OK || h.peak_bytes != exact || h.work.used != 4i64 || h.work.instructions != 2i64
+                || v.kind != ValueKind.String || (raw unit_count(@h, v.handle)) != 2i64) { pass 202i32; }
+        }
+        if (!(raw verify_heap(@h))) { pass 203i32; }
+    }
+    pass 0i32;
+};
+
+// A large input must pay for every UTF-16 unit, even when a cell
+// and an atom bucket are already available.
+func:check_payload_bytes = int32() never fails {
+    uint16[4096]:units = [];
+    for (int64:i in 0i64...units.len) { units[i] = 97u16; }
+    int64:exact = (raw minimum_heap_bytes()) + 2i64 * units.len;
+    for (int64:i in 0i64...3i64) {
+        Heap:h = (raw new_heap(exact + i - 1i64)) ??! Unreachable;
+        HeapHandle:ref = (raw intern_string(@h, NO_ROOTS, units[0i64...units.len])) ?? NO_HANDLE;
+        if (i == 0i64) {
+            if (ref.slot.index != 0u32 || h.live != 0i64 || h.aux_bytes != 0i64 || !h.alloc.denied) { pass 207i32; }
+        } else if ((raw unit_count(@h, ref)) != units.len || h.peak_bytes != exact || h.alloc.denied) { pass 208i32; }
+        if (h.work.used != units.len || !(raw verify_heap(@h))) { pass 209i32; }
+    }
+    pass 0i32;
+};
+
+// Sweep every work cutoff, including refusals inside a rooted operation.
+// Leave a cycle after lowering. The first forced collection during
+// execution must reclaim it while keeping the constant pool alive.
+func:checkpoint = int32(int64:budget, bool:stress) never fails {
+    string:s = "('🌍' + (1n+2n)) + (7 / -0) + (4n < 4.5)";
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    h.alloc.stress = stress;
+    h.work = raw new_work(budget);
+    Script:p = raw new_script();
+    Chunk:c = raw new_chunk();
+    drop parse_script(@p, s);
+    if (p.diag.code != OK) { pass 210i32; }
+    drop lower_script(@p, @c, @h, s);
+    Value:v = EMPTY_COMPLETION;
+    if (p.diag.code == OK) {
+        Value[2]:cycle = [UNDEFINED, UNDEFINED];
+        for (int64:i in 0i64...2i64) {
+            HeapHandle:ref = (raw try_slot(@h, ValueKind.Object, 0i64)) ??! Unreachable;
+            cycle[i] = (raw reference_value(ValueKind.Object, ref)) ??! Unreachable;
+        }
+        if (!(raw try_fields(@h, cycle[0i64].handle, cycle[1i64...2i64]))
+            || !(raw try_fields(@h, cycle[1i64].handle, cycle[0i64...1i64]))) { pass 211i32; }
+        v = raw execute(@c, @h, s.len, false, @p.diag);
+        if (budget >= 120i64) {
+            if (stress == (raw valid_value(@h, cycle[0i64])) || stress == (raw valid_value(@h, cycle[1i64]))
+                || c.constants.count != 7i64 || c.constants[0i64].kind != ValueKind.String
+                || c.constants[1i64].kind != ValueKind.BigInt || c.constants[3i64].kind != ValueKind.Number
+                || c.constants[6i64].number != 4.5f64) { pass 212i32; }
+            for (int64:i in 0i64...c.constants.count) {
+                if (!(raw valid_value(@h, c.constants[i]))) { pass 213i32; }
+            }
+        }
+    }
+    if (budget < 120i64) {
+        if (p.diag.code != LIMIT_ERROR || !string_equals(p.diag.message, "work limit exceeded")
+            || !h.work.denied || v.kind != ValueKind.Empty) { pass 214i32; }
+    } else if (p.diag.code != OK || h.work.used != 120i64 || h.work.instructions != 15i64
+        || h.alloc.requests != 13i64 || v.kind != ValueKind.String
+        || !string_equals((raw to_utf8(@h, v.handle, Utf8Policy.Strict)) ?? "", "🌍3-Infinitytrue")) { pass 215i32; }
+    if (h.work.used > budget || h.work.instructions > h.work.used || h.alloc.invalid || h.alloc.retries != 0i64
+        || h.gc.cycles != (is (stress) : h.alloc.requests : 0i64)
+        || h.roots.count != 0i64 || raw scope_active(@h) || !(raw verify_heap(@h))
+        || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64 || h.aux_bytes != 0i64 || !(raw verify_heap(@h))) {
+        pass 216i32;
+    }
+    pass 0i32;
+};
+
+pub func:check_budgets = int32() never fails {
+    int32:status = raw check_literal();
+    if (status != 0i32) { pass status; }
+    status = raw check_payload_bytes();
+    if (status != 0i32) { pass status; }
+    for (int64:i in 0i64...122i64) {
+        status = raw checkpoint(i, false);
+        if (status != 0i32) { pass status; }
+        status = raw checkpoint(i, true);
+        if (status != 0i32) { pass status; }
+    }
+    Work:w = raw new_work(9223372036854775807i64);
+    if (raw charge_product(@w, 4294967296i64, 4294967296i64) || !w.denied || w.used != 0i64) { pass 204i32; }
+    if (!(raw charge_product(@w, 9223372036854775807i64, 1i64)) || w.denied
+        || raw charge_work(@w, 1i64) || w.used != 9223372036854775807i64) { pass 205i32; }
+    if (!(raw charge_product(@w, 0i64, 9223372036854775807i64)) || w.denied) { pass 206i32; }
+    pass 0i32;
+};

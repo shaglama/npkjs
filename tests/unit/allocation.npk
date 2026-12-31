@@ -50,10 +50,14 @@ func:check_vm_retry = int32() never fails {
         Value:v = raw execute(@c, @h, s.len, false, @p.diag);
         if (h.gc.cycles != 1i64 || h.gc.freed != 2i64 || h.alloc.retries != 1i64
             || h.roots.count != 0i64 || raw scope_active(@h) || !(raw verify_heap(@h))) { pass 26i32; }
+        // The failed reservation retains the work already performed.
+        // A successful retry adds only the final End instruction.
         if (bytes == 7i64) {
-            if (p.diag.code != LIMIT_ERROR || p.diag.offset != 3i64 || v.kind != ValueKind.Empty
+            if (h.work.used != 7i64 || h.work.instructions != 3i64 || !h.alloc.denied
+                || p.diag.code != LIMIT_ERROR || p.diag.offset != 3i64 || v.kind != ValueKind.Empty
                 || h.live != 2i64 || h.aux_bytes != 4i64) { pass 27i32; }
-        } else if (p.diag.code != OK || h.live != 3i64 || (raw heap_bytes(@h)) != budget
+        } else if (h.work.used != 8i64 || h.work.instructions != 4i64 || h.alloc.denied
+            || p.diag.code != OK || h.live != 3i64 || (raw heap_bytes(@h)) != budget
             || !string_equals((raw to_utf8(@h, v.handle, Utf8Policy.Strict)) ?? "", "ab")) { pass 28i32; }
     }
     pass 0i32;

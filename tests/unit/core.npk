@@ -19,6 +19,7 @@ use "./symbols.npk".*;
 use "./bigints.npk".*;
 use "./coercions.npk".*;
 use "./operators.npk".*;
+use "../limits/budgets.npk".*;
 use "../../src/syntax/tokens.npk".*;
 use "../../src/syntax/scan.npk".*;
 use "../../src/syntax/tree.npk".*;
@@ -30,6 +31,8 @@ use "../../src/code/lower.npk".*;
 use "../../src/vm/run.npk".*;
 
 func:main = int32(cstring[]:argv) {
+    int32:budget_status = raw check_budgets();
+    if (budget_status != 0i32) { exit budget_status; }
     int32:values = raw check_values();
     if (values != 0i32) { exit values; }
     int32:binary64 = raw check_binary64((argv.len - 1i64) =>! flt64);

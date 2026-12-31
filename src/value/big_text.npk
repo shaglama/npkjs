@@ -1,5 +1,6 @@
 mod:big_text;
 
+use "../work.npk".*;
 use "./value.npk".*;
 use "./limbs.npk".*;
 use "./bigint.npk".*;
@@ -43,7 +44,7 @@ func:read_digits = ValueResult(Heap->:h, RootViews:views, string:s, Value:v,
     int64:n = (digits * bits + 29i64) / 30i64;
     if (radix == 10i64) {
         n = (digits + 8i64) / 9i64;
-        if (!(raw fits_big_work(n, n))) { pass VALUE_LIMIT; }
+        if (!(raw charge_product(@h.work, n, n))) { pass VALUE_LIMIT; }
     }
     if (n == 0i64) { n = 1i64; }
     RootScope:scope = raw begin_roots(h);
@@ -97,6 +98,7 @@ pub func:big_from_literal = ValueResult(Heap->:h, RootViews:views, string:s, Tok
     if (t.kind != Kind.BigInt || t.lo < 0i64 || t.lo >= s.len || t.hi > s.len || t.hi <= t.lo + 1i64
         || s.ptr[t.hi - 1i64] != 110u8 || (t.radix != 2i64 && t.radix != 8i64
         && t.radix != 10i64 && t.radix != 16i64)) { pass INVALID_VALUE; }
+    if (!(raw charge_work(@h.work, t.hi - t.lo))) { pass VALUE_LIMIT; }
     int64:lo = t.lo;
     if (t.radix != 10i64) { lo += 2i64; }
     if (lo >= t.hi - 1i64) { pass INVALID_VALUE; }
@@ -106,7 +108,10 @@ pub func:big_from_literal = ValueResult(Heap->:h, RootViews:views, string:s, Tok
 // StringToBigInt returns undefined on invalid syntax. Its callers decide
 // whether that means false, an unordered comparison or a SyntaxError.
 pub func:big_from_string = ValueResult(Heap->:h, RootViews:views, Value:v) never fails {
-    if (v.kind != ValueKind.String || (raw unit_count(h, v.handle)) < 0i64) { pass INVALID_VALUE; }
+    if (v.kind != ValueKind.String) { pass INVALID_VALUE; }
+    int64:n = raw unit_count(h, v.handle);
+    if (n < 0i64) { pass INVALID_VALUE; }
+    if (!(raw charge_work(@h.work, n))) { pass VALUE_LIMIT; }
     NumericSpan?:span = raw numeric_span(h, v.handle);
     if (span == NIL) { pass raw value_ok(UNDEFINED); }
     NumericSpan:d = span ??! Unreachable;
@@ -175,11 +180,13 @@ pub func:big_to_string = ValueResult(Heap->:h, RootViews:views, Value:x, int64:r
     while ((1i64 << (bits + 1i64)) <= radix) decreases 6i64 - bits { bits += 1i64; }
     int64:digits = (a.bits + bits - 1i64) / bits;
     if (digits == 0i64) { digits = 1i64; }
+    // digits bounds the output length even for a non-power-of-two radix.
+    if (!(raw charge_work(@h.work, digits + (is (a.negative) : 1i64 : 0i64)))) { pass VALUE_LIMIT; }
     bool:direct = (1i64 << bits) == radix;
     int64:charge = 2i64 * digits;
     if (a.negative) { charge += 2i64; }
     if (!direct) {
-        if (a.used >= MAX_WORDS || !(raw fits_big_work(a.used, a.used * 2i64))) { pass VALUE_LIMIT; }
+        if (a.used >= MAX_WORDS || !(raw charge_product(@h.work, a.used, a.used * 2i64))) { pass VALUE_LIMIT; }
         charge = (a.used + 1i64) * #size_of<int64>() + 3i64 * (digits + 1i64);
     }
     RootScope:scope = raw begin_roots(h);

@@ -1,8 +1,17 @@
 mod:allocate;
 
 use "../value/value.npk".*;
+use "../contracts.npk".*;
 use "./slots.npk".*;
 use "./collect.npk".*;
+
+// Preserve the reason for a refused operator or literal. Implementation
+// size bounds can fail independently of the two configurable budgets.
+pub func:diagnose_limit = NIL(Heap->:h, Diagnostic->:d, int64:offset, string:fallback) never fails {
+    if (h.work.denied) { pass raw diagnose(d, LIMIT_ERROR, offset, "work limit exceeded"); }
+    if (h.alloc.denied) { pass raw diagnose(d, LIMIT_ERROR, offset, "heap byte limit exceeded"); }
+    pass raw diagnose(d, LIMIT_ERROR, offset, fallback);
+};
 
 pub func:allocation_refusal = ValueResult(Heap->:h) never fails {
     if (h.alloc.invalid) { pass INVALID_VALUE; }
@@ -17,9 +26,10 @@ func:permit = bool(Heap->:h, RootViews:views, Pending?:pending,
     int64:attempt) never fails {
     if (h.alloc.invalid) { pass false; }
     if (attempt == 0i64) {
+        h.alloc.denied = false;
         h.alloc.requests += 1i64;
     } else {
-        if (h.alloc.stress) { pass false; }
+        if (h.alloc.stress) { h.alloc.denied = true; pass false; }
         h.alloc.retries += 1i64;
     }
     if (h.alloc.stress || attempt == 1i64) {
@@ -39,6 +49,7 @@ pub func:allocate_slot = HeapHandle?(Heap->:h, RootViews:views, ValueKind:kind, 
         HeapHandle:ref = (raw try_slot(h, kind, extra)) ?? NO_HANDLE;
         if (ref.slot.index != 0u32) { pass ref; }
     }
+    h.alloc.denied = true;
     pass NIL;
 };
 
@@ -53,6 +64,7 @@ pub func:allocate_identity = HeapHandle?(Heap->:h, RootViews:views, Identity:inf
         HeapHandle:ref = (raw try_identity(h, info, known_id)) ?? NO_HANDLE;
         if (ref.slot.index != 0u32) { pass ref; }
     }
+    h.alloc.denied = true;
     pass NIL;
 };
 
@@ -63,6 +75,7 @@ pub func:allocate_text = HeapHandle?(Heap->:h, RootViews:views, int64:units, int
         HeapHandle:ref = (raw try_text(h, units, hash)) ?? NO_HANDLE;
         if (ref.slot.index != 0u32) { pass ref; }
     }
+    h.alloc.denied = true;
     pass NIL;
 };
 
@@ -76,6 +89,7 @@ pub func:resize_aux = bool(Heap->:h, RootViews:views, HeapHandle:ref, int64:extr
         if (!(raw permit(h, views, pending, attempt))) { pass false; }
         if (raw try_resize_aux(h, ref, extra)) { pass true; }
     }
+    h.alloc.denied = true;
     pass false;
 };
 
@@ -89,6 +103,7 @@ pub func:set_fields = bool(Heap->:h, RootViews:views, HeapHandle:ref, fixed Valu
         if (!(raw permit(h, views, Pending{ owner: ref, values: values }, attempt))) { pass false; }
         if (raw try_fields(h, ref, values)) { pass true; }
     }
+    h.alloc.denied = true;
     pass false;
 };
 
@@ -107,7 +122,7 @@ pub func:root_values = bool(Heap->:h, RootViews:views, fixed Value[]:values) nev
             if (!(raw permit(h, views, Pending{ owner: NO_HANDLE, values: values }, attempt))) { pass false; }
             if (raw try_root_space(h, n)) { break; }
         }
-        if (n > h.roots.cap - h.roots.count) { pass false; }
+        if (n > h.roots.cap - h.roots.count) { h.alloc.denied = true; pass false; }
     }
     for (int64:i in 0i64...values.len) {
         if (!(raw try_root(h, values[i]))) { !!! Unreachable; }

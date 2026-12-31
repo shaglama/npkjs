@@ -1,6 +1,7 @@
 mod:cli;
 
 use "../contracts.npk".*;
+use "../work.npk".*;
 use "../../.tools/npk/lib/nio.npk".*;
 use "./io.npk".*;
 
@@ -11,6 +12,15 @@ pub struct:Input = {
     string:label;
     string:body;
     bool:ready;
+    int64:heap_bytes;
+    int64:work_limit;
+    bool:stats;
+    bool:stress;
+};
+
+pub func:new_input = Input() never fails {
+    pass Input{ mode: Mode.Run, label: "", body: "", ready: false,
+        heap_bytes: DEFAULT_HEAP_BYTES, work_limit: DEFAULT_WORK_LIMIT, stats: false, stress: false };
 };
 
 func:usage_error = int32() never fails {
@@ -40,13 +50,53 @@ func:display_name = string(string:name) never fails {
     pass out + (string_slice(name, lo, name.len) ?| "");
 };
 
+// Negative sentinel for an invalid argument. Check the next digit
+// against the remaining range before multiplying the accumulator.
+func:amount = int64(cstring:s) never fails {
+    if (s.len == 0i64) { pass -1i64; }
+    int64:n = 0i64;
+    for (int64:i in 0i64...s.len) {
+        int64:d = (s.ptr[i] => int64) - 48i64;
+        if (d < 0i64 || d > 9i64 || n > (9223372036854775807i64 - d) / 10i64) { pass -1i64; }
+        n = n * 10i64 + d;
+    }
+    pass n;
+};
+
 pub func:read_args = int32(cstring[]:argv, Input->:input) never fails {
-    if (argv.len < 2i64) { pass raw usage_error(); }
-    string:first = raw arg_text(argv[1i64]);
+    int64:i = 1i64;
+    bool:heap_set = false;
+    bool:work_set = false;
+    while (i < argv.len) decreases argv.len - i {
+        string:option = raw arg_text(argv[i]);
+        bool:heap = string_equals(option, "--heap-bytes");
+        if (heap || string_equals(option, "--work-limit")) {
+            if (is (heap) : heap_set : work_set) { pass raw report(USAGE, "duplicate " + option); }
+            i += 1i64;
+            int64:n = -1i64;
+            if (i < argv.len) { n = raw amount(argv[i]); }
+            if (n < 0i64) { pass raw report(USAGE, option + " expects an integer from 0 to 9223372036854775807"); }
+            if (heap) { input.heap_bytes = n; heap_set = true; }
+            else { input.work_limit = n; work_set = true; }
+        } else if (string_equals(option, "--stats")) {
+            if (input.stats) { pass raw report(USAGE, "duplicate --stats"); }
+            input.stats = true;
+        } else if (string_equals(option, "--gc-stress")) {
+            if (input.stress) { pass raw report(USAGE, "duplicate --gc-stress"); }
+            input.stress = true;
+        } else { break; }
+        i += 1i64;
+    }
+    if (i >= argv.len) { pass raw usage_error(); }
+    string:first = raw arg_text(argv[i]);
     if (string_equals(first, "--help") || string_equals(first, "--version")) {
         string:text = "npkjs 0.1.0-dev\n";
         if (string_equals(first, "--help")) {
-            text = "Usage: npkjs [-e SOURCE | -p SOURCE | --check FILE | [--] FILE | -] [args...]\n"
+            text = "Usage: npkjs [options] [-e SOURCE | -p SOURCE | --check FILE | [--] FILE | -] [args...]\n"
+                + "  --heap-bytes N  Limit guest heap bytes (default " + int_to_string(DEFAULT_HEAP_BYTES) + ")\n"
+                + "  --work-limit N  Limit total work units (default " + int_to_string(DEFAULT_WORK_LIMIT) + ")\n"
+                + "  --stats         Write JSON counters to stderr\n"
+                + "  --gc-stress     Collect before every guest reservation\n"
                 + "  -e SOURCE     Run a script\n  -p SOURCE     Print the result\n"
                 + "  --check FILE  Check syntax without execution\n  -             Read stdin\n"
                 + "  --version     Print version\n  --help        Show this message\n";
@@ -56,17 +106,16 @@ pub func:read_args = int32(cstring[]:argv, Input->:input) never fails {
     }
     input.ready = true;
     if (string_equals(first, "-e") || string_equals(first, "-p")) {
-        if (argv.len < 3i64) { pass raw usage_error(); }
+        if (i + 1i64 >= argv.len) { pass raw usage_error(); }
         if (string_equals(first, "-p")) { input.mode = Mode.Print; }
         input.label = "<eval>";
-        input.body = raw arg_text(argv[2i64]);
+        input.body = raw arg_text(argv[i + 1i64]);
         pass OK;
     }
-    int64:i = 1i64;
     if (string_equals(first, "--") || string_equals(first, "--check")) {
-        if (argv.len < 3i64) { pass raw usage_error(); }
+        if (i + 1i64 >= argv.len) { pass raw usage_error(); }
         if (string_equals(first, "--check")) { input.mode = Mode.Check; }
-        i = 2i64;
+        i += 1i64;
     } else if (first.len > 1i64 && first.ptr[0i64] == 45u8) {
         pass raw usage_error();
     }

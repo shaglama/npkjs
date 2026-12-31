@@ -1,5 +1,6 @@
 mod:slots;
 
+use "../work.npk".*;
 use "../value/value.npk".*;
 use "../value/limbs.npk".*;
 
@@ -60,9 +61,11 @@ pub struct:AllocationState = {
     bool:stress;
     int64:fail_at;
     bool:invalid;
+    bool:denied;
 };
 
 pub struct:Heap = {
+    Work:work;
     AllocationState:alloc;
     List<Cell>:cells;
     CollectionStats:gc;
@@ -98,8 +101,9 @@ pub func:new_heap = Heap?(int64:budget) never fails {
     HeapHandle[13]:known = [];
     for (int64:i in 0i64...known.len) { known[i] = NO_HANDLE; }
     pass Heap{
+        work: raw new_work(DEFAULT_WORK_LIMIT),
         registry: move(registry), registered: 0i64, known: known,
-        alloc: AllocationState{ requests: 0i64, retries: 0i64, stress: false, fail_at: 0i64, invalid: false },
+        alloc: AllocationState{ requests: 0i64, retries: 0i64, stress: false, fail_at: 0i64, invalid: false, denied: false },
         gc: CollectionStats{ cycles: 0i64, marked: 0i64, freed: 0i64, freed_bytes: 0i64 },
         buckets: move(heads), atoms: 0i64,
         cells: raw list_init::<Cell>(1i64), free_head: HeapSlot{ index: 0u32 },
