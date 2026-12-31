@@ -78,6 +78,9 @@ func:variant = int32(Session->:s, cstring[]:args, bool:parse_only, string->:repo
 
 func:main = int32(cstring[]:argv) {
     if (argv.len < 4i64 || (argv.len - 1i64) % 3i64 != 0i64) { exit USAGE; }
+    Session:s = (raw new_session(DEFAULT_HEAP_BYTES)) ??! Unreachable;
+    s.program.heap.alloc.stress = true;
+    s.program.heap.work = raw new_work(1000000i64);
     int64:first = 1i64;
     for (int64:i in 0i64...((argv.len - 1i64) / 3i64)) {
         string:role = raw argument(argv[1i64 + i * 3i64]);
@@ -86,17 +89,14 @@ func:main = int32(cstring[]:argv) {
         if (!parse_only && !string_equals(role, "test")) { exit USAGE; }
         int64:stop = 4i64 + i * 3i64;
         string:line = "";
-        Session:s = (raw new_session(DEFAULT_HEAP_BYTES)) ??! Unreachable;
-        s.program.heap.alloc.stress = true;
-        s.program.heap.work = raw new_work(1000000i64);
         int32:status = raw variant(@s, argv[first...stop], parse_only, @line);
-        Stats:stats = NO_STATS;
-        if (!(raw close_session(@s)) || !(raw finish_stats(@s.program.heap, @stats))
-            || stats.live_after_gc != 0i64 || s.program.heap.aux_bytes != 0i64) { exit INTERNAL; }
         if (status != OK) { exit status; }
         if (!(raw send_text(raw nio_stdout_fd(), line))) { exit IO_ERROR; }
         first = stop;
     }
+    Stats:stats = NO_STATS;
+    if (!(raw close_session(@s)) || !(raw finish_stats(@s.program.heap, @stats))
+        || stats.live_after_gc != 0i64 || s.program.heap.aux_bytes != 0i64) { exit INTERNAL; }
     if (first != argv.len) { exit USAGE; }
     exit OK;
 };
