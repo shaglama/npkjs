@@ -2,6 +2,7 @@ mod:core;
 
 use "../../src/contracts.npk".*;
 use "../../src/source/lines.npk".*;
+use "../../src/source/decode.npk".*;
 use "../../src/syntax/scan.npk".*;
 use "../../src/syntax/parse.npk".*;
 use "../../src/code/chunk.npk".*;
@@ -16,6 +17,37 @@ func:main = int32(cstring[]:_~argv) {
     drop index_source(s, @starts, @d);
     if (d.code != OK || starts.count != 3i64 || starts[1i64] != 3i64 || starts[2i64] != 8i64) { exit 10i32; }
     if (!string_equals(raw location(s, @starts, 7i64), "2:3")) { exit 11i32; }
+
+    // Decoding preserves both byte widths and intentional lone surrogates.
+    string:points = "A¢€🌍";
+    Point:one = raw from_utf8(points, 0i64);
+    Point:two = raw from_utf8(points, 1i64);
+    Point:three = raw from_utf8(points, 3i64);
+    Point:four = raw from_utf8(points, 6i64);
+    if (one.value != 65i64 || one.width != 1i64 || two.value != 162i64 || two.width != 2i64) { exit 40i32; }
+    if (three.value != 8364i64 || three.width != 3i64 || four.value != 127757i64 || four.width != 4i64) { exit 41i32; }
+    if ((raw from_utf8(points, 7i64)).width != -1i64 || (raw from_utf8(points, 10i64)).width != 0i64) { exit 42i32; }
+    List<uint16>:units = raw list_init::<uint16>(2i64);
+    drop list_push(@units, 55356u16);
+    drop list_push(@units, 57101u16);
+    drop list_push(@units, 13u16);
+    drop list_push(@units, 10u16);
+    drop list_push(@units, 55296u16);
+    drop list_push(@units, 8232u16);
+    drop list_push(@units, 57343u16);
+    drop list_push(@units, 8233u16);
+    Point:pair = raw from_utf16(@units, 0i64, units.count);
+    Point:cut = raw from_utf16(@units, 0i64, 1i64);
+    if (pair.value != four.value || pair.width != 2i64 || cut.value != 55356i64 || cut.width != 1i64) { exit 43i32; }
+    if ((raw from_utf16(@units, 1i64, 2i64)).value != 57101i64) { exit 44i32; }
+    if ((raw from_utf16(@units, 4i64, units.count)).value != 55296i64) { exit 45i32; }
+    if ((raw from_utf16(@units, 6i64, units.count)).value != 57343i64) { exit 46i32; }
+    List<int64>:unit_starts = raw list_init::<int64>(1i64);
+    drop index_units(@units, @unit_starts);
+    if (unit_starts.count != 4i64 || unit_starts[1i64] != 4i64 || unit_starts[2i64] != 6i64 || unit_starts[3i64] != 8i64) { exit 47i32; }
+    Token:after = raw scan_token("/*\r\n*/1", 0i64);
+    if (!after.line_before || after.lo != 6i64 || after.kind != Kind.Number) { exit 48i32; }
+    if ((raw scan_token("/* */1", 0i64)).line_before) { exit 49i32; }
 
     string:input = "\r\n12+3";
     Token:t = raw scan_token(input, 0i64);

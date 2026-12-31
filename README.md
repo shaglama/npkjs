@@ -5,7 +5,7 @@
 
 **npkjs is an experimental JavaScript engine and command-line runtime written in [Nitpick](https://github.com/alternative-intelligence-cp/nitpick).** The goal is a single static executable for x86-64 Linux that can run a script, start a REPL, load modules and serve HTTP. The parser, bytecode interpreter, garbage collector and event loop will all exercise the Nitpick compiler.
 
-**Status** · The [first milestone](roadmap/steps/01-shell.md) runs small JavaScript arithmetic programs. It accepts decimal integers, unary signs, addition, subtraction, multiplication, parentheses, semicolon-separated expressions and single-argument `console.log`. The engine parses the entire script, verifies its bytecode and executes it without another JavaScript runtime.
+**Status** · The [first milestone](roadmap/steps/01-shell.md) runs small JavaScript arithmetic programs. It accepts comments, a leading hashbang, Unicode whitespace, decimal integers, unary signs, addition, subtraction, multiplication, parentheses, semicolon-separated expressions and single-argument `console.log`. The engine parses the entire script, verifies its bytecode and executes it without another JavaScript runtime.
 
 Variables, strings, functions, modules and async I/O are still ahead. See [progress](roadmap/STATUS.md) and the [implementation plan](roadmap/README.md). Both npkjs and its compiler are experimental. Use trusted inputs.
 

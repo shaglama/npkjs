@@ -4,9 +4,9 @@ The [CI bootstrap](https://github.com/shaglama/npkjs/pull/1) and [plan](https://
 
 ## In progress
 
-Next is **02.03** in [Source and conformance tools](steps/02-source.md). Run `scripts/test.sh`. The external byte decoder and line index already exist in `src/source/lines.npk`. Extend tests across encoding boundaries, BOM, hashbang and line breaks, then introduce the internal code-unit path for unpaired surrogates. Avoid normalizing guest source.
+Next is **02.04** in [Source and conformance tools](steps/02-source.md). Start from `src/source/decode.npk` and `src/syntax/scan.npk`. Replace the ASCII name checks with pinned ID_Start and ID_Continue tables plus ECMAScript additions. Retain the raw spelling and escaped-name distinction. Test the explicit Unicode whitespace set alongside the identifier boundaries. The current scanner already tracks preceding line breaks and skips comments and hashbangs, part of 02.05.
 
-[Milestone 01](https://github.com/shaglama/npkjs/pull/6) passed its hosted gates and three negative controls. [Test262 discovery](../tests/test262/README.md) counts 54,112 test paths, including one without a .js suffix, and 314 fixtures. All 103,972 variants remain pending. Only synthetic outcomes exercise the runner so far.
+[Milestone 01](https://github.com/shaglama/npkjs/pull/6) passed its hosted gates and three negative controls. [Test262 discovery](https://github.com/shaglama/npkjs/pull/10) counts 54,112 test paths, including one without a .js suffix, and 314 fixtures. All 103,972 variants remain pending. Only synthetic outcomes exercise the runner so far.
 
 The VM began using `flt64` ahead of 03.01 after the [optional differential test](../tests/cli/differential.py) exposed lost negative zero. Keep integer bounds until 03.02 replaces formatting and literal conversion. Parsing builds a postorder arena, so lowering stays iterative even on long left-associative expressions.
 
@@ -23,3 +23,4 @@ The VM began using `flt64` ahead of 03.01 after the [optional differential test]
 | 01.07 | `tests/cli/arithmetic.py` | `scripts/test.sh` checks 256 generated trees per build. `python3 tests/cli/differential.py` adds local comparisons with Node. |
 | 02.01 | `tests/test262/baseline.json` | `scripts/test262.sh` rebuilds the manifest and compares its full digest, counts and original .js census. |
 | 02.02 | `tests/test262/check.py` | `scripts/test262.sh` runs synthetic variant, realm, negative phase, timeout, crash and harness checks. |
+| 02.03 | `tests/unit/core.npk` | `scripts/test.sh` checks strict UTF-8, sliced surrogate pairs, UTF-16 columns, hashbangs and line endings in comments. Counting bytes instead failed with exit 11. |
