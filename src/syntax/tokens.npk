@@ -7,7 +7,7 @@ pub enum:Goal = { Div; RegExp; TemplateTail; RegExpOrTemplateTail; HashbangOrReg
 
 #[derive(Copy)]
 pub enum:Kind = {
-    Eof; Number; BigInt; Name; PrivateName; RegExp;
+    Eof; Number; BigInt; Name; PrivateName; RegExp; Quoted;
     NoSubTemplate; TemplateHead; TemplateMiddle; TemplateTail;
     LBrace; RBrace; LParen; RParen; LBracket; RBracket; Dot; Ellipsis; Semi; Comma;
     Less; Greater; LessEq; GreaterEq; Equal; NotEqual; StrictEqual; StrictNotEqual;
@@ -18,7 +18,7 @@ pub enum:Kind = {
     ShiftLeftAssign; ShiftRightAssign; UnsignedShiftRightAssign;
     BitAndAssign; BitOrAssign; BitXorAssign; AndAssign; OrAssign; CoalesceAssign;
     Invalid; Unsupported; OpenComment; LateHashbang; BadStart; BadEscape;
-    OpenRegExp; OpenTemplate;
+    OpenRegExp; OpenTemplate; OpenString;
     BadSeparator; BadBigInt; BadNumberEnd; MissingBaseDigit; MissingExponent;
 };
 
@@ -29,7 +29,7 @@ pub struct:Token = {
     int64:hi;
     // Numeric spelling stays in [lo, hi), including separators and suffix.
     int64:radix;
-    bool:legacy;
+    bool:legacy;  // Leading-zero number or a legacy escape in a string.
     bool:decimal_tail;  // Decimal point or exponent.
     bool:line_before;
     bool:escaped;

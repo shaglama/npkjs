@@ -1,0 +1,86 @@
+mod:strings;
+
+use "../../src/contracts.npk".*;
+use "../../src/source/decode.npk".*;
+use "../../src/syntax/tokens.npk".*;
+use "../../src/syntax/text.npk".*;
+use "../../src/syntax/parse.npk".*;
+
+// Compare ordinary scalar text independently of the literal decoder.
+// Unpaired surrogates are checked as individual units below.
+func:equal_text = bool(Script->:p, int64:lo, int64:hi, string:expected) never fails {
+    int64:i = lo;
+    int64:j = 0i64;
+    while (i < hi && j < expected.len) decreases hi - i {
+        Point:have = raw from_utf16(@p.units, i, hi);
+        Point:want = raw from_utf8(expected, j);
+        if (have.value != want.value) { pass false; }
+        i += have.width;
+        j += want.width;
+    }
+    pass i == hi && j == expected.len;
+};
+
+pub func:check_strings = int32() never fails {
+    Script:q = raw new_script();
+    drop parse_script(@q, "'\\x00\\t\\b\\f\\n\\v\\r\\'\\\"\\\\\\q\\u0061\\u{1f30d}\\uD800x\\u{DFFF}'");
+    if (q.diag.code != OK || q.parts.count != 1i64 || !q.parts[0i64].token.escaped) { pass 100i32; }
+    TextValue:v = q.parts[0i64].value;
+    fixed uint16[17]:expected = [
+        0u16, 9u16, 8u16, 12u16, 10u16, 11u16, 13u16, 39u16, 34u16,
+        92u16, 113u16, 97u16, 55356u16, 57101u16, 55296u16, 120u16, 57343u16
+    ];
+    if (v.cooked_hi - v.cooked_lo != expected.len || v.legacy_at >= 0i64) { pass 101i32; }
+    for (int64:i in 0i64...expected.len) {
+        if (q.units[v.cooked_lo + i] != expected[i]) { pass 102i32; }
+    }
+
+    Script:legacy = raw new_script();
+    drop parse_script(@legacy, "'\\0\\07\\377\\400\\8\\9\\08'");
+    if (legacy.diag.code != OK || !legacy.parts[0i64].token.legacy) { pass 103i32; }
+    TextValue:legacy_text = legacy.parts[0i64].value;
+    fixed uint16[9]:octal = [0u16, 7u16, 255u16, 32u16, 48u16, 56u16, 57u16, 0u16, 56u16];
+    if (legacy_text.legacy_at != 3i64 || legacy_text.cooked_hi - legacy_text.cooked_lo != octal.len) { pass 104i32; }
+    for (int64:i in 0i64...octal.len) {
+        if (legacy.units[legacy_text.cooked_lo + i] != octal[i]) { pass 105i32; }
+    }
+
+    // Two backslashes followed by n cook to a backslash and n, never LF.
+    Script:once = raw new_script();
+    drop parse_script(@once, "`\\\\n`");
+    if (once.diag.code != OK) { pass 106i32; }
+    TextValue:one = once.parts[0i64].value;
+    if (!(raw equal_text(@once, one.raw_lo, one.raw_hi, "\\\\n"))
+        || !(raw equal_text(@once, one.cooked_lo, one.cooked_hi, "\\n"))) { pass 107i32; }
+
+    Script:lines = raw new_script();
+    string:src = "`a\r\nb\rc\\\r\nd\\r\\n\\${x}\\`🌍`";
+    drop parse_script(@lines, src);
+    if (lines.diag.code != OK || lines.parts.count != 1i64) { pass 108i32; }
+    TextPart:line = lines.parts[0i64];
+    if (line.token.hi != src.len || line.token.lo != 0i64) { pass 109i32; }
+    if (!(raw equal_text(@lines, line.value.raw_lo, line.value.raw_hi, "a\nb\nc\\\nd\\r\\n\\${x}\\`🌍"))
+        || !(raw equal_text(@lines, line.value.cooked_lo, line.value.cooked_hi, "a\nb\ncd\r\n${x}`🌍"))) {
+        pass 110i32;
+    }
+    Script:nested = raw new_script();
+    drop parse_script(@nested, "tag`a\\xGG${`i${1}j`}b${2}c\\9`");
+    if (nested.diag.code != OK || nested.parts.count != 5i64) { pass 111i32; }
+    Node:root = nested.nodes[nested.roots[0i64]];
+    if (root.kind != Expr.Text || nested.nodes[root.left].kind != Expr.Reference
+        || root.right != 4i64) { pass 112i32; }
+    TextPart:tail = nested.parts[root.right];
+    TextPart:middle = nested.parts[tail.previous];
+    TextPart:head = nested.parts[middle.previous];
+    if (tail.previous != 3i64 || middle.previous != 0i64 || head.previous != -1i64
+        || nested.nodes[tail.substitution].kind != Expr.Numeric) { pass 113i32; }
+    Node:inner = nested.nodes[middle.substitution];
+    if (inner.kind != Expr.Text || inner.left != -1i64 || inner.right != 2i64
+        || nested.parts[inner.right].previous != 1i64) { pass 114i32; }
+    if (head.value.cooked_lo != -1i64 || head.value.invalid_at != 5i64
+        || tail.value.cooked_lo != -1i64 || tail.value.invalid_at < 0i64
+        || !(raw equal_text(@nested, head.value.raw_lo, head.value.raw_hi, "a\\xGG"))
+        || !(raw equal_text(@nested, middle.value.cooked_lo, middle.value.cooked_hi, "b"))
+        || !(raw equal_text(@nested, tail.value.raw_lo, tail.value.raw_hi, "c\\9"))) { pass 115i32; }
+    pass 0i32;
+};

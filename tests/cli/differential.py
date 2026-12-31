@@ -98,12 +98,72 @@ for stem in ("0", "00", "07", "008", "019", "123", "9_9", ".25", "1.", "1.2e+3",
         numbers.add(stem[:i] + "_" + stem[i:])
     for tail in ("", "0", "2", "9", "A", "n", "N", "e", "E+", "e-3", "e1_2", ".3", "π", r"\u0061"):
         numbers.add(stem + tail)
-numbers = sorted(numbers)
-valid = script_syntax(numbers)
+
+
+def compare_syntax(label, sources):
+    sources = sorted(sources)
+    valid = script_syntax(sources)
+    for binary in BINARIES:
+        for source, accepted in zip(sources, valid, strict=True):
+            result = subprocess.run([binary, "--check", "-"], input=source.encode(), capture_output=True, timeout=5)
+            diagnostic_ok = result.stderr == b"" if accepted else b"SyntaxError:" in result.stderr
+            if result.stdout or result.returncode != (0 if accepted else 1) or not diagnostic_ok:
+                raise AssertionError((binary, source, accepted, result))
+        print(binary, len(sources), label, "syntax classifications agree")
+
+
+compare_syntax("numeric", numbers)
+
+# An invalid escape can be accepted in a tagged template and rejected in
+# an untagged one. Test exactly the same spelling in each grammar position.
+texts = set()
+for body in ("", "🌍", "\\", r"\\", r"\\n", r"\'", r'\"', r"\`", r"\${x}", r"\q", r"\🌍",
+             r"\0", r"\009", r"\09", r"\1", r"\377", r"\400", r"\777", r"\8", r"\9",
+             r"\x00", r"\x0", r"\xZ", r"\u1234", r"\u12", r"\u{}", r"\uD800", r"\u{DFFF}",
+             r"\u{10FFFF}", r"\u{110000}", r"\u{FFFFFFFFFFFF}", r"\u{00001F30D}",
+             "\n", "\r", "\r\n", "\u2028", "\u2029", "\\\n", "\\\r\n", "\\\u2028"):
+    for start, stop in (("'", "'"), ('"', '"'), ("'use strict';'", "'"), ("`", "`"),
+                        ("tag`", "`"), ("`${1}", "${2}`"), ("tag`${1}", "${2}`")):
+        texts.add(start + body + stop)
+texts.update(("`${`a${2}`}`", "tag`${`\\8`}`", "`${tag`\\8`}`", "`${}`",
+              "`${1", "`${1}abc", "`${1/*}*/+2}`", "`\\\\${2}`", "tag`a``b`"))
+compare_syntax("string and template", texts)
+
+# Inspect actual code units, including the difference between empty text and
+# an absent cooked value. The reference runs only these generated literals.
+text_rng = random.Random(207)
+pieces = [r"\\", r"\n", r"\b", r"\t", r"\f", r"\v", r"\r", r"\x00", r"\xFF",
+          r"\uD800", r"\u{dfff}", r"\uD801\uDC00", r"\u{00001f30d}", r"\u{10ffff}", r"\u{0}",
+          r"\0", r"\08", r"\7", r"\8", r"\9", r"\37", r"\400", r"\377", r"\?", r"\🌍", r"\\n",
+          "🌍", "x", "2", "\u2028", "\u2029", "\\\n", "\\\r\n", "\\\u2028", "\\\u2029"]
+
+
+def literal_bodies(pool):
+    return ["".join(text_rng.choices(pool, k=text_rng.randrange(12))) for _ in range(600)]
+
+
+snippets = ["'" + body + "'" for body in literal_bodies(pieces)]
+template_pieces = pieces + [r"\xZ", r"\u{110000}", r"\uF", r"\${", r"\`", "\r\n", "\r", "\n"]
+snippets.extend("tag`" + body + "`" for body in literal_bodies(template_pieces))
+text_reference = r"""
+const { Script } = require('node:vm');
+const snippets = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const units = s => s === undefined ? null : Array.from({length: s.length}, (_, i) => s.charCodeAt(i));
+const program = new Script('[' + snippets.join(',') + ']');
+const values = program.runInNewContext({
+    tag: args => [units(args.raw[0]), units(args[0])]
+}, {timeout: 2000});
+console.log(JSON.stringify(values.map((v, i) => typeof v === 'string'
+    ? [units(snippets[i].slice(1, -1).replace(/\r\n?/g, '\n')), units(v)] : v)));
+"""
+expected_parts = json.loads(subprocess.check_output(
+    ["node", "-e", text_reference], input=json.dumps(snippets).encode(), timeout=10))
 for binary in BINARIES:
-    for source, accepted in zip(numbers, valid, strict=True):
-        result = subprocess.run([binary, "--check", "-"], input=source.encode(), capture_output=True, timeout=5)
-        diagnostic_ok = result.stderr == b"" if accepted else b"SyntaxError:" in result.stderr
-        if result.stdout or result.returncode != (0 if accepted else 1) or not diagnostic_ok:
-            raise AssertionError((binary, source, accepted, result))
-    print(binary, len(numbers), "numeric syntax classifications agree")
+    mode = binary.parent.name
+    subprocess.run(["scripts/build.sh", "-" + mode, "tests/unit/textprobe.npk"], check=True, timeout=120)
+    output = subprocess.check_output(
+        [binary.with_name("textprobe")], input=";".join(snippets).encode(), timeout=10)
+    for snippet, want, line in zip(snippets, expected_parts, output.splitlines(), strict=True):
+        if json.loads(line) != want:
+            raise AssertionError((mode, snippet, want, line))
+    print(mode, len(snippets), "raw and cooked UTF-16 values agree")

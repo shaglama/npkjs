@@ -31,24 +31,46 @@ pub func:regexp_literal = Token(string:s, int64:lo) never fails {
     pass raw token(Kind.OpenRegExp, lo, i);
 };
 
+// CR and LF require a continuation in quoted strings. Literal LS and PS
+// are allowed. Decoding and validation use the delimited source span.
+pub func:quoted_literal = Token(string:s, int64:lo) never fails {
+    Token:t = raw token(Kind.Quoted, lo, lo);
+    int64:i = lo + 1i64;
+    while (i < s.len) decreases s.len - i {
+        uint8:b = s.ptr[i];
+        if (b == 10u8 || b == 13u8) { break; }
+        i += 1i64;
+        if (b == s.ptr[lo]) { t.hi = i; pass t; }
+        if (b == 92u8 && i < s.len) {
+            t.escaped = true;
+            if (s.ptr[i] == 13u8 && i + 1i64 < s.len && s.ptr[i + 1i64] == 10u8) { i += 1i64; }
+            i += 1i64;
+        }
+    }
+    pass raw token(Kind.OpenString, lo, i);
+};
+
 // A backtick starts a template. A right brace resumes one only when the
 // parser requests it. Keep the raw span even for invalid cooked escapes.
 pub func:template_chunk = Token(string:s, int64:lo) never fails {
     bool:first = s.ptr[lo] == 96u8;
+    Token:t = raw token(Kind.NoSubTemplate, lo, lo);
     int64:i = lo + 1i64;
     while (i < s.len) decreases s.len - i {
         uint8:b = s.ptr[i];
         i += 1i64;
         // Only ASCII bytes delimit chunks, so an escaped byte is enough
         // to suppress a delimiter. UTF-8 continuation bytes cannot match.
-        if (b == 92u8 && i < s.len) { i += 1i64; continue; }
+        if (b == 92u8 && i < s.len) { t.escaped = true; i += 1i64; continue; }
         if (b == 96u8) {
-            Kind:k = is (first) : Kind.NoSubTemplate : Kind.TemplateTail;
-            pass raw token(k, lo, i);
+            t.kind = is (first) : Kind.NoSubTemplate : Kind.TemplateTail;
+            t.hi = i;
+            pass t;
         }
         if (b == 36u8 && i < s.len && s.ptr[i] == 123u8) {
-            Kind:k = is (first) : Kind.TemplateHead : Kind.TemplateMiddle;
-            pass raw token(k, lo, i + 1i64);
+            t.kind = is (first) : Kind.TemplateHead : Kind.TemplateMiddle;
+            t.hi = i + 1i64;
+            pass t;
         }
     }
     pass raw token(Kind.OpenTemplate, lo, s.len);

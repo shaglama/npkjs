@@ -6,6 +6,7 @@ use "../../src/source/decode.npk".*;
 use "./identifiers.npk".*;
 use "./lexical.npk".*;
 use "./numbers.npk".*;
+use "./strings.npk".*;
 use "../../src/syntax/tokens.npk".*;
 use "../../src/syntax/scan.npk".*;
 use "../../src/syntax/parse.npk".*;
@@ -20,6 +21,8 @@ func:main = int32(cstring[]:_~argv) {
     if (lex != 0i32) { exit lex; }
     int32:numbers = raw check_numbers();
     if (numbers != 0i32) { exit numbers; }
+    int32:strings = raw check_strings();
+    if (strings != 0i32) { exit strings; }
     // Neither a CRLF nor an astral character advances the column by its byte length.
     string:s = "a\r\n🌍\r1";
     List<int64>:starts = raw list_init::<int64>(1i64);

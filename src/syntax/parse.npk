@@ -2,10 +2,11 @@ mod:parse;
 
 use "../contracts.npk".*;
 use "./tokens.npk".*;
+use "./text.npk".*;
 use "./scan.npk".*;
 
 #[derive(Copy)]
-pub enum:Expr = { Numeric; Positive; Negative; Add; Sub; Mul; Log; };
+pub enum:Expr = { Numeric; Text; Reference; Positive; Negative; Add; Sub; Mul; Log; };
 
 #[derive(Copy)]
 pub struct:Node = {
@@ -15,17 +16,32 @@ pub struct:Node = {
     int64:right;
 };
 
+// A Text node has an optional tag expression in left and the last part
+// in right. Index links keep nested substitutions independent of one another.
+#[derive(Copy)]
+pub struct:TextPart = {
+    Token:token;
+    TextValue:value;
+    int64:previous;
+    int64:substitution;
+};
+
 pub struct:Script = {
     Token:look;
+    bool:strict;
     List<Node>:nodes;
     List<int64>:roots;
+    List<TextPart>:parts;
+    List<uint16>:units;
     Diagnostic:diag;
 };
 
 pub func:new_script = Script() never fails {
     pass Script{
         look: raw token(Kind.Eof, 0i64, 0i64),
+        strict: false,
         nodes: raw list_init::<Node>(32i64), roots: raw list_init::<int64>(8i64),
+        parts: raw list_init::<TextPart>(4i64), units: raw list_init::<uint16>(16i64),
         diag: raw no_error()
     };
 };
@@ -39,6 +55,7 @@ func:advance = NIL(Script->:p, string:s, Goal:goal) never fails {
     if (t.kind == Kind.MissingBaseDigit) { drop diagnose(@p.diag, SYNTAX, t.lo, "expected digit after base prefix"); }
     if (t.kind == Kind.MissingExponent) { drop diagnose(@p.diag, SYNTAX, t.lo, "expected exponent digits"); }
     if (t.kind == Kind.OpenRegExp) { drop diagnose(@p.diag, SYNTAX, t.lo, "unterminated regular expression"); }
+    if (t.kind == Kind.OpenString) { drop diagnose(@p.diag, SYNTAX, t.lo, "unterminated string literal"); }
     if (t.kind == Kind.OpenTemplate) { drop diagnose(@p.diag, SYNTAX, t.lo, "unterminated template literal"); }
     if (t.kind == Kind.BadStart) { drop diagnose(@p.diag, SYNTAX, t.lo, "invalid identifier start"); }
     if (t.kind == Kind.BadEscape) { drop diagnose(@p.diag, SYNTAX, t.lo, "invalid identifier escape"); }
@@ -49,6 +66,8 @@ func:advance = NIL(Script->:p, string:s, Goal:goal) never fails {
     // explicitly. A recognized operator must never run as its shorter prefix.
     Kind:k = t.kind;
     if (p.diag.code == OK && k != Kind.Eof && k != Kind.Number && k != Kind.BigInt && k != Kind.Name
+        && k != Kind.Quoted && k != Kind.NoSubTemplate && k != Kind.TemplateHead
+        && k != Kind.TemplateMiddle && k != Kind.TemplateTail
         && k != Kind.Plus && k != Kind.Minus && k != Kind.Star && k != Kind.Dot
         && k != Kind.LParen && k != Kind.RParen && k != Kind.Semi) {
         drop diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token");
@@ -96,9 +115,46 @@ func:precedence = int64(Kind:k) never fails {
     pass 0i64;
 };
 
-// Nesting counts prefix operators, parentheses and calls. Binary recursion
-// strictly increases the minimum precedence, so it adds at most two levels.
-func:expression = int64(Script->:p, string:s, int64:minimum, int64:depth) never fails {
+func:template_start = bool(Kind:k) never fails {
+    pass k == Kind.NoSubTemplate || k == Kind.TemplateHead;
+};
+
+// Each iteration consumes a chunk and, unless it is the last one, an
+// expression. The caller supplies the goal for the token after the literal.
+func:text_literal = int64(Script->:p, string:s, int64:tag, int64:depth, Goal:after) never fails {
+    Token:first = p.look;
+    int64:previous = -1i64;
+    int64:sub = -1i64;
+    while (p.diag.code == OK) decreases s.len - p.look.lo {
+        Token:t = p.look;
+        TextValue:v = raw decode_text(s, t, @p.units);
+        if (v.invalid_at >= 0i64 && tag < 0i64) {
+            string:message = is (t.kind == Kind.Quoted) : "invalid string escape" : "invalid template escape";
+            drop diagnose(@p.diag, SYNTAX, v.invalid_at, message);
+            pass -1i64;
+        }
+        if (v.legacy_at >= 0i64) { t.legacy = true; first.legacy = true; }
+        int64:id = p.parts.count;
+        drop list_push(@p.parts, TextPart{ token: t, value: v, previous: previous, substitution: sub });
+        if (t.kind != Kind.TemplateHead && t.kind != Kind.TemplateMiddle) {
+            drop advance(p, s, after);
+            pass raw node(p, Expr.Text, first, tag, id);
+        }
+        previous = id;
+        drop advance(p, s, Goal.RegExpOrTemplateTail);
+        sub = raw expression(p, s, 1i64, depth + 1i64, Goal.TemplateTail);
+        if (p.diag.code != OK) { pass -1i64; }
+        if (p.look.kind != Kind.TemplateMiddle && p.look.kind != Kind.TemplateTail) {
+            drop diagnose(@p.diag, SYNTAX, p.look.lo, "expected '}' in template");
+            pass -1i64;
+        }
+    }
+    pass -1i64;
+};
+
+// Prefix operators, grouping, calls and template substitutions contribute
+// to nesting. Binary recursion strictly increases the minimum precedence.
+func:expression = int64(Script->:p, string:s, int64:minimum, int64:depth, Goal:after) never fails {
     if (p.diag.code != OK) { pass -1i64; }
     Token:t = p.look;
     if (depth > MAX_DEPTH) {
@@ -108,28 +164,29 @@ func:expression = int64(Script->:p, string:s, int64:minimum, int64:depth) never 
     int64:left = -1i64;
     if (t.kind == Kind.Number || t.kind == Kind.BigInt) {
         left = raw node(p, Expr.Numeric, t, -1i64, -1i64);
-        drop advance(p, s, Goal.Div);
+        drop advance(p, s, after);
+    } else if (t.kind == Kind.Quoted || raw template_start(t.kind)) {
+        left = raw text_literal(p, s, -1i64, depth, after);
     } else if (t.kind == Kind.Plus || t.kind == Kind.Minus) {
         drop advance(p, s, Goal.RegExp);
-        int64:child = raw expression(p, s, 3i64, depth + 1i64);
+        int64:child = raw expression(p, s, 3i64, depth + 1i64, after);
         if (p.diag.code != OK) { pass -1i64; }
         Expr:kind = is (t.kind == Kind.Plus) : Expr.Positive : Expr.Negative;
         left = raw node(p, kind, t, child, -1i64);
-    } else if (t.kind == Kind.LParen || t.kind == Kind.Name) {
-        if (t.kind == Kind.Name) {
-            string:name = raw name_value(s, t);
-            if (t.escaped && raw always_reserved(name)) {
-                drop diagnose(@p.diag, SYNTAX, t.lo, "escaped reserved word");
-                pass -1i64;
-            }
-            // Scan the boundary before reporting an unimplemented reference.
-            // An invalid next character has its own lexical diagnostic.
+    } else if (t.kind == Kind.LParen) {
+        drop advance(p, s, Goal.RegExp);
+        left = raw expression(p, s, 1i64, depth + 1i64, Goal.Div);
+        if (!(raw expect(p, s, Kind.RParen, after, "expected ')'"))) { pass -1i64; }
+    } else if (t.kind == Kind.Name) {
+        string:name = raw name_value(s, t);
+        if (raw always_reserved(name)) {
+            if (t.escaped) { drop diagnose(@p.diag, SYNTAX, t.lo, "escaped reserved word"); }
+            else { drop diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token"); }
+            pass -1i64;
+        }
+        drop advance(p, s, after);
+        if (string_equals(name, "console") && p.look.kind == Kind.Dot) {
             drop advance(p, s, Goal.Div);
-            if (!string_equals(name, "console")) {
-                drop diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token");
-                pass -1i64;
-            }
-            if (!(raw expect(p, s, Kind.Dot, Goal.Div, "expected '.' after console"))) { pass -1i64; }
             Token:property = p.look;
             if (!(raw expect(p, s, Kind.Name, Goal.Div, "expected log"))) { pass -1i64; }
             if (!string_equals(raw name_value(s, property), "log")) {
@@ -137,17 +194,29 @@ func:expression = int64(Script->:p, string:s, int64:minimum, int64:depth) never 
                 pass -1i64;
             }
             if (!(raw expect(p, s, Kind.LParen, Goal.RegExp, "expected '(' after log"))) { pass -1i64; }
-        } else { drop advance(p, s, Goal.RegExp); }
-        left = raw expression(p, s, 1i64, depth + 1i64);
-        if (!(raw expect(p, s, Kind.RParen, Goal.Div, "expected ')'"))) { pass -1i64; }
-        if (t.kind == Kind.Name) { left = raw node(p, Expr.Log, t, left, -1i64); }
+            int64:arg = raw expression(p, s, 1i64, depth + 1i64, Goal.Div);
+            if (!(raw expect(p, s, Kind.RParen, after, "expected ')'"))) { pass -1i64; }
+            left = raw node(p, Expr.Log, t, arg, -1i64);
+        } else {
+            // Bare references can be tags and substitution expressions.
+            // General calls, members and declarations await their grammar.
+            if (p.look.kind == Kind.Name || p.look.kind == Kind.LParen || p.look.kind == Kind.Dot) {
+                drop diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token");
+                pass -1i64;
+            }
+            left = raw node(p, Expr.Reference, t, -1i64, -1i64);
+        }
     } else {
         drop diagnose(@p.diag, SYNTAX, t.lo, "expected expression");
         pass -1i64;
     }
-    // Every turn consumes a binary operator and its right operand.
+    // Each turn consumes a tagged template or a binary operator and operand.
     while (p.diag.code == OK) unbounded {
         Token:op = p.look;
+        if (raw template_start(op.kind)) {
+            left = raw text_literal(p, s, left, depth, after);
+            continue;
+        }
         if (op.kind == Kind.Dot) {
             // In 1..x the second dot starts a member expression.
             drop advance(p, s, Goal.Div);
@@ -158,7 +227,7 @@ func:expression = int64(Script->:p, string:s, int64:minimum, int64:depth) never 
         int64:prec = raw precedence(op.kind);
         if (prec < minimum) { break; }
         drop advance(p, s, Goal.RegExp);
-        int64:right = raw expression(p, s, prec + 1i64, depth);
+        int64:right = raw expression(p, s, prec + 1i64, depth, after);
         if (p.diag.code != OK) { pass -1i64; }
         Expr:binary = Expr.Add;
         if (op.kind == Kind.Minus) { binary = Expr.Sub; }
@@ -168,18 +237,62 @@ func:expression = int64(Script->:p, string:s, int64:minimum, int64:depth) never 
     pass left;
 };
 
+func:strict_reserved = bool(string:w) never fails {
+    pass string_equals(w, "implements") || string_equals(w, "interface")
+        || string_equals(w, "let") || string_equals(w, "package")
+        || string_equals(w, "private") || string_equals(w, "protected")
+        || string_equals(w, "public") || string_equals(w, "static") || string_equals(w, "yield");
+};
+
+// Check the whole script, including directives preceding "use strict".
+// Function bodies will need their own scope when statement parsing lands.
+func:strict_script = NIL(Script->:p, string:s) never fails {
+    for (int64:i in 0i64...p.nodes.count) {
+        Node:n = p.nodes[i];
+        if (n.kind == Expr.Numeric && n.token.legacy) {
+            drop diagnose(@p.diag, SYNTAX, n.token.lo, "legacy number in strict mode");
+        }
+        if (n.kind == Expr.Text && n.token.legacy) {
+            int64:at = p.parts[n.right].value.legacy_at;
+            drop diagnose(@p.diag, SYNTAX, at, "legacy escape in strict mode");
+        }
+        if (n.kind == Expr.Reference && raw strict_reserved(raw name_value(s, n.token))) {
+            drop diagnose(@p.diag, SYNTAX, n.token.lo, "reserved identifier in strict mode");
+        }
+        if (p.diag.code != OK) { break; }
+    }
+    pass NIL;
+};
+
 pub func:parse_script = NIL(Script->:p, string:s) never fails {
     drop advance(p, s, Goal.HashbangOrRegExp);
+    bool:prologue = true;
     // Empty statements preserve the most recent non-empty completion.
     while (p.diag.code == OK && p.look.kind != Kind.Eof) decreases s.len - p.look.lo {
-        if (p.look.kind == Kind.Semi) { drop advance(p, s, Goal.RegExp); continue; }
-        int64:root = raw expression(p, s, 1i64, 0i64);
+        if (p.look.kind == Kind.Semi) {
+            prologue = false;
+            drop advance(p, s, Goal.RegExp);
+            continue;
+        }
+        Token:first = p.look;
+        int64:root = raw expression(p, s, 1i64, 0i64, Goal.Div);
         if (p.diag.code != OK) { break; }
         drop list_push(@p.roots, root);
         if (p.look.kind != Kind.Eof && p.look.kind != Kind.Semi) {
             drop diagnose(@p.diag, SYNTAX, p.look.lo, "expected ';' between statements");
             break;
         }
+        // A directive is a bare quoted expression. Parentheses end the
+        // prologue, and an escaped spelling cannot activate strict mode.
+        if (prologue && first.kind == Kind.Quoted && p.nodes[root].kind == Expr.Text
+            && p.nodes[root].token.lo == first.lo) {
+            if (!first.escaped && first.hi - first.lo == 12i64) {
+                string:body = string_slice(s, first.lo + 1i64, first.hi - 1i64) ?| "";
+                if (string_equals(body, "use strict")) { p.strict = true; }
+            }
+        } else { prologue = false; }
+        if (p.look.kind == Kind.Semi) { drop advance(p, s, Goal.RegExp); }
     }
+    if (p.strict && p.diag.code == OK) { drop strict_script(p, s); }
     pass NIL;
 };

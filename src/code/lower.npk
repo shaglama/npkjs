@@ -51,6 +51,17 @@ pub func:lower_script = NIL(Script->:p, Chunk->:c, string:s) never fails {
         else if (n.kind == Expr.Add) { op = Op.Add; }
         else if (n.kind == Expr.Sub) { op = Op.Sub; }
         else if (n.kind == Expr.Log) { op = Op.Log; arg = 1i64; }
+        else if (n.kind == Expr.Text) {
+            string:message = is (t.kind == Kind.Quoted) : "unsupported string literal" : "unsupported template literal";
+            drop diagnose(@p.diag, UNSUPPORTED, t.lo, message);
+            pass NIL;
+        } else if (n.kind == Expr.Reference) {
+            drop diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token");
+            pass NIL;
+        } else {
+            drop diagnose(@p.diag, INTERNAL, t.lo, "unhandled expression");
+            pass NIL;
+        }
         drop emit(c, op, arg, t.lo, t.hi);
         if (i == p.roots[statement]) {
             statement += 1i64;
