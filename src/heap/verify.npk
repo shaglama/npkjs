@@ -108,7 +108,11 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
                 pass false;
             }
             int64:parent = raw context_layout(h, ctx.links[0i64]);
-            if (parent < -1i64 || parent >= ctx.layout) { pass false; }
+            if (ctx.outer_owner == 0i32) {
+                if (parent < -1i64 || parent >= (ctx.layout => int64)) { pass false; }
+            } else if (ctx.outer_owner < 0i32 || ctx.outer_owner >= h.last_code || ctx.layout != 0i32 || parent < 0i64) {
+                pass false;
+            }
             for (int64:j in 1i64...ctx.links.count) {
                 if (ctx.links[j].kind != ValueKind.Captured || !(raw valid_value(h, ctx.links[j]))) { pass false; }
             }

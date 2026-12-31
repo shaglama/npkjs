@@ -1,0 +1,181 @@
+mod:lookup;
+
+use "../contracts.npk".*;
+use "../work.npk".*;
+use "../code/chunk.npk".*;
+use "../code/program.npk".*;
+use "../source/lines.npk".*;
+use "../source/view.npk".*;
+use "../syntax/scan.npk".*;
+use "../syntax/tokens.npk".*;
+use "../heap/slots.npk".*;
+use "../resolve/layout.npk".*;
+use "../value/value.npk".*;
+use "./elements.npk".*;
+use "./environment.npk".*;
+
+// A saved target may span compilation of the RHS. Keep registry
+// indices and rooted handles here, never a pointer into a code unit.
+#[derive(Copy)]
+pub struct:Located = { int64:code_index; Reference:ref; };
+
+#[derive(Copy)]
+pub enum:Target = { Name(Located); Element(ElementRef); WithLength(Value); Unresolvable; };
+
+pub func:find_code = int64(Dispatch->:code, int64:active, int32:owner) never fails {
+    if ((raw view_code(code, active)).chunk.plan.owner == owner) { pass active; }
+    // IDs increase in publication order. Failed compilations leave gaps.
+    int64:lo = 0i64;
+    int64:hi = raw code_count(code);
+    while (lo < hi) decreases hi - lo {
+        int64:mid = (lo + hi) / 2i64;
+        int32:id = (raw view_code(code, mid)).chunk.plan.owner;
+        if (id == owner) { pass mid; }
+        if (id < owner) { lo = mid + 1i64; }
+        else { hi = mid; }
+    }
+    pass -1i64;
+};
+
+// A write to a spelling absent from the entry plan promotes the
+// fallback cell, leaving the rest of the activation collectible. Each
+// name points into a retained source. The parallel realm root is at i+1.
+#[derive(Copy)]
+pub struct:AddedName = { int64:source; int64:hash; Token:token; };
+
+func:added_target = Target(Heap->:h, List<Source>->:sources, List<AddedName>->:added, List<Value>->:roots,
+    int64:origin, Located:local, Binding:b, string:w, int64:hash, Instruction:ins, Diagnostic->:d) never fails {
+    if (b.kind != BindingKind.Implicit && b.kind != BindingKind.GlobalThis) { pass Target.Name(local); }
+    for (int64:i in 0i64...added.count) {
+        AddedName:a = (<-added)[i];
+        if (!(raw charge_work(@h.work, 1i64))) {
+            drop diagnose(d, LIMIT_ERROR, ins.lo, "work limit exceeded");
+            pass Target.Name(local);
+        }
+        if (a.hash != hash) { continue; }
+        if (!(raw charge_work(@h.work, a.token.hi - a.token.lo))) {
+            drop diagnose(d, LIMIT_ERROR, ins.lo, "work limit exceeded");
+            pass Target.Name(local);
+        }
+        SourceView:s = raw source_view(@(<-sources)[a.source]);
+        if (string_equals(w, raw name_value(@s, a.token))) {
+            local.ref.context = (<-roots)[i + 1i64].handle;
+            pass Target.Name(local);
+        }
+    }
+    // Resolve the target once, before evaluating the RHS. An implicit
+    // slot remains absent until a successful sloppy assignment.
+    if (ins.op == Op.Target && (!local.ref.strict || b.kind == BindingKind.GlobalThis)) {
+        Value:ctx = (raw reference_value(ValueKind.Context, local.ref.context)) ?? EMPTY_COMPLETION;
+        Value:cell = raw context_link(h, ctx, b.cell + 1i64);
+        if (cell.kind != ValueKind.Captured || roots.count != added.count + 1i64) {
+            drop diagnose(d, INTERNAL, ins.lo, "invalid eval global");
+            pass Target.Name(local);
+        }
+        drop list_push(roots, cell);
+        drop list_push(added, AddedName{ source: origin, hash: hash, token: b.token });
+    }
+    pass Target.Name(local);
+};
+
+// Start at the free name's captured global slot. Link zero there
+// crosses to an older code unit. Within a unit each hop must follow
+// the verified lexical parent, including after the defining call exits.
+func:outer_target = Target(Heap->:h, Dispatch->:code, Located:local, Binding:b, Diagnostic->:d,
+    Instruction:ins, List<AddedName>->:added, List<Value>->:roots) never fails {
+    int64:at = ins.lo;
+    Target:miss = Target.Name(local);
+    if (code.program == NIL || local.code_index <= 0i64) {
+        drop diagnose(d, INTERNAL, at, "missing eval environment");
+        pass miss;
+    }
+    Registry->:table = code.program ??! Unreachable;
+    List<Source>->:sources = table.sources;
+    int64:code_index = local.code_index;
+    int32:owner = (raw view_code(code, code_index)).chunk.plan.owner;
+    int64:origin = raw source_index(sources, owner);
+    if (origin < 0i64) {
+        drop diagnose(d, INTERNAL, at, "missing eval source");
+        pass miss;
+    }
+    if (!(raw charge_work(@h.work, b.token.hi - b.token.lo))) {
+        drop diagnose(d, LIMIT_ERROR, at, "work limit exceeded");
+        pass miss;
+    }
+    string:w;
+    {
+        SourceView:input = raw source_view(@(<-sources)[origin]);
+        w = raw binding_name(@input, b);
+    }
+    int64:hash = raw name_hash(w);
+    Value:ctx = (raw reference_value(ValueKind.Context, local.ref.context)) ?? EMPTY_COMPLETION;
+    while (code_index > 0i64) decreases code_index {
+        int32:parent = raw context_owner(h, ctx);
+        int64:index = raw find_code(code, code_index, parent);
+        if (index < 0i64 || index >= code_index) { break; }
+        code_index = index;
+        Chunk->:chunk = (raw view_code(code, code_index)).chunk;
+        Plan->:q = @chunk.plan;
+        int64:source = raw source_index(sources, parent);
+        if (source < 0i64 || q.index.count == 0i64) { break; }
+        SourceView:s = raw source_view(@(<-sources)[source]);
+        ctx = raw context_link(h, ctx, 0i64);
+        int64:layout = raw context_layout(h, ctx);
+        while (layout >= GLOBAL_OBJECT && layout < q.scopes.count) decreases layout {
+            int64:k = (raw probe_binding(q, @s, layout, w, hash, @h.work)) ?? -1i64;
+            if (k < 0i64) {
+                drop diagnose(d, LIMIT_ERROR, at, "work limit exceeded");
+                pass miss;
+            }
+            int64:id = q.index[k];
+            if (id >= 0i64) {
+                Reference:r = Reference{ record: -1i64, binding: id, strict: local.ref.strict, context: ctx.handle };
+                pass Target.Name(Located{ code_index: code_index, ref: r });
+            }
+            if (q.scopes[layout].kind == RecordKind.With) {
+                Value:base = raw with_property(h, ctx, b.with_key, d, at);
+                if (base.kind != ValueKind.Undefined) { pass Target.WithLength(base); }
+            }
+            if (layout == GLOBAL_OBJECT) {
+                if (!q.eval_code) {
+                    pass raw added_target(h, sources, added, roots, origin, local, b, w, hash, ins, d);
+                }
+                break;
+            }
+            ctx = raw context_link(h, ctx, 0i64);
+            int64:next = raw context_layout(h, ctx);
+            if (next >= layout || next != q.scopes[layout].outer) { break; }
+            layout = next;
+        }
+        if (layout != GLOBAL_OBJECT) { break; }
+    }
+    drop diagnose(d, INTERNAL, at, "invalid eval environment");
+    pass miss;
+};
+
+// Like a captured name, a selected with property stays rooted through
+// the active lexical context, including during calls on the RHS.
+pub func:name_target = Target(Heap->:h, Dispatch->:code, int64:active, Plan->:q, Instruction:ins,
+    List<AddedName>->:added, List<Value>->:roots, Diagnostic->:d) never fails {
+    Value:base = raw with_base(h, q, ins.operand, d, ins.lo);
+    if (base.kind != ValueKind.Undefined) { pass Target.WithLength(base); }
+    Located:local = Located{ code_index: active, ref: raw resolve_binding(h, q, ins.operand) };
+    Binding:b = q.bindings[ins.operand];
+    Target:target = Target.Name(local);
+    if (raw free_eval_name(q, b)) { target = raw outer_target(h, code, local, b, d, ins, added, roots); }
+    // A nested call on the RHS may create a missing global. A strict
+    // assignment must still fail when it puts the value, after the RHS.
+    if (d.code == OK && ins.op == Op.Target && local.ref.strict && b.kind == BindingKind.Implicit) {
+        pick (target) {
+            (Target.Name(name)) {
+                Chunk->:owner = (raw view_code(code, name.code_index)).chunk;
+                if (owner.plan.bindings[name.ref.binding].kind == BindingKind.Implicit
+                    && (raw read_reference(h, @owner.plan, name.ref, false)).status == ValueStatus.ReferenceError) {
+                    pass Target.Unresolvable;
+                }
+            },
+            (*) {}
+        }
+    }
+    pass target;
+};

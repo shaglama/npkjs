@@ -64,6 +64,23 @@ func:growth = int32(bool:stress) never fails {
     pass 0i32;
 };
 
+// Each call through the escaped arrow resolves its write before
+// compiling another RHS. The original x must remain live through both
+// registry growth and a source-only entry for the failed parse.
+func:lookup = int32(bool:stress) never fails {
+    Program:p = (raw new_program(131072i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    string:s = "let x=2;function make(x){return eval('()=>x+=eval(\"(0,eval)(src)\")')}"
+        + "let src='x',g=make(0);try{eval(')')}catch{}"
+        + "for(let i=0;i<20;i++){if(g()!==2*(i+1))throw 0}g()";
+    if (!(raw entry(@p, s, @d))) { pass 15i32; }
+    Value:v = raw execute_shell(@p, false, @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64
+        || p.sources.count != 45i64 || p.code.units.count != 44i64 || !(raw clean(@p))) { pass 16i32; }
+    pass 0i32;
+};
+
 struct:Cost = { int64:work; int64:requests; int64:bytes; };
 
 // Measure a successful run, then refuse each allocation, work charge
@@ -73,7 +90,7 @@ func:retry = int32(bool:stress, Cost->:cost, int64:budget, int64:refusal, int64:
     Program:p = (raw limited_program(65536i64, space)) ??! Unreachable;
     p.heap.alloc.stress = stress;
     Diagnostic:d = raw no_error();
-    string:s = "function f(...a){return a}let a=f(function(){return eval('let n=2;()=>this[1]+n',0)},40);a[0]()()";
+    string:s = "function f(...a){return a}let a=f(function(n){return eval('added=n;()=>this[1]+added',0)},40);a[0](2)()";
     if (!(raw entry(@p, s, @d))) { pass 7i32; }
     int64:start = p.heap.alloc.requests;
     int64:before = p.code.used;
@@ -113,6 +130,8 @@ pub func:check_eval_source = int32() never fails {
         int32:status = raw policy(stress);
         if (status != 0i32) { pass status; }
         status = raw growth(stress);
+        if (status != 0i32) { pass status; }
+        status = raw lookup(stress);
         if (status != 0i32) { pass status; }
         status = raw retry(stress, @cost, DEFAULT_WORK_LIMIT, 0i64, DEFAULT_CODE_BYTES);
         if (status != 0i32) { pass status; }

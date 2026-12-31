@@ -13,9 +13,13 @@ use "../heap/allocate.npk".*;
 // A record with a lexical context keeps it in one extra, traced slot.
 // Plain script and block records keep their existing size and costs.
 // Never use an active caller's layout as proof of lexical ancestry.
-func:current_context = Value(Heap->:h, Plan->:q) never fails {
-    int64:top = h.records.count - 1i64;
-    if (top < 0i64) { pass UNDEFINED; }
+pub func:current_context = Value(Heap->:h, Plan->:q) never fails {
+    if (h.records.count == 0i64) { pass UNDEFINED; }
+    pass raw record_context(h, q, h.records.count - 1i64);
+};
+
+pub func:record_context = Value(Heap->:h, Plan->:q, int64:top) never fails {
+    if (top < 0i64 || top >= h.records.count) { pass EMPTY_COMPLETION; }
     int64:id = h.records[top].layout;
     if (id < 0i64 || id >= q.scopes.count) { pass EMPTY_COMPLETION; }
     Layout:l = q.scopes[id];
@@ -46,10 +50,15 @@ func:store_slot = NIL(Heap->:h, int64:record, int64:slot, int64:cell, Value:v) n
     pass NIL;
 };
 
-func:open_record = ValueStatus(Heap->:h, RootViews:views, Plan->:q, int64:id, Value:outer) never fails {
+func:open_record = ValueStatus(Heap->:h, RootViews:views, Plan->:q, int64:id, Value:outer, int32:outer_owner) never fails {
     Layout:l = q.scopes[id];
     if (l.cells < 0i64 || l.cells > l.count || l.count > 4294967294i64
-        || l.outer < -1i64 || (raw context_layout(h, outer)) != l.outer) { pass ValueStatus.Invalid; }
+        || l.outer < -1i64) { pass ValueStatus.Invalid; }
+    if (outer_owner == 0i32) {
+        if ((raw context_layout(h, outer)) != l.outer) { pass ValueStatus.Invalid; }
+    } else if (!q.eval_code || id != GLOBAL_OBJECT || l.cells == 0i64 || outer_owner >= q.owner) {
+        pass ValueStatus.Invalid;
+    }
     if (!(raw charge_work(@h.work, 1i64 + l.count + l.cells))) { pass ValueStatus.Limit; }
     int64:top = h.records.count;
     bool:linked = l.cells > 0i64 || l.outer >= 0i64;
@@ -59,7 +68,7 @@ func:open_record = ValueStatus(Heap->:h, RootViews:views, Plan->:q, int64:id, Va
     defer { if (!ready && !(raw leave_record(h, id))) { !!! Unreachable; } }
     Value:ctx = outer;
     if (l.cells > 0i64) {
-        ValueResult:r = raw allocate_context(h, views, id, l.cells, outer);
+        ValueResult:r = raw linked_context(h, views, id, l.cells, outer, outer_owner);
         if (r.status != ValueStatus.Ok) { pass r.status; }
         ctx = r.value;
     }
@@ -94,24 +103,29 @@ pub func:enter_record = ValueStatus(Heap->:h, RootViews:views, Plan->:q, int64:i
     int64:parent = is (top == 0i64) : -1i64 : h.records[top - 1i64].layout;
     if (q.scopes[id].parent != parent || q.scopes[id].kind == RecordKind.With) { pass ValueStatus.Invalid; }
     Value:outer = raw current_context(h, q);
-    pass raw open_record(h, views, q, id, outer);
+    pass raw open_record(h, views, q, id, outer, 0i32);
 };
 
 // Failure to create either half of a body leaves the caller's entire
 // environment intact. Successful work charges and peak bytes stand.
 pub func:enter_body = ValueStatus(Heap->:h, RootViews:views, Plan->:q, int64:body) never fails {
+    pass raw enter_linked_body(h, views, q, body, UNDEFINED, 0i32);
+};
+
+pub func:enter_linked_body = ValueStatus(Heap->:h, RootViews:views, Plan->:q, int64:body, Value:outer,
+    int32:outer_owner) never fails {
     if (body < 0i64 || body >= q.scopes.count || q.scopes[body].kind != RecordKind.Declarative) {
         pass ValueStatus.Invalid;
     }
     int64:variable = q.scopes[body].variable;
     ValueStatus:r;
     if (body == SCRIPT_SCOPE && variable == GLOBAL_OBJECT) {
-        // A fresh script can run above an unrelated live activation.
-        // Its global record starts a new lexical chain in either case.
+        // Only eval receives a link across the script boundary. A
+        // native runner starts fresh even above a live activation.
         if (q.scopes[variable].kind != RecordKind.GlobalObject || q.scopes[variable].parent != -1i64) {
             pass ValueStatus.Invalid;
         }
-        r = raw open_record(h, views, q, variable, UNDEFINED);
+        r = raw open_record(h, views, q, variable, outer, outer_owner);
     } else { r = raw enter_record(h, views, q, variable); }
     if (r != ValueStatus.Ok) { pass r; }
     r = raw enter_record(h, views, q, body);
@@ -165,6 +179,13 @@ func:storage = int64(Heap->:h, Plan->:q, Reference:r) never fails {
     if (r.binding < 0i64 || r.binding >= q.bindings.count) { pass -2i64; }
     Binding:b = q.bindings[r.binding];
     if (b.cell >= 0i64) {
+        // A dynamically added global can outlive the eval context
+        // that first supplied its cell. The realm roots it directly.
+        if (r.context.kind == ValueKind.Captured && raw free_eval_name(q, b)
+            && (b.kind == BindingKind.Implicit || b.kind == BindingKind.GlobalThis)) {
+            int64:slot = raw slot_index(h, r.context, ValueKind.Captured);
+            pass is (slot >= 0i64) : slot : -2i64;
+        }
         Value:ctx = (raw reference_value(ValueKind.Context, r.context)) ?? EMPTY_COMPLETION;
         if ((raw context_layout(h, ctx)) != b.owner) { pass -2i64; }
         int64:i = raw cell_index(h, ctx, b.cell);
@@ -242,7 +263,7 @@ pub func:enter_with = ValueStatus(Heap->:h, RootViews:views, Plan->:q, int64:id,
         || l.count != 1i64 || l.cells != 1i64 || l.first < 0i64 || l.first >= q.bindings.count
         || q.bindings[l.first].kind != BindingKind.WithBase) { pass ValueStatus.Invalid; }
     Value:outer = raw current_context(h, q);
-    ValueStatus:status = raw open_record(h, views, q, id, outer);
+    ValueStatus:status = raw open_record(h, views, q, id, outer, 0i32);
     if (status != ValueStatus.Ok) { pass status; }
     status = raw write_binding(h, q, l.first, base, true);
     if (status != ValueStatus.Ok && !(raw leave_record(h, id))) { !!! Unreachable; }
@@ -264,6 +285,23 @@ pub func:with_member = bool(IndexedKind:kind, WithKey:key) never fails {
     pass !(kind == IndexedKind.Array && key == WithKey.Blocked);
 };
 
+// Both static and eval lookup consult the same object environment.
+pub func:with_property = Value(Heap->:h, Value:ctx, WithKey:key, Diagnostic->:d, int64:at) never fails {
+    int64:cell = raw cell_index(h, ctx, 0i64);
+    if (cell >= 0i64) {
+        Value:base = raw field_at(h.cells[cell].fields, 0i64);
+        IndexedKind:kind = raw indexed_kind(h, base);
+        if (kind != IndexedKind.None) {
+            if (!(raw with_member(kind, key))) { pass UNDEFINED; }
+            if (key == WithKey.Length) { pass base; }
+            drop diagnose(d, UNSUPPORTED, at, "unsupported with property");
+            pass EMPTY_COMPLETION;
+        }
+    }
+    drop diagnose(d, INTERNAL, at, "invalid with environment");
+    pass EMPTY_COMPLETION;
+};
+
 // Walk the captured chain down to the lexical fallback, never the
 // dynamic call stack. The first visible property supplies the base.
 // Undefined means that resolution must continue at the fallback.
@@ -281,17 +319,9 @@ pub func:with_base = Value(Heap->:h, Plan->:q, int64:id, Diagnostic->:d, int64:a
             pass EMPTY_COMPLETION;
         }
         if (layout == nearest) {
-            int64:cell = raw cell_index(h, ctx, 0i64);
-            if (cell < 0i64) { break; }
-            Value:base = raw field_at(h.cells[cell].fields, 0i64);
-            IndexedKind:kind = raw indexed_kind(h, base);
-            if (kind == IndexedKind.None) { break; }
-            if (raw with_member(kind, b.with_key)) {
-                if (b.with_key != WithKey.Length) {
-                    drop diagnose(d, UNSUPPORTED, at, "unsupported with property");
-                    pass EMPTY_COMPLETION;
-                }
-                drop note_resolution(@h.work);
+            Value:base = raw with_property(h, ctx, b.with_key, d, at);
+            if (base.kind != ValueKind.Undefined) {
+                if (d.code == OK) { drop note_resolution(@h.work); }
                 pass base;
             }
             nearest = q.scopes[q.scopes[layout].parent].with_scope;
@@ -350,7 +380,7 @@ pub func:enter_closure = ValueStatus(Heap->:h, RootViews:views, Plan->:q, Value:
     defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
     Value[1]:args = [callee];
     if (!(raw root_values(h, views, args[0i64...1i64]))) { pass (raw allocation_refusal(h)).status; }
-    ValueStatus:r = raw open_record(h, views, q, fn, f.outer);
+    ValueStatus:r = raw open_record(h, views, q, fn, f.outer, 0i32);
     // When initializers run, only the parameters exist. StartBody
     // enters the body records after the last parameter is bound.
     if (r != ValueStatus.Ok || raw separate_vars(q, fn)) { pass r; }

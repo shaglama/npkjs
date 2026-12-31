@@ -1,6 +1,7 @@
 mod:layout;
 
 use "../source/view.npk".*;
+use "../work.npk".*;
 use "../syntax/tokens.npk".*;
 use "../syntax/scan.npk".*;
 
@@ -41,6 +42,8 @@ pub struct:Layout = {
     int64:outer;
     int64:cells;
     bool:strict;
+    // A syntactic direct eval site can name every binding in this scope.
+    bool:eval_visible;
     // Arrow functions have their own activation but inherit this and
     // do not supply an implicit arguments object.
     bool:arrow;
@@ -84,13 +87,14 @@ pub func:eval_binding = bool(Binding:b) never fails {
 pub struct:Plan = {
     // Issued once by the owning heap. Zero denotes an unbound plan.
     int32:owner;
+    bool:eval_code;
     List<Layout>:scopes;
     List<Binding>:bindings;
     List<int64>:index;
 };
 
 pub func:new_plan = Plan() never fails {
-    pass Plan{ owner: 0i32, scopes: raw list_init::<Layout>(4i64), bindings: raw list_init::<Binding>(4i64),
+    pass Plan{ owner: 0i32, eval_code: false, scopes: raw list_init::<Layout>(4i64), bindings: raw list_init::<Binding>(4i64),
         index: raw list_init::<int64>(1i64) };
 };
 
@@ -103,7 +107,7 @@ pub func:add_layout = int64(Plan->:q, RecordKind:kind, int64:parent, bool:strict
     int64:nearest = is (parent < 0i64) : -1i64 : q.scopes[parent].with_scope;
     if (kind == RecordKind.With) { nearest = id; }
     drop list_push(@q.scopes, Layout{ kind: kind, parent: parent, variable: variable, strict: strict,
-        with_scope: nearest,
+        with_scope: nearest, eval_visible: false,
         arrow: false, receiver: -1i64, rest: -1i64, arguments: -1i64,
         outer: -1i64, cells: 0i64, first: -1i64, last: -1i64, count: 0i64 });
     pass id;
@@ -168,16 +172,39 @@ pub func:name_hash = int64(string:w) never fails {
     pass h;
 };
 
+// An implicit arguments binding may have only an eval call to mark
+// its origin. Its token can therefore spell a different name.
+pub func:binding_name = string(SourceView->:s, Binding:b) never fails {
+    if (b.kind == BindingKind.Arguments) { pass "arguments"; }
+    pass raw name_value(s, b.token);
+};
+
+// An unresolved name in eval has a fallback slot for missing names
+// and fixed globals. It must first search the surrounding environments.
+pub func:free_eval_name = bool(Plan->:q, Binding:b) never fails {
+    pass q.eval_code && b.owner == GLOBAL_OBJECT && (b.kind == BindingKind.Implicit
+        || b.kind == BindingKind.Eval || b.kind == BindingKind.GlobalThis || raw fixed_global(b.kind));
+};
+
 // Return the matching bucket or the first free bucket. Inputs are the
 // original source and a decoded identifier. A hash hit is never identity.
 pub func:binding_bucket = int64(Plan->:q, SourceView->:s, int64:owner, string:w, int64:h) never fails {
+    pass (raw probe_binding(q, s, owner, w, h, NIL)) ??! Unreachable;
+};
+
+// Runtime lookup pays for each bucket and the spelling of each
+// candidate before decoding it. Compiler lookup uses the same order.
+pub func:probe_binding = int64?(Plan->:q, SourceView->:s, int64:owner, string:w, int64:h, Work->?:meter) never fails {
     int64:start = (h + 1000000007i64 * owner) % 2147483647i64;
     for (int64:j in 0i64...q.index.count) {
+        if (meter != NIL && !(raw charge_work(meter ??! Unreachable, 1i64))) { pass NIL; }
         int64:k = (start + j) % q.index.count;
         int64:id = q.index[k];
         if (id < 0i64) { pass k; }
         Binding:b = q.bindings[id];
-        if (b.owner == owner && string_equals(w, raw name_value(s, b.token))) { pass k; }
+        if (b.owner != owner) { continue; }
+        if (meter != NIL && !(raw charge_work(meter ??! Unreachable, b.token.hi - b.token.lo))) { pass NIL; }
+        if (string_equals(w, raw binding_name(s, b))) { pass k; }
     }
     !!! Unreachable;
 };

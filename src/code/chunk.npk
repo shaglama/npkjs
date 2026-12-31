@@ -237,6 +237,7 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
                 || !(raw valid_binding(q, b, l, parameters))) { pass false; }
             if (b.kind == BindingKind.Receiver && l.receiver != id) { pass false; }
             if (b.kind == BindingKind.Arguments && l.arguments != id) { pass false; }
+            if (raw free_eval_name(q, b) && b.cell < 0i64) { pass false; }
             if (b.kind == BindingKind.Eval && !b.eval_name) { pass false; }
             if (b.eval_name) {
                 if (b.kind == BindingKind.WithBase || b.kind == BindingKind.Arguments
@@ -539,6 +540,7 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             if (!(raw visible(@c.plan, scope, arg))) { pass false; }
             if (c.plan.bindings[arg].kind == BindingKind.WithBase) { pass false; }
             if (op == Op.LoadMethod && !c.plan.bindings[arg].eval_name
+                && !(raw free_eval_name(@c.plan, c.plan.bindings[arg]))
                 && !(raw crosses_with(@c.plan, scope, arg))) { pass false; }
             if (c.plan.bindings[arg].kind == BindingKind.Receiver) {
                 // An arrow can only read its nearest lexical receiver.

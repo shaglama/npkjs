@@ -90,10 +90,9 @@ pub struct:Compilation = { SourceKind:kind; bool:strict; };
 pub fixed Compilation:SCRIPT_INPUT = Compilation{ kind: SourceKind.Script, strict: false };
 pub fixed Compilation:RUNNER_INPUT = Compilation{ kind: SourceKind.Runner, strict: false };
 
-// A closed eval can return a closure, but it must never use a fresh
-// script's globals in place of the caller's lexical or global bindings.
-// Check every body before the first generated instruction.
-func:check_eval_scope = NIL(Script->:p, Compilation:goal) never fails {
+// Non-strict var and function declarations need instantiation in
+// the caller's variable environment before any instruction executes.
+func:check_eval_scope = NIL(Script->:p) never fails {
     int64:id = p.plan.scopes[GLOBAL_OBJECT].first;
     while (id >= 0i64) decreases p.plan.bindings.count - id {
         Binding:b = p.plan.bindings[id];
@@ -101,14 +100,6 @@ func:check_eval_scope = NIL(Script->:p, Compilation:goal) never fails {
             pass raw diagnose(@p.diag, UNSUPPORTED, b.token.lo, "unsupported non-strict eval declaration");
         }
         id = b.next;
-    }
-    for (int64:i in 0i64...p.nodes.count) {
-        Node:n = p.nodes[i];
-        if (n.kind == Expr.Reference && n.right == UNRESOLVED) {
-            string:message = is (goal.kind == SourceKind.Direct)
-                : "unsupported direct eval lookup" : "unsupported indirect eval lookup";
-            pass raw diagnose(@p.diag, UNSUPPORTED, n.token.lo, message);
-        }
     }
     pass NIL;
 };
@@ -223,10 +214,10 @@ func:publish_script = int64(CodeTable->:table, List<Source>->:sources, Heap->:h,
     {
         SourceView:s = raw source_view(@src);
         Script:tree = raw new_script();
-        tree.eval_code = goal.kind == SourceKind.Direct || goal.kind == SourceKind.Indirect;
+        tree.plan.eval_code = goal.kind == SourceKind.Direct || goal.kind == SourceKind.Indirect;
         tree.strict = goal.strict;
         drop parse_source(@tree, @s);
-        if (tree.diag.code == OK && tree.eval_code) { drop check_eval_scope(@tree, goal); }
+        if (tree.diag.code == OK && tree.plan.eval_code) { drop check_eval_scope(@tree); }
         if (tree.diag.code == OK) { drop lower_with_roots(@tree, @c, h, @s, live); }
         problem = move(tree.diag);
     }
@@ -262,9 +253,36 @@ pub func:register_entry = int64(Program->:p, string:label, string:text, List<int
     pass raw publish_chunk(@p.code, @p.sources, @p.heap, NO_ROOTS, move(src), move(c), d);
 };
 
+// Keep a spelling index only for plans that a later eval can search.
+// A generated plan's free names are fallback slots, never declarations
+// that could shadow a binding in the next enclosing plan.
+func:publish_names = NIL(Plan->:q, SourceView->:s) never fails {
+    if (q.eval_code) {
+        if (!q.scopes[GLOBAL_OBJECT].eval_visible) { pass NIL; }
+    } else if (!(raw needs_eval(q))) { pass NIL; }
+    int64:size = 2i64 * q.bindings.count + 1i64;
+    drop list_reserve(@q.index, size);
+    for (int64:i in 0i64...size) { drop list_push(@q.index, -1i64); }
+    for (int64:i in 0i64...q.bindings.count) {
+        Binding:b = q.bindings[i];
+        if (b.kind == BindingKind.Receiver || b.kind == BindingKind.WithBase || raw free_eval_name(q, b)) { continue; }
+        // Indirect eval can always see the two entry script records.
+        if (!q.scopes[b.owner].eval_visible && b.owner > SCRIPT_SCOPE) { continue; }
+        drop share_binding(q, i);
+        string:w = raw binding_name(s, b);
+        int64:k = raw binding_bucket(q, s, b.owner, w, raw name_hash(w));
+        q.index[k] = i;
+    }
+    pass NIL;
+};
+
 func:publish_chunk = int64(CodeTable->:table, List<Source>->:sources, Heap->:h, RootViews:live,
     move Source:src, move Chunk:c, Diagnostic->:d) never fails {
     int64:length = is (src.guest) : src.units.count : src.text.len;
+    {
+        SourceView:s = raw source_view(@src);
+        drop publish_names(@c.plan, @s);
+    }
     // Lowering can add implicit globals after capture analysis. A foreign
     // call cannot fall back to the caller's record zero for these names.
     int64:id = c.plan.scopes[GLOBAL_OBJECT].first;

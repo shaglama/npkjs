@@ -161,7 +161,7 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
                     string:w = raw name_value(s, base.token);
                     if (string_equals(w, "Symbol") || string_equals(w, "Function")) {
                         e.roles[id] = Role.Unsupported;
-                    } else if (string_equals(w, "eval")) { pair = true; }
+                    } else if (p.plan.eval_code || string_equals(w, "eval")) { pair = true; }
                 } else if (p.plan.bindings[base.right].eval_name) { pair = true; }
                 if (pair && e.roles[id] == Role.Value) {
                     e.roles[id] = Role.Method;
@@ -170,7 +170,7 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
             }
         } else if (raw indexed_access(p, s, n)) {
             Node:base = p.nodes[n.left];
-            if (base.kind == Expr.Reference && base.right == UNRESOLVED
+            if (!p.plan.eval_code && base.kind == Expr.Reference && base.right == UNRESOLVED
                 && (raw global_kind(raw name_value(s, base.token))) == BindingKind.Implicit) {
                 e.roles[n.left] = Role.Unsupported;
             }
@@ -201,6 +201,7 @@ func:global_kind = BindingKind(string:w) never fails {
 // The chunk owns its executable layouts. Source spans remain useful
 // after the syntax tree and the compiler's name index have been dropped.
 func:copy_layouts = NIL(Script->:p, Chunk->:c, SourceView->:s) never fails {
+    c.plan.eval_code = p.plan.eval_code;
     for (int64:i in 0i64...p.plan.scopes.count) {
         drop list_push(@c.plan.scopes, p.plan.scopes[i]);
         drop list_push(@c.bodies, BodyCode{ pc: -1i64, parameters: 0i64, name: SCRIPT_NAME });
@@ -210,7 +211,7 @@ func:copy_layouts = NIL(Script->:p, Chunk->:c, SourceView->:s) never fails {
         if (b.function >= 0i64) { b.function = p.statements[p.statements[b.function].c].scope; }
         // Lexical declarations and strict var declarations in eval
         // have their own records, even for names like undefined.
-        if (!p.eval_code && (b.owner == GLOBAL_OBJECT || b.owner == SCRIPT_SCOPE)) {
+        if (!p.plan.eval_code && (b.owner == GLOBAL_OBJECT || b.owner == SCRIPT_SCOPE)) {
             BindingKind:k = raw global_kind(raw name_value(s, b.token));
             // A global var redeclares the writable property. Lexical
             // declarations shadow it and a hoisted function replaces it.
@@ -251,13 +252,15 @@ func:global_slot = int64(Plan->:q, SourceView->:s, Token:t, string:w, int64:node
 
 func:emit_name = NIL(Script->:p, Chunk->:c, SourceView->:s, Token:t, int64:scope, int64:id, Role:role) never fails {
     string:w = raw name_value(s, t);
-    if (role == Role.Console && id == UNRESOLVED) { pass NIL; }
+    if (role == Role.Console && id == UNRESOLVED && !p.plan.eval_code) { pass NIL; }
     if (role == Role.Console || role == Role.Unsupported
         || (id == UNRESOLVED && string_equals(w, "console"))) {
         pass raw diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token");
     }
     if (id == UNRESOLVED) { id = raw global_slot(@c.plan, s, t, w, p.nodes.count); }
-    if (raw crosses_with(@c.plan, scope, id)) { c.plan.bindings[id].with_key = raw with_key(w); }
+    if (raw crosses_with(@c.plan, scope, id) || raw free_eval_name(@c.plan, c.plan.bindings[id])) {
+        c.plan.bindings[id].with_key = raw with_key(w);
+    }
     if (role == Role.Method) {
         drop emit(c, Op.LoadMethod, id, t.lo, t.hi);
     } else if (role == Role.Assign || role == Role.Modify) {
@@ -618,7 +621,7 @@ pub func:lower_with_roots = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s,
         drop emit(c, Op.Undefined, 0i64, body.token.lo, body.token.hi);
         drop emit(c, Op.Return, 0i64, body.token.lo, body.token.hi);
     }
-    // Only lowering needs the spelling index for implicit globals.
+    // Publication builds a separate index for scopes visible to eval.
     if (c.plan.index.count > 0i64) { c.plan.index = raw list_init::<int64>(1i64); }
     pass NIL;
 };
