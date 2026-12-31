@@ -4,7 +4,7 @@ use "../.tools/npk/lib/nio.npk".*;
 error:Io;
 
 func:main = int32(cstring[]:_~argv) {
-    string:source = read_stdin() ?! Io;
+    string:source = nio_stdin_text() ?! Io;
     NioW:out = raw nio_stdout();
     nio_line(@out, "[" + source + "]") ?! Io;
     nio_end(@out) ?! Io;
