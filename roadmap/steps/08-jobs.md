@@ -1,0 +1,20 @@
+# 08 · Jobs and asynchronous code
+
+Read [§27](https://262.ecma-international.org/17.0/#sec-control-abstraction-objects) and [host scheduling](../runtime.md). Test queue ordering with a fake clock first. No wall-time sleeps in order assertions.
+
+| Step | Implementation | Acceptance test | Fault to catch |
+| --- | --- | --- | --- |
+| 08.01 | Add FIFO jobs with realm, incumbent context, rooted arguments, checkpoint hooks and a bounded execution counter. Implement queueMicrotask and pending cleanup delivery. | Trace jobs enqueuing jobs, exceptions, root lifetime and collection at job boundaries. Exhaust an endlessly replenished queue predictably. | Drain only the initial queue length. |
+| 08.02 | Implement Promise capabilities, resolving functions, state transitions, reactions and assimilation jobs. Preserve species and constructor behavior. | Check throwing then getter, resolve followed by reject, self-resolution, nested thenables and exactly-once job delivery. | Call a thenable synchronously. |
+| 08.03 | Implement then, catch, finally, all, allSettled, any, race, resolve, reject, try and withResolvers. Track handled and unhandled rejection transitions. | Compare iterable throws and closes, empty inputs, result order vs completion order, aggregate errors and a handler attached during the same checkpoint. | Emit unhandled events before draining jobs. |
+| 08.04 | Lower yield and yield* to resumable frames. Implement generator creation, next, throw, return, iterator delegation, suspended finally and reentry checks. | Compare sends, nested yield in finally, missing throw on delegate, resume after completion and concurrent next on an executing frame. | Discard the pending return when yielding in finally. |
+| 08.05 | Compile async functions, methods and arrows with await suspension. Restore realm and exception state on resume. Implement dynamic async constructors. | Trace await of a primitive, throw before await, catch after resumption, thenable assimilation and local lifetime under GC. | Resume immediately on an already fulfilled value. |
+| 08.06 | Add async iterators, async-from-sync adapters, for-await-of, async generators with request queues, closing and Array.fromAsync. | Queue next, return and throw before first settlement. Check awaited values, iterator close rejection and serialization. | Run two generator requests concurrently. |
+| 08.07 | Introduce ready tasks and a timer heap with monotonic deadlines, sequence tie-breaks, cancellation generations, intervals and ref state. Add the fake poller. | Advance virtual time over simultaneous timers, canceled timers and an interval stopped from its callback. Verify intervening promise jobs. | Dispatch canceled callbacks from an old ready list. |
+| 08.08 | Connect a Linux readiness backend with wakeups, interruptions and bounded dispatch. Compute liveness from referenced resources. Close remaining handles deterministically. | Run real short timers and a pipe. Compare relative order with fake polling. Check that an unresolved ordinary promise alone permits exit. | Keep the process alive for every pending promise. |
+| 08.09 | Implement cancellation signals, reason propagation, listener removal and one-shot completion shared across timers and I/O. Complete the async Test262 adapter. | Race cancel before, during and after completion. Verify duplicate and missing async notifications fail distinctly. | Deliver success after cancellation won. |
+| 08.10 | Add trace recording and replay for clock samples, ready events, job IDs, rejection reporting and step exhaustion. Strip addresses and wall-time data. | Replay a mixed generator, promise and timer program 100 times at both levels. Verify matching traces and no lingering callbacks. | Swap two ready events with the same timestamp. |
+
+**Checkpoint** — Check the demo's explicit order, rejection exit, memory plateau, fake-clock replay and real-loop shutdown. Extend the coverage ledger to async variants.
+
+[Plan](../README.md) · [Handoff](../STATUS.md) · [Verification](../verification.md)

@@ -1,0 +1,18 @@
+# 14 · Release readiness
+
+A version describes the supported surface. Version 1 requires the complete agreed engine and runtime, the [verification policy](../verification.md) and the checks below. Publishing remains separate from preparing a local candidate.
+
+| Step | Implementation | Acceptance test | Fault to catch |
+| --- | --- | --- | --- |
+| 14.01 | Freeze the candidate scope, map every earlier checkpoint to an actual test command and audit temporary code, unsupported markers, flags and artifacts. | Reconcile the public matrix, docs, flags and implementation. No unexplained gaps, placeholders or skipped required steps. | Remove a runtime feature while retaining its public claim. |
+| 14.02 | Build twice in different clean directories with verified inputs. Capture compiler, linker, library, data and dependency manifests. Check ELF architecture and dependencies. | Require identical binary hashes, static default linkage and successful execution in an empty runtime environment. Explain or remove path and time dependence. | Inject a build-directory string into an artifact. |
+| 14.03 | Package the executable, licenses, notices, input digests, SBOM, manual, completions, version record and examples. Document upgrades, backwards compatibility and rollback. | Unpack into a fresh prefix with spaces, check checksums, run examples and replace with the previous build without global side effects. | Omit a required data notice or referenced file. |
+| 14.04 | Audit all authority boundaries, error reporting, data retention, worker shutdown and operational limits. Document the trusted-input model and reporting process. | Rerun the grant and refusal matrix on a clean user account. Confirm no test hooks, implicit network or hidden package execution in normal operation. | Keep a test-only host global enabled. |
+| 14.05 | Run full language, host, package, Intl, compatibility, proof, performance and long-running suites on the frozen revision. Compare to the previous milestone. | Require the full manifest, no unresolved mandatory failure or regression, all bounded demos and budgets, and explicit disclosure of optional differences. | Reuse an earlier revision's report. |
+| 14.06 | Run three public demos from the packaged files. Include a language and GC showcase, a streaming service and the Nitpick toolchain report. Publish exact inputs and output in the tree. | A clean-room replay reproduces documented outputs with no sibling build, hidden fixtures or undeclared network. Provide an offline replay for external integration data. | Use an ignored local file in a README command. |
+| 14.07 | Review the user manual, embedding boundary, development guide, compatibility tables, remaining work and migration notes. Record evidence and candidate identity in the release checklist. | Verify every documented command, link, exit and example against the packaged candidate. Confirm help and version match the release notes. | Leave the previous version in help. |
+| 14.08 | Prepare the candidate through a checked PR, record the merge revision and verify the resulting main build. Keep the previous candidate available and describe the next edition update. | Rebuild main, compare manifest and output, exercise rollback and confirm all required hosted checks passed. Keep any external publication pending authorization. | Use artifacts from an unmerged feature branch. |
+
+**Checkpoint** — The handoff must identify one reproducible candidate, its exact claims, demonstration commands, known limitations, artifact hashes and rollback procedure.
+
+[Plan](../README.md) · [Handoff](../STATUS.md) · [Verification](../verification.md)

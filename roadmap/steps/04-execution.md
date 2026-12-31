@@ -1,0 +1,22 @@
+# 04 · Execution and control flow
+
+Use [§§8–9](https://262.ecma-international.org/17.0/#sec-syntax-directed-operations), §§13–16 and [frame contracts](../engine.md). The full resolver runs even for unreachable code.
+
+| Step | Implementation | Acceptance test | Fault to catch |
+| --- | --- | --- | --- |
+| 04.01 | Add global, declarative, function and block records, binding layouts and declaration-instantiation plans. Validate duplicate names, var conflicts and const initializers. | Exercise nested shadowing, duplicate lexicals in dead code, global var vs let and TDZ reads including typeof. | Initialize lexical slots to undefined. |
+| 04.02 | Lower References, loads, stores and updates. Track strictness, immutable bindings, unresolved names and implicit globals. Preserve expression values. | Check postfix vs prefix, const assignment, typeof missing, strict assignment and repeated compound targets with counters. | Evaluate a compound target twice. |
+| 04.03 | Add jumps, conditional and short-circuit operators, logical assignment and conditional expressions. Extend verifier joins, stack maps and source tracing. | Compare side-effect logs for taken and untaken arms. Reject unequal join depths and out-of-range backward targets. | Evaluate a skipped right operand. |
+| 04.04 | Implement if, blocks, loops, labels, break, continue and switch with fallthrough. Count backedges and preserve completion values. | Run nested labelled loops, switch with middle default and a bounded endless loop. Check unreachable duplicate defaults and illegal continue. | Send for-continue straight to the condition. |
+| 04.05 | Compile functions, expression names, returns and closures. Create captured cells and per-iteration environments. Trace active and escaped contexts. | Run recursive calls, shared counters, separate factory calls and closures over a loop variable under forced GC. | Capture the final loop slot for every closure. |
+| 04.06 | Model call frames, this binding, strict vs sloppy calls, lexical arrows and parameter environments. Add defaults, rest, arguments mapping and directive checks. | Compare non-simple parameter TDZ, arguments aliases, defaults observing outer names and nested arrow receivers. | Alias arguments in strict functions. |
+| 04.07 | Implement throw, catch binding, exception tables, finally and abrupt branches through handlers. Store pending completions as roots. | Verify return overridden by finally, rethrow, thrown primitive, labelled continue and nested finally mutation. | Restore an old return after a finalizer throws. |
+| 04.08 | Attach stack frames, source spans and typed errors to runtime completions. Add bounded stack inspection and deterministic machine-readable traces. | Check line and column through nested functions, truncation marker and a guest with a throwing conversion method. | Invoke guest formatting while reporting an error. |
+| 04.09 | Implement dynamic lookup, with and unscopables, direct and indirect eval, global declaration checks and Function constructors. Reuse the source pipeline and host policy. | Compare lexical visibility and leakage, strict eval, shadowed eval, separate constructor parameters and body errors. | Run indirect eval in the caller's scope. |
+| 04.10 | Implement tail positions for strict calls, explicit frame replacement and named depth and step limits. Preserve exception and debugger semantics. | Run a long tail recursion under a small stack, compare non-tail refusal, and confirm finally still executes. | Reuse a frame with a pending finally. |
+| 04.11 | Add opcode-level step, branch and handler traces. Build a small independent evaluator for the side-effect-free expression and control-flow subset in the test harness. | Generate at least 1,000 bounded programs and compare results, branch counts and completion kinds. Persist failing seeds. | Advance a jump by one instruction. |
+| 04.12 | Implement a persistent script session and isolation between sessions, realm initialization and teardown. Connect the runner's script adapter for semantically supported cases. | Two scripts in one realm share globals. Distinct test realms cannot observe each other. Check teardown on abrupt exit. | Reuse one global table for all tests. |
+
+**Checkpoint** — Run a closure-based counter inside a labelled loop with try/finally. Compare its result, trace and live roots after completion. Surface all unsupported object operations until 05 supplies them.
+
+[Plan](../README.md) · [Handoff](../STATUS.md) · [Verification](../verification.md)

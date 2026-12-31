@@ -1,0 +1,54 @@
+# Engine contracts
+
+These are implementation decisions to test. Use [ECMA-262, edition 17](https://262.ecma-international.org/17.0/) for semantics. Preserve observable evaluation order even across allocation, conversion, accessor calls, suspension and exceptions. An implementation shortcut needs a test showing when it must bail out.
+
+## From bytes to a program
+
+`src/npkjs.npk` owns the process. `driver/` chooses input, goal and budgets. `source/` owns immutable bytes and line starts. `syntax/` scans on demand and builds an arena of nodes. `resolve/` performs early checks, builds scopes and plans bindings. `code/` emits and verifies immutable functions. `vm/` executes them. `heap/` and `value/` serve the VM, `builtins/` implement intrinsics, and `host/` implements effects. Lower layers cannot import the driver or reach a syscall through a guest value. Keep shared data definitions in `contracts/`. Use explicit dispatch by kind for mutually dependent operations if Nitpick's import graph requires it.
+
+* One owned source per compilation. Store `SourceId` and half-open byte offsets in every span. Keep original bytes, including CRLF and a leading BOM. Reject invalid external UTF-8 with the byte position. Recognize LF, CR, CRLF, LS and PS. Human line and column start at 1, columns count UTF-16 code units, tabs count once. Distinguish display cells when drawing an underline. Preserve lone surrogate code units for internally generated source from `eval` or a Function constructor via a separate code-unit reader. Never replace a guest string merely to parse it.
+* The scanner consumes a lexical goal from the parser. Cache by offset **and** goal. A token carries its kind, span, preceding line break and optional decoded value. Preserve raw spelling for directives, templates and escaped identifiers. An escaped keyword is still checked in its grammar position. Comments can carry line breaks. Consume or diagnose every byte. No implicit EOF for zero bytes.
+* Use recursive descent for statements and precedence climbing for expressions. Bound nesting explicitly, including prefix and right-associative chains. Preserve parenthesized and cover grammar information until assignment, arrow and pattern decisions are final. Track Yield, Await, In, Return, Super, private-name scope, goal, strictness and labels explicitly. Roll back tokens, arena marks and diagnostics together on speculative paths. Implement automatic semicolon insertion at the grammar's permitted sites.
+* Resolve the complete script or module before any user effect. Early errors have precise spans. Model script global object and declarative records separately. Prebuild function and block layouts, with TDZ sentinels and mutability. Captures point to shared binding cells. Per-iteration environments copy bindings, not shared cells. Mark dynamic scopes for direct eval and `with`. The slow lookup must still produce a Reference with base, name, receiver and strictness.
+* Parser output owns indices into its arena. No stored interior pointers into growable lists. A compiled function owns constants, child function IDs, captures, strictness, formal length, bytecode, exception ranges and a PC-to-span map. Retain source slices needed for function text and diagnostics as long as a function or frame refers to them. Release transient parse state after compilation.
+
+## Instruction set and interpreter
+
+Start with a typed instruction record containing opcode, two signed indices and a span. Branch targets are absolute instruction indices. The instruction list is private and in memory. Serializing or accepting foreign bytecode is outside the initial interface. Maintain one table for names, operand domains, stack effects, branch successors and possible suspension. Use it in emission checks, disassembly and verification.
+
+| First instructions | Stack effect, bottom to top | Contract |
+| --- | --- | --- |
+| `Const k` | empty → value | Constant pool index in range. |
+| `Pos`, `Neg` | a → result | Preserve signed zero once Number support lands. |
+| `Add`, `Sub`, `Mul` | a b → result | Pop right then left. Later use JS conversions in spec order. |
+| `Log n` | n values → undefined | Temporary first-program intrinsic, replaced by normal property lookup and call in 05.02. |
+| `Pop` | a → empty | Discard a completed non-final statement. |
+| `End` | a → empty | Terminal instruction, returns script completion. Empty input supplies undefined. |
+
+For `2 + 3 * 4` emit three constants, `Mul Add End`. Peak operand depth is three. Branches later add short-circuit joins and exception edges. A worklist verifies every operand and target, requires equal stack heights and compatible handler state at merges, rejects underflow, fallthrough past the end and excessive depth, and computes a maximum. Validate malformed unreachable instructions structurally too. Never run a rejected chunk. Report verifier failure on internally emitted code as a defect, never as a user syntax error.
+
+Frames store realm, function, PC, stack base, environment, receiver, new target and handler depth. A VM loop advances explicit frames, including when getters, proxies, coercions and built-ins re-enter. Carry continuation state across nested calls. Use explicit completions for normal, return, throw, break and continue with optional value and label. Distinguish empty completion from undefined. `finally` saves the pending completion, which an abrupt finalizer supersedes. Suspending a generator or async function saves its stack segment, handlers and resume mode. Primitive operations report language errors as throw completions. An out-of-budget result goes directly to the host. Do not convert Nitpick traps into catchable JavaScript errors.
+
+## Values, references and the heap
+
+Begin with a discriminated value and separate payload fields. Use `flt64` for Number after the small exact-integer subset. Keep undefined, null, boolean, string, symbol, BigInt and object distinct. Private names, missing properties, holes, uninitialized bindings and absent descriptor fields are internal states. Never encode them as user-visible undefined. Keep SameValue, SameValueZero, strict and abstract equality separate. Representation changes require differential evidence for all four.
+
+1. Use nominal index types. Slot zero means absent. Heap references carry slot and generation with a checked lookup. Reuse increments the generation and retires the slot on overflow. Handles contain no owning Nitpick strings or lists. Heap entries own their variable storage exactly once. Reacquire any entry after possible allocation, callback or list growth.
+2. Start with non-moving mark and sweep and an explicit gray worklist. At a safe point trace realm intrinsics, active stacks, locals, captures, pending completions, constants, handles held by native code, jobs, registered I/O, live modules and suspended continuations. A scoped root stack must unwind to its saved length on every exit, including exceptions. Push temporaries before an operation that can allocate. Mark before following edges. Avoid guest calls while collecting.
+3. Trace weak maps to an ephemeron fixed point, then clear dead weak references and queue finalizers for later jobs. Keep dereferenced targets through the appropriate job boundary. Test weak behavior with an explicit test-only collection hook. Heap reachability cannot decide when to close a file or socket. Give host resources explicit close and cancellation rules.
+4. Account for auxiliary bytes as well as cells, including backing stores, atoms, bytecode, module records, suspended stacks and queued data. Check arithmetic before allocation. Try one collection before a controlled exhaustion. Preallocate room for failure reporting. Track high-water marks and cycle counts. Force a collection before every eligible allocation in the slow suite. Compare with collections delayed.
+5. Store JS strings as UTF-16 code units with explicit length. An ASCII or Latin-1 fast path must agree at surrogate, NUL and concatenation boundaries. Intern property names per isolate with content equality. A property key is a string or symbol. Enumerate index keys numerically, then other strings in creation order, then symbols in creation order. Deletion and recreation change order.
+6. Start objects with a prototype, extensibility bit, internal kind and an ordered property table. Implement the internal methods once. Arrays, integer-indexed objects, mapped arguments, strings, namespaces, bound functions and proxies override the exact operations they need. Accessors receive the original receiver. Capture descriptor presence bits separately from values. Recheck invariants after user code.
+
+## Nitpick stress points
+
+| Workload | Risk to exercise | Required independent observation |
+| --- | --- | --- |
+| Source arenas and decoded text | Lent slices, moved locals and list relocation | Retain early tokens after thousands of insertions, then drop the owner. Compare owned results with source bytes. |
+| NaN, minus zero and conversions | Float predicates, casts, remainder and shifts | Inspect sign via reciprocals and compare bit patterns at both optimization levels. |
+| VM joins and abrupt completion | Variant dispatch, nested returns and aliasing | Compare trace, side-effect order and final status with a direct model. |
+| Weak edges and host handles | Reclamation, generation reuse and teardown | Track live handles, files and bytes before and after repeated success and refusal. |
+| Polling, workers and queues | Partial writes, interruptions and ordering | Replay the same fake clock and readiness trace, then exercise real descriptors. |
+| Large generated programs | Compiler scaling, branch depth and stack guards | Record cold compilation cost, bounded diagnostics and the first failing size. |
+
+For a suspected compiler issue reduce the smallest independent `.npk` program under `tests/compiler/`. Record pins, command, expected and observed values at both levels, IR location and a workaround with a removal test in `research/findings.md`. Keep the reproducer here. Do not change a sibling checkout to make the case pass.

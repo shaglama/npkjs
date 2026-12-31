@@ -1,0 +1,58 @@
+# Runtime and command contracts
+
+The conventions draw on [Node's CLI](https://nodejs.org/api/cli.html) and [Deno's permission model](https://docs.deno.com/runtime/fundamentals/security/). The contracts below are npkjs decisions. Maintain a compatibility table with the first version, tests and known differences as each API lands.
+
+## Process interface
+
+| Form | Behavior |
+| --- | --- |
+| `npkjs --help`, `--version` | Write to stdout and exit successfully. No input read. |
+| `npkjs -e SOURCE [args...]` | Run a script. Discard the final completion. |
+| `npkjs -p SOURCE [args...]` | Run and print its completion plus LF, including undefined. Use a stable inspector with no getter calls. |
+| `npkjs [--] FILE [args...]`, `npkjs -` | Run the named file or raw stdin. A literal `--` ends option parsing. Subsequent arguments belong to the script. |
+| `npkjs --check FILE` | Decode, parse and check early errors only. No evaluation, resolution or I/O beyond reading that file. |
+| `npkjs` | Piped stdin acts as `-`. Terminal input starts the persistent REPL once available. Initially require an explicit mode. |
+| `npkjs --input-type=module -e SOURCE` | Use the module goal. Files use `.mjs` for modules, `.cjs` for CommonJS once implemented and nearest package type for `.js`, default script. |
+| `npkjs test [paths...]`, `npkjs run NAME` | Explicit local test and package tasks. A file with the same name can be selected with `--`. |
+
+Implement options incrementally. Before an option or goal is available, reject it explicitly. Parse options before input only. Keep program arguments byte-for-byte up to the documented UTF-8 boundary. Never treat a missing input as an empty script. Help lists only available options.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Successful execution, including a false completion. |
+| 1 | Uncaught guest exception, unhandled rejection, failed test, syntax or module error. |
+| 2 | Invalid invocation or conflicting options. |
+| 3 | Entry input or output failure, including invalid external encoding. |
+| 4 | Explicitly unsupported implementation feature during development. |
+| 5 | Host permission denied before guest execution. Guest calls instead throw or reject a structured error. |
+| 6 | Configured engine resource limit. |
+| 70 | Internal engine or verifier fault. Unexpected Nitpick trap codes and signals also fail the harness. |
+
+A guest's explicit exit code supersedes normal completion. Keep test results on a separate channel. Print diagnostics on stderr in the form `<source>:<line>:<column>: <category>: <message>` for located errors, or `npkjs: <message>` otherwise. Use `<eval>` and `<stdin>` for virtual sources. Escape control bytes in labels. Add frames only for executed code. Preserve the original line, offset, phase, error class and stable code in structured output. Never log a guest object by invoking its accessors while reporting a fault.
+
+## Initial vertical slice
+
+For 01, accept a sequence of expression statements separated by semicolons, with optional final semicolon. Allow decimal integers without leading zeros, spaces, tabs, CR and LF, grouping, unary plus and minus, binary addition, subtraction and multiplication, and `console.log(expression)`. Recognize maximal operators so `1++2` never becomes `1 + +2`. Bind multiplication more tightly than left-associative addition and subtraction. Parse the entire script before printing anything. Print decimal values without decoration. `console.log` appends LF and returns undefined.
+
+Use a temporary exact integer range of −2,147,483,647 through 2,147,483,647. Accumulate with a precheck and use int64 intermediates. Refuse out-of-range operations before narrowing, including intermediate results. Limit expression depth to 128 and input to 1 MiB for the first version. Unsupported valid syntax must not be silently approximated. Treat use of undefined in arithmetic as unsupported until Number coercions land. Refuse increments and decrements as complete tokens. Replace these deliberate limits with Number semantics and configurable resource budgets in 02–04. These are early implementation limits, never claims about JavaScript itself.
+
+| Invocation or input | Observable result |
+| --- | --- |
+| `-p '2 + 3 * 4'` | `14` and LF on stdout, exit 0. |
+| `-e 'console.log((8-3)*-2)'` | `-10` and LF, exit 0. |
+| `-p 'console.log(7)'` | Two lines containing `7` and `undefined`. |
+| `-e 'console.log(1); 2 + '` | Exit 1, no stdout, syntax diagnostic at EOF. |
+| `--check` on `console.log(1)` | Exit 0, empty stdout and stderr. |
+| `-p '1/2'` during 01 | Exit 4 until division is implemented. |
+| `-p '2147483647 + 1'` during 01 | Exit 6 until full Number support. |
+| `-e` without an operand | Exit 2. Empty source supplied explicitly succeeds. |
+
+## Host boundaries and scheduling
+
+Use one isolate per worker. An isolate owns realms, heap, pending jobs, resource table, module registry, monotonic clock and policy. JavaScript executes on its owning thread. Auxiliary I/O reports records back to that thread. A test host injects a fake clock, fixed random stream, input files and deterministic readiness events. Real time, entropy, OS errors and raw descriptors stay behind typed host operations.
+
+* Run the entry, drain promise jobs and `queueMicrotask` in FIFO order through quiescence, then process one ready task followed by another checkpoint. Queue equal-deadline timers by creation sequence. Track cancellations with generations. Check for rejected promises after the checkpoint. Observe later handlers. Split resource budgets from event-loop liveness. A pending promise alone keeps no process alive. A stalled top-level module evaluation with no possible event reports a diagnostic. Bound microtask starvation with the configured execution budget.
+* Each resource has an owner, kind, generation, open/closing/closed state, ref bit and pending operations. Keep callbacks rooted until delivery or cancellation. Close exactly once. Race cancellation, shutdown and completion under the deterministic host. Preserve partial I/O counts, retry interrupted operations as appropriate and handle EOF distinctly. Avoid blocking the loop on filesystem or name resolution work.
+* Default access is the chosen entry, its explicitly defined local module tree and standard streams. Authorize imports under the entry directory, with no ambient file read API. Eval and stdin have no implicit import root. Explicit grants narrow by directory, environment key, endpoint or executable. Resolve file accesses relative to opened roots, check at use, and refuse if the OS cannot enforce the requested policy. Check every redirect and resolved endpoint. Workers may only inherit a subset. No automatic permission prompts in CI. Never grant broad capabilities for package installation.
+* Start with `npk:fs`, `npk:path`, `npk:process`, `npk:net`, `npk:http` and `npk:test`. Build selected `node:` facades only after differential fixtures cover their arguments, output, errors and cancellation. Prefer ES modules and explicit file extensions for the native resolver. Resolve relative specifiers against the importer. Cache by canonical URL, module type and realm. Cache errors as well as successful linking. Model graph loading, linking, evaluation and top-level await separately.
+* For TLS use a maintained, independently tested provider via a narrow adapter. Record platform, licensing, certificate store, pin and static-link implications before enabling it. Keep the default static build until the adapter meets the release checks. If no appropriate provider is available, mark the HTTPS milestone blocked and retain the loopback HTTP demo. Never substitute cleartext for HTTPS.
