@@ -47,7 +47,7 @@ pub struct:Instruction = {
 // Indexed by declarative body layout. The script starts at PC zero.
 // All other layouts have no entry and use the empty descriptor.
 #[derive(Copy)]
-pub struct:BodyCode = { int64:pc; int64:parameters; };
+pub struct:BodyCode = { int64:pc; int64:parameters; FrameName:name; };
 
 // One protected block per entry in instruction order. Its normal
 // exit skips any catch and enters any finalizer. Absent arms use -1.
@@ -197,6 +197,8 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
             bool:split = raw separate_vars(q, i);
             int64:body = is (split) : i + 2i64 : i + 1i64;
             BodyCode:code = c.bodies[body];
+            if (!(raw valid_name_span(code.name, source_len)) || code.name.kind == FrameKind.Script
+                || (code.name.kind == FrameKind.Arrow) != l.arrow) { pass false; }
             int64:ordinary = l.count - (is (l.arguments >= 0i64) : 1i64 : 0i64);
             if (l.receiver >= 0i64) { ordinary -= 1i64; }
             if (split && (code.parameters != ordinary || ordinary == 0i64)) { pass false; }
@@ -209,7 +211,8 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
             parameters = code.parameters;
         }
         if (c.bodies.count > 0i64 && (i <= SCRIPT_SCOPE || l.kind != RecordKind.Declarative)
-            && (c.bodies[i].pc != -1i64 || c.bodies[i].parameters != 0i64)) { pass false; }
+            && (c.bodies[i].pc != -1i64 || c.bodies[i].parameters != 0i64
+                || c.bodies[i].name.kind != FrameKind.Script || !(raw valid_name_span(c.bodies[i].name, source_len)))) { pass false; }
         // Distinct slots cannot claim the same actual, even when a
         // declaration has replaced one of the parameter initializers.
         buffer:positions = buffer_new(parameters);

@@ -77,14 +77,20 @@ pub func:reserve_element_edit = bool(Heap->:h, RootViews:views, HeapHandle:ref, 
 };
 
 // Materialize a VM error only when execution transfers to a handler.
-// Its message is owned by the cell and counted against the guest heap.
+// Reserve the message and exact frame storage together. Do not
+// publish a partially initialized object at any collection point.
 pub func:allocate_exception = ValueResult(Heap->:h, RootViews:views, Diagnostic->:d) never fails {
     if (d.code != UNCAUGHT || d.guest == GuestError.Thrown || d.offset < 0i64) { pass INVALID_VALUE; }
-    HeapHandle:ref = (raw allocate_slot(h, views, ValueKind.Object, d.message.len)) ?? NO_HANDLE;
+    int64:n = d.trace.sites.count;
+    if (!(raw valid_trace(d.trace.sites[0i64...n], d.trace.truncated, d.offset))) { pass INVALID_VALUE; }
+    int64:bytes = d.message.len + n * #size_of<StackSite>();
+    HeapHandle:ref = (raw allocate_slot(h, views, ValueKind.Object, bytes)) ?? NO_HANDLE;
     if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
     int64:i = raw slot_index(h, ref, ValueKind.Object);
-    Diagnostic:info = raw no_error();
-    drop uncaught(@info, d.guest, d.offset, d.message);
+    SavedError:info = SavedError{ guest: d.guest, truncated: d.trace.truncated,
+        offset: d.offset, sites: raw copy_sites(@d.trace) };
+    h.cells[i].text = buffer_new(d.message.len);
+    for (int64:j in 0i64...d.message.len) { h.cells[i].text[j] = d.message.ptr[j]; }
     h.cells[i].fields = Fields.Exception(move(info));
     pass raw value_ok((raw reference_value(ValueKind.Object, ref)) ??! Unreachable);
 };

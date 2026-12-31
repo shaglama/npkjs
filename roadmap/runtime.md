@@ -30,6 +30,21 @@ Implement options incrementally. Before an option or goal is available, reject i
 
 A guest's explicit exit code supersedes normal completion. Keep test results on a separate channel. Print diagnostics on stderr in the form `<source>:<line>:<column>: <category>: <message>` for located errors, or `npkjs: <message>` otherwise. Use `<eval>` and `<stdin>` for virtual sources. Escape control bytes in labels. Add frames only for executed code. Preserve the original line, offset, phase, error class and stable code in structured output. Never log a guest object by invoking its accessors while reporting a fault.
 
+## Structured diagnostics
+
+`--diagnostic-json` replaces a located error line with one UTF-8 JSON object followed by LF on stderr. Success and handled exceptions produce no record. The shell preserves earlier stdout, the process exit status and the order of any following `--stats` record. Usage errors, file-open failures and other failures without a source position retain the `npkjs:` prefix. A failed write exits 3.
+
+| Field | Meaning |
+| --- | --- |
+| `phase` | `decode` for source encoding, `parse` for syntax and early checks, `compile` for lowering and initial budget checks, or `runtime` for execution. |
+| `code`, `category`, `message` | Numeric exit status, diagnostic class and display text. Explicit thrown values use `Uncaught`. JSON escaping preserves controls in the decoded message. |
+| `source` | `<eval>`, `<stdin>` or the supplied filename. Each invalid UTF-8 byte in a filename becomes U+FFFD. |
+| `offset`, `line`, `column` | Zero-based byte offset and one-based line and UTF-16 code-unit column. |
+| `frames` | Innermost first, up to 16 entries for an uncaught guest exception. Empty before execution and for host refusals. Each entry adds `function` and an exclusive byte `end` to the three location fields. |
+| `truncated` | True if the frame limit omitted at least one caller. |
+
+[Function names](../src/driver/diagnostics.npk) come from the decoded declaration or expression identifier. An identifier longer than 128 source bytes displays as `<long name>`. Other labels are `<script>`, `<anonymous>` and `<arrow>`. The top span is the failing token. Each caller points to the opening parenthesis of its call. A rethrown runtime error preserves its creation sites, while throwing a caught primitive starts a fresh trace. No guest method runs to obtain a name or message.
+
 ## Resource limits
 
 Before `-e`, `-p`, `--check`, `--`, a filename or `-`, the [driver](../src/driver/cli.npk) accepts the following options in any order. Each can appear once. For either numeric limit supply a separate argument of ASCII decimal digits between 0 and 9,223,372,036,854,775,807 inclusive. Missing arguments, duplicates, signs, separators and overflow are usage errors. A limit-looking token after the input selector is handled by that selector or left as a script argument.
@@ -38,6 +53,7 @@ Before `-e`, `-p`, `--check`, `--`, a filename or `-`, the [driver](../src/drive
 | --- | --- |
 | `--heap-bytes N` | Set the guest storage budget, default 67,108,864 bytes. A value below the initial footprint gives a located limit error before lowering. |
 | `--work-limit N` | Set the cumulative [work allowance](engine.md#work-accounting), default 67,108,864 units. The first unaffordable charge stops the run. |
+| `--diagnostic-json` | Report [located failures](#structured-diagnostics) as JSON. |
 | `--stats` | Append one JSON line to stderr after diagnostics for a loaded input. No extra stdout. |
 | `--gc-stress` | Collect before every logical guest reservation. Omit the usual post-instruction threshold collection and the redundant retry. Verify the heap at teardown. |
 
@@ -117,7 +133,7 @@ Functions are truthy. `typeof` reports `"function"` and equality between two fun
 
 [Cleanup](../tests/cli/finalizers.py) runs once when control leaves a `try` or its `catch`, including by `return`, `throw`, `break` or `continue`. A jump that stays inside the block does not trigger cleanup. A normally completed `finally` preserves the previous result, so `try{7}finally{8}` gives 7. A new abrupt exit from `finally` replaces the pending one. A catch handles only exceptions from its own `try` block. In the [checkout example](../examples/checkout.js) an outer catch sees the error after the inner cleanup has restored the stock.
 
-A caught runtime `ReferenceError`, `TypeError` or `RangeError` has object identity. The shell displays its class and message without calling guest code. Rethrowing the same object preserves the original diagnostic location. Public error properties, constructors and stacks are pending. An uncaught explicit value reports `Uncaught` at its `throw` with the shell display of the value. In that diagnostic, as in filenames, ASCII controls and DEL appear as `\xNN`. Both kinds of uncaught exception exit 1. Syntax and lowering failures, unsupported operations, host I/O errors, resource limits and internal errors bypass both `catch` and `finally`.
+A caught runtime `ReferenceError`, `TypeError` or `RangeError` has object identity. The shell displays its class and message without calling guest code. Rethrowing the same object preserves the original diagnostic location. The shell exposes the stack in [structured diagnostics](#structured-diagnostics). JavaScript error properties and constructors are pending. An uncaught explicit value reports `Uncaught` at its `throw` with the shell display of the value. In plain text diagnostics, ASCII controls and DEL in thrown values and filenames appear as `\xNN`. Both kinds of uncaught exception exit 1. Syntax and lowering failures, unsupported operations, host I/O errors, resource limits and internal errors bypass both `catch` and `finally`.
 
 Unsupported statements still prevent all execution, including inside uncalled bodies. For example, executing `console.log(7); function f(){debugger}` exits 4 with empty stdout. A syntax error in the same position still exits 1. A script or function may nest statements up to 128 levels.
 

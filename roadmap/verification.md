@@ -80,7 +80,7 @@ Repeat the strict aliasing fault above. The arrow returned by `function f(x){'us
 
 The [exception fixture](../tests/unit/exceptions.npk) corrupts protected ranges, skip branches, handler entries and throw heights in an uncalled function. Verify rejection before guest work. Keep one caught error rooted, check its original location and message charge after collection, then release it. For a closure thrown through a default, sweep work budgets 0–72 and refuse each of 25 allocations. For a generated error interrupting a compound assignment, sweep 0–62 and refuse each of 17 allocations. Retry each failure on the same heap with both collection modes.
 
-The [CLI cases](../tests/cli/exceptions.py) exercise 128 nested handlers, 256 frames, 1,000 thrown closures and 1,000 generated errors in separate 4 KiB runs. Under forced collection `try{missing}catch(e){e}` needs 399 bytes. One byte less stops at catch entry. In a disposable copy of [the interpreter](../src/vm/run.npk), initialize the catch name from `vm.operands[base]` instead of `vm.operands[base + 1i64]`. The first case must fail with NaN instead of 8 on both builds. Compare the [order demo](../examples/orders.js) with `node examples/orders.js`. The [optional differential suite](../tests/cli/differential.py) compares 1,312 exception cases per build, including 500 nested calls with seed 407.
+The [CLI cases](../tests/cli/exceptions.py) exercise 128 nested handlers, 256 frames, 1,000 thrown closures and 1,000 generated errors in separate 2,560-byte runs. Under forced collection `try{missing}catch(e){e}` needs 439 bytes including the script frame. One byte less stops at catch entry. In a disposable copy of [the interpreter](../src/vm/run.npk), initialize the catch name from `vm.operands[base]` instead of `vm.operands[base + 1i64]`. The first case must fail with NaN instead of 8 on both builds. Compare the [order demo](../examples/orders.js) with `node examples/orders.js`. The [optional differential suite](../tests/cli/differential.py) compares 1,312 exception cases per build, including 500 nested calls with seed 407.
 
 The [finalizer fixture](../tests/unit/finalizers.npk) corrupts cleanup endpoints, skips and `Resume` in an uncalled function. Check that a labelled break traces three edges through two cleanups to its destination. The map at each landing must show a single result and no saved references. In both collection modes, retry after every refused reservation and work cutoff on the same heap.
 
@@ -90,7 +90,7 @@ The [finalizer fixture](../tests/unit/finalizers.npk) corrupts cleanup endpoints
 | Runtime error during compound assignment | 0–54 | 15 |
 | Labelled continue across two cleanups | 0–91 | 13 |
 
-The [CLI cases](../tests/cli/finalizers.py) cover 128 simultaneous cleanups, 256 nested calls, and two 4 KiB runs with 1,000 returned closures or 1,000 errors. Compare the [checkout demo](../examples/checkout.js) with `node examples/checkout.js`. For the 04.07 fault, edit a disposable copy of [dispatch](../src/vm/run.npk). When `Throw` sees a pending return, replace the thrown value with the saved operand just below `base` and dispatch a return. The first finalizer case must fail with 1 in place of 2 on both builds.
+The [CLI cases](../tests/cli/finalizers.py) cover 128 simultaneous cleanups, 256 nested calls, and two 2,560-byte runs with 1,000 returned closures or 1,000 errors. Compare the [checkout demo](../examples/checkout.js) with `node examples/checkout.js`. For the 04.07 fault, edit a disposable copy of [dispatch](../src/vm/run.npk). When `Throw` sees a pending return, replace the thrown value with the saved operand just below `base` and dispatch a return. The first finalizer case must fail with 1 in place of 2 on both builds.
 
 To exercise the combined stack bound independently of call depth, generate `function h(x){return x} function f(n){if(n)return h(` followed by 5,000 copies of `1,` and then `f(n-1));return 0}f(207)`. The suspended calls retain all the earlier arguments. Run with `--stats -p` and check for 1 and a clean final collection. Changing the final argument from 207 to 210 must give `LimitError: stack limit exceeded` and exit 6. This large case is an optional local stress test.
 
@@ -103,6 +103,27 @@ The suite runs [scripts/unicode.sh](../scripts/unicode.sh) to check the [generat
 The [workflow](../.github/workflows/ci.yml) runs on hosted Ubuntu for every PR and push to main. Checkout persists no credentials. Cache keys include the compiler and setup files. Downloads and restored tool outputs are verified. Keep hosted checks deterministic and within the 30-minute limit. Split oversized suites into explicit shards with a final required `gates` aggregate that fails on absent, failed or cancelled shards. No timing, sibling checkouts, local analysis tools or external services are assumed on PRs.
 
 For every new CI stage prove the assertion can fail. Plant one behavior-changing error on a disposable branch built on the candidate. Open a draft against that branch's clean base. Confirm the intended stage failed for the intended reason on GitHub. Record the URL, offending edit and assertion in the real PR. Close without merge and delete the proof branch. Do not accept build failures as proof of semantic checks. A new case in an existing stage can use a local mutation and a retained regression fixture.
+
+### Diagnostic stacks
+
+The [native fixture](../tests/unit/diagnostic_tests.npk) rejects out-of-range names, mismatched function kinds and invalid traces before allocation. Confirm that a broken message charge fails heap verification. Run a generated error through a closure in cleanup, then rethrow it, sweep the object and release the chunk. Check all three locations in the surviving diagnostic. Retry on the same heap after each of 18 allocation refusals and run with work allowances 0–42 in both collection modes.
+
+The [CLI cases](../tests/cli/diagnostics.py) compare exact JSON bytes at both optimization levels, including CRLF, U+2028, astral columns, escaped identifiers, invalid filename bytes, normal and overriding finalizers, earlier stdout, and stats order. A script plus 15 calls fits. One more call sets `truncated`. Check the deepest permitted recursion too. A host refusal during thrown-value display must leave no guest frames. The [driver tests](../tests/cli/check.py) send diagnostics to `/dev/full` and require exit 3.
+
+Run `python3 -B tests/cli/trace_matrix.py` after `scripts/test.sh` for an optional [cross-build comparison](../tests/cli/trace_matrix.py). It generates 180 call chains with distinct names, CRLF separators and an astral character on each function line. The generator computes offsets and columns while assembling each source. It checks the entire diagnostic against those locations and requires zero live cells after collection for every build and collection mode.
+
+The native conversion test exercises an abrupt `Conversion.String` request. While named properties are pending, a guest array holds a method called `toString` at index zero. Calling it explicitly must print 91 and throw 92. Throwing the array must produce `[Array]` with no stdout. For the 04.08 fault in a disposable copy, change [dispatch](../src/vm/run.npk) immediately before the `Throw` case to replace a thrown array with its first element and execute `Call` with zero arguments. Require the unexpected 91 and the changed exception on both builds. Add a named method and a throwing getter when general property access lands.
+
+To repeat the 04.08 memory check, use `ulimit -v 65536` in a subshell for each build. Both runs must print the iteration count and report `liveAfterGC` of zero. Expect allocation retries in the longer run.
+
+```sh
+for mode in O0 O2; do
+    (ulimit -v 65536 && timeout 30s "build/$mode/npkjs" --stats --heap-bytes 2560 -p \
+        'let n=0;for(let i=0;i<100000;++i){try{try{missing}finally{++n}}catch{}}n') || exit 1
+    (ulimit -v 65536 && timeout 30s "build/$mode/npkjs" --stats --gc-stress --heap-bytes 2560 -p \
+        'let n=0;for(let i=0;i<10000;++i){try{try{missing}finally{++n}}catch{}}n') || exit 1
+done
+```
 
 ### Finalizer results
 

@@ -14,13 +14,14 @@ pub struct:Input = {
     bool:ready;
     int64:heap_bytes;
     int64:work_limit;
+    bool:json;
     bool:stats;
     bool:stress;
 };
 
 pub func:new_input = Input() never fails {
     pass Input{ mode: Mode.Run, label: "", body: "", ready: false,
-        heap_bytes: DEFAULT_HEAP_BYTES, work_limit: DEFAULT_WORK_LIMIT, stats: false, stress: false };
+        heap_bytes: DEFAULT_HEAP_BYTES, work_limit: DEFAULT_WORK_LIMIT, json: false, stats: false, stress: false };
 };
 
 func:usage_error = int32() never fails {
@@ -87,6 +88,9 @@ pub func:read_args = int32(cstring[]:argv, Input->:input) never fails {
             if (n < 0i64) { pass raw report(USAGE, option + " expects an integer from 0 to 9223372036854775807"); }
             if (heap) { input.heap_bytes = n; heap_set = true; }
             else { input.work_limit = n; work_set = true; }
+        } else if (string_equals(option, "--diagnostic-json")) {
+            if (input.json) { pass raw report(USAGE, "duplicate --diagnostic-json"); }
+            input.json = true;
         } else if (string_equals(option, "--stats")) {
             if (input.stats) { pass raw report(USAGE, "duplicate --stats"); }
             input.stats = true;
@@ -104,6 +108,7 @@ pub func:read_args = int32(cstring[]:argv, Input->:input) never fails {
             text = "Usage: npkjs [options] [-e SOURCE | -p SOURCE | --check FILE | [--] FILE | -] [args...]\n"
                 + "  --heap-bytes N  Limit guest heap bytes (default " + int_to_string(DEFAULT_HEAP_BYTES) + ")\n"
                 + "  --work-limit N  Limit total work units (default " + int_to_string(DEFAULT_WORK_LIMIT) + ")\n"
+                + "  --diagnostic-json  Write a located error and its stack to stderr as JSON\n"
                 + "  --stats         Write JSON counters to stderr\n"
                 + "  --gc-stress     Collect before every guest reservation\n"
                 + "  -e SOURCE     Run a script\n  -p SOURCE     Print the result\n"
@@ -128,13 +133,13 @@ pub func:read_args = int32(cstring[]:argv, Input->:input) never fails {
     } else if (first.len > 1i64 && first.ptr[0i64] == 45u8) {
         pass raw usage_error();
     }
-    input.label = raw diagnostic_text(raw arg_text(argv[i]));
+    input.label = raw arg_text(argv[i]);
     if (string_equals(input.label, "-")) {
         input.label = "<stdin>";
         pass raw load_bytes(0i32 =>! fd, @input.body);
     }
     Result<fd>:file = open(argv[i], 0i64, 0i64);
-    if (file.is_error) { pass raw report(IO_ERROR, "cannot open " + input.label); }
+    if (file.is_error) { pass raw report(IO_ERROR, "cannot open " + (raw diagnostic_text(input.label))); }
     int32:status = raw load_bytes(file.value, @input.body);
     Result<NIL>:closed = close(file.value);
     if (closed.is_error) { pass raw report(IO_ERROR, "cannot close source"); }

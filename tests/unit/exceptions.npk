@@ -77,7 +77,8 @@ func:check_error_object = int32() never fails {
     if (!(raw collect_vm(@h, @c, @vm)) || h.live != 1i64 || !(raw verify_heap(@h))
         || !(raw exception_info(@h, v, @d)) || d.guest != GuestError.Reference || d.offset != 4i64
         || d.code != UNCAUGHT || !string_equals(d.message, "name is not defined")
-        || h.aux_bytes != d.message.len) { pass 12i32; }
+        || d.trace.sites.count != 1i64 || d.trace.sites[0i64].name.kind != FrameKind.Script
+        || h.aux_bytes != d.message.len + #size_of<StackSite>()) { pass 12i32; }
     discard(raw list_pop(@vm.operands));
     if (!(raw reclaimed(@h)) || raw valid_value(@h, v)) { pass 13i32; }
     pass 0i32;

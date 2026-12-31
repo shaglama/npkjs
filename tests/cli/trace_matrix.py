@@ -1,0 +1,66 @@
+"""Optional cross-build check of stack locations. Run after scripts/test.sh."""
+
+import json
+import subprocess
+from itertools import product
+from pathlib import Path
+
+from diagnostics import record
+
+
+DEPTHS = (1, 2, 3, 7, 14, 15, 16, 17, 29, 40, 128, 256)
+ERRORS = (
+    ("missing", "missing", "ReferenceError", "name is not defined"),
+    ("null[1]=3", "[", "TypeError", "cannot set property of null or undefined"),
+    ("1n/0n", "/", "RangeError", "BigInt division by zero"),
+    ("throw 23", "throw", "Uncaught", "23"),
+    ("throw ()=>4", "throw", "Uncaught", "[Function]"),
+)
+CLEANUPS = ("", "finally{try{other}catch{}}", "finally{try{throw 2}catch{}}")
+
+
+def chain(depth, error, cleanup):
+    """Generate innermost first so each caller occupies the next line."""
+    failure, token, category, message = error
+    lines = []
+    frames = []
+    start = 0
+
+    def append(name, prefix, marker, suffix):
+        nonlocal start
+        offset = start + len(prefix.encode())
+        column = len(prefix.encode("utf-16le")) // 2 + 1
+        frames.append((name, offset, offset + len(marker), len(lines) + 1, column))
+        lines.append(prefix + marker + suffix)
+        start += len(lines[-1].encode()) + 2  # CRLF
+
+    for i in range(depth):
+        head = f'function f{i}(){{"🐞";' + ("try{" if cleanup else "")
+        tail = ("}" + cleanup if cleanup else "") + "}"
+        if i == 0:
+            before, after = failure.split(token, 1)
+            append("f0", head + before, token, after + tail)
+        else:
+            append(f"f{i}", head + f"f{i - 1}", "(", ")" + tail)
+    append("<script>", f"f{depth - 1}", "(", ")")
+    return "\r\n".join(lines), record(category, message, frames[:16], truncated=len(frames) > 16)
+
+
+def compare():
+    count = 0
+    for depth, error, cleanup in product(DEPTHS, ERRORS, CLEANUPS):
+        source, expected = chain(depth, error, cleanup)
+        for mode, flags in product(("O0", "O2"), ([], ["--gc-stress"])):
+            binary = Path("build") / mode / "npkjs"
+            command = [binary, "--diagnostic-json", "--stats", *flags, "-p", source]
+            result = subprocess.run(command, capture_output=True, timeout=10)
+            diagnostic, _, stats = result.stderr.partition(b"\n")
+            if (result.returncode != 1 or result.stdout or diagnostic + b"\n" != expected
+                    or json.loads(stats)["liveAfterGC"] != 0):
+                raise AssertionError((mode, flags, depth, error, cleanup, expected, result.stderr))
+        count += 1
+    print(count, "stack traces matched at both optimization levels and collection modes")
+
+
+if __name__ == "__main__":
+    compare()

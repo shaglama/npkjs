@@ -34,14 +34,27 @@ pub func:index_units = NIL(List<uint16>->:s, List<int64>->:starts) never fails {
     pass NIL;
 };
 
-pub func:location = string(string:s, List<int64>->:starts, int64:offset) never fails {
-    int64:line = starts.count;
-    while (line > 1i64 && (<-starts)[line - 1i64] > offset) decreases line { line -= 1i64; }
+#[derive(Copy)]
+pub struct:Position = { int64:line; int64:column; };
+
+pub func:position = Position(string:s, List<int64>->:starts, int64:offset) never fails {
+    int64:line = 1i64;
+    int64:hi = starts.count;
+    while (line < hi) decreases hi - line {
+        int64:mid = (line + hi) / 2i64;
+        if ((<-starts)[mid] > offset) { hi = mid; }
+        else { line = mid + 1i64; }
+    }
     int64:col = 1i64;
     for (int64:i in (<-starts)[line - 1i64]...offset) {
         uint8:b = s.ptr[i];
         if (b >= 240u8) { col += 2i64; }
         else if ((b & 192u8) != 128u8) { col += 1i64; }
     }
-    pass (int_to_string(line) + ":" + int_to_string(col));
+    pass Position{ line: line, column: col };
+};
+
+pub func:location = string(string:s, List<int64>->:starts, int64:offset) never fails {
+    Position:p = raw position(s, starts, offset);
+    pass (int_to_string(p.line) + ":" + int_to_string(p.column));
 };

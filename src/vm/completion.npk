@@ -1,5 +1,6 @@
 mod:completion;
 
+use "../contracts.npk".*;
 use "../code/chunk.npk".*;
 use "../heap/slots.npk".*;
 
@@ -13,13 +14,17 @@ pub enum:CompletionKind = { Normal; Return; Throw; Transfer; };
 #[derive(Copy)]
 pub struct:Completion = { CompletionKind:kind; int64:origin; };
 
+// An explicit throw can cross calls before reaching cleanup. Keep its
+// original sites independent of new exceptions handled by that cleanup.
+pub struct:SavedCompletion = { Completion:flow; StackTrace:trace; };
+
 pub fixed Completion:NORMAL = Completion{ kind: CompletionKind.Normal, origin: -1i64 };
 
 // Leave blocks only up to the transfer's destination or the current
 // body. Stop at the first applicable catch or cleanup. A finalizer
 // crossed by a new abrupt completion loses its saved completion. An
 // inner jump or a locally caught throw never crosses that boundary.
-pub func:exit_blocks = int64(Heap->:h, Chunk->:c, List<StackMap>->:maps, List<Completion>->:pending,
+pub func:exit_blocks = int64(Heap->:h, Chunk->:c, List<StackMap>->:maps, List<SavedCompletion>->:pending,
     int64->:base, int64:site, int64:stop, CompletionKind:kind) never fails {
     int64:entry = (<-maps)[site].entry;
     while (entry != stop) decreases entry {

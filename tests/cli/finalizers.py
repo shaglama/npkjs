@@ -76,9 +76,9 @@ def check_finalizers(check, fail):
     fail("function f(){return f()}try{f()}finally{console.log(3)}", 22, "call depth limit exceeded", 6, "LimitError")
     check(["--work-limit", "40", "-p", "try{for(;;){}}finally{console.log(3)}"], code=6,
           error=b"<eval>:1:12: LimitError: work limit exceeded\n")
-    check(["--gc-stress", "--stats", "--heap-bytes", "399", "-p", "try{missing}finally{}"],
-          code=1, error=b"<eval>:1:5: ReferenceError: name is not defined\n", stats={"peakBytes": 399})
-    check(["--gc-stress", "--stats", "--heap-bytes", "398", "-p", "try{missing}finally{}"],
+    check(["--gc-stress", "--stats", "--heap-bytes", "439", "-p", "try{missing}finally{}"],
+          code=1, error=b"<eval>:1:5: ReferenceError: name is not defined\n", stats={"peakBytes": 439})
+    check(["--gc-stress", "--stats", "--heap-bytes", "438", "-p", "try{missing}finally{}"],
           code=6, error=b"<eval>:1:20: LimitError: heap byte limit exceeded\n", stats={})
 
     nested = "try{" * 128 + "throw 4" + "}finally{}" * 127 + "}catch(e){e}finally{}"
@@ -90,8 +90,8 @@ def check_finalizers(check, fail):
         ("let n=0;for(let i=0;i<1000;++i){try{try{missing}finally{++n}}catch{}}n", b"1000\n"),
     ):
         for flags in ([], ["--gc-stress"]):
-            stats = check(["--stats", *flags, "--heap-bytes", "4096", "-p", source], result, stats={})
-            if stats["peakBytes"] > 4096 or (not flags and not stats["retries"]):
+            stats = check(["--stats", *flags, "--heap-bytes", "2560", "-p", source], result, stats={})
+            if stats["peakBytes"] > 2560 or (not flags and not stats["retries"]):
                 raise AssertionError(("finalizer collection", flags, stats))
 
     check(["--gc-stress", "--stats", str(Path("examples/checkout.js").resolve())],

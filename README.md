@@ -168,11 +168,21 @@ try {
 }
 ```
 
-The result is `Need 3 more`. You can also catch runtime errors such as BigInt division by zero. Use `catch { … }` to handle a failure without naming it. Error objects retain their identity when rethrown. Error properties and stack traces are still pending.
+The result is `Need 3 more`. You can also catch runtime errors such as BigInt division by zero. Use `catch { … }` to handle a failure without naming it. Runtime error objects retain their identity and original stack when rethrown. Reading error properties from JavaScript is still pending.
 
 The [checkout demo](examples/checkout.js) reserves stock for each item in a basket. The first basket requests 4 items and then 8 from a stock of 10. When the second request fails, `finally` restores all 10 before `catch` reports the shortage. The next basket buys 9. Cleanup also runs on `return`, `break` and `continue`. A return or throw from `finally` replaces the pending result. A resource limit stops the run immediately, even during cleanup.
 
 The engine has [internal Symbol operations](src/value/symbol.npk). Two local Symbols with the same description are distinct. Looking up the same string in the registry returns the same Symbol across realm tables in one heap. The [tests](tests/unit/symbols.npk) also check that private names stay out of public property keys. The shell can parse calls such as `Symbol.for("x")` with `--check`. Running them still gives an unsupported-feature diagnostic. The public constructor and prototype are planned for [06.01](roadmap/steps/06-library.md).
+
+## Inspect an error
+
+Pass `--diagnostic-json` before the input to get [one JSON record](roadmap/runtime.md#structured-diagnostics) on stderr for a located failure. A successful run produces no diagnostic. Without the flag you get the usual single line of text.
+
+```sh
+build/O2/npkjs --diagnostic-json -p 'function read(){return missing} read()'
+```
+
+The command exits 1. The `ReferenceError` points to `missing` at column 24. The first frame names `read` and the second points to the script's call at column 37. The record includes UTF-16 columns and byte spans so an editor can highlight the failing token. The shell keeps up to 16 frames, innermost first, and sets `truncated` when it omits callers. With `--stats` the counters follow on a separate line.
 
 ## Limit a run
 

@@ -52,8 +52,13 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
         if (h.cells[i].atom_hash >= 0i64 && (raw text_hash(h.cells[i].text)) != h.cells[i].atom_hash) {
             pass false;
         }
-    } else if (h.cells[i].text.cap != 0i64 || h.cells[i].text.len != 0i64
-        || h.cells[i].kind == ValueKind.String) { pass false; }
+    } else if (h.cells[i].kind == ValueKind.String) { pass false; }
+    else if (h.cells[i].text.cap != 0i64 || h.cells[i].text.len != 0i64) {
+        pick (h.cells[i].fields) {
+            (Fields.Exception(info)) {},
+            (*) { pass false; }
+        }
+    }
     pick (h.cells[i].fields) {
         (Fields.None) {
             pass h.cells[i].kind != ValueKind.Symbol && h.cells[i].kind != ValueKind.PrivateName
@@ -83,8 +88,11 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
             pass true;
         },
         (Fields.Exception(info)) {
-            pass h.cells[i].kind == ValueKind.Object && info.code == UNCAUGHT
-                && info.guest != GuestError.Thrown && info.offset >= 0i64 && info.message.len == h.cells[i].aux_bytes;
+            int64:n = info.sites.count;
+            pass h.cells[i].kind == ValueKind.Object && info.guest != GuestError.Thrown && n == info.sites.cap
+                && h.cells[i].text.len == h.cells[i].text.cap
+                && h.cells[i].text.len + n * #size_of<StackSite>() == h.cells[i].aux_bytes
+                && raw valid_trace(info.sites[0i64...n], info.truncated, info.offset);
         },
         (Fields.Closure(fn)) {
             pass h.cells[i].kind == ValueKind.Object && fn.body >= 0i64 && h.cells[i].aux_bytes == 0i64

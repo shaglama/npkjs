@@ -1,0 +1,155 @@
+mod:diagnostic_tests;
+
+use "./compile.npk".*;
+use "../../src/contracts.npk".*;
+use "../../src/work.npk".*;
+use "../../src/code/chunk.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/heap/allocate.npk".*;
+use "../../src/heap/indexed.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/value/coerce.npk".*;
+use "../../src/vm/run.npk".*;
+
+// Names are spans in the input, independent of the lifetime of the
+// syntax tree. Even uncalled and anonymous bodies must verify.
+func:bad_names = int32() never fails {
+    string:s = "function f(){missing}";
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    Chunk:c = raw compile(@h, s);
+    int64:id = c.bodies.count - 1i64;
+    FrameName:name = c.bodies[id].name;
+    if (name.kind != FrameKind.Named || name.lo != 9i64 || name.hi != 10i64
+        || (raw verify(@c, @h, s.len)) == 0i64) { pass 1i32; }
+    c.bodies[id].name.hi = s.len + 1i64;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 2i32; }
+    c.bodies[id].name.lo = -1i64;
+    c.bodies[id].name.hi = name.hi;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 3i32; }
+    c.bodies[id].name = FrameName{ kind: FrameKind.Arrow, lo: 0i64, hi: 0i64 };
+    Diagnostic:d = raw no_error();
+    discard(raw execute(@c, @h, s.len, false, @d));
+    if (d.code != INTERNAL || h.work.instructions != 0i64 || h.alloc.requests != 0i64) { pass 4i32; }
+    pass 0i32;
+};
+
+// Refuse invalid snapshots before reserving storage, including a
+// truncated trace with too few frames and a mismatched primary offset.
+func:bad_trace = int32() never fails {
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    Diagnostic:d = raw no_error();
+    drop uncaught(@d, GuestError.Range, 3i64, "range");
+    if ((raw allocate_exception(@h, NO_ROOTS, @d)).status != ValueStatus.Invalid) { pass 14i32; }
+    drop list_push(@d.trace.sites, StackSite{ name: SCRIPT_NAME, lo: 3i64, hi: 4i64 });
+    d.trace.truncated = true;
+    if ((raw allocate_exception(@h, NO_ROOTS, @d)).status != ValueStatus.Invalid) { pass 15i32; }
+    d.trace.truncated = false;
+    d.offset = 2i64;
+    if ((raw allocate_exception(@h, NO_ROOTS, @d)).status != ValueStatus.Invalid) { pass 16i32; }
+    d.offset = 3i64;
+    d.trace.sites[0i64].hi = 2i64;
+    if ((raw allocate_exception(@h, NO_ROOTS, @d)).status != ValueStatus.Invalid) { pass 17i32; }
+    d.trace.sites[0i64].hi = 4i64;
+    d.trace.sites[0i64].name.kind = FrameKind.Anonymous;
+    if ((raw allocate_exception(@h, NO_ROOTS, @d)).status != ValueStatus.Invalid || h.alloc.requests != 0i64) {
+        pass 18i32;
+    }
+    d.trace.sites[0i64].name = SCRIPT_NAME;
+    ValueResult:r = raw allocate_exception(@h, NO_ROOTS, @d);
+    if (r.status != ValueStatus.Ok || !(raw verify_heap(@h))) { pass 19i32; }
+    int64:i = raw slot_index(@h, r.value.handle, ValueKind.Object);
+    h.cells[i].text = buffer_new(0i64);
+    if (raw verify_heap(@h)) { pass 20i32; }
+    pass 0i32;
+};
+
+// The guest's conversion method is available at index zero. The native
+// conversion boundary requests a call, and propagates an abrupt result.
+// Reporting the same object must never request that conversion.
+func:throwing_method = int32() never fails {
+    string:s = "function box(...a){return a}function toString(){throw 92}box(toString)";
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    h.alloc.stress = true;
+    Chunk:c = raw compile(@h, s);
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute(@c, @h, s.len, false, @d);
+    if (d.code != OK || (raw closure_of(@h, raw indexed_get(@h, v, 0i64))) == NIL) { pass 5i32; }
+    ConversionStep:step = raw start_conversion(@h, NO_ROOTS, Conversion.String, v);
+    pick (step) {
+        (ConversionStep.Done(r)) { pass 6i32; },
+        (ConversionStep.Call(call)) {
+            if (call.hint != Hint.String || call.receiver.handle.slot.index != v.handle.slot.index
+                || (raw finish_conversion(@h, NO_ROOTS, call, TYPE_ERROR)).status != ValueStatus.TypeError) {
+                pass 7i32;
+            }
+        }
+    }
+    if (raw scope_active(@h) || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64) { pass 8i32; }
+    string:t = "function box(...a){return a}function toString(){throw 92}throw box(toString)";
+    Chunk:thrower = raw compile(@h, t);
+    discard(raw execute(@thrower, @h, t.len, false, @d));
+    if (d.code != UNCAUGHT || d.guest != GuestError.Thrown || !string_equals(d.message, "[Array]")
+        || d.trace.sites.count != 1i64 || d.trace.sites[0i64].name.kind != FrameKind.Script
+        || d.trace.truncated || raw scope_active(@h)) { pass 9i32; }
+    pass 0i32;
+};
+
+func:clean = bool(Heap->:h) never fails {
+    pass h.records.count == 0i64 && h.roots.count == 0i64 && !(raw scope_active(h))
+        && raw verify_heap(h) && raw collect_heap(h, NO_ROOTS) && h.live == 0i64 && h.aux_bytes == 0i64;
+};
+
+// Capture a stack across two calls, materialize it during cleanup,
+// allocate in a nested closure, rethrow and sweep the error object.
+// The host must still own all three sites after both heap and chunk die.
+func:retry = int32(bool:stress, int64:budget, int64:refusal) never fails {
+    string:s = "function g(){missing}function f(){try{g()}finally{let x=()=>0;x()}}try{f()}catch(e){throw e}";
+    Diagnostic:d = raw no_error();
+    {
+        Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+        h.alloc.stress = stress;
+        Chunk:c = raw compile(@h, s);
+        h.alloc.fail_at = refusal;
+        h.work = raw new_work(budget);
+        Value:v = raw execute(@c, @h, s.len, false, @d);
+        if (budget < 41i64 || refusal != 0i64) {
+            if (v.kind != ValueKind.Empty || d.code != LIMIT_ERROR || d.trace.sites.count != 0i64
+                || d.trace.truncated || !(raw clean(@h))
+                || (refusal != 0i64 && h.alloc.requests != refusal)) { pass 10i32; }
+            h.work = raw new_work(41i64);
+            h.alloc.fail_at = 0i64;
+            d = raw no_error();
+            v = raw execute(@c, @h, s.len, false, @d);
+        } else if (h.alloc.requests != 18i64) { pass 11i32; }
+        if (v.kind != ValueKind.Empty || d.code != UNCAUGHT || d.guest != GuestError.Reference
+            || d.offset != 13i64 || h.work.used != 41i64 || h.work.instructions != 23i64
+            || !(raw clean(@h))) { pass 12i32; }
+    }
+    if (d.trace.sites.count != 3i64 || d.trace.truncated || !string_equals(d.message, "name is not defined")
+        || d.trace.sites[0i64].lo != 13i64 || d.trace.sites[0i64].hi != 20i64
+        || d.trace.sites[1i64].lo != 39i64 || d.trace.sites[2i64].lo != 72i64
+        || d.trace.sites[2i64].name.kind != FrameKind.Script) { pass 13i32; }
+    pass 0i32;
+};
+
+pub func:check_diagnostics = int32() never fails {
+    int32:status = raw bad_names();
+    if (status != 0i32) { pass status; }
+    status = raw bad_trace();
+    if (status != 0i32) { pass status; }
+    status = raw throwing_method();
+    if (status != 0i32) { pass status; }
+    for (int64:mode in 0i64...2i64) {
+        for (int64:i in 0i64...43i64) {
+            status = raw retry(mode != 0i64, i, 0i64);
+            if (status != 0i32) { pass status; }
+        }
+        for (int64:i in 1i64...19i64) {
+            status = raw retry(mode != 0i64, 41i64, i);
+            if (status != 0i32) { pass status; }
+        }
+    }
+    pass 0i32;
+};
