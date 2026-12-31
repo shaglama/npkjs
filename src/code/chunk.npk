@@ -10,6 +10,7 @@ use "../heap/utf16.npk".*;
 #[derive(Copy)]
 pub enum:Op = {
     Const; Undefined; Log; Pop; End;
+    Body; Closure; Call; Return; NextIteration;
     Jump; JumpFalse; And; Or; Coalesce; AndAssign; OrAssign; CoalesceAssign;
     Begin; Clear; Complete; Mark; Clause; Go; Unless; Transfer; Case; NoMatch;
     EnterSwitch; Enter; Leave; Init; Load; LoadType; Target; Read; Store;
@@ -40,7 +41,13 @@ pub struct:Instruction = {
     int64:hi;
 };
 
+// Indexed by declarative body layout. The script starts at PC zero.
+// All other layouts have no entry and use the empty descriptor.
+#[derive(Copy)]
+pub struct:BodyCode = { int64:pc; int64:parameters; };
+
 pub struct:Chunk = {
+    List<BodyCode>:bodies;
     Plan:plan;
     List<Value>:constants;
     List<Instruction>:instructions;
@@ -49,6 +56,7 @@ pub struct:Chunk = {
 pub func:new_chunk = Chunk() never fails {
     pass Chunk{
         plan: raw new_plan(),
+        bodies: raw list_init::<BodyCode>(4i64),
         constants: raw list_init::<Value>(16i64),
         instructions: raw list_init::<Instruction>(32i64)
     };
@@ -67,37 +75,102 @@ pub func:needs_records = bool(Plan->:q) never fails {
     pass q.bindings.count > 0i64 || q.scopes.count > 2i64;
 };
 
-// Only script and block records can be executed. Validate
-// every slot and link before instantiation follows any of these lists.
-func:valid_plan = bool(Plan->:q, int64:source_len) never fails {
+// Layouts are parent-first. Each Function immediately precedes its
+// declarative body, optionally preceded by a private name record.
+func:body_parent = int64(Plan->:q, int64:body) never fails {
+    if (body <= 2i64 || body >= q.scopes.count || q.scopes[body].kind != RecordKind.Declarative
+        || q.scopes[body - 1i64].kind != RecordKind.Function) { pass -1i64; }
+    pass q.scopes[body - 1i64].parent;
+};
+
+func:valid_layout = bool(Plan->:q, int64:i) never fails {
+    Layout:l = q.scopes[i];
+    if (i == GLOBAL_OBJECT) {
+        pass l.kind == RecordKind.GlobalObject && l.parent == -1i64 && l.variable == i && l.outer == -1i64;
+    }
+    if (l.parent < 0i64 || l.parent >= i) { pass false; }
+    Layout:p = q.scopes[l.parent];
+    if (l.outer != (is (p.cells > 0i64) : l.parent : p.outer) || (p.strict && !l.strict)) { pass false; }
+    if (l.kind == RecordKind.Function) {
+        pass l.variable == i && (p.kind == RecordKind.Block || p.kind == RecordKind.Declarative
+            || (p.kind == RecordKind.FunctionName && l.parent == i - 1i64 && p.strict == l.strict))
+            && i + 1i64 < q.scopes.count && q.scopes[i + 1i64].kind == RecordKind.Declarative;
+    }
+    if (l.variable != p.variable) { pass false; }
+    if (l.kind == RecordKind.Declarative) {
+        pass l.strict == p.strict && l.parent == i - 1i64
+            && (i == SCRIPT_SCOPE || p.kind == RecordKind.Function);
+    }
+    if (p.kind != RecordKind.Declarative && p.kind != RecordKind.Block) { pass false; }
+    if (l.kind == RecordKind.FunctionName) {
+        pass l.count == 1i64 && i + 1i64 < q.scopes.count && q.scopes[i + 1i64].kind == RecordKind.Function;
+    }
+    pass l.kind == RecordKind.Block && l.strict == p.strict;
+};
+
+func:valid_binding = bool(Plan->:q, Binding:b, Layout:l, int64:parameters) never fails {
+    if (b.kind == BindingKind.Parameter) {
+        pass l.kind == RecordKind.Function && b.function == -1i64 && b.argument >= 0i64 && b.argument < parameters;
+    }
+    if (b.argument != -1i64) { pass false; }
+    if (b.kind == BindingKind.FunctionName) {
+        pass l.kind == RecordKind.FunctionName && b.function == b.owner + 2i64
+            && (raw body_parent(q, b.function)) == b.owner;
+    }
+    bool:variable = l.kind == RecordKind.GlobalObject || l.kind == RecordKind.Function;
+    if (b.kind == BindingKind.Function) {
+        int64:site = is (variable) : b.owner + 1i64 : b.owner;
+        pass (variable || l.kind == RecordKind.Block) && (raw body_parent(q, b.function)) == site;
+    }
+    if (b.function != -1i64) { pass false; }
+    if (b.kind == BindingKind.Var) { pass variable; }
+    if (b.kind == BindingKind.Let || b.kind == BindingKind.Const) {
+        pass l.kind == RecordKind.Block || l.kind == RecordKind.Declarative;
+    }
+    pass b.owner == GLOBAL_OBJECT && (b.kind == BindingKind.Implicit || raw fixed_global(b.kind));
+};
+
+func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
+    Plan->:q = @c.plan;
+    if (c.bodies.count != 0i64 && c.bodies.count != q.scopes.count) { pass false; }
     if (q.scopes.count == 0i64) { pass q.bindings.count == 0i64; }
     if (q.scopes.count < 2i64) { pass false; }
+    buffer:cells = buffer_new(q.bindings.count);
+    for (int64:i in 0i64...cells.len) { cells[i] = 0u8; }
     int64:total = 0i64;
     for (int64:i in 0i64...q.scopes.count) {
         Layout:l = q.scopes[i];
-        if (l.cells != 0i64 || l.outer != -1i64) { pass false; }
-        if (l.variable != GLOBAL_OBJECT || l.count < 0i64 || l.count > q.bindings.count - total
-            || l.strict != q.scopes[GLOBAL_OBJECT].strict) { pass false; }
-        if (i == GLOBAL_OBJECT) {
-            if (l.kind != RecordKind.GlobalObject || l.parent != -1i64) { pass false; }
-        } else if (i == SCRIPT_SCOPE) {
-            if (l.kind != RecordKind.Declarative || l.parent != GLOBAL_OBJECT) { pass false; }
-        } else if (l.kind != RecordKind.Block || l.parent < SCRIPT_SCOPE || l.parent >= i) { pass false; }
+        if (!(raw valid_layout(q, i)) || l.count < 0i64 || l.count > q.bindings.count - total
+            || l.cells < 0i64 || l.cells > l.count) { pass false; }
+        int64:parameters = 0i64;
+        if (l.kind == RecordKind.Function) {
+            if (c.bodies.count == 0i64) { pass false; }
+            BodyCode:code = c.bodies[i + 1i64];
+            if (code.pc <= 0i64 || code.pc >= c.instructions.count || c.instructions[code.pc].op != Op.Body
+                || c.instructions[code.pc].operand != i + 1i64 || code.parameters < 0i64
+                || code.parameters > source_len) { pass false; }
+            parameters = code.parameters;
+        }
+        if (c.bodies.count > 0i64 && (i <= SCRIPT_SCOPE || l.kind != RecordKind.Declarative)
+            && (c.bodies[i].pc != -1i64 || c.bodies[i].parameters != 0i64)) { pass false; }
         int64:id = l.first;
         int64:last = -1i64;
+        int64:used = 0i64;
         for (int64:j in 0i64...l.count) {
             if (id <= last || id >= q.bindings.count) { pass false; }
             Binding:b = q.bindings[id];
-            if (b.slot != j || b.cell != -1i64 || b.owner != i || b.token.lo < 0i64 || b.token.hi <= b.token.lo
-                || b.token.hi > source_len) { pass false; }
-            if (i == GLOBAL_OBJECT) {
-                if (b.kind != BindingKind.Var && b.kind != BindingKind.Implicit
-                    && !(raw fixed_global(b.kind))) { pass false; }
-            } else if (b.kind != BindingKind.Let && b.kind != BindingKind.Const) { pass false; }
+            if (b.slot != j || b.owner != i || b.cell < -1i64 || b.cell >= l.cells
+                || b.token.lo < 0i64 || b.token.hi <= b.token.lo || b.token.hi > source_len
+                || !(raw valid_binding(q, b, l, parameters))) { pass false; }
+            if (b.cell >= 0i64) {
+                if (cells[total + b.cell] != 0u8) { pass false; }
+                cells[total + b.cell] = 1u8;
+                used += 1i64;
+            }
             last = id;
             id = b.next;
         }
-        if (id != -1i64 || last != l.last) { pass false; }
+        if (id != -1i64 || last != l.last || used != l.cells) { pass false; }
         total += l.count;
     }
     pass total == q.bindings.count;
@@ -105,6 +178,9 @@ func:valid_plan = bool(Plan->:q, int64:source_len) never fails {
 
 func:visible = bool(Plan->:q, int64:scope, int64:id) never fails {
     if (id < 0i64 || id >= q.bindings.count) { pass false; }
+    Binding:b = q.bindings[id];
+    if (b.owner != GLOBAL_OBJECT && b.cell < 0i64
+        && q.scopes[scope].variable != q.scopes[b.owner].variable) { pass false; }
     while (scope >= 0i64) decreases scope {
         if (q.bindings[id].owner == scope) { pass true; }
         scope = q.scopes[scope].parent;
@@ -138,7 +214,8 @@ pub struct:StackMap = {
     int64:height;  // -1 if unreachable
     int64:target;  // -1 if empty
     int64:region;
-    int64:entry;   // PC of the active Enter, or -1 for script scope
+    int64:body;
+    int64:entry;   // PC of the active Enter, or -1 at body scope
     int64:last_init;
 };
 
@@ -169,6 +246,7 @@ func:legal_edge = bool(Chunk->:c, List<StackMap>->:maps, int64:pc) never fails {
     Instruction:ins = c.instructions[pc];
     StackMap:src = (<-maps)[pc];
     StackMap:dest = (<-maps)[ins.operand];
+    if (src.body != dest.body) { pass false; }
     if (!(raw statement_jump(ins.op))) { pass src.region == dest.region; }
     Op:landing = c.instructions[ins.operand].op;
     if (ins.op == Op.Case || ins.op == Op.NoMatch) {
@@ -190,9 +268,11 @@ func:legal_edge = bool(Chunk->:c, List<StackMap>->:maps, int64:pc) never fails {
 // initialization state, restored after each lexical block.
 func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never fails {
     int64:count = c.instructions.count;
-    if (count == 0i64 || c.instructions[count - 1i64].op != Op.End) { pass false; }
+    if (count == 0i64) { pass false; }
     int64:scope = SCRIPT_SCOPE;
-    int64:next_scope = 2i64;
+    int64:body = SCRIPT_SCOPE;
+    buffer:entered = buffer_new(c.plan.scopes.count);
+    for (int64:i in 0i64...entered.len) { entered[i] = 0u8; }
     bool:control = c.instructions[0i64].op == Op.Begin;
     int64:region = 0i64;
     int64:entry = -1i64;
@@ -200,29 +280,56 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
     buffer:initialized = buffer_new(c.plan.bindings.count);
     for (int64:i in 0i64...initialized.len) { initialized[i] = 0u8; }
     for (int64:pc in 0i64...count) {
-        drop list_push(maps, StackMap{ height: -1i64, target: -1i64, region: region,
-            entry: entry, last_init: last_init });
         Instruction:ins = c.instructions[pc];
         if (ins.lo < 0i64 || ins.hi < ins.lo || ins.hi > source_len) { pass false; }
         Op:op = ins.op;
         int64:arg = ins.operand;
+        if (op == Op.Body) {
+            if (pc == 0i64 || entry >= 0i64 || arg <= SCRIPT_SCOPE || arg >= c.bodies.count
+                || c.bodies[arg].pc != pc) { pass false; }
+            Op:prior = c.instructions[pc - 1i64].op;
+            if (prior != (is (body == SCRIPT_SCOPE) : Op.End : Op.Return)) { pass false; }
+            scope = arg;
+            body = arg;
+            last_init = -1i64;
+            control = true;
+        }
+        drop list_push(maps, StackMap{ height: -1i64, target: -1i64, region: region,
+            body: body, entry: entry, last_init: last_init });
         if (raw statement_op(op)) {
             if (!control || (op == Op.Begin && pc != 0i64)) { pass false; }
             if (op == Op.Clause && (entry < 0i64 || c.instructions[entry].op != Op.EnterSwitch)) { pass false; }
             region += 1i64;
         }
-        if (op == Op.Const) {
+        if (op == Op.Body) {
+            region += 1i64;
+        } else if (op == Op.Closure) {
+            int64:parent = raw body_parent(@c.plan, arg);
+            if (parent < SCRIPT_SCOPE) { pass false; }
+            if (c.plan.scopes[parent].kind == RecordKind.FunctionName) { parent = c.plan.scopes[parent].parent; }
+            if (scope != parent) { pass false; }
+        } else if (op == Op.Call) {
+            if (arg < 0i64 || arg >= count) { pass false; }
+        } else if (op == Op.NextIteration) {
+            if (arg != scope || entry < 0i64 || c.instructions[entry].op != Op.Enter
+                || c.plan.scopes[arg].cells == 0i64) { pass false; }
+            region += 1i64;
+        } else if (op == Op.Return) {
+            if (arg != 0i64 || body == SCRIPT_SCOPE) { pass false; }
+            region += 1i64;
+        } else if (op == Op.Const) {
             if (arg < 0i64 || arg >= c.constants.count) { pass false; }
         } else if (op == Op.Log) {
             if (arg != 1i64) { pass false; }
         } else if (op == Op.Enter || op == Op.EnterSwitch || op == Op.Leave) {
             if (arg < 2i64 || arg >= c.plan.scopes.count) { pass false; }
             if (op != Op.Leave) {
-                if (arg != next_scope || c.plan.scopes[arg].parent != scope) { pass false; }
+                if (entered[arg] != 0u8 || c.plan.scopes[arg].kind != RecordKind.Block
+                    || c.plan.scopes[arg].parent != scope) { pass false; }
+                entered[arg] = 1u8;
                 entry = pc;
                 last_init = -1i64;
                 scope = arg;
-                next_scope += 1i64;
             } else {
                 if (scope != arg || entry < 0i64) { pass false; }
                 last_init = (<-maps)[entry].last_init;
@@ -236,7 +343,9 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
                 pass false;
             }
             if (op == Op.Init) {
-                if (c.plan.bindings[arg].owner != scope || initialized[arg] != 0u8) { pass false; }
+                Binding:b = c.plan.bindings[arg];
+                if (b.owner != scope || initialized[arg] != 0u8
+                    || (b.kind != BindingKind.Let && b.kind != BindingKind.Const)) { pass false; }
                 initialized[arg] = 1u8;
                 last_init = pc;
                 region += 1i64;
@@ -254,11 +363,18 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
         if (op == Op.Read && (pc == 0i64 || c.instructions[pc - 1i64].op != Op.Target)) { pass false; }
         if ((raw is_update(op) || raw logical_store(op))
             && (pc == 0i64 || c.instructions[pc - 1i64].op != Op.Read)) { pass false; }
-        if (op == Op.End && pc + 1i64 != count) { pass false; }
+        if (op == Op.End && (body != SCRIPT_SCOPE || entry >= 0i64
+            || (pc + 1i64 < count && c.instructions[pc + 1i64].op != Op.Body))) { pass false; }
     }
-    if (scope != SCRIPT_SCOPE || next_scope < c.plan.scopes.count) { pass false; }
+    if (entry >= 0i64 || c.instructions[count - 1i64].op != (is (body == SCRIPT_SCOPE) : Op.End : Op.Return)) {
+        pass false;
+    }
+    for (int64:i in 0i64...entered.len) {
+        if (c.plan.scopes[i].kind == RecordKind.Block && entered[i] == 0u8) { pass false; }
+    }
     for (int64:i in 0i64...initialized.len) {
-        if (c.plan.bindings[i].owner != GLOBAL_OBJECT && initialized[i] == 0u8) { pass false; }
+        BindingKind:k = c.plan.bindings[i].kind;
+        if ((k == BindingKind.Let || k == BindingKind.Const) && initialized[i] == 0u8) { pass false; }
     }
     for (int64:pc in 0i64...count) {
         if (raw is_jump(c.instructions[pc].op) && !(raw legal_edge(c, maps, pc))) { pass false; }
@@ -280,33 +396,38 @@ func:join_edge = bool(List<StackMap>->:maps, List<int64>->:queue, int64:pc, int6
 // Zero means invalid. Keep at least one operand slot even for a chunk
 // whose only reachable paths loop until the instruction budget runs out.
 pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMap>->:maps) never fails {
-    if (maps.count != 0i64 || !(raw valid_pool(c, h)) || !(raw valid_plan(@c.plan, source_len))
+    if (maps.count != 0i64 || !(raw valid_pool(c, h)) || !(raw valid_plan(c, source_len))
         || !(raw structure(c, source_len, maps))) { pass 0i64; }
     List<int64>:queue = raw list_init::<int64>(c.instructions.count);
     if (!(raw join_edge(maps, @queue, 0i64, 0i64, -1i64))) { pass 0i64; }
+    for (int64:i in 0i64...c.bodies.count) {
+        int64:start = c.bodies[i].pc;
+        if (start >= 0i64 && !(raw join_edge(maps, @queue, start, 0i64, -1i64))) { pass 0i64; }
+    }
     int64:peak = 1i64;
     // A control-flow script keeps its current result in operand zero.
     // Expressions and declaration initializers cannot consume that slot.
-    int64:floor = is (c.instructions[0i64].op == Op.Begin) : 1i64 : 0i64;
+    bool:script_control = c.instructions[0i64].op == Op.Begin;
     for (int64:i in 0i64...c.instructions.count) {
         if (i >= queue.count) { break; }
         int64:pc = queue[i];
         Instruction:ins = c.instructions[pc];
         Op:op = ins.op;
+        int64:floor = is (script_control || (<-maps)[pc].body != SCRIPT_SCOPE) : 1i64 : 0i64;
         int64:height = (<-maps)[pc].height;
         int64:target = (<-maps)[pc].target;
         int64:base = is (target < 0i64) : floor : (<-maps)[target].height;
         bool:read = target >= 0i64 && c.instructions[target].op == Op.Read;
         // The Read map points at its corresponding Target.
         int64:origin = is (read) : (<-maps)[target].target : target;
-        if (op == Op.End) {
-            if (height != 1i64 || target >= 0i64) { pass 0i64; }
+        if (op == Op.End || op == Op.Return) {
+            if (height != (is (op == Op.End) : 1i64 : 2i64) || target >= 0i64) { pass 0i64; }
             continue;
         }
-        if (raw statement_op(op)) {
+        if (op == Op.Body || raw statement_op(op)) {
             if (target >= 0i64) { pass 0i64; }
             int64:need = 1i64;
-            if (op == Op.Begin) { need = 0i64; }
+            if (op == Op.Begin || op == Op.Body) { need = 0i64; }
             else if (op == Op.Case) { need = 3i64; }
             else if (op == Op.Unless || op == Op.Complete || op == Op.EnterSwitch || op == Op.NoMatch) {
                 need = 2i64;
@@ -328,7 +449,10 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
             if (!(raw join_edge(maps, @queue, ins.operand, height, taken))) { pass 0i64; }
             if (op == Op.Jump) { continue; }
             if (op != Op.JumpFalse) { height -= 1i64; }
-        } else if (op == Op.Const || op == Op.Undefined || op == Op.Load || op == Op.LoadType) {
+        } else if (op == Op.Call) {
+            if (height - base <= ins.operand) { pass 0i64; }
+            height -= ins.operand;
+        } else if (op == Op.Const || op == Op.Undefined || op == Op.Load || op == Op.LoadType || op == Op.Closure) {
             height += 1i64;
         } else if (op == Op.Target) {
             target = pc;
@@ -339,7 +463,7 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
         } else if (op == Op.Store || raw is_update(op)) {
             if (target < 0i64 || height != base + 1i64 || (op != Op.Store && !read)) { pass 0i64; }
             target = (<-maps)[origin].target;
-        } else if (op == Op.Enter || op == Op.Leave) {
+        } else if (op == Op.Enter || op == Op.Leave || op == Op.NextIteration) {
             if (target >= 0i64 || (floor == 1i64 && height != floor)) { pass 0i64; }
         } else if (op == Op.Pop || op == Op.Init) {
             if (height <= base || (op == Op.Init && target >= 0i64)) { pass 0i64; }

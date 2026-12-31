@@ -1,0 +1,145 @@
+mod:calls;
+
+use "./compile.npk".*;
+use "../../src/contracts.npk".*;
+use "../../src/work.npk".*;
+use "../../src/code/chunk.npk".*;
+use "../../src/resolve/layout.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/vm/run.npk".*;
+
+func:find_pc = int64(Chunk->:c, Op:op, int64:start) never fails {
+    for (int64:i in start...c.instructions.count) {
+        if (c.instructions[i].op == op) { pass i; }
+    }
+    !!! Unreachable;
+};
+
+// Verify each body independently, including an uncalled function.
+// Neither a statement jump nor a closure may borrow a sibling's scope.
+func:invalid_calls = int32() never fails {
+    string:s = "function f(x,y){if(x)return function(){return x+y};return 0} function g(){if(1)return 2} f(0)";
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    Chunk:c = raw compile(@h, s);
+    if ((raw verify(@c, @h, s.len)) == 0i64) { pass 180i32; }
+    int64:call = raw find_pc(@c, Op.Call, 0i64);
+    int64:create = raw find_pc(@c, Op.Closure, 0i64);
+    int64:inner = c.instructions[create].operand;
+    int64:body = c.plan.scopes[inner - 1i64].parent;
+    int64:fn = c.plan.scopes[body].variable;
+    int64:x = c.plan.scopes[fn].first;
+    int64:y = c.plan.bindings[x].next;
+    c.instructions[call].operand = 2i64;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 181i32; }
+    c.instructions[call].operand = 1i64;
+    c.instructions[create].operand = body;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 182i32; }
+    c.instructions[create].operand = inner;
+    c.bodies[body].pc += 1i64;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 183i32; }
+    c.bodies[body].pc -= 1i64;
+    c.bodies[body].parameters = 1i64;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 184i32; }
+    c.bodies[body].parameters = 2i64;
+    c.plan.bindings[y].cell = c.plan.bindings[x].cell;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 185i32; }
+    c.plan.bindings[y].cell = -1i64;
+    c.plan.scopes[fn].cells = 1i64;
+    // The cells are dense again, but the child still loads y.
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 186i32; }
+    c.plan.scopes[fn].cells = 2i64;
+    c.plan.bindings[y].cell = 1i64;
+    int64:id = c.plan.scopes[GLOBAL_OBJECT].first;
+    c.plan.bindings[id].function = inner;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 187i32; }
+    c.plan.bindings[id].function = body;
+    int64:a = raw find_pc(@c, Op.Unless, 0i64);
+    int64:b = raw find_pc(@c, Op.Unless, a + 1i64);
+    int64:dest = c.instructions[a].operand;
+    c.instructions[a].operand = c.instructions[b].operand;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 188i32; }
+    c.instructions[a].operand = dest;
+    if ((raw verify(@c, @h, s.len)) == 0i64) { pass 189i32; }
+    int64:ret = raw find_pc(@c, Op.Return, b);
+    c.instructions[ret - 1i64].op = Op.Clear;
+    c.instructions[ret - 1i64].operand = 0i64;
+    Diagnostic:d = raw no_error();
+    discard(raw execute(@c, @h, s.len, false, @d));
+    if (d.code != INTERNAL || h.work.instructions != 0i64 || h.alloc.requests != 0i64) { pass 190i32; }
+    pass 0i32;
+};
+
+// Recursive compound assignments suspend both an operand and a target.
+// A branch trace, like the verifier, describes only the current frame.
+func:trace_calls = int32() never fails {
+    string:s = "function sum(n){if(!n)return 0;let x=n; x+=sum(n-1);return x} sum(8)";
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    h.alloc.stress = true;
+    Chunk:c = raw compile(@h, s);
+    List<StackMap>:maps = raw list_init::<StackMap>(1i64);
+    if ((raw verify_maps(@c, @h, s.len, @maps)) == 0i64) { pass 196i32; }
+    Diagnostic:d = raw no_error();
+    BranchTrace:trace = raw branch_trace(16i64);
+    Value:v = raw execute_traced(@c, @h, s.len, false, @d, @trace);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 36.0f64
+        || trace.truncated || trace.steps.count != 9i64 || !(raw clean(@h))) { pass 197i32; }
+    for (int64:i in 0i64...trace.steps.count) {
+        BranchStep:b = trace.steps[i];
+        if (b.height != maps[b.next].height || b.targets != 0i64 || maps[b.next].body == SCRIPT_SCOPE) {
+            pass 198i32;
+        }
+    }
+    pass 0i32;
+};
+
+func:clean = bool(Heap->:h) never fails {
+    pass h.records.count == 0i64 && h.roots.count == 0i64 && !(raw scope_active(h))
+        && raw verify_heap(h) && raw collect_heap(h, NO_ROOTS) && h.live == 0i64 && h.aux_bytes == 0i64;
+};
+
+// The two escaped block functions share x, but each has a different i.
+// The final anonymous function calls both after make has returned.
+func:retry = int32(bool:stress, int64:refusal, int64:budget) never fails {
+    string:s = "function make(x){let a,b;for(let i=0;i<2;i++){function add(){return x+i}"
+        + "if(i)a=add;else b=add}return function(){return a()+b()}}make(20)()";
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    h.alloc.stress = stress;
+    Chunk:c = raw compile(@h, s);
+    if (h.alloc.requests != 0i64 || h.work.used != 4i64) { pass 191i32; }
+    h.work = raw new_work(budget);
+    h.alloc.fail_at = refusal;
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute(@c, @h, s.len, false, @d);
+    if (refusal != 0i64 || budget < 119i64) {
+        if (d.code != LIMIT_ERROR || v.kind != ValueKind.Empty || !(raw clean(@h))) { pass 192i32; }
+        if (refusal != 0i64 && h.alloc.requests != refusal) { pass 193i32; }
+        h.alloc.fail_at = 0i64;
+        h.work = raw new_work(119i64);
+        d = raw no_error();
+        v = raw execute(@c, @h, s.len, false, @d);
+    } else if (h.alloc.requests != 30i64) { pass 194i32; }
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 41.0f64
+        || h.work.instructions != 89i64 || h.work.used != 119i64 || !(raw clean(@h))) { pass 195i32; }
+    pass 0i32;
+};
+
+pub func:check_calls = int32() never fails {
+    int32:status = raw invalid_calls();
+    if (status != 0i32) { pass status; }
+    status = raw trace_calls();
+    if (status != 0i32) { pass status; }
+    for (int64:i in 0i64...2i64) {
+        for (int64:j in 0i64...121i64) {
+            status = raw retry(i != 0i64, 0i64, j);
+            if (status != 0i32) { pass status; }
+        }
+        for (int64:j in 1i64...31i64) {
+            status = raw retry(i != 0i64, j, 119i64);
+            if (status != 0i32) { pass status; }
+        }
+    }
+    pass 0i32;
+};

@@ -18,8 +18,25 @@ use "../value/value.npk".*;
 use "../value/number.npk".*;
 use "../value/print_number.npk".*;
 
-// The shell has one active frame. Its operands share a stack. The realm
-// table is empty until the host installs globals and intrinsics.
+// All frames share a rooted operand stack. Frames store only indices,
+// so growing a stack never invalidates a caller or roots a dead value.
+#[derive(Copy)]
+struct:Frame = {
+    int64:resume;
+    int64:base;
+    int64:targets;
+    int64:records;
+};
+
+func:unwind = NIL(Heap->:h, int64:depth) never fails {
+    while (h.records.count > depth) decreases h.records.count {
+        int64:id = h.records[h.records.count - 1i64].layout;
+        if (!(raw leave_record(h, id))) { !!! Unreachable; }
+    }
+    pass NIL;
+};
+
+// The realm table is empty until the host installs globals and intrinsics.
 pub struct:VmRoots = {
     List<Value>:operands;
     List<Value>:realms;
@@ -39,7 +56,8 @@ func:failure = NIL(Heap->:h, Diagnostic->:d, Instruction:ins, ValueStatus:status
     if (status == ValueStatus.Limit) {
         drop diagnose_limit(h, d, ins.lo, "operation exceeds budget");
     } else if (status == ValueStatus.TypeError) {
-        if (ins.op == Op.Pos) { drop uncaught(d, GuestError.Type, ins.lo, "cannot convert BigInt to Number"); }
+        if (ins.op == Op.Call) { drop uncaught(d, GuestError.Type, ins.lo, "value is not callable"); }
+        else if (ins.op == Op.Pos) { drop uncaught(d, GuestError.Type, ins.lo, "cannot convert BigInt to Number"); }
         else if (ins.op == Op.UnsignedShiftRight) {
             drop uncaught(d, GuestError.Type, ins.lo, "unsigned right shift requires Numbers");
         } else { drop uncaught(d, GuestError.Type, ins.lo, "cannot mix BigInt and Number"); }
@@ -77,6 +95,7 @@ func:show = NIL(Heap->:h, RootViews:views, Value:v, Instruction:ins, Diagnostic-
         } else if (v.kind == ValueKind.Boolean) {
             line = is (v.boolean) : "true" : "false";
         } else if (v.kind == ValueKind.Null) { line = "null"; }
+        else if ((raw closure_of(h, v)) != NIL) { line = "[Function]"; }
         else if (v.kind != ValueKind.Undefined) {
             pass raw diagnose(d, INTERNAL, ins.lo, "unexpected completion value");
         }
@@ -99,6 +118,19 @@ func:binding_error = NIL(Plan->:q, Diagnostic->:d, int64:at, int64:id, ValueStat
         pass raw uncaught(d, GuestError.Type, at, "assignment to constant binding");
     }
     pass raw diagnose(d, INTERNAL, at, "invalid binding state");
+};
+
+// Function objects already support identity, truthiness and typeof.
+// Conversions that could call a guest method need property lookup first.
+func:needs_conversion = bool(Op:op, Value:a, Value:b) never fails {
+    if (a.kind != ValueKind.Object && b.kind != ValueKind.Object) { pass false; }
+    if (op == Op.TypeOf || op == Op.Not || op == Op.Void || op == Op.StrictEqual
+        || op == Op.StrictNotEqual) { pass false; }
+    if (op == Op.Equal || op == Op.NotEqual) {
+        pass a.kind != b.kind && a.kind != ValueKind.Null && a.kind != ValueKind.Undefined
+            && b.kind != ValueKind.Null && b.kind != ValueKind.Undefined;
+    }
+    pass true;
 };
 
 // A bounded branch trace stores positions and stack depths only. Keeping
@@ -130,16 +162,12 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
         drop diagnose(d, INTERNAL, 0i64, "invalid bytecode");
         pass EMPTY_COMPLETION;
     }
-    int64:base = h.records.count;
-    defer {
-        while (h.records.count > base) decreases h.records.count {
-            int64:id = h.records[h.records.count - 1i64].layout;
-            if (!(raw leave_record(h, id))) { !!! Unreachable; }
-        }
-    }
+    int64:depth = h.records.count;
+    defer { drop unwind(h, depth); }
     if (raw needs_records(@c.plan)) {
         RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count], operands: NIL, realms: NIL };
         ValueStatus:status = raw enter_body(h, views, @c.plan, SCRIPT_SCOPE);
+        if (status == ValueStatus.Ok) { status = raw instantiate(h, views, @c.plan, GLOBAL_OBJECT, 0i64); }
         if (status != ValueStatus.Ok) {
             if (status == ValueStatus.Limit) { drop diagnose_limit(h, d, 0i64, "script bindings exceed budget"); }
             else { drop diagnose(d, INTERNAL, 0i64, "invalid script environment"); }
@@ -148,10 +176,16 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
     }
     VmRoots:vm = raw new_vm_roots(peak);
     List<Reference>:targets = raw list_init::<Reference>(4i64);
+    List<Frame>:frames = raw list_init::<Frame>(4i64);
+    int64:base = 0i64;
     int64:next_gc = h.byte_limit / 2i64;
     int64:pc = 0i64;
     while (pc < c.instructions.count) decreases h.work.budget - h.work.used {
         Instruction:ins = c.instructions[pc];
+        if (vm.operands.count + targets.count > MAX_STACK_SLOTS) {
+            drop diagnose(d, LIMIT_ERROR, ins.lo, "stack limit exceeded");
+            pass EMPTY_COMPLETION;
+        }
         if (!(raw begin_instruction(@h.work))) {
             drop diagnose(d, LIMIT_ERROR, ins.lo, "work limit exceeded");
             pass EMPTY_COMPLETION;
@@ -214,8 +248,9 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
                 if (pc <= at) { drop note_backedge(@h.work); }
             }
             if (trace.steps.count < trace.max_steps) {
+                int64:saved = is (frames.count > 0i64) : frames[frames.count - 1i64].targets : 0i64;
                 drop list_push(@trace.steps, BranchStep{ pc: at, next: pc, lo: ins.lo, hi: ins.hi,
-                    height: vm.operands.count, targets: targets.count, taken: taken });
+                    height: vm.operands.count - base, targets: targets.count - saved, taken: taken });
             } else if (trace.max_steps > 0i64) { trace.truncated = true; }
             continue;
         }
@@ -224,11 +259,26 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
             continue;
         }
         if (op == Op.Mark || op == Op.Clause) { continue; }
-        if (op == Op.Begin || op == Op.Undefined) { drop list_push(@vm.operands, UNDEFINED); continue; }
-        if (op == Op.Clear) { vm.operands[0i64] = UNDEFINED; continue; }
+        if (op == Op.Return) {
+            Frame:caller = raw list_pop(@frames);
+            Value:returned = raw list_pop(@vm.operands);
+            if (vm.operands.count != base + 1i64 || targets.count != caller.targets) {
+                drop diagnose(d, INTERNAL, ins.lo, "invalid return state");
+                pass EMPTY_COMPLETION;
+            }
+            // Replace the callee's completion slot before dropping any
+            // records. The return value may be the last root of this context.
+            vm.operands[base] = returned;
+            drop unwind(h, caller.records);
+            base = caller.base;
+            pc = caller.resume;
+            continue;
+        }
+        if (op == Op.Begin || op == Op.Body || op == Op.Undefined) { drop list_push(@vm.operands, UNDEFINED); continue; }
+        if (op == Op.Clear) { vm.operands[base] = UNDEFINED; continue; }
         if (op == Op.Complete) {
             Value:completion = raw list_pop(@vm.operands);
-            vm.operands[0i64] = completion;
+            vm.operands[base] = completion;
             continue;
         }
         if (op == Op.Pop) { discard(raw list_pop(@vm.operands)); continue; }
@@ -267,10 +317,59 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
         }
         int64:before = h.gc.cycles;
         int64:requests = h.alloc.requests;
-        if (op == Op.Enter || op == Op.EnterSwitch) {
+        if (op == Op.Call) {
+            int64:slot = vm.operands.count - ins.operand - 1i64;
+            Value:callee = vm.operands[slot];
+            Closure?:fn = raw closure_of(h, callee);
+            if (fn == NIL) {
+                ValueStatus:why = is (raw ready_value(h, callee)) : ValueStatus.TypeError : ValueStatus.Invalid;
+                drop failure(h, d, ins, why);
+                pass EMPTY_COMPLETION;
+            }
+            if (frames.count >= MAX_CALLS) {
+                drop diagnose(d, LIMIT_ERROR, ins.lo, "call depth limit exceeded");
+                pass EMPTY_COMPLETION;
+            }
+            int64:body = (fn ??! Unreachable).body;
+            int64:records = h.records.count;
+            ValueStatus:status;
+            {
+                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                status = raw enter_closure(h, views, @c.plan, callee);
+                if (status == ValueStatus.Ok) {
+                    status = raw instantiate(h, views, @c.plan, c.plan.scopes[body].variable, ins.operand);
+                }
+            }
+            if (status != ValueStatus.Ok) {
+                drop failure(h, d, ins, status);
+                pass EMPTY_COMPLETION;
+            }
+            drop list_push(@frames, Frame{ resume: pc, base: base, targets: targets.count, records: records });
+            while (vm.operands.count > slot) decreases vm.operands.count { discard(raw list_pop(@vm.operands)); }
+            base = slot;
+            pc = c.bodies[body].pc;
+        } else if (op == Op.Closure) {
+            ValueResult:r;
+            {
+                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                r = raw make_closure(h, views, @c.plan, ins.operand);
+            }
+            if (r.status != ValueStatus.Ok) {
+                drop failure(h, d, ins, r.status);
+                pass EMPTY_COMPLETION;
+            }
+            drop list_push(@vm.operands, r.value);
+        } else if (op == Op.Enter || op == Op.EnterSwitch || op == Op.NextIteration) {
             RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                 operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-            ValueStatus:status = raw enter_record(h, views, @c.plan, ins.operand);
+            ValueStatus:status;
+            if (op == Op.NextIteration) { status = raw next_iteration(h, views, @c.plan, ins.operand); }
+            else {
+                status = raw enter_record(h, views, @c.plan, ins.operand);
+                if (status == ValueStatus.Ok) { status = raw instantiate(h, views, @c.plan, ins.operand, 0i64); }
+            }
             if (status != ValueStatus.Ok) {
                 drop failure(h, d, ins, status);
                 pass EMPTY_COMPLETION;
@@ -281,6 +380,10 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
             Value:previous = vm.operands[top];
             Value:v = previous;
             if (op != Op.Store) {
+                if (v.kind == ValueKind.Object) {
+                    drop diagnose(d, UNSUPPORTED, ins.lo, "unsupported object conversion");
+                    pass EMPTY_COMPLETION;
+                }
                 RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                     operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
                 ValueResult:r = raw update_number(h, views, op, @previous);
@@ -311,6 +414,10 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
             Value:a = UNDEFINED;
             bool:pair = (raw operator_arity(op)) == 2i64;
             if (pair) { a = raw list_pop(@vm.operands); }
+            if (raw needs_conversion(op, a, b)) {
+                drop diagnose(d, UNSUPPORTED, ins.lo, "unsupported object conversion");
+                pass EMPTY_COMPLETION;
+            }
             ValueResult:r;
             {
                 RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],

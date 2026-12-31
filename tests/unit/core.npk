@@ -15,6 +15,7 @@ use "./branches.npk".*;
 use "./flow.npk".*;
 use "./captures.npk".*;
 use "./closures.npk".*;
+use "./calls.npk".*;
 use "./values.npk".*;
 use "./conversion.npk".*;
 use "./heap.npk".*;
@@ -37,6 +38,8 @@ use "../../src/code/lower.npk".*;
 use "../../src/vm/run.npk".*;
 
 func:main = int32(cstring[]:argv) {
+    int32:call_status = raw check_calls();
+    if (call_status != 0i32) { exit call_status; }
     int32:closures = raw check_closures();
     if (closures != 0i32) { exit closures; }
     int32:captures = raw check_captures();

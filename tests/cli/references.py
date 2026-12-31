@@ -78,7 +78,7 @@ def check_references(check, fail):
     for source in ("console.log(3); let console=0", "console.log(3); {var console;}",
                    r"\u0063onsole.log(4); const console=1"):
         fail(source, 1, "unsupported token", 4, "Unsupported")
-    for suffix in ("x.y += 2", "x[0]++", "f()", "console = 1"):
+    for suffix in ("x.y += 2", "x[0]++", "f?.()", "console = 1"):
         fail("console.log(7); " + suffix, 17, "unsupported token", 4, "Unsupported")
     for op in ("||=", "&&=", "??="):
         fail(f"console.log(7); x {op} 2", 17, "name is not defined", 1, "ReferenceError", b"7\n")
