@@ -8,31 +8,91 @@ use "../heap/slots.npk".*;
 use "../heap/collect.npk".*;
 use "../heap/allocate.npk".*;
 
-// An active chain follows the layout parents. Function calls with
-// captured parents will supply their own chain when closures land.
-pub func:enter_record = ValueStatus(Heap->:h, RootViews:views, Plan->:q, int64:id) never fails {
-    if (id < 0i64 || id >= q.scopes.count) { pass ValueStatus.Invalid; }
+// A record with a lexical context keeps it in one extra, traced slot.
+// Plain script and block records keep their existing size and costs.
+// Never use an active caller's layout as proof of lexical ancestry.
+func:current_context = Value(Heap->:h, Plan->:q) never fails {
+    int64:top = h.records.count - 1i64;
+    if (top < 0i64) { pass UNDEFINED; }
+    int64:id = h.records[top].layout;
+    if (id < 0i64 || id >= q.scopes.count) { pass EMPTY_COMPLETION; }
     Layout:l = q.scopes[id];
+    if (l.cells == 0i64 && l.outer < 0i64) { pass UNDEFINED; }
+    if (l.count < 0i64 || l.count >= h.records[top].slots.count) { pass EMPTY_COMPLETION; }
+    Value:ctx = h.records[top].slots[l.count];
+    int64:expected = is (l.cells > 0i64) : id : l.outer;
+    if ((raw context_layout(h, ctx)) != expected) { pass EMPTY_COMPLETION; }
+    pass ctx;
+};
+
+func:cell_index = int64(Heap->:h, Value:ctx, int64:cell) never fails {
+    if (cell < 0i64 || cell >= 4294967294i64) { pass -1i64; }
+    Value:v = raw context_link(h, ctx, cell + 1i64);
+    if (v.kind != ValueKind.Captured) { pass -1i64; }
+    int64:i = raw slot_index(h, v.handle, ValueKind.Captured);
+    if (i < 0i64) { pass -1i64; }
+    pick (h.cells[i].fields) {
+        (Fields.Captured(value)) { pass i; },
+        (*) { pass -1i64; }
+    }
+};
+
+// No allocation between looking up a cell and using its table index.
+func:store_slot = NIL(Heap->:h, int64:record, int64:slot, int64:cell, Value:v) never fails {
+    if (cell < 0i64) { drop set_binding_slot(h, record, slot, v); }
+    else { h.cells[cell].fields = Fields.Captured(v); }
+    pass NIL;
+};
+
+func:open_record = ValueStatus(Heap->:h, RootViews:views, Plan->:q, int64:id, Value:outer) never fails {
+    Layout:l = q.scopes[id];
+    if (l.kind == RecordKind.With || l.cells < 0i64 || l.cells > l.count || l.count > 4294967294i64
+        || l.outer < -1i64 || (raw context_layout(h, outer)) != l.outer) { pass ValueStatus.Invalid; }
+    if (!(raw charge_work(@h.work, 1i64 + l.count + l.cells))) { pass ValueStatus.Limit; }
     int64:top = h.records.count;
-    int64:parent = is (top == 0i64) : -1i64 : h.records[top - 1i64].layout;
-    if (l.parent != parent || l.kind == RecordKind.With) { pass ValueStatus.Invalid; }
-    if (!(raw charge_work(@h.work, 1i64 + l.count))) { pass ValueStatus.Limit; }
-    if (!(raw allocate_record(h, views, id, l.count))) { pass (raw allocation_refusal(h)).status; }
-    // The declaration plan initializes vars exactly once. Lexicals,
-    // parameters and functions wait for their respective initializers.
+    bool:linked = l.cells > 0i64 || l.outer >= 0i64;
+    int64:size = is (linked) : l.count + 1i64 : l.count;
+    if (!(raw allocate_record(h, views, id, size))) { pass (raw allocation_refusal(h)).status; }
+    bool:ready = false;
+    defer { if (!ready && !(raw leave_record(h, id))) { !!! Unreachable; } }
+    Value:ctx = outer;
+    if (l.cells > 0i64) {
+        ValueResult:r = raw allocate_context(h, views, id, l.cells, outer);
+        if (r.status != ValueStatus.Ok) { pass r.status; }
+        ctx = r.value;
+    }
+    if (linked) { drop set_binding_slot(h, top, l.count, ctx); }
+
+    // All accesses to captured names, even in the defining invocation,
+    // use their shared cells. Leave any unused local slots uninitialized.
     int64:i = l.first;
     while (i >= 0i64) decreases q.bindings.count - i {
         Binding:b = q.bindings[i];
+        int64:cell = -1i64;
+        if (b.cell >= 0i64) {
+            cell = raw cell_index(h, ctx, b.cell);
+            if (cell < 0i64) { pass ValueStatus.Invalid; }
+        }
         if (b.kind == BindingKind.Var || b.kind == BindingKind.Undefined) {
-            drop set_binding_slot(h, top, b.slot, UNDEFINED);
+            drop store_slot(h, top, b.slot, cell, UNDEFINED);
         } else if (b.kind == BindingKind.NaN) {
-            drop set_binding_slot(h, top, b.slot, raw number_value(0.0f64 / 0.0f64));
+            drop store_slot(h, top, b.slot, cell, raw number_value(0.0f64 / 0.0f64));
         } else if (b.kind == BindingKind.Infinity) {
-            drop set_binding_slot(h, top, b.slot, raw number_value(1.0f64 / 0.0f64));
+            drop store_slot(h, top, b.slot, cell, raw number_value(1.0f64 / 0.0f64));
         }
         i = b.next;
     }
+    ready = true;
     pass ValueStatus.Ok;
+};
+
+pub func:enter_record = ValueStatus(Heap->:h, RootViews:views, Plan->:q, int64:id) never fails {
+    if (id < 0i64 || id >= q.scopes.count) { pass ValueStatus.Invalid; }
+    int64:top = h.records.count;
+    int64:parent = is (top == 0i64) : -1i64 : h.records[top - 1i64].layout;
+    if (q.scopes[id].parent != parent) { pass ValueStatus.Invalid; }
+    Value:outer = raw current_context(h, q);
+    pass raw open_record(h, views, q, id, outer);
 };
 
 // Failure to create either half of a body leaves the caller's entire
@@ -49,34 +109,65 @@ pub func:enter_body = ValueStatus(Heap->:h, RootViews:views, Plan->:q, int64:bod
     pass r;
 };
 
-// A target stores indices, never a pointer into a growable record stack.
-// The verifier disallows leaving a scope while a target is outstanding.
+// A saved target holds a handle or an active record index. The current
+// frame roots its context until all its outstanding targets are consumed.
 #[derive(Copy)]
-pub struct:Reference = { int64:record; int64:binding; bool:strict; };
+pub struct:Reference = { int64:record; int64:binding; bool:strict; HeapHandle:context; };
 
 pub func:resolve_binding = Reference(Heap->:h, Plan->:q, int64:id) never fails {
     drop note_resolution(@h.work);
-    if (id >= 0i64 && id < q.bindings.count && h.records.count > 0i64) {
-        int64:i = h.records.count;
-        // A strict body can resolve a name owned by a non-strict script.
-        int64:site = h.records[i - 1i64].layout;
-        bool:strict = site >= 0i64 && site < q.scopes.count && q.scopes[site].strict;
+    Reference:r = Reference{ record: -1i64, binding: id, strict: false, context: NO_HANDLE };
+    int64:i = h.records.count;
+    if (id < 0i64 || id >= q.bindings.count || i == 0i64) { pass r; }
+    int64:site = h.records[i - 1i64].layout;
+    if (site < 0i64 || site >= q.scopes.count) { pass r; }
+    r.strict = q.scopes[site].strict;
+    Binding:b = q.bindings[id];
+    if (b.cell >= 0i64) {
+        Value:ctx = raw current_context(h, q);
+        int64:layout = raw context_layout(h, ctx);
+        while (layout > b.owner) decreases layout {
+            if (layout < 0i64 || layout >= q.scopes.count) { pass r; }
+            ctx = raw context_link(h, ctx, 0i64);
+            int64:next = raw context_layout(h, ctx);
+            if (next >= layout || next != q.scopes[layout].outer) { pass r; }
+            layout = next;
+        }
+        if (layout == b.owner) { r.context = ctx.handle; }
+    } else if (b.owner == GLOBAL_OBJECT) {
+        // Includes implicit globals introduced after capture analysis.
+        if (h.records[0i64].layout == GLOBAL_OBJECT) { r.record = 0i64; }
+    } else {
+        // A local without a cell can only belong to this activation.
         while (i > 0i64) decreases i {
             i -= 1i64;
-            if (h.records[i].layout == q.bindings[id].owner) {
-                pass Reference{ record: i, binding: id, strict: strict };
-            }
+            int64:layout = h.records[i].layout;
+            if (layout == b.owner) { r.record = i; break; }
+            if (layout == q.scopes[site].variable) { break; }
         }
     }
-    pass Reference{ record: -1i64, binding: id, strict: false };
+    pass r;
 };
 
-func:valid_reference = bool(Heap->:h, Plan->:q, Reference:r) never fails {
-    if (r.record < 0i64 || r.record >= h.records.count || r.binding < 0i64 || r.binding >= q.bindings.count) {
-        pass false;
-    }
+// -1 denotes an active stack slot and -2 an invalid reference. Any
+// nonnegative result is a cell index valid until the next allocation.
+func:storage = int64(Heap->:h, Plan->:q, Reference:r) never fails {
+    if (r.binding < 0i64 || r.binding >= q.bindings.count) { pass -2i64; }
     Binding:b = q.bindings[r.binding];
-    pass h.records[r.record].layout == b.owner && b.slot >= 0i64 && b.slot < h.records[r.record].slots.count;
+    if (b.cell >= 0i64) {
+        Value:ctx = (raw reference_value(ValueKind.Context, r.context)) ?? EMPTY_COMPLETION;
+        if ((raw context_layout(h, ctx)) != b.owner) { pass -2i64; }
+        int64:i = raw cell_index(h, ctx, b.cell);
+        pass is (i >= 0i64) : i : -2i64;
+    }
+    if (r.record < 0i64 || r.record >= h.records.count || h.records[r.record].layout != b.owner
+        || b.slot < 0i64 || b.slot >= h.records[r.record].slots.count) { pass -2i64; }
+    pass -1i64;
+};
+
+func:slot_value = Value(Heap->:h, int64:record, int64:slot, int64:cell) never fails {
+    if (cell >= 0i64) { pass raw field_at(h.cells[cell].fields, 0i64); }
+    pass h.records[record].slots[slot];
 };
 
 pub func:read_reference = ValueResult(Heap->:h, Plan->:q, Reference:r, bool:for_typeof) never fails {
@@ -84,9 +175,10 @@ pub func:read_reference = ValueResult(Heap->:h, Plan->:q, Reference:r, bool:for_
         if (for_typeof) { pass raw value_ok(UNDEFINED); }
         pass REFERENCE_ERROR;
     }
-    if (!(raw valid_reference(h, q, r))) { pass INVALID_VALUE; }
+    int64:cell = raw storage(h, q, r);
+    if (cell < -1i64) { pass INVALID_VALUE; }
     Binding:b = q.bindings[r.binding];
-    Value:v = h.records[r.record].slots[b.slot];
+    Value:v = raw slot_value(h, r.record, b.slot, cell);
     if (v.kind == ValueKind.Uninitialized) {
         if (for_typeof && b.kind == BindingKind.Implicit) { pass raw value_ok(UNDEFINED); }
         pass REFERENCE_ERROR;
@@ -96,9 +188,10 @@ pub func:read_reference = ValueResult(Heap->:h, Plan->:q, Reference:r, bool:for_
 };
 
 pub func:write_reference = ValueStatus(Heap->:h, Plan->:q, Reference:r, Value:v, bool:initialize) never fails {
-    if (!(raw valid_reference(h, q, r)) || !(raw ready_value(h, v))) { pass ValueStatus.Invalid; }
+    int64:cell = raw storage(h, q, r);
+    if (cell < -1i64 || !(raw ready_value(h, v))) { pass ValueStatus.Invalid; }
     Binding:b = q.bindings[r.binding];
-    bool:pending = h.records[r.record].slots[b.slot].kind == ValueKind.Uninitialized;
+    bool:pending = (raw slot_value(h, r.record, b.slot, cell)).kind == ValueKind.Uninitialized;
     if (initialize) {
         if (!pending || b.kind == BindingKind.Implicit
             || ((b.kind == BindingKind.Function || b.kind == BindingKind.FunctionName)
@@ -114,7 +207,7 @@ pub func:write_reference = ValueStatus(Heap->:h, Plan->:q, Reference:r, Value:v,
             pass is (r.strict) : ValueStatus.TypeError : ValueStatus.Ok;
         }
     }
-    drop set_binding_slot(h, r.record, b.slot, v);
+    drop store_slot(h, r.record, b.slot, cell, v);
     pass ValueStatus.Ok;
 };
 
@@ -126,4 +219,87 @@ pub func:read_binding = ValueResult(Heap->:h, Plan->:q, int64:id, bool:for_typeo
 pub func:write_binding = ValueStatus(Heap->:h, Plan->:q, int64:id, Value:v, bool:initialize) never fails {
     Reference:r = raw resolve_binding(h, q, id);
     pass raw write_reference(h, q, r, v, initialize);
+};
+
+// The declarative body ID is stable after the syntax arena is dropped.
+// The matching Function layout supplies its formal and variable slots.
+func:function_layout = int64(Plan->:q, int64:body) never fails {
+    if (body <= SCRIPT_SCOPE || body >= q.scopes.count) { pass -1i64; }
+    Layout:l = q.scopes[body];
+    int64:fn = l.variable;
+    if (l.kind != RecordKind.Declarative || l.parent != fn || fn <= SCRIPT_SCOPE || fn >= body
+        || q.scopes[fn].kind != RecordKind.Function) { pass -1i64; }
+    pass fn;
+};
+
+pub func:make_closure = ValueResult(Heap->:h, RootViews:views, Plan->:q, int64:body) never fails {
+    int64:fn = raw function_layout(q, body);
+    if (fn < 0i64 || h.records.count == 0i64) { pass INVALID_VALUE; }
+    int64:parent = q.scopes[fn].parent;
+    if (parent < SCRIPT_SCOPE || parent >= fn) { pass INVALID_VALUE; }
+    Layout:l = q.scopes[parent];
+    bool:named = l.kind == RecordKind.FunctionName;
+    int64:site = is (named) : l.parent : parent;
+    if (h.records[h.records.count - 1i64].layout != site) { pass INVALID_VALUE; }
+    if (named) {
+        if (l.count != 1i64 || l.first < 0i64 || l.first >= q.bindings.count
+            || q.bindings[l.first].kind != BindingKind.FunctionName) { pass INVALID_VALUE; }
+        ValueStatus:status = raw enter_record(h, views, q, parent);
+        if (status != ValueStatus.Ok) { pass ValueResult{ status: status, value: EMPTY_COMPLETION }; }
+    }
+    defer { if (named && !(raw leave_record(h, parent))) { !!! Unreachable; } }
+    Value:ctx = raw current_context(h, q);
+    if ((raw context_layout(h, ctx)) != q.scopes[fn].outer) { pass INVALID_VALUE; }
+    ValueResult:r = raw allocate_closure(h, views, body, ctx);
+    if (named && r.status == ValueStatus.Ok) {
+        if ((raw write_binding(h, q, l.first, r.value, true)) != ValueStatus.Ok) { pass INVALID_VALUE; }
+    }
+    pass r;
+};
+
+// Keep the callee alive through both reservations even for a host entry
+// without a caller operand stack. The new records take over the context.
+pub func:enter_closure = ValueStatus(Heap->:h, RootViews:views, Plan->:q, Value:callee) never fails {
+    if (!(raw ready_value(h, callee))) { pass ValueStatus.Invalid; }
+    Closure?:target = raw closure_of(h, callee);
+    if (target == NIL) { pass ValueStatus.TypeError; }
+    Closure:f = target ??! Unreachable;
+    int64:fn = raw function_layout(q, f.body);
+    if (fn < 0i64) { pass ValueStatus.Invalid; }
+    RootScope:scope = raw begin_roots(h);
+    defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
+    Value[1]:args = [callee];
+    if (!(raw root_values(h, views, args[0i64...1i64]))) { pass (raw allocation_refusal(h)).status; }
+    ValueStatus:r = raw open_record(h, views, q, fn, f.outer);
+    if (r != ValueStatus.Ok) { pass r; }
+    r = raw enter_record(h, views, q, f.body);
+    if (r != ValueStatus.Ok && !(raw leave_record(h, fn))) { !!! Unreachable; }
+    pass r;
+};
+
+// For a classic for-let header, publish the new cells only after every
+// allocation and copy succeeds. The old context stays rooted throughout.
+pub func:next_iteration = ValueStatus(Heap->:h, RootViews:views, Plan->:q, int64:id) never fails {
+    int64:top = h.records.count - 1i64;
+    if (id < 0i64 || id >= q.scopes.count || top < 0i64 || h.records[top].layout != id) {
+        pass ValueStatus.Invalid;
+    }
+    Layout:l = q.scopes[id];
+    if (l.kind != RecordKind.Block) { pass ValueStatus.Invalid; }
+    if (l.cells == 0i64) { pass ValueStatus.Ok; }
+    if (!(raw charge_work(@h.work, 1i64 + l.cells))) { pass ValueStatus.Limit; }
+    Value:prior = raw current_context(h, q);
+    Value:outer = raw context_link(h, prior, 0i64);
+    if ((raw context_layout(h, outer)) != l.outer) { pass ValueStatus.Invalid; }
+    ValueResult:fresh = raw allocate_context(h, views, id, l.cells, outer);
+    if (fresh.status != ValueStatus.Ok) { pass fresh.status; }
+    for (int64:i in 0i64...l.cells) {
+        int64:src = raw cell_index(h, prior, i);
+        int64:dst = raw cell_index(h, fresh.value, i);
+        if (src < 0i64 || dst < 0i64) { pass ValueStatus.Invalid; }
+        Value:v = raw field_at(h.cells[src].fields, 0i64);
+        h.cells[dst].fields = Fields.Captured(v);
+    }
+    drop set_binding_slot(h, top, l.count, fresh.value);
+    pass ValueStatus.Ok;
 };

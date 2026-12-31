@@ -13,7 +13,7 @@ pub enum:ValueKind = {
     Undefined; Null; Boolean; Number; String; Symbol; BigInt; Object;
     // Internal states. An empty completion differs from a missing property
     // even when both operations eventually produce undefined.
-    PrivateName; Missing; Hole; Uninitialized; AbsentField; Empty;
+    PrivateName; Missing; Hole; Uninitialized; AbsentField; Empty; Context; Captured;
 };
 
 #[derive(Copy)]
@@ -63,7 +63,8 @@ pub func:number_value = Value(flt64:x) never fails {
 
 pub func:is_reference_kind = bool(ValueKind:k) never fails {
     pass k == ValueKind.String || k == ValueKind.Symbol || k == ValueKind.BigInt
-        || k == ValueKind.Object || k == ValueKind.PrivateName;
+        || k == ValueKind.Object || k == ValueKind.PrivateName
+        || k == ValueKind.Context || k == ValueKind.Captured;
 };
 
 pub func:absent_handle = bool(HeapHandle:h) never fails {

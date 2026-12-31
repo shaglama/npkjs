@@ -1,0 +1,338 @@
+mod:closures;
+
+use "../../src/contracts.npk".*;
+use "../../src/work.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/syntax/tree.npk".*;
+use "../../src/syntax/parse.npk".*;
+use "../../src/resolve/layout.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/allocate.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/heap/utf16.npk".*;
+use "../../src/code/chunk.npk".*;
+use "../../src/vm/operate.npk".*;
+use "../../src/vm/environment.npk".*;
+
+func:leave_to = NIL(Heap->:h, int64:depth) never fails {
+    while (h.records.count > depth) decreases h.records.count {
+        int64:id = h.records[h.records.count - 1i64].layout;
+        if (!(raw leave_record(h, id))) { !!! Unreachable; }
+    }
+    pass NIL;
+};
+
+// Enter from a caller with the very same layout but a different x.
+// Only the function object's parent can identify the correct instance.
+func:escaped = int32() never fails {
+    string:s = "{let x; function read(){return x}}";
+    Script:p = raw new_script();
+    drop parse_script(@p, s);
+    if (p.diag.code != OK) { pass 10i32; }
+    Statement:block = p.statements[p.body];
+    int64:x = raw resolve_name(@p.plan, s, block.scope, "x");
+    Statement:fn = p.statements[p.statements[block.a].next];
+    int64:body = p.statements[fn.c].scope;
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    h.alloc.stress = true;
+    if ((raw enter_body(@h, NO_ROOTS, @p.plan, SCRIPT_SCOPE)) != ValueStatus.Ok
+        || (raw enter_record(@h, NO_ROOTS, @p.plan, block.scope)) != ValueStatus.Ok) { pass 11i32; }
+    ValueResult:f = raw make_closure(@h, NO_ROOTS, @p.plan, body);
+    if (f.status != ValueStatus.Ok || (raw closure_of(@h, f.value)) == NIL) { pass 12i32; }
+    Value[1]:roots = [f.value];
+    RootViews:views = RootViews{ operands: roots[0i64...1i64], constants: NIL, realms: NIL };
+    if ((raw enter_closure(@h, views, @p.plan, f.value)) != ValueStatus.Ok
+        || (raw read_binding(@h, @p.plan, x, true)).status != ValueStatus.ReferenceError) { pass 13i32; }
+    drop leave_to(@h, 3i64);
+    if ((raw write_binding(@h, @p.plan, x, raw number_value(42.0f64), true)) != ValueStatus.Ok
+        || !(raw leave_record(@h, block.scope)) || !(raw collect_heap(@h, views))
+        || !(raw verify_heap(@h))) { pass 14i32; }
+    if ((raw enter_record(@h, views, @p.plan, block.scope)) != ValueStatus.Ok
+        || (raw write_binding(@h, @p.plan, x, raw number_value(7.0f64), true)) != ValueStatus.Ok
+        || (raw enter_closure(@h, views, @p.plan, f.value)) != ValueStatus.Ok
+        || (raw read_binding(@h, @p.plan, x, false)).value.number != 42.0f64) { pass 15i32; }
+    drop leave_to(@h, 3i64);
+    if ((raw read_binding(@h, @p.plan, x, false)).value.number != 7.0f64) { pass 16i32; }
+    drop leave_to(@h, 0i64);
+    if (!(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64 || h.aux_bytes != 0i64
+        || !(raw verify_heap(@h)) || (raw enter_closure(@h, NO_ROOTS, @p.plan, f.value)) != ValueStatus.Invalid) {
+        pass 17i32;
+    }
+    pass 0i32;
+};
+
+
+// A host fixture holds temporary results across the next guest allocation.
+func:pin = bool(Heap->:h, Value:v) never fails {
+    Value[1]:one = [v];
+    pass raw root_values(h, NO_ROOTS, one[0i64...1i64]);
+};
+
+func:factories = int32(bool:stress) never fails {
+    string:s = "function make(seed){let n;const tag='ok';function inc(){++n}"
+        + "function mid(){return function(){return seed+n+tag}}}";
+    Script:p = raw new_script();
+    drop parse_script(@p, s);
+    if (p.diag.code != OK) { pass 18i32; }
+    Statement:body = p.statements[p.statements[p.body].c];
+    Statement:inc = p.statements[p.statements[p.statements[body.a].next].next];
+    Statement:mid = p.statements[inc.next];
+    Statement:returned = p.statements[p.statements[mid.c].a];
+    int64:inner = p.statements[p.statements[p.nodes[returned.a].left].c].scope;
+    int64:n = raw resolve_name(@p.plan, s, body.scope, "n");
+    int64:seed = raw resolve_name(@p.plan, s, body.scope, "seed");
+    int64:tag = raw resolve_name(@p.plan, s, body.scope, "tag");
+    Heap:h = (raw new_heap(32768i64)) ??! Unreachable;
+    h.alloc.stress = stress;
+    RootScope:scope = raw begin_roots(@h);
+    if ((raw enter_body(@h, NO_ROOTS, @p.plan, SCRIPT_SCOPE)) != ValueStatus.Ok) { pass 19i32; }
+    Value:factory = (raw make_closure(@h, NO_ROOTS, @p.plan, body.scope)).value;
+    if (!(raw pin(@h, factory))) { pass 20i32; }
+    Value[2]:writers = [UNDEFINED, UNDEFINED];
+    Value[2]:readers = [UNDEFINED, UNDEFINED];
+    for (int64:i in 0i64...2i64) {
+        Value:start = raw number_value(is (i == 0i64) : 10.0f64 : 20.0f64);
+        if ((raw enter_closure(@h, NO_ROOTS, @p.plan, factory)) != ValueStatus.Ok
+            || (raw write_binding(@h, @p.plan, seed, start, true)) != ValueStatus.Ok
+            || (raw write_binding(@h, @p.plan, n, start, true)) != ValueStatus.Ok) { pass 21i32; }
+        HeapHandle:text = (raw intern_utf8(@h, NO_ROOTS, "ok")) ??! Unreachable;
+        Value:label = (raw reference_value(ValueKind.String, text)) ??! Unreachable;
+        if ((raw write_binding(@h, @p.plan, tag, label, true)) != ValueStatus.Ok) { pass 22i32; }
+        writers[i] = (raw make_closure(@h, NO_ROOTS, @p.plan, p.statements[inc.c].scope)).value;
+        if (!(raw pin(@h, writers[i]))) { pass 23i32; }
+        Value:middle = (raw make_closure(@h, NO_ROOTS, @p.plan, p.statements[mid.c].scope)).value;
+        drop leave_to(@h, 2i64);
+        // The factory has returned. The middle function forwards both
+        // lexical records without reading either of them.
+        if ((raw enter_closure(@h, NO_ROOTS, @p.plan, middle)) != ValueStatus.Ok) { pass 24i32; }
+        readers[i] = (raw make_closure(@h, NO_ROOTS, @p.plan, inner)).value;
+        if (!(raw pin(@h, readers[i]))) { pass 25i32; }
+        drop leave_to(@h, 2i64);
+    }
+    if (!(raw collect_heap(@h, NO_ROOTS)) || !(raw verify_heap(@h))) { pass 26i32; }
+    for (int64:i in 0i64...2i64) {
+        if ((raw enter_closure(@h, NO_ROOTS, @p.plan, writers[i])) != ValueStatus.Ok) { pass 27i32; }
+        Reference:target = raw resolve_binding(@h, @p.plan, n);
+        ValueResult:before = raw read_reference(@h, @p.plan, target, false);
+        // Suspend one target across a call with a different lexical parent.
+        if ((raw enter_closure(@h, NO_ROOTS, @p.plan, readers[1i64 - i])) != ValueStatus.Ok
+            || !(raw collect_heap(@h, NO_ROOTS))) { pass 28i32; }
+        drop leave_to(@h, 4i64);
+        Value:after = raw number_value(before.value.number + 1.0f64);
+        if ((raw write_reference(@h, @p.plan, target, after, false)) != ValueStatus.Ok) { pass 29i32; }
+        drop leave_to(@h, 2i64);
+    }
+    for (int64:i in 0i64...2i64) {
+        flt64:start = is (i == 0i64) : 10.0f64 : 20.0f64;
+        if ((raw enter_closure(@h, NO_ROOTS, @p.plan, readers[i])) != ValueStatus.Ok
+            || (raw read_binding(@h, @p.plan, seed, false)).value.number != start
+            || (raw read_binding(@h, @p.plan, n, false)).value.number != start + 1.0f64
+            || (raw write_binding(@h, @p.plan, tag, JS_NULL, false)) != ValueStatus.TypeError) { pass 30i32; }
+        Value:v = (raw read_binding(@h, @p.plan, tag, false)).value;
+        if ((raw unit_count(@h, v.handle)) != 2i64 || (raw unit_at(@h, v.handle, 1i64)) != 107i64) { pass 31i32; }
+        drop leave_to(@h, 2i64);
+    }
+    drop leave_to(@h, 0i64);
+    if (!(raw end_roots(@h, scope)) || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64
+        || h.aux_bytes != 0i64 || !(raw verify_heap(@h))) { pass 32i32; }
+    pass 0i32;
+};
+
+func:iterations = int32(bool:stress) never fails {
+    string:s = "var shared;for(let i=0,j=1;i<3;i++){function read(){return i+j+shared}}";
+    Script:p = raw new_script();
+    drop parse_script(@p, s);
+    if (p.diag.code != OK) { pass 33i32; }
+    Statement:iteration = p.statements[p.statements[p.body].next];
+    Statement:block = p.statements[iteration.b];
+    int64:body = p.statements[p.statements[block.a].c].scope;
+    int64:x = raw resolve_name(@p.plan, s, iteration.scope, "i");
+    int64:y = raw resolve_name(@p.plan, s, iteration.scope, "j");
+    int64:shared = raw resolve_name(@p.plan, s, iteration.scope, "shared");
+    Heap:h = (raw new_heap(32768i64)) ??! Unreachable;
+    h.alloc.stress = stress;
+    RootScope:scope = raw begin_roots(@h);
+    if ((raw enter_body(@h, NO_ROOTS, @p.plan, SCRIPT_SCOPE)) != ValueStatus.Ok
+        || (raw read_binding(@h, @p.plan, shared, false)).value.kind != ValueKind.Undefined
+        || (raw enter_record(@h, NO_ROOTS, @p.plan, iteration.scope)) != ValueStatus.Ok
+        || (raw write_binding(@h, @p.plan, x, raw number_value(0.0f64), true)) != ValueStatus.Ok
+        || (raw write_binding(@h, @p.plan, y, raw number_value(1.0f64), true)) != ValueStatus.Ok) { pass 34i32; }
+    Value[3]:saved = [UNDEFINED, UNDEFINED, UNDEFINED];
+    for (int64:i in 0i64...3i64) {
+        if ((raw enter_record(@h, NO_ROOTS, @p.plan, block.scope)) != ValueStatus.Ok) { pass 35i32; }
+        saved[i] = (raw make_closure(@h, NO_ROOTS, @p.plan, body)).value;
+        if (!(raw pin(@h, saved[i])) || !(raw leave_record(@h, block.scope))) { pass 36i32; }
+        // Each failed reservation must leave both original slots intact.
+        for (int64:j in 1i64...4i64) {
+            h.alloc.fail_at = h.alloc.requests + j;
+            if ((raw next_iteration(@h, NO_ROOTS, @p.plan, iteration.scope)) != ValueStatus.Limit
+                || (raw read_binding(@h, @p.plan, x, false)).value.number != (i =>! flt64)
+                || (raw read_binding(@h, @p.plan, y, false)).value.number != 1.0f64
+                || !(raw verify_heap(@h))) { pass 37i32; }
+        }
+        h.alloc.fail_at = 0i64;
+        if ((raw next_iteration(@h, NO_ROOTS, @p.plan, iteration.scope)) != ValueStatus.Ok
+            || (raw read_binding(@h, @p.plan, x, false)).value.number != (i =>! flt64)
+            || (raw read_binding(@h, @p.plan, y, false)).value.number != 1.0f64) { pass 38i32; }
+        Value:next = raw number_value((i + 1i64) =>! flt64);
+        if ((raw write_binding(@h, @p.plan, x, next, false)) != ValueStatus.Ok
+            || (raw write_binding(@h, @p.plan, shared, next, false)) != ValueStatus.Ok) { pass 39i32; }
+    }
+    drop leave_to(@h, 2i64);
+    for (int64:i in 0i64...3i64) {
+        if ((raw enter_closure(@h, NO_ROOTS, @p.plan, saved[i])) != ValueStatus.Ok
+            || (raw read_binding(@h, @p.plan, x, false)).value.number != (i =>! flt64)
+            || (raw read_binding(@h, @p.plan, shared, false)).value.number != 3.0f64) { pass 40i32; }
+        drop leave_to(@h, 2i64);
+    }
+    drop leave_to(@h, 0i64);
+    if (!(raw end_roots(@h, scope)) || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64
+        || h.aux_bytes != 0i64 || !(raw verify_heap(@h))) { pass 41i32; }
+    pass 0i32;
+};
+
+
+// A private self binding forms a cycle. The anonymous child keeps it,
+// one parameter and two body cells alive after the parent has returned.
+func:attempt = ValueStatus(Heap->:h, Script->:p, int64:body, int64:child, int64:self) never fails {
+    Plan->:q = @p.plan;
+    ValueStatus:r = raw enter_body(h, NO_ROOTS, q, SCRIPT_SCOPE);
+    if (r != ValueStatus.Ok) { pass r; }
+    defer { drop leave_to(h, 0i64); }
+    ValueResult:f = raw make_closure(h, NO_ROOTS, q, body);
+    if (h.records.count != 2i64) { pass ValueStatus.Invalid; }
+    if (f.status != ValueStatus.Ok) { pass f.status; }
+    r = raw enter_closure(h, NO_ROOTS, q, f.value);
+    if (r != ValueStatus.Ok) {
+        if (h.records.count != 2i64) { pass ValueStatus.Invalid; }
+        pass r;
+    }
+    ValueResult:g = raw make_closure(h, NO_ROOTS, q, child);
+    if (g.status != ValueStatus.Ok) { pass g.status; }
+    drop leave_to(h, 2i64);
+    r = raw enter_closure(h, NO_ROOTS, q, g.value);
+    if (r != ValueStatus.Ok) {
+        if (h.records.count != 2i64) { pass ValueStatus.Invalid; }
+        pass r;
+    }
+    // Drop the child too. Active context roots alone retain the cycle.
+    if (!(raw collect_heap(h, NO_ROOTS)) || !(raw verify_heap(h))) { pass ValueStatus.Invalid; }
+    ValueResult:again = raw read_binding(h, q, self, false);
+    if (again.status != ValueStatus.Ok || again.value.handle.slot.index != f.value.handle.slot.index
+        || (raw closure_of(h, again.value)) == NIL || (raw closure_of(h, g.value)) != NIL
+        || (raw write_binding(h, q, self, JS_NULL, false)) != ValueStatus.TypeError) { pass ValueStatus.Invalid; }
+    pass ValueStatus.Ok;
+};
+
+func:clean = bool(Heap->:h) never fails {
+    pass h.records.count == 0i64 && h.roots.count == 0i64 && !(raw scope_active(h))
+        && !(h.alloc.invalid) && raw verify_heap(h) && raw collect_heap(h, NO_ROOTS)
+        && h.live == 0i64 && h.aux_bytes == 0i64 && raw verify_heap(h);
+};
+
+func:refusals = int32(bool:stress) never fails {
+    Script:p = raw new_script();
+    drop parse_script(@p, "let f=function self(a){let x,y;return function(){'use strict';return self(a+x+y)}}");
+    if (p.diag.code != OK) { pass 42i32; }
+    int64:init = p.statements[p.statements[p.body].a].a;
+    Statement:fn = p.statements[p.nodes[init].left];
+    Statement:body = p.statements[fn.c];
+    int64:self = p.statements[fn.a].binding;
+    Statement:ret = p.statements[p.statements[body.a].next];
+    int64:child = p.statements[p.statements[p.nodes[ret.a].left].c].scope;
+    for (int64:i in 0i64...2i64) {
+        for (int64:j in 0i64...17i64) {
+            Heap:h = (raw new_heap(32768i64)) ??! Unreachable;
+            h.alloc.stress = stress;
+            bool:limited = is (i == 0i64) : j > 0i64 : j < 16i64;
+            if (i == 0i64) { h.alloc.fail_at = j; }
+            else { h.work = raw new_work(j); }
+            ValueStatus:r = raw attempt(@h, @p, body.scope, child, self);
+            if (r != (is (limited) : ValueStatus.Limit : ValueStatus.Ok)) { pass 43i32; }
+            if (!(raw clean(@h))) { pass 44i32; }
+            if (limited && (is (i == 0i64) : h.alloc.requests != j : !h.work.denied)) { pass 45i32; }
+            h.alloc.fail_at = 0i64;
+            h.work = raw new_work(16i64);
+            int64:before = h.alloc.requests;
+            if ((raw attempt(@h, @p, body.scope, child, self)) != ValueStatus.Ok
+                || h.alloc.requests - before != 16i64 || h.work.used != 16i64 || !(raw clean(@h))) { pass 46i32; }
+        }
+    }
+    pass 0i32;
+};
+
+func:kinds = int32() never fails {
+    Script:p = raw new_script();
+    drop parse_script(@p, "function f(){}");
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    h.alloc.stress = true;
+    if (p.diag.code != OK || (raw enter_body(@h, NO_ROOTS, @p.plan, SCRIPT_SCOPE)) != ValueStatus.Ok
+        || (raw enter_closure(@h, NO_ROOTS, @p.plan, JS_NULL)) != ValueStatus.TypeError
+        || (raw make_closure(@h, NO_ROOTS, @p.plan, SCRIPT_SCOPE)).status != ValueStatus.Invalid) { pass 47i32; }
+    int64:body = p.statements[p.statements[p.body].c].scope;
+    Value:f = (raw make_closure(@h, NO_ROOTS, @p.plan, body)).value;
+    RootScope:scope = raw begin_roots(@h);
+    if (!(raw pin(@h, f))) { pass 48i32; }
+    Value[1]:edge = [JS_NULL];
+    if (raw set_fields(@h, NO_ROOTS, f.handle, edge[0i64...1i64]) || (raw closure_of(@h, f)) == NIL) {
+        pass 49i32;
+    }
+    Value:name = (raw unary(@h, NO_ROOTS, Op.TypeOf, f)).value;
+    if ((raw unit_count(@h, name.handle)) != 8i64 || (raw unit_at(@h, name.handle, 0i64)) != 102i64) {
+        pass 50i32;
+    }
+    HeapHandle:ref = (raw allocate_slot(@h, NO_ROOTS, ValueKind.Object, 0i64)) ??! Unreachable;
+    Value:obj = (raw reference_value(ValueKind.Object, ref)) ??! Unreachable;
+    if ((raw enter_closure(@h, NO_ROOTS, @p.plan, obj)) != ValueStatus.TypeError
+        || (raw closure_of(@h, obj)) != NIL || !(raw end_roots(@h, scope))) { pass 51i32; }
+    drop leave_to(@h, 0i64);
+    if (!(raw clean(@h))) { pass 52i32; }
+    pass 0i32;
+};
+
+
+// A context with three cells grows a fresh cell table to four entries.
+// Fail growth after one published link, then check rollback and retry.
+func:capacity = int32(bool:stress) never fails {
+    int64:exact = (raw minimum_heap_bytes()) + 3i64 * #size_of<Cell>() + 4i64 * #size_of<Value>();
+    for (int64:i in 0i64...3i64) {
+        Heap:h = (raw new_heap(exact - 1i64 + i)) ??! Unreachable;
+        h.alloc.stress = stress;
+        ValueResult:r = raw allocate_context(@h, NO_ROOTS, SCRIPT_SCOPE, 3i64, UNDEFINED);
+        if (i == 0i64) {
+            if (r.status != ValueStatus.Limit || !h.alloc.denied || h.live != 0i64 || h.aux_bytes != 0i64
+                || h.alloc.retries != (is (stress) : 0i64 : 1i64) || !(raw verify_heap(@h))) { pass 53i32; }
+            r = raw allocate_context(@h, NO_ROOTS, SCRIPT_SCOPE, 1i64, UNDEFINED);
+            if (r.status != ValueStatus.Ok || h.alloc.denied || h.live != 2i64) { pass 54i32; }
+        } else {
+            if (r.status != ValueStatus.Ok || h.live != 4i64 || h.peak_bytes != exact
+                || !(raw verify_heap(@h)) || raw is_guest(r.value)) { pass 55i32; }
+            Value:cell = raw context_link(@h, r.value, 2i64);
+            int64:k = raw slot_index(@h, cell.handle, ValueKind.Captured);
+            if (k < 0i64 || raw is_guest(cell)) { pass 56i32; }
+            h.cells[k].fields = Fields.Captured(HOLE);
+            if (raw verify_heap(@h)) { pass 57i32; }
+            h.cells[k].fields = Fields.Captured(UNINITIALIZED);
+            if (!(raw verify_heap(@h))) { pass 58i32; }
+        }
+        if (!(raw clean(@h))) { pass 59i32; }
+    }
+    pass 0i32;
+};
+
+pub func:check_closures = int32() never fails {
+    for (int64:i in 0i64...2i64) {
+        int32:r = raw iterations(i == 1i64);
+        if (r != 0i32) { pass r; }
+        r = raw capacity(i == 1i64);
+        if (r != 0i32) { pass r; }
+        r = raw refusals(i == 1i64);
+        if (r != 0i32) { pass r; }
+        r = raw factories(i == 1i64);
+        if (r != 0i32) { pass r; }
+    }
+    int32:status = raw kinds();
+    if (status != 0i32) { pass status; }
+    pass raw escaped();
+};

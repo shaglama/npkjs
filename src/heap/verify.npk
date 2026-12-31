@@ -56,7 +56,28 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
     pick (h.cells[i].fields) {
         (Fields.None) {
             pass h.cells[i].kind != ValueKind.Symbol && h.cells[i].kind != ValueKind.PrivateName
-                && h.cells[i].kind != ValueKind.BigInt;
+                && h.cells[i].kind != ValueKind.BigInt && h.cells[i].kind != ValueKind.Captured
+                && h.cells[i].kind != ValueKind.Context;
+        },
+        (Fields.Closure(fn)) {
+            pass h.cells[i].kind == ValueKind.Object && fn.body >= 0i64 && h.cells[i].aux_bytes == 0i64
+                && (raw context_layout(h, fn.outer)) >= -1i64;
+        },
+        (Fields.Context(ctx)) {
+            if (h.cells[i].kind != ValueKind.Context || ctx.links.count < 2i64
+                || ctx.links.count != ctx.links.cap || h.cells[i].aux_bytes != ctx.links.cap * #size_of<Value>()) {
+                pass false;
+            }
+            int64:parent = raw context_layout(h, ctx.links[0i64]);
+            if (parent < -1i64 || parent >= ctx.layout) { pass false; }
+            for (int64:j in 1i64...ctx.links.count) {
+                if (ctx.links[j].kind != ValueKind.Captured || !(raw valid_value(h, ctx.links[j]))) { pass false; }
+            }
+            pass true;
+        },
+        (Fields.Captured(v)) {
+            pass h.cells[i].kind == ValueKind.Captured && h.cells[i].aux_bytes == 0i64
+                && (v.kind == ValueKind.Uninitialized || raw is_guest(v)) && raw valid_value(h, v);
         },
         (Fields.BigInt(a)) {
             pass h.cells[i].kind == ValueKind.BigInt && raw valid_integer(a, h.cells[i].aux_bytes);
@@ -140,7 +161,8 @@ pub func:verify_heap = bool(Heap->:h) never fails {
         bytes += h.records[i].slots.cap * #size_of<Value>();
         for (int64:j in 0i64...n) {
             Value:v = h.records[i].slots[j];
-            if ((v.kind != ValueKind.Uninitialized && !(raw is_guest(v))) || !(raw valid_value(h, v))) {
+            bool:context = j == n - 1i64 && v.kind == ValueKind.Context;
+            if ((!context && v.kind != ValueKind.Uninitialized && !(raw is_guest(v))) || !(raw valid_value(h, v))) {
                 pass false;
             }
         }

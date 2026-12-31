@@ -16,7 +16,19 @@ pub struct:Identity = {
     int64:hash;
 };
 
-pub enum:Fields = { None; Strong(List<Value>); Name(Identity); BigInt(Integer); };
+// A closure identifies its body within the owning plan. Only the object
+// can reach guest code. Both the context and its mutable cells are internal.
+#[derive(Copy)]
+pub struct:Closure = { int64:body; Value:outer; };
+
+// links[0] is the parent context or undefined. The remaining handles
+// never change. A store replaces just the selected Captured payload.
+pub struct:CapturedScope = { int64:layout; List<Value>:links; };
+
+pub enum:Fields = {
+    None; Strong(List<Value>); Name(Identity); BigInt(Integer);
+    Closure(Closure); Context(CapturedScope); Captured(Value);
+};
 
 pub func:identity_of = Identity(Fields:f) never fails {
     pick (f) {
@@ -327,6 +339,9 @@ func:reserve_aux = bool(Heap->:h, int64:i, int64:extra) never fails {
 
 pub func:field_count = int64(Fields:f) never fails {
     pick (f) {
+        (Fields.Closure(fn)) { pass 1i64; },
+        (Fields.Context(ctx)) { pass ctx.links.count; },
+        (Fields.Captured(v)) { pass 1i64; },
         (Fields.Strong(values)) { pass values.count; },
         (Fields.Name(info)) { pass 1i64; },
         (Fields.BigInt(integer)) { pass 0i64; },
@@ -336,6 +351,9 @@ pub func:field_count = int64(Fields:f) never fails {
 
 pub func:field_at = Value(Fields:f, int64:i) never fails {
     pick (f) {
+        (Fields.Closure(fn)) { pass fn.outer; },
+        (Fields.Context(ctx)) { pass ctx.links[i]; },
+        (Fields.Captured(v)) { pass v; },
         (Fields.Strong(values)) { pass values[i]; },
         (Fields.BigInt(integer)) { !!! Unreachable; },
         (Fields.Name(info)) {
@@ -351,11 +369,54 @@ pub func:valid_value = bool(Heap->:h, Value:v) never fails {
     pass (raw slot_index(h, v.handle, v.kind)) >= 0i64;
 };
 
+pub func:closure_of = Closure?(Heap->:h, Value:v) never fails {
+    if (v.kind != ValueKind.Object) { pass NIL; }
+    int64:i = raw slot_index(h, v.handle, ValueKind.Object);
+    if (i < 0i64) { pass NIL; }
+    pick (h.cells[i].fields) {
+        (Fields.Closure(fn)) { pass fn; },
+        (*) { pass NIL; }
+    }
+};
+
+pub func:context_layout = int64(Heap->:h, Value:v) never fails {
+    if (v.kind == ValueKind.Undefined && raw absent_handle(v.handle)) { pass -1i64; }
+    int64:i = raw slot_index(h, v.handle, ValueKind.Context);
+    if (v.kind != ValueKind.Context || i < 0i64) { pass -2i64; }
+    pick (h.cells[i].fields) {
+        (Fields.Context(ctx)) { pass ctx.layout; },
+        (*) { pass -2i64; }
+    }
+};
+
+pub func:context_link = Value(Heap->:h, Value:v, int64:index) never fails {
+    int64:i = raw slot_index(h, v.handle, ValueKind.Context);
+    if (v.kind != ValueKind.Context || i < 0i64) { pass EMPTY_COMPLETION; }
+    pick (h.cells[i].fields) {
+        (Fields.Context(ctx)) {
+            if (index < 0i64 || index >= ctx.links.count) { pass EMPTY_COMPLETION; }
+            pass ctx.links[index];
+        },
+        (*) { pass EMPTY_COMPLETION; }
+    }
+};
+
+// An ordinary edge update must never turn a callable into a plain object.
+pub func:can_set_fields = bool(Heap->:h, HeapHandle:ref) never fails {
+    int64:i = raw slot_index(h, ref, ValueKind.Object);
+    if (i < 0i64) { pass false; }
+    pick (h.cells[i].fields) {
+        (Fields.None) { pass true; },
+        (Fields.Strong(values)) { pass true; },
+        (*) { pass false; }
+    }
+};
+
 // Replace a complete set of strong edges. Invalid inputs and refusals
 // leave the previous vector and its charge intact.
 pub func:try_fields = bool(Heap->:h, HeapHandle:ref, fixed Value[]:values) never fails {
     int64:i = raw slot_index(h, ref, ValueKind.Object);
-    if (i < 0i64 || values.len > 4294967295i64) { pass false; }
+    if (!(raw can_set_fields(h, ref)) || values.len > 4294967295i64) { pass false; }
     for (int64:j in 0i64...values.len) {
         if (!(raw valid_value(h, values[j]))) { pass false; }
     }
