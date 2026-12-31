@@ -281,6 +281,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check(["-p", "+1 + +2 - -3"], b"6\n")
     check(["-p", "console.log(7)"], b"7\nundefined\n")
     check(["-p", "console . log (console.log(1)); 3"], b"1\nundefined\n3\n")
+    check(["-p", "console.log(-0); console.log(console.log(0)); -0"], b"-0\n0\nundefined\n-0\n")
     check(["-p", "1+" * 20000 + "1"], b"20001\n")
     sample = b"14\n-10\n42\n"
     check([example], sample)
@@ -296,6 +297,8 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     fail("consoleX.log(3)", 1, "unsupported token", 4, "Unsupported")
     fail("let x = 1", 1, "unsupported statement", 4, "Unsupported")
     fail("console.log(7)*4", 15, "arithmetic on undefined", 4, "Unsupported", b"7\n")
+    fail("1+console.log(-0)", 2, "arithmetic on undefined", 4, "Unsupported", b"-0\n")
+    fail("-console.log(0)", 1, "arithmetic on undefined", 4, "Unsupported", b"0\n")
 
     check(["-p", "0x2a + 0b1_0 * 0o10 - 1_6"], b"42\n")
     check(["-p", "-0X0_0"], b"-0\n")

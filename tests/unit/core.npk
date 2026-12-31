@@ -9,6 +9,7 @@ use "./numbers.npk".*;
 use "./strings.npk".*;
 use "./expressions.npk".*;
 use "./statements.npk".*;
+use "./values.npk".*;
 use "../../src/syntax/tokens.npk".*;
 use "../../src/syntax/scan.npk".*;
 use "../../src/syntax/tree.npk".*;
@@ -17,7 +18,13 @@ use "../../src/code/chunk.npk".*;
 use "../../src/code/lower.npk".*;
 use "../../src/vm/run.npk".*;
 
-func:main = int32(cstring[]:_~argv) {
+func:main = int32(cstring[]:argv) {
+    int32:values = raw check_values();
+    if (values != 0i32) { exit values; }
+    int32:binary64 = raw check_binary64((argv.len - 1i64) =>! flt64);
+    if (binary64 != 0i32) { exit binary64; }
+    int32:equality = raw check_number_equality();
+    if (equality != 0i32) { exit equality; }
     int32:names = raw check_identifiers();
     if (names != 0i32) { exit names; }
     int32:lex = raw check_lexical();

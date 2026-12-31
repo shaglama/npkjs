@@ -15,7 +15,7 @@ The scanner also recognizes [punctuators and regular expression boundaries](test
 
 ## Build and run
 
-Use x86-64 Linux, Git, Bash, standard GNU utilities including `timeout`, `flock` from util-linux, and **LLVM 20.1.8** with `llc`, `opt` and `ld.lld`. See [Nitpick's installation guide](https://github.com/alternative-intelligence-cp/nitpick/blob/2ab8d2c4b258d516400371dc8211d513b915d3cf/INSTALL.md).
+Use x86-64 Linux, Git, Bash, awk, standard GNU utilities including `timeout`, `flock` from util-linux, and **LLVM 20.1.8** with `llc`, `opt` and `ld.lld`. See [Nitpick's installation guide](https://github.com/alternative-intelligence-cp/nitpick/blob/2ab8d2c4b258d516400371dc8211d513b915d3cf/INSTALL.md).
 
 ```sh
 git clone https://github.com/shaglama/npkjs.git
@@ -46,7 +46,7 @@ printf '%s\n' 'function first(xs) { for (const x of xs) return x }' | build/O2/n
 printf 'console.log(6 * 7)\nconsole.log(8 - 3)\n' | build/O2/npkjs -
 ```
 
-The [shell](roadmap/runtime.md) evaluates decimal, binary, octal and hexadecimal integers, including numeric separators. Execution currently requires literals and intermediate results in the range −2,147,483,647 through 2,147,483,647. It preserves negative zero.
+The [shell](roadmap/runtime.md) evaluates decimal, binary, octal and hexadecimal integers, including numeric separators. Execution currently requires literals and intermediate results in the range −2,147,483,647 through 2,147,483,647. The [VM](src/vm/run.npk) uses [tagged values](src/value/value.npk) and binary64 arithmetic, preserving negative zero. Division and remainder are available to [Number tests](tests/unit/values.npk) only.
 
 `--check` also accepts well-formed [numeric literals](tests/unit/numbers.npk) outside that range, fractions, exponents, BigInts and legacy leading-zero forms in non-strict scripts. Executing those forms produces a diagnostic. Both modes support automatic semicolon insertion. For example, `1` followed by a newline and `+2` still forms a single expression. Source is limited to 1 MiB, with separate limits of 128 levels for expression and statement nesting.
 
@@ -54,7 +54,7 @@ The [shell](roadmap/runtime.md) evaluates decimal, binary, octal and hexadecimal
 
 Install curl and CPython 3.10–3.14 with pip on a glibc system. Run `scripts/test.sh` to build and check both `-O0` and `-O2`. The first run downloads the pinned Unicode properties, Test262 archive and a hashed PyYAML wheel. The [Test262 parser checks](tests/test262/README.md) cover 116 variants from 65 upstream files. Each build must accept 49 scripts and report 67 syntax errors at the expected byte positions. Each error also has a repaired script that must parse. The runner has yet to evaluate upstream JavaScript.
 
-The suite checks [byte I/O](tests/seed.npk), [identifier properties for every code point](tests/unit/identifiers.npk), [tokens, syntax trees and bytecode](tests/unit/core.npk), [CLI behavior](tests/cli/check.py) and [generated expressions](tests/cli/arithmetic.py). After the suite passes, `python3 tests/cli/differential.py` optionally compares both builds with a locally installed Node.js. It checks 3,000 arithmetic expressions, 94 identifier cases, 322 numeric spellings, 289 string and template cases, 1,017 expression syntax cases and 577 statement cases. A [test-only reader](tests/unit/textprobe.npk) compares 1,200 raw and cooked UTF-16 values with Node.js. The script also checks agreement between builds on 1,000 byte inputs.
+The suite checks [byte I/O](tests/seed.npk), [identifier properties for every code point](tests/unit/identifiers.npk), [tokens, syntax trees and bytecode](tests/unit/core.npk), [CLI behavior](tests/cli/check.py) and [generated expressions](tests/cli/arithmetic.py). After the suite passes, `python3 tests/cli/differential.py` optionally compares both builds with a locally installed Node.js. It checks 3,000 arithmetic expressions, 94 identifier cases, 322 numeric spellings, 289 string and template cases, 1,017 expression syntax cases and 577 statement cases. A [test-only reader](tests/unit/textprobe.npk) compares 1,200 raw and cooked UTF-16 values with Node.js. A [Number probe](tests/unit/numberprobe.npk) compares arithmetic and equality on 2,624 pairs of binary64 values, including subnormals, infinities and NaNs. The script also checks agreement between builds on 1,000 byte inputs.
 
 ## What we're building
 

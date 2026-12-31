@@ -1,0 +1,76 @@
+mod:value;
+
+// A stack entry owns no storage. The slot table will check liveness and
+// the expected kind on each lookup. Slot and generation zero are reserved.
+#[derive(Copy)]
+pub struct:HeapSlot = { uint32:index; };
+
+#[derive(Copy)]
+pub struct:Generation = { uint32:serial; };
+
+#[derive(Copy)]
+pub struct:HeapHandle = { HeapSlot:slot; Generation:generation; };
+
+fixed HeapHandle:NO_HANDLE = HeapHandle{
+    slot: HeapSlot{ index: 0u32 }, generation: Generation{ serial: 0u32 }
+};
+
+#[derive(Copy)]
+pub enum:ValueKind = {
+    Undefined; Null; Boolean; Number; String; Symbol; BigInt; Object;
+    // Internal states. An empty completion differs from a missing property
+    // even when both operations eventually produce undefined.
+    PrivateName; Missing; Hole; Uninitialized; AbsentField; Empty;
+};
+
+#[derive(Copy)]
+pub struct:Value = {
+    ValueKind:kind;
+    bool:boolean;
+    flt64:number;
+    HeapHandle:handle;
+};
+
+pub fixed Value:UNDEFINED = Value{
+    kind: ValueKind.Undefined, boolean: false, number: 0.0f64, handle: NO_HANDLE
+};
+pub fixed Value:JS_NULL = Value{
+    kind: ValueKind.Null, boolean: false, number: 0.0f64, handle: NO_HANDLE
+};
+pub fixed Value:MISSING = Value{
+    kind: ValueKind.Missing, boolean: false, number: 0.0f64, handle: NO_HANDLE
+};
+pub fixed Value:HOLE = Value{
+    kind: ValueKind.Hole, boolean: false, number: 0.0f64, handle: NO_HANDLE
+};
+pub fixed Value:UNINITIALIZED = Value{
+    kind: ValueKind.Uninitialized, boolean: false, number: 0.0f64, handle: NO_HANDLE
+};
+pub fixed Value:ABSENT_FIELD = Value{
+    kind: ValueKind.AbsentField, boolean: false, number: 0.0f64, handle: NO_HANDLE
+};
+pub fixed Value:EMPTY_COMPLETION = Value{
+    kind: ValueKind.Empty, boolean: false, number: 0.0f64, handle: NO_HANDLE
+};
+
+pub func:boolean_value = Value(bool:b) never fails {
+    pass Value{ kind: ValueKind.Boolean, boolean: b, number: 0.0f64, handle: NO_HANDLE };
+};
+
+pub func:number_value = Value(flt64:x) never fails {
+    pass Value{ kind: ValueKind.Number, boolean: false, number: x, handle: NO_HANDLE };
+};
+
+pub func:reference_value = Value?(ValueKind:k, HeapHandle:h) never fails {
+    if (h.slot.index == 0u32 || h.generation.serial == 0u32) { pass NIL; }
+    if (k != ValueKind.String && k != ValueKind.Symbol && k != ValueKind.BigInt
+        && k != ValueKind.Object && k != ValueKind.PrivateName) { pass NIL; }
+    pass Value{ kind: k, boolean: false, number: 0.0f64, handle: h };
+};
+
+pub func:is_guest = bool(Value:v) never fails {
+    ValueKind:k = v.kind;
+    pass k == ValueKind.Undefined || k == ValueKind.Null || k == ValueKind.Boolean
+        || k == ValueKind.Number || k == ValueKind.String || k == ValueKind.Symbol
+        || k == ValueKind.BigInt || k == ValueKind.Object;
+};
