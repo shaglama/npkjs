@@ -1,9 +1,9 @@
 mod:chunk;
 
-use "../contracts.npk".*;
+use "../value/number.npk".*;
 
 #[derive(Copy)]
-pub enum:Op = { Const; Undefined; Pos; Neg; Add; Sub; Mul; Log; Pop; End; };
+pub enum:Op = { Const; Undefined; Pos; Neg; Add; Sub; Mul; Div; Rem; Log; Pop; End; };
 
 #[derive(Copy)]
 pub struct:Instruction = {
@@ -14,13 +14,13 @@ pub struct:Instruction = {
 };
 
 pub struct:Chunk = {
-    List<int64>:constants;
+    List<flt64>:constants;
     List<Instruction>:instructions;
 };
 
 pub func:new_chunk = Chunk() never fails {
     pass Chunk{
-        constants: raw list_init::<int64>(16i64),
+        constants: raw list_init::<flt64>(16i64),
         instructions: raw list_init::<Instruction>(32i64)
     };
 };
@@ -41,8 +41,10 @@ pub func:verify = int64(Chunk->:c, int64:source_len) never fails {
         Op:op = ins.op;
         if (op == Op.Const) {
             if (ins.operand < 0i64 || ins.operand >= c.constants.count) { pass 0i64; }
-            int64:n = c.constants[ins.operand];
-            if (n < 0i64 || n > MAX_INTEGER) { pass 0i64; }
+            // Literal tokens are unsigned. Overflow can produce +Infinity.
+            // Negation and NaN-producing arithmetic have their own instructions.
+            flt64:n = c.constants[ins.operand];
+            if (!(n >= 0.0f64) || (raw number_class(n)) == NumberClass.NegativeZero) { pass 0i64; }
             height += 1i64;
         } else if (op == Op.Log) {
             if (ins.operand != 1i64 || height < 1i64) { pass 0i64; }
@@ -51,7 +53,7 @@ pub func:verify = int64(Chunk->:c, int64:source_len) never fails {
             if (op == Op.Undefined) { height += 1i64; }
             else if (op == Op.Pos || op == Op.Neg) {
                 if (height < 1i64) { pass 0i64; }
-            } else if (op == Op.Add || op == Op.Sub || op == Op.Mul) {
+            } else if (op == Op.Add || op == Op.Sub || op == Op.Mul || op == Op.Div || op == Op.Rem) {
                 if (height < 2i64) { pass 0i64; }
                 height -= 1i64;
             } else if (op == Op.Pop) {

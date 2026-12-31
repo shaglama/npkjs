@@ -1,0 +1,42 @@
+mod:conversion;
+
+use "../../src/value/read_number.npk".*;
+use "../../src/value/print_number.npk".*;
+use "../../src/value/number.npk".*;
+
+func:decimal = flt64(string:s) never fails {
+    pass raw number_from_digits(s, 0i64, s.len, 10i64);
+};
+
+func:printed = bool(flt64:x, int64:base, string:expected) never fails {
+    pass string_equals(raw number_text(x, base), expected);
+};
+
+pub func:check_conversion = int32() never fails {
+    if ((raw decimal("1_2.5e-0_2")) != 0.125f64 || (raw decimal("0e9999999999")) != 0.0f64
+        || (raw number_from_digits("0X1_0000", 2i64, 8i64, 16i64)) != 65536.0f64) { pass 167i32; }
+    if ((raw decimal("9007199254740993")) != 9007199254740992.0f64
+        || (raw decimal("9007199254740995")) != 9007199254740996.0f64
+        || (raw number_from_digits("20000000000003", 0i64, 14i64, 16i64)) != 9007199254740996.0f64) { pass 168i32; }
+    if ((raw decimal("1.00000000000000011102230246251565404236316680908203125")) != 1.0f64
+        || (raw decimal("1.000000000000000111022302462515654042363166809082031251")) != 1.0000000000000002f64) { pass 169i32; }
+    if ((raw decimal("2.4703282292062327e-324")) != 0.0f64
+        || (raw decimal("2.4703282292062328e-324")) != 5.0e-324f64
+        || (raw decimal("2.2250738585072014e-308")) != 2.2250738585072014e-308f64
+        || (raw decimal("1.7976931348623157e308")) != 1.7976931348623157e308f64
+        || (raw number_class(raw decimal("1.7976931348623159e308"))) != NumberClass.PositiveInfinity) { pass 170i32; }
+    if (!(raw printed(-0.0f64, 10i64, "0")) || !(raw printed(0.1f64, 10i64, "0.1"))
+        || !(raw printed(1.0000000000000002f64, 10i64, "1.0000000000000002"))
+        || !(raw printed(1.0e-6f64, 10i64, "0.000001")) || !(raw printed(1.0e-7f64, 10i64, "1e-7"))
+        || !(raw printed(1.0e20f64, 10i64, "100000000000000000000"))
+        || !(raw printed(1.0e21f64, 10i64, "1e+21"))) { pass 171i32; }
+    if (!(raw printed(5.0e-324f64, 10i64, "5e-324"))
+        || !(raw printed(-1.7976931348623157e308f64, 10i64, "-1.7976931348623157e+308"))
+        || !(raw printed(1.0f64 / 0.0f64, 2i64, "Infinity"))
+        || !(raw printed(-1.0f64 / 0.0f64, 10i64, "-Infinity"))
+        || !(raw printed(0.0f64 / 0.0f64, 36i64, "NaN"))) { pass 172i32; }
+    if (!(raw printed(-10.25f64, 2i64, "-1010.01")) || !(raw printed(0.1f64, 16i64, "0.1999999999999a"))
+        || !(raw printed(3.5f64, 8i64, "3.4")) || !(raw printed(35.0f64, 36i64, "z"))
+        || !(raw printed(1.0f64 / 3.0f64, 3i64, "0.1"))) { pass 173i32; }
+    pass 0i32;
+};

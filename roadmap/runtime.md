@@ -38,7 +38,7 @@ As of 02.04 the scanner uses [ECMA-262 §12.7](https://262.ecma-international.or
 
 As of 02.05 the parser chooses a [lexical goal](https://262.ecma-international.org/17.0/#sec-ecmascript-language-lexical-grammar) at each token boundary. For example, an opening parenthesis allows a regular expression and a closing parenthesis in an arithmetic expression allows division. An unterminated regular expression at an operand position is a syntax error. The scanner can isolate template chunks, including the middle and tail when requested. Pattern validation and evaluation remain pending.
 
-As of 02.06, scan [numeric literals](https://262.ecma-international.org/17.0/#sec-literals-numeric-literals) before conversion. Preserve the raw span, base, decimal point or exponent marker and legacy flag. In the current non-strict script grammar `--check` accepts valid fractions, exponents, BigInts, leading-zero forms and out-of-range integers. Lowering admits decimal and explicitly prefixed binary, octal and hexadecimal integers with valid separators. It reports unsupported forms or excess magnitude before executing any statement. The script-level directive check below enforces strict-mode restrictions on legacy forms.
+As of 02.06, scan [numeric literals](https://262.ecma-international.org/17.0/#sec-literals-numeric-literals) before conversion. Preserve the raw span, base, decimal point or exponent marker and legacy flag. The scanner accepts decimal fractions, exponents, prefixed integers and BigInts, with separators between digits. Non-strict scripts also allow legacy leading-zero forms. A digit 8 or 9 after the leading zero selects decimal interpretation. The directive check below enforces strict-mode restrictions.
 
 As of 02.07, `--check` accepts [quoted strings](https://262.ecma-international.org/17.0/#sec-literals-string-literals), bare name references, and [templates](https://262.ecma-international.org/17.0/#sec-template-literal-lexical-components) with substitutions drawn from the current expression grammar. A bare identifier can be a tag. The original bytes remain available through the token span. Template raw values normalize source CRLF and CR to LF. Cooked values decode escapes once, preserving UTF-16 surrogates. An invalid escape leaves a tagged chunk without a cooked value and fails an untagged template. The parser recognizes an unescaped, standalone `"use strict"` or `'use strict'` in the [directive prologue](https://262.ecma-international.org/17.0/#sec-directive-prologues-and-the-use-strict-directive) and checks legacy literals, escapes and strict reserved identifiers throughout the script. Lowering rejects strings, templates and variable references before any VM effects.
 
@@ -52,7 +52,9 @@ As of 02.09, the shell applies [automatic semicolon insertion](https://262.ecma-
 
 Only empty and expression statements can reach the current interpreter. For example, executing `console.log(7); if (x) y()` exits 4 with empty stdout. A syntax error in the same position still exits 1. A script or function may nest statements up to 128 levels.
 
-Use a temporary exact integer range of −2,147,483,647 through 2,147,483,647. Accumulate literals with an int64 precheck and use binary64 for arithmetic so −0 survives. Refuse out-of-range operations before narrowing, including intermediate results. Limit expression depth to 128 and input to 1 MiB for the first version. Unsupported valid syntax must not be silently approximated. Treat use of undefined in arithmetic as unsupported until Number coercions land. Reject execution of increments and decrements until the VM has references. Replace these deliberate limits with Number semantics and configurable resource budgets in 02–04. These are early implementation limits, never claims about JavaScript itself.
+As of 03.02, convert Number literals to binary64 in lowering. BigInt literals still stop lowering before the first effect. The VM executes `+`, `-`, `*`, `/` and `%` on Numbers. Preserve the sign of zero through underflow, negation, division and remainder. Overflow, division by zero and invalid arithmetic can produce infinities and NaN. Both `-p` and `console.log` use decimal [Number formatting](engine.md) with a special case to display `-0`. The conversion used for JavaScript strings maps either zero to `"0"`.
+
+Limit expression depth to 128 and input to 1 MiB. Treat use of undefined in arithmetic as unsupported until Number coercions land. Reject execution of increments and decrements until the VM has references.
 
 | Invocation or input | Observable result |
 | --- | --- |
@@ -61,8 +63,11 @@ Use a temporary exact integer range of −2,147,483,647 through 2,147,483,647. A
 | `-p 'console.log(7)'` | Two lines containing `7` and `undefined`. |
 | `-e 'console.log(1); 2 + '` | Exit 1, no stdout, syntax diagnostic at EOF. |
 | `--check` on `console.log(1)` | Exit 0, empty stdout and stderr. |
-| `-p '1/2'` during 01 | Exit 4 until division is implemented. |
-| `-p '2147483647 + 1'` during 01 | Exit 6 until full Number support. |
+| `-p '1/2'` | `0.5` and LF, exit 0. |
+| `-p '2147483647 + 1'` | `2147483648` and LF, exit 0. |
+| `-p '1 / (-4 % 2)'` | `-Infinity` and LF, exit 0. |
+| `-p '0 / 0'` | `NaN` and LF, exit 0. |
+| `-e 'console.log(1); 2n'` | Exit 4, no stdout. |
 | `-e` without an operand | Exit 2. Empty source supplied explicitly succeeds. |
 
 ## Host boundaries and scheduling

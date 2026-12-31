@@ -1,36 +1,11 @@
 mod:lower;
 
 use "../contracts.npk".*;
-use "../syntax/digits.npk".*;
+use "../value/read_number.npk".*;
 use "../syntax/tokens.npk".*;
 use "../syntax/tree.npk".*;
 use "../syntax/scan.npk".*;
 use "./chunk.npk".*;
-
-// Temporary exact subset. Check the bound before each multiply. Deferring
-// conversion until lowering keeps syntax checks independent of VM limits.
-func:integer_constant = int64(string:s, Token:t, Diagnostic->:diag) never fails {
-    if (t.kind == Kind.BigInt || t.legacy || t.decimal_tail) {
-        drop diagnose(diag, UNSUPPORTED, t.lo, "unsupported numeric literal");
-        pass 0i64;
-    }
-    int64:start = is (t.radix == 10i64) : t.lo : t.lo + 2i64;
-    int64:value = 0i64;
-    for (int64:i in start...t.hi) {
-        if (s.ptr[i] == 95u8) { continue; }
-        int64:d = raw digit_value(s.ptr[i]);
-        if (d < 0i64 || d >= t.radix) {
-            drop diagnose(diag, INTERNAL, i, "invalid integer token");
-            pass 0i64;
-        }
-        if (value > (MAX_INTEGER - d) / t.radix) {
-            drop diagnose(diag, LIMIT_ERROR, i, "integer literal out of range");
-            pass 0i64;
-        }
-        value = value * t.radix + d;
-    }
-    pass value;
-};
 
 // Recognize only the original shell intrinsic. The parser sees a normal
 // call. Suppress its callee during postorder emission, leaving the
@@ -77,13 +52,20 @@ pub func:lower_script = NIL(Script->:p, Chunk->:c, string:s) never fails {
         Op:op = Op.Const;
         int64:arg = 0i64;
         if (n.kind == Expr.Numeric) {
-            int64:value = raw integer_constant(s, t, @p.diag);
-            if (p.diag.code != OK) { pass NIL; }
+            if (t.kind == Kind.BigInt) {
+                drop diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported numeric literal");
+                pass NIL;
+            }
+            int64:start = t.lo;
+            if (t.radix != 10i64 && !t.legacy) { start += 2i64; }
+            flt64:value = raw number_from_digits(s, start, t.hi, t.radix);
             arg = c.constants.count;
             drop list_push(@c.constants, value);
         } else if (n.kind == Expr.Unary && t.kind == Kind.Plus) { op = Op.Pos; }
         else if (n.kind == Expr.Unary && t.kind == Kind.Minus) { op = Op.Neg; }
         else if (n.kind == Expr.Binary && t.kind == Kind.Star) { op = Op.Mul; }
+        else if (n.kind == Expr.Binary && t.kind == Kind.Slash) { op = Op.Div; }
+        else if (n.kind == Expr.Binary && t.kind == Kind.Percent) { op = Op.Rem; }
         else if (n.kind == Expr.Binary && t.kind == Kind.Plus) { op = Op.Add; }
         else if (n.kind == Expr.Binary && t.kind == Kind.Minus) { op = Op.Sub; }
         else if (intrinsic[i] != 0u8) {

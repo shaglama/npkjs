@@ -1,8 +1,11 @@
 """Optional local Node comparison and byte-input stress. Run after scripts/test.sh."""
 
 import json
+import math
 import random
+import struct
 import subprocess
+from fractions import Fraction
 from pathlib import Path
 
 RNG = random.Random(691)
@@ -27,21 +30,46 @@ def run(binary, source):
     return result.returncode, result.stdout, result.stderr
 
 
-cases = [expr(2) for _ in range(3000)]
-source = ";\n".join("console.log(" + case + ")" for case in cases).encode()
-print("Reference", subprocess.check_output(["node", "--version"], text=True).strip())
-expected = run("node", source)
-if expected[0] or expected[2] or len(expected[1].splitlines()) != len(cases):
-    raise AssertionError(f"reference failed: {expected[2]!r}")
-for binary in BINARIES:
-    actual = run(binary, source)
-    if actual != expected:
-        for case, want, got in zip(cases, expected[1].splitlines(), actual[1].splitlines()):
-            if want != got:
-                raise AssertionError((binary, case, want, got))
-        raise AssertionError((binary, actual[0], len(actual[1]), actual[2]))
-    print(binary, len(cases), "expressions agree, including",
+def compare_output(cases, label):
+    source = ";\n".join("console.log(" + case + ")" for case in cases).encode()
+    expected = run("node", source)
+    if expected[0] or expected[2] or len(expected[1].splitlines()) != len(cases):
+        raise AssertionError(f"reference failed: {expected[2]!r}")
+    for binary in BINARIES:
+        actual = run(binary, source)
+        if actual != expected:
+            for case, want, got in zip(cases, expected[1].splitlines(), actual[1].splitlines()):
+                if want != got:
+                    raise AssertionError((binary, case, want, got))
+            raise AssertionError((binary, actual[0], len(actual[1]), actual[2]))
+    print(len(cases), label, "agree in both builds, including",
           expected[1].splitlines().count(b"-0"), "negative zeros")
+
+
+print("Reference", subprocess.check_output(["node", "--version"], text=True).strip())
+compare_output([expr(2) for _ in range(3000)], "expressions")
+
+# Powers of two change the spacing between adjacent representable values.
+# Test every exponent and the two neighbours of each power.
+boundaries = []
+for exponent in range(-1074, 1024):
+    x = math.ldexp(1.0, exponent)
+    boundaries.extend([repr(math.nextafter(x, 0.0)), repr(x), repr(math.nextafter(x, math.inf))])
+compare_output(boundaries, "power-of-two boundary literals")
+
+literal_rng = random.Random(0x30502)
+for _ in range(4):
+    samples = (struct.unpack(">d", literal_rng.getrandbits(64).to_bytes(8, "big"))[0] for _ in range(2500))
+    compare_output([repr(x) for x in samples if math.isfinite(x)], "finite random literals")
+for _ in range(3):
+    samples = []
+    for _ in range(1000):
+        size = literal_rng.choice([1, 14, 15, 16, 17, 21, 42, 64, 160, 799, 800, 801, 1080])
+        order = literal_rng.randrange(-325, 310)
+        digits = str(literal_rng.randrange(1, 10)) + "".join(literal_rng.choices("0123456789", k=size - 1))
+        shift = literal_rng.randrange(size + 1)
+        samples.append(digits[:shift] + "." + digits[shift:] + "e" + str(order - shift + 1))
+    compare_output(samples, "variable-length decimal literals")
 
 for _ in range(1000):
     data = bytes(RNG.choices(b"+-.(123*; abc)0123456789\x00\xff\r\n", k=RNG.randint(0, 130)))
@@ -246,7 +274,47 @@ for binary in BINARIES:
             raise AssertionError((mode, snippet, want, line))
     print(mode, len(snippets), "raw and cooked UTF-16 values agree")
 
-# Drive the Number operations directly while the CLI still has its integer cap.
+
+def radix_text(bits, base, decimal):
+    """Try the nearest integers on each exact radix grid, shortest first."""
+    value = struct.unpack(">d", bits.to_bytes(8, "big"))[0]
+    if base == 10 or not math.isfinite(value) or value == 0:
+        return decimal
+    magnitude = abs(value)
+    exact = Fraction(magnitude)
+    power = math.floor(math.log(magnitude, base))
+    step = Fraction(base) ** power
+    while step > exact:
+        step /= base
+        power -= 1
+    while step * base <= exact:
+        step *= base
+        power += 1
+    for _ in range(55):
+        floor = exact // step
+        choices = sorted((floor, floor + 1), key=lambda m: (abs(m * step - exact), m % 2))
+        for m in choices:
+            try:
+                if float(m * step) != magnitude:
+                    continue
+            except OverflowError:
+                continue
+            digits = ""
+            while m:
+                m, d = divmod(m, base)
+                digits = "0123456789abcdefghijklmnopqrstuvwxyz"[d] + digits
+            if power >= 0:
+                digits += "0" * power
+            else:
+                digits = digits.zfill(1 - power)
+                digits = (digits[:power] + "." + digits[power:]).rstrip("0").rstrip(".")
+            return (("-" if value < 0 else "") + digits).encode()
+        step /= base
+        power -= 1
+    raise AssertionError((hex(bits), base, "no round-trip representation"))
+
+
+# Drive the Number operations directly with arbitrary input bit patterns.
 # Bits include both zero signs, subnormal and normal boundaries, neighbours
 # of 1, the largest finite magnitude, infinities and distinct NaN payloads.
 magnitudes = [
@@ -273,11 +341,14 @@ for (let i = 0; i < input.length; i += 16) {
     const x = input.readDoubleBE(i), y = input.readDoubleBE(i + 8);
     const results = [-x, 1/x, x+y, x-y, x*y, x/y, x%y];
     if ((x === y) !== (x == y)) throw Error("unexpected Number equality");
-    console.log(...results.map(bits), +Object.is(x,y), +[x].includes(y), +(x === y));
+    console.log(...results.map(bits), +Object.is(x,y), +[x].includes(y), +(x === y),
+                String(x), bits(Number(String(x))));
 }
 """
 expected_numbers = subprocess.check_output(
     ["node", "-e", number_reference], input=operands, timeout=10).splitlines()
+for i, ((x, _), line) in enumerate(zip(pairs, expected_numbers, strict=True)):
+    expected_numbers[i] += b" " + radix_text(x, 2 + i % 35, line.split()[-2])
 for binary in BINARIES:
     mode = binary.parent.name
     subprocess.run(["scripts/build.sh", "-" + mode, "tests/unit/numberprobe.npk"], check=True, timeout=120)
@@ -289,4 +360,4 @@ for binary in BINARIES:
     for (x, y), want, got in zip(pairs, expected_numbers, lines, strict=True):
         if got != want:
             raise AssertionError((mode, number_seed, hex(x), hex(y), want, got))
-    print(mode, len(pairs), "binary64 pairs agree on arithmetic and equality, seed", number_seed)
+    print(mode, len(pairs), "binary64 pairs agree on arithmetic, equality, decimal and radix output, seed", number_seed)

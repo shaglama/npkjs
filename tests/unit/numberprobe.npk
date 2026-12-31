@@ -1,10 +1,13 @@
 // Optional differential check. Each input is two big-endian binary64 words.
 // Use a single aligned eight-byte cell to move bits between floating-point
-// and integer representations. No decimal conversion of Numbers is involved.
+// and integer representations. Compare decimal printing and reading
+// separately from the original arithmetic results.
 mod:numberprobe;
 
 use "../../.tools/npk/lib/nio.npk".*;
 use "../../src/value/number.npk".*;
+use "../../src/value/print_number.npk".*;
+use "../../src/value/read_number.npk".*;
 use "../../src/value/value.npk".*;
 use "../../src/contracts.npk".*;
 use "../../src/driver/io.npk".*;
@@ -30,6 +33,17 @@ func:result_bits = string(flt64:x, wild int8->:cell) never fails {
     pass int_to_string(<-bits);
 };
 
+func:read_back = flt64(string:text, flt64:x) never fails {
+    NumberClass:c = raw number_class(x);
+    if (c == NumberClass.NaN || c == NumberClass.PositiveInfinity || c == NumberClass.NegativeInfinity) {
+        pass x;
+    }
+    bool:negative = text.ptr[0i64] == 45u8;
+    int64:start = is (negative) : 1i64 : 0i64;
+    flt64:value = raw number_from_digits(text, start, text.len, 10i64);
+    pass is (negative) : -value : value;
+};
+
 func:main = int32(cstring[]:_~argv) {
     string:s = "";
     int32:status = raw load_bytes(0i32 =>! fd, @s);
@@ -39,6 +53,8 @@ func:main = int32(cstring[]:_~argv) {
     for (int64:i in 0i64...s.len / 16i64) {
         flt64:x = raw operand(s, i * 16i64, cell);
         flt64:y = raw operand(s, i * 16i64 + 8i64, cell);
+        string:decimal = raw number_text(x, 10i64);
+        string:radix = raw number_text(x, 2i64 + i % 35i64);
         string:line = (raw result_bits(raw number_negate(x), cell))
             + " " + (raw result_bits(raw number_divide(1.0f64, x), cell))
             + " " + (raw result_bits(raw number_add(x, y), cell))
@@ -48,7 +64,9 @@ func:main = int32(cstring[]:_~argv) {
             + " " + (raw result_bits(raw number_remainder(x, y), cell))
             + (is (raw number_same_value(x, y)) : " 1" : " 0")
             + (is (raw number_same_value_zero(x, y)) : " 1" : " 0")
-            + (is (raw number_equal(x, y)) : " 1" : " 0");
+            + (is (raw number_equal(x, y)) : " 1" : " 0")
+            + " " + decimal + " " + (raw result_bits(raw read_back(decimal, x), cell))
+            + " " + radix;
         if (!(raw send_text(raw nio_stdout_fd(), line + "\n"))) { status = IO_ERROR; break; }
     }
     dalloc(cell);

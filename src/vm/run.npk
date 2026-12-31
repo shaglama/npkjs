@@ -6,13 +6,14 @@ use "../driver/io.npk".*;
 use "../code/chunk.npk".*;
 use "../value/value.npk".*;
 use "../value/number.npk".*;
+use "../value/print_number.npk".*;
 
 func:show = bool(Value:v) never fails
     requires v.kind == ValueKind.Undefined || v.kind == ValueKind.Number {
     string:line = "undefined\n";
     if (v.kind == ValueKind.Number) {
         if ((raw number_class(v.number)) == NumberClass.NegativeZero) { line = "-0\n"; }
-        else { line = (int_to_string(v.number =>! int64)) + "\n"; }
+        else { line = (raw number_text(v.number, 10i64)) + "\n"; }
     }
     pass raw send_text(raw nio_stdout_fd(), line);
 };
@@ -28,7 +29,7 @@ pub func:execute = NIL(Chunk->:c, int64:source_len, bool:print_result, Diagnosti
         Instruction:ins = c.instructions[pc];
         Op:op = ins.op;
         if (op == Op.Const) {
-            drop list_push(@values, raw number_value(c.constants[ins.operand] =>! flt64));
+            drop list_push(@values, raw number_value(c.constants[ins.operand]));
             continue;
         }
         if (op == Op.Undefined) { drop list_push(@values, UNDEFINED); continue; }
@@ -61,17 +62,13 @@ pub func:execute = NIL(Chunk->:c, int64:source_len, bool:print_result, Diagnosti
             }
             pass NIL;
         }
-        // Binary64 preserves the sign of zero. The current subset admits
-        // only exact integer results, so printing can still use int_to_string.
         flt64:v = b.number;
         if (op == Op.Neg) { v = raw number_negate(b.number); }
         else if (op == Op.Add) { v = raw number_add(a.number, b.number); }
         else if (op == Op.Sub) { v = raw number_subtract(a.number, b.number); }
         else if (op == Op.Mul) { v = raw number_multiply(a.number, b.number); }
-        if (!(v >= -(MAX_INTEGER =>! flt64) && v <= (MAX_INTEGER =>! flt64))) {
-            drop diagnose(d, LIMIT_ERROR, ins.lo, "integer result out of range");
-            pass NIL;
-        }
+        else if (op == Op.Div) { v = raw number_divide(a.number, b.number); }
+        else if (op == Op.Rem) { v = raw number_remainder(a.number, b.number); }
         drop list_push(@values, raw number_value(v));
     }
     drop diagnose(d, INTERNAL, 0i64, "missing completion");

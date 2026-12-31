@@ -1,7 +1,6 @@
 mod:contracts;
 
 pub fixed int64:MAX_SOURCE = 1048576i64;
-pub fixed int64:MAX_INTEGER = 2147483647i64;
 pub fixed int64:MAX_DEPTH = 128i64;
 
 pub fixed int32:OK = 0i32;

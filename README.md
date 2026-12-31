@@ -5,7 +5,7 @@
 
 **npkjs is an experimental JavaScript engine and command-line runtime written in [Nitpick](https://github.com/alternative-intelligence-cp/nitpick).** The goal is a single static executable for x86-64 Linux that can run a script, start a REPL, load modules and serve HTTP. The parser, bytecode interpreter, garbage collector and event loop will all exercise the Nitpick compiler.
 
-**Status** · The [shell](roadmap/steps/01-shell.md) runs small JavaScript arithmetic programs. It accepts comments, a leading hashbang, Unicode whitespace, integer literals, unary signs, addition, subtraction, multiplication, parentheses, expression statements and single-argument `console.log`. The engine parses the entire script, verifies its bytecode and executes it without another JavaScript runtime.
+**Status** · The [shell](roadmap/runtime.md) runs small JavaScript arithmetic programs. It accepts comments, a leading hashbang, Unicode whitespace, Number literals, unary signs, addition, subtraction, multiplication, division, remainder, parentheses, expression statements and single-argument `console.log`. The engine parses the entire script, verifies its bytecode and executes it without another JavaScript runtime.
 
 The scanner recognizes Unicode identifier names and escapes. For example, `\u0063onsole.l\u{6f}g(42)` prints `42`. Only the built-in `console.log` call is executable by name so far.
 
@@ -38,6 +38,11 @@ Use `-e` to evaluate source, `-p` to print its result, `-` to read stdin or `--c
 build/O2/npkjs -e 'console.log((8 - 3) * -2)'
 build/O2/npkjs -p '0x2a + 0b1_0 * 0o10 - 1_6'
 # 42
+build/O2/npkjs -p '0.1 + 0.2'
+# 0.30000000000000004
+build/O2/npkjs -p '1 / -0'
+# -Infinity
+build/O2/npkjs examples/numbers.js
 printf 'console.log(6 * 7)' | build/O2/npkjs -
 build/O2/npkjs --check examples/first.js
 printf '%s\n' '`total: ${2 + 3}`' | build/O2/npkjs --check -
@@ -46,15 +51,21 @@ printf '%s\n' 'function first(xs) { for (const x of xs) return x }' | build/O2/n
 printf 'console.log(6 * 7)\nconsole.log(8 - 3)\n' | build/O2/npkjs -
 ```
 
-The [shell](roadmap/runtime.md) evaluates decimal, binary, octal and hexadecimal integers, including numeric separators. Execution currently requires literals and intermediate results in the range −2,147,483,647 through 2,147,483,647. The [VM](src/vm/run.npk) uses [tagged values](src/value/value.npk) and binary64 arithmetic, preserving negative zero. Division and remainder are available to [Number tests](tests/unit/values.npk) only.
+The [numbers demo](examples/numbers.js) shows rounding, signed zero, underflow and overflow. The [VM](src/vm/run.npk) evaluates decimal fractions and exponents as well as decimal, binary, octal and hexadecimal integers. You can use underscores between digits. Non-strict scripts also accept legacy leading-zero numbers. The engine rounds literals to the nearest binary64 value, with ties to even. For example, adding one to `9_007_199_254_740_992` leaves it unchanged. Adding two reaches the next representable Number.
 
-`--check` also accepts well-formed [numeric literals](tests/unit/numbers.npk) outside that range, fractions, exponents, BigInts and legacy leading-zero forms in non-strict scripts. Executing those forms produces a diagnostic. Both modes support automatic semicolon insertion. For example, `1` followed by a newline and `+2` still forms a single expression. Source is limited to 1 MiB, with separate limits of 128 levels for expression and statement nesting.
+For finite values, `-p` and `console.log` use the [shortest decimal](src/value/print_number.npk) that reads back to the same Number, showing `-0` for negative zero. The formatter also supports bases 2 through 36 internally. JavaScript access via `Number.prototype.toString` is planned for [06.01](roadmap/steps/06-library.md).
+
+`--check` accepts [BigInt literals](tests/unit/numbers.npk). Executing one produces an unsupported-feature diagnostic. Both modes support automatic semicolon insertion. For example, `1` followed by a newline and `+2` still forms a single expression. Source is limited to 1 MiB, with separate limits of 128 levels for expression and statement nesting.
 
 ## Test the engine
 
 Install curl and CPython 3.10–3.14 with pip on a glibc system. Run `scripts/test.sh` to build and check both `-O0` and `-O2`. The first run downloads the pinned Unicode properties, Test262 archive and a hashed PyYAML wheel. The [Test262 parser checks](tests/test262/README.md) cover 116 variants from 65 upstream files. Each build must accept 49 scripts and report 67 syntax errors at the expected byte positions. Each error also has a repaired script that must parse. The runner has yet to evaluate upstream JavaScript.
 
-The suite checks [byte I/O](tests/seed.npk), [identifier properties for every code point](tests/unit/identifiers.npk), [tokens, syntax trees and bytecode](tests/unit/core.npk), [CLI behavior](tests/cli/check.py) and [generated expressions](tests/cli/arithmetic.py). After the suite passes, `python3 tests/cli/differential.py` optionally compares both builds with a locally installed Node.js. It checks 3,000 arithmetic expressions, 94 identifier cases, 322 numeric spellings, 289 string and template cases, 1,017 expression syntax cases and 577 statement cases. A [test-only reader](tests/unit/textprobe.npk) compares 1,200 raw and cooked UTF-16 values with Node.js. A [Number probe](tests/unit/numberprobe.npk) compares arithmetic and equality on 2,624 pairs of binary64 values, including subnormals, infinities and NaNs. The script also checks agreement between builds on 1,000 byte inputs.
+The suite checks [byte I/O](tests/seed.npk), [identifier properties for every code point](tests/unit/identifiers.npk), [tokens, syntax trees and bytecode](tests/unit/core.npk), [CLI behavior](tests/cli/check.py) and [generated arithmetic and conversion cases](tests/cli/arithmetic.py). These include exact rounding ties and their neighbours near zero and the largest finite value.
+
+After the suite passes, `python3 tests/cli/differential.py` optionally compares both builds with a locally installed Node.js. It checks 3,000 arithmetic expressions, 94 identifier cases, 322 numeric spellings, 289 string and template cases, 1,017 expression syntax cases and 577 statement cases. A [test-only reader](tests/unit/textprobe.npk) compares 1,200 raw and cooked UTF-16 values with Node.js.
+
+The same script checks decimal output on both sides of every positive, representable power of two. A [Number probe](tests/unit/numberprobe.npk) compares arithmetic, equality and decimal round trips on 2,624 pairs of binary64 values, including subnormals, infinities and NaNs. An independent rational model checks nondecimal output. The script also checks agreement between builds on 1,000 byte inputs.
 
 ## What we're building
 

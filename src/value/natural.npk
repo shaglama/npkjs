@@ -1,0 +1,87 @@
+// Bounded scratch integers for binary64 conversions. Little-endian limbs
+// in base 2^30 leave room for a product and carry in a signed int64.
+// The largest denominator is 10^1123 (3731 bits). Normalization, one
+// quotient bit and the output rounding intervals fit in 3840 bits.
+mod:natural;
+
+pub fixed int64:LIMB_BASE = 1073741824i64;
+
+#[derive(Copy)]
+pub struct:Nat = { int64[128]:words; int64:used; };
+
+pub func:natural = Nat(int64:x) never fails
+    requires x >= 0i64 {
+    Nat:a = Nat{ words: [], used: 0i64 };
+    while (x > 0i64) decreases x {
+        a.words[a.used] = x % LIMB_BASE;
+        a.used += 1i64;
+        x /= LIMB_BASE;
+    }
+    pass a;
+};
+
+pub func:bit_length = int64(Nat->:a) never fails {
+    if (a.used == 0i64) { pass 0i64; }
+    int64:bits = 30i64 * (a.used - 1i64);
+    int64:high = a.words[a.used - 1i64];
+    while (high > 0i64) decreases high {
+        bits += 1i64;
+        high /= 2i64;
+    }
+    pass bits;
+};
+
+pub func:compare_nat = int64(Nat->:a, Nat->:b) never fails {
+    if (a.used != b.used) { pass a.used - b.used; }
+    int64:i = a.used;
+    while (i > 0i64) decreases i {
+        i -= 1i64;
+        if (a.words[i] != b.words[i]) { pass a.words[i] - b.words[i]; }
+    }
+    pass 0i64;
+};
+
+pub func:mul_add = NIL(Nat->:a, int64:factor, int64:carry) never fails
+    requires factor > 0i64 && factor <= LIMB_BASE
+    requires carry >= 0i64 && carry < LIMB_BASE {
+    for (int64:i in 0i64...a.used) {
+        int64:t = a.words[i] * factor + carry;
+        a.words[i] = t % LIMB_BASE;
+        carry = t / LIMB_BASE;
+    }
+    if (carry != 0i64) {
+        a.words[a.used] = carry;
+        a.used += 1i64;
+    }
+    pass NIL;
+};
+
+pub func:scale_nat = NIL(Nat->:a, int64:base, int64:exponent) never fails
+    requires base >= 2i64 && base <= 36i64
+    requires exponent >= 0i64 {
+    int64:factor = 1i64;
+    for (int64:i in 0i64...exponent) {
+        if (factor * base > LIMB_BASE) {
+            drop mul_add(a, factor, 0i64);
+            factor = 1i64;
+        }
+        factor *= base;
+    }
+    if (factor > 1i64) { drop mul_add(a, factor, 0i64); }
+    pass NIL;
+};
+
+// Caller has already established a >= b.
+pub func:subtract_nat = NIL(Nat->:a, Nat->:b) never fails {
+    int64:borrow = 0i64;
+    for (int64:i in 0i64...a.used) {
+        int64:t = a.words[i] - borrow;
+        if (i < b.used) { t -= b.words[i]; }
+        borrow = is (t < 0i64) : 1i64 : 0i64;
+        a.words[i] = t + borrow * LIMB_BASE;
+    }
+    while (a.used > 0i64 && a.words[a.used - 1i64] == 0i64) decreases a.used {
+        a.used -= 1i64;
+    }
+    pass NIL;
+};

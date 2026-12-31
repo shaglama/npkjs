@@ -10,6 +10,7 @@ use "./strings.npk".*;
 use "./expressions.npk".*;
 use "./statements.npk".*;
 use "./values.npk".*;
+use "./conversion.npk".*;
 use "../../src/syntax/tokens.npk".*;
 use "../../src/syntax/scan.npk".*;
 use "../../src/syntax/tree.npk".*;
@@ -25,6 +26,8 @@ func:main = int32(cstring[]:argv) {
     if (binary64 != 0i32) { exit binary64; }
     int32:equality = raw check_number_equality();
     if (equality != 0i32) { exit equality; }
+    int32:converted = raw check_conversion();
+    if (converted != 0i32) { exit converted; }
     int32:names = raw check_identifiers();
     if (names != 0i32) { exit names; }
     int32:lex = raw check_lexical();
@@ -101,7 +104,7 @@ func:main = int32(cstring[]:argv) {
     if ((raw verify(@c, 5i64)) != 3i64 || c.instructions.count != 6i64) { exit 19i32; }
     for (int64:i in 0i64...3i64) {
         if (c.instructions[i].op != Op.Const || c.instructions[i].operand != i) { exit 20i32; }
-        if (c.constants[i] != i + 2i64) { exit 21i32; }
+        if (c.constants[i] != ((i + 2i64) =>! flt64)) { exit 21i32; }
     }
     if (c.instructions[3i64].op != Op.Mul || c.instructions[3i64].lo != 3i64) { exit 22i32; }
     if (c.instructions[4i64].op != Op.Add || c.instructions[4i64].lo != 1i64) { exit 23i32; }
@@ -109,8 +112,8 @@ func:main = int32(cstring[]:argv) {
 
     // A hand-built program, independent of the parser and emitter.
     Chunk:manual = raw new_chunk();
-    drop list_push(@manual.constants, 7i64);
-    drop list_push(@manual.constants, 2i64);
+    drop list_push(@manual.constants, 7.0f64);
+    drop list_push(@manual.constants, 2.0f64);
     drop emit(@manual, Op.Const, 0i64, 0i64, 1i64);
     drop emit(@manual, Op.Const, 1i64, 2i64, 3i64);
     drop emit(@manual, Op.Sub, 0i64, 1i64, 2i64);
@@ -120,6 +123,15 @@ func:main = int32(cstring[]:argv) {
     drop execute(@manual, 3i64, true, @d);
     if (d.code != OK) { exit 27i32; }
 
+    manual.constants[0i64] = 1.0f64 / 0.0f64;
+    if ((raw verify(@manual, 3i64)) != 2i64) { exit 174i32; }
+    manual.constants[0i64] = 0.0f64 / 0.0f64;
+    if ((raw verify(@manual, 3i64)) != 0i64) { exit 175i32; }
+    manual.constants[0i64] = -0.0f64;
+    if ((raw verify(@manual, 3i64)) != 0i64) { exit 176i32; }
+    manual.constants[0i64] = -1.0f64;
+    if ((raw verify(@manual, 3i64)) != 0i64) { exit 177i32; }
+    manual.constants[0i64] = 7.0f64;
     manual.instructions[0i64].operand = manual.constants.count;
     if ((raw verify(@manual, 3i64)) != 0i64) { exit 28i32; }
     manual.instructions[0i64].operand = -1i64;
