@@ -120,6 +120,31 @@ pub func:get_own = OwnResult(Heap->:h, Value:owner, Value:key) never fails {
     pass OwnResult{ status: ValueStatus.Ok, at: at, property: NIL };
 };
 
+// Only the first descriptor matters for ordinary Get, HasProperty and
+// Set. Never pass a prototype's table position to a receiver edit.
+pub struct:PropertyLookup = { ValueStatus:status; Property?:property; };
+
+pub func:find_property = PropertyLookup(Heap->:h, Value:owner, Value:key) never fails {
+    int64:left = h.live;
+    while (left > 0i64) decreases left {
+        OwnResult:r = raw get_own(h, owner, key);
+        if (r.status != ValueStatus.Ok || r.property != NIL) {
+            pass PropertyLookup{ status: r.status, property: r.property };
+        }
+        owner = raw prototype_value((raw object_header(h, owner)) ??! Unreachable);
+        if (owner.kind == ValueKind.Null) { pass PropertyLookup{ status: ValueStatus.Ok, property: NIL }; }
+        left -= 1i64;
+    }
+    // A longer chain implies a cycle or a broken heap.
+    pass PropertyLookup{ status: ValueStatus.Invalid, property: NIL };
+};
+
+pub func:ordinary_has = ValueResult(Heap->:h, Value:owner, Value:key) never fails {
+    PropertyLookup:r = raw find_property(h, owner, key);
+    if (r.status != ValueStatus.Ok) { pass ValueResult{ status: r.status, value: EMPTY_COMPLETION }; }
+    pass raw value_ok(raw boolean_value(r.property != NIL));
+};
+
 // Replace zero or one entries at a known position. The published vector
 // and header stay intact until both the work and the full copy fit.
 func:publish = ValueResult(Heap->:h, RootViews:views, Value:owner, ObjectHeader:header,
@@ -156,7 +181,36 @@ func:publish = ValueResult(Heap->:h, RootViews:views, Value:owner, ObjectHeader:
 };
 
 pub func:define_own = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:key, Descriptor:d) never fails {
-    OwnResult:found = raw get_own(h, owner, key);
+    pass raw apply_definition(h, views, owner, key, d, raw get_own(h, owner, key));
+};
+
+// OrdinarySet has already established that the inherited descriptor
+// permits a data write. Only the receiver's own property participates
+// now. Even a configurable accessor on the receiver blocks this write.
+pub func:write_own_data = ValueResult(Heap->:h, RootViews:views, Value:receiver, Value:key, Value:v) never fails {
+    if (!(raw is_guest(v))) { pass INVALID_VALUE; }
+    OwnResult:found = raw get_own(h, receiver, key);
+    if (found.status != ValueStatus.Ok) { pass ValueResult{ status: found.status, value: EMPTY_COMPLETION }; }
+    Descriptor:d = EMPTY_DESCRIPTOR;
+    d.value = v;
+    if (found.property == NIL) {
+        d.writable = true;
+        d.enumerable = true;
+        d.configurable = true;
+    } else {
+        pick ((found.property ??! Unreachable).body) {
+            (PropertyBody.Accessor(pair)) { pass raw value_ok(raw boolean_value(false)); },
+            (PropertyBody.Data(data)) {
+                if (!data.writable) { pass raw value_ok(raw boolean_value(false)); }
+            }
+        }
+    }
+    pass raw apply_definition(h, views, receiver, key, d, found);
+};
+
+// Use the position from this object's lookup before any reentry.
+func:apply_definition = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:key,
+    Descriptor:d, OwnResult:found) never fails {
     if (found.status != ValueStatus.Ok) { pass ValueResult{ status: found.status, value: EMPTY_COMPLETION }; }
     ObjectHeader:header = (raw object_header(h, owner)) ??! Unreachable;
     Definition:r = raw validate_descriptor(h, found.property, header.extensible, d);

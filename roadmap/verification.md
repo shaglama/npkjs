@@ -334,6 +334,14 @@ The [realm fixtures](../tests/unit/realms.npk) run with normal and forced collec
 
 Run `check_realms` in disposable copies at both optimization levels. Make `builtin_of` return `Builtin.None` when the slot owns auxiliary bytes. Require exit 3. Separately, skip the reverse `constructor` definition in `pair`. Require exit 11. Discard each copy.
 
+### Receiver and assignment checks
+
+Run `scripts/test.sh`. The [write fixtures](../tests/unit/property_sets.npk) cover inherited data, a distinct receiver with its own conflicting descriptor, primitive receivers, missing setters and throws. Force refusal while growing the setter root stack. Retry, detach the prototype, collect and verify that exactly the selected setter, receiver and argument survive. Check out-of-order and repeated completion. For an inherited write using two equal five-unit strings, sweep work allowances 0 through 9 and refuse table growth at 10. Retry at 10 and verify the new key and value survive collection.
+
+Run `python3 -B tests/unit/property_model.py` with Node.js. The [driver](../tests/unit/property_model.py) varies nine descriptor states, six receivers, extensibility and three keys including a Symbol and the last array index. The [probe](../tests/unit/propertyprobe.npk) checks the getter and setter requests against the expected receiver and argument, then supplies normal or throwing results. Compare presence, read and write outcomes, all three objects’ own descriptors, deletion and subsequent presence. Reject malformed input records with exit 2.
+
+In disposable copies, run `check_ordinary` and `check_property_sets` at both optimization levels. In the returned getter request substitute the receiver’s prototype for the receiver. Require exit 33. Make the same substitution in the setter request alone and require exit 23. Separately pass the lookup start to `write_own_data` in place of the receiver. Require exit 14.
+
 ## Values and heap checkpoint
 
 Run `python3 -B tests/limits/replay.py` immediately after `scripts/test.sh` to capture the [milestone 03 results](../research/values.md). The [CLI cases](../tests/cli/limits.py) enforce exact counters, positions, exit codes and output around both boundaries. The [Nitpick checks](../tests/limits/budgets.npk) exercise each intermediate work cutoff, verify constant and result types, force reclamation during evaluation and check that a final collection removes every cell. Refusing one charge must leave the accepted total unchanged. The [allocation checks](../tests/unit/allocation.npk) ensure that a retry never repeats a work charge.

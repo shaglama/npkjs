@@ -33,17 +33,11 @@ func:read_property = ReadStep(Heap->:h, RootViews:views, Property:p, Value:recei
 // OrdinaryGet walks only ordinary links. No borrowed table position
 // survives a reservation or a call. Dispatch exotic methods separately.
 pub func:ordinary_get = ReadStep(Heap->:h, RootViews:views, Value:owner, Value:key, Value:receiver) never fails {
-    if (!(raw ready_value(h, receiver)) || owner.kind != ValueKind.Object) { pass ReadStep.Done(INVALID_VALUE); }
-    int64:left = h.live;
-    while (owner.kind != ValueKind.Null) decreases left {
-        if (left == 0i64) { pass ReadStep.Done(INVALID_VALUE); }
-        OwnResult:r = raw get_own(h, owner, key);
-        if (r.status != ValueStatus.Ok) { pass ReadStep.Done(ValueResult{ status: r.status, value: EMPTY_COMPLETION }); }
-        if (r.property != NIL) { pass raw read_property(h, views, r.property ??! Unreachable, receiver); }
-        owner = raw prototype_value((raw object_header(h, owner)) ??! Unreachable);
-        left -= 1i64;
-    }
-    pass ReadStep.Done(raw value_ok(UNDEFINED));
+    if (!(raw ready_value(h, receiver))) { pass ReadStep.Done(INVALID_VALUE); }
+    PropertyLookup:r = raw find_property(h, owner, key);
+    if (r.status != ValueStatus.Ok) { pass ReadStep.Done(ValueResult{ status: r.status, value: EMPTY_COMPLETION }); }
+    if (r.property == NIL) { pass ReadStep.Done(raw value_ok(UNDEFINED)); }
+    pass raw read_property(h, views, r.property ??! Unreachable, receiver);
 };
 
 pub func:finish_getter = ValueResult(Heap->:h, GetterCall:pending, ValueResult:returned) never fails {

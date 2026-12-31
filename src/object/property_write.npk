@@ -1,0 +1,56 @@
+mod:property_write;
+
+use "./ordinary.npk".*;
+use "./property.npk".*;
+use "../value/value.npk".*;
+use "../value/coerce.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/allocate.npk".*;
+
+// A setter may delete itself or detach its holder. Keep only the three
+// values needed to call the setter in this scope.
+#[derive(Copy)]
+pub struct:SetterCall = { Value:callee; Value:receiver; Value:argument; hidden RootScope:scope; };
+pub enum:WriteStep = { Done(ValueResult); Call(SetterCall); };
+
+func:refused = WriteStep() never fails {
+    pass WriteStep.Done(raw value_ok(raw boolean_value(false)));
+};
+
+func:request_setter = WriteStep(Heap->:h, RootViews:views, Value:setter, Value:receiver, Value:v) never fails {
+    if (setter.kind == ValueKind.Undefined) { pass raw refused(); }
+    RootScope:scope = raw begin_roots(h);
+    Value[3]:args = [setter, receiver, v];
+    if (!(raw root_values(h, views, args[0i64...3i64]))) {
+        if (!(raw end_roots(h, scope))) { !!! Unreachable; }
+        pass WriteStep.Done(raw allocation_refusal(h));
+    }
+    pass WriteStep.Call(SetterCall{ callee: setter, receiver: receiver, argument: v, scope: scope });
+};
+
+// OrdinarySetWithOwnDescriptor. Lookup starts at owner, which may be
+// unrelated to receiver. A miss behaves like a writable data property.
+// The caller decides whether a false result becomes a strict-mode throw.
+pub func:ordinary_set = WriteStep(Heap->:h, RootViews:views, Value:owner, Value:key, Value:v, Value:receiver) never fails {
+    if (!(raw ready_value(h, v)) || !(raw ready_value(h, receiver))) { pass WriteStep.Done(INVALID_VALUE); }
+    PropertyLookup:r = raw find_property(h, owner, key);
+    if (r.status != ValueStatus.Ok) { pass WriteStep.Done(ValueResult{ status: r.status, value: EMPTY_COMPLETION }); }
+    if (r.property != NIL) {
+        pick ((r.property ??! Unreachable).body) {
+            (PropertyBody.Accessor(pair)) { pass raw request_setter(h, views, pair.setter, receiver, v); },
+            (PropertyBody.Data(data)) { if (!data.writable) { pass raw refused(); } }
+        }
+    }
+    if (receiver.kind != ValueKind.Object) { pass raw refused(); }
+    pass WriteStep.Done(raw write_own_data(h, views, receiver, key, v));
+};
+
+// A normal setter return always means success, even if it returned false.
+// The assignment expression keeps its own right-hand side.
+pub func:finish_setter = ValueResult(Heap->:h, SetterCall:pending, ValueResult:returned) never fails {
+    if (!(raw end_roots(h, pending.scope))) { pass INVALID_VALUE; }
+    if (returned.status != ValueStatus.Ok) { pass returned; }
+    if (!(raw ready_value(h, returned.value))) { pass INVALID_VALUE; }
+    pass raw value_ok(raw boolean_value(true));
+};
