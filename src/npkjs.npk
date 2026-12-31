@@ -1,0 +1,31 @@
+mod:npkjs;
+
+use "./driver/io.npk".*;
+use "./driver/cli.npk".*;
+
+func:main = int32(cstring[]:argv) {
+    Input:input = Input{ mode: Mode.Run, label: "", body: "", ready: false };
+    int32:status = raw read_args(argv, @input);
+    if (status != OK || !input.ready) { exit status; }
+    exit raw report(UNSUPPORTED, "execution is not available yet");
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (RequiresViolated)  { exit 83i32; },
+        (IntOverflow)       { exit 84i32; },
+        (OutOfBounds)       { exit 85i32; },
+        (DecreasesViolated) { exit 86i32; },
+        (ShiftRange)        { exit 87i32; },
+        (DivByZero)         { exit 88i32; },
+        (DivOverflow)       { exit 89i32; },
+        (HeapOom)           { exit 92i32; },
+        (HeapBadRequest)    { exit 93i32; },
+        (Unreachable)       { exit 94i32; },
+        (WildLeak)          { exit 95i32; },
+        (StackExhausted)    { exit 96i32; },
+        (MachineFault)      { exit 97i32; },
+        (*)                 { exit 99i32; }
+    }
+    exit 99i32;
+};

@@ -1,0 +1,64 @@
+mod:cli;
+
+use "../../.tools/npk/lib/nio.npk".*;
+use "./io.npk".*;
+
+pub enum:Mode = { Run; Print; Check; };
+
+pub struct:Input = {
+    Mode:mode;
+    string:label;
+    string:body;
+    bool:ready;
+};
+
+func:usage_error = int32() never fails {
+    pass raw report(USAGE, "expected -e SOURCE, -p SOURCE, --check FILE, FILE or -");
+};
+
+func:arg_text = string(cstring:arg) never fails {
+    pass string_from_bytes(arg.ptr, arg.len) + "";
+};
+
+pub func:read_args = int32(cstring[]:argv, Input->:input) never fails {
+    if (argv.len < 2i64) { pass raw usage_error(); }
+    string:first = raw arg_text(argv[1i64]);
+    if (string_equals(first, "--help") || string_equals(first, "--version")) {
+        string:text = "npkjs 0.1.0-dev\n";
+        if (string_equals(first, "--help")) {
+            text = "Usage: npkjs [-e SOURCE | -p SOURCE | --check FILE | [--] FILE | -] [args...]\n"
+                + "  -e SOURCE     Run a script\n  -p SOURCE     Print the result\n"
+                + "  --check FILE  Check syntax without execution\n  -             Read stdin\n"
+                + "  --version     Print version\n  --help        Show this message\n";
+        }
+        if (!(raw send_text(raw nio_stdout_fd(), text))) { pass IO_ERROR; }
+        pass OK;
+    }
+    input.ready = true;
+    if (string_equals(first, "-e") || string_equals(first, "-p")) {
+        if (argv.len < 3i64) { pass raw usage_error(); }
+        if (string_equals(first, "-p")) { input.mode = Mode.Print; }
+        input.label = "<eval>";
+        input.body = raw arg_text(argv[2i64]);
+        pass OK;
+    }
+    int64:i = 1i64;
+    if (string_equals(first, "--") || string_equals(first, "--check")) {
+        if (argv.len < 3i64) { pass raw usage_error(); }
+        if (string_equals(first, "--check")) { input.mode = Mode.Check; }
+        i = 2i64;
+    } else if (first.len > 1i64 && first.ptr[0i64] == 45u8) {
+        pass raw usage_error();
+    }
+    input.label = raw arg_text(argv[i]);
+    if (string_equals(input.label, "-")) {
+        input.label = "<stdin>";
+        pass raw load_bytes(0i32 =>! fd, @input.body);
+    }
+    Result<fd>:file = open(argv[i], 0i64, 0i64);
+    if (file.is_error) { pass raw report(IO_ERROR, "cannot open " + input.label); }
+    int32:status = raw load_bytes(file.value, @input.body);
+    Result<NIL>:closed = close(file.value);
+    if (closed.is_error) { pass raw report(IO_ERROR, "cannot close source"); }
+    pass status;
+};
