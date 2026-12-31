@@ -104,7 +104,15 @@ pub func:enter_body = ValueStatus(Heap->:h, RootViews:views, Plan->:q, int64:bod
         pass ValueStatus.Invalid;
     }
     int64:variable = q.scopes[body].variable;
-    ValueStatus:r = raw enter_record(h, views, q, variable);
+    ValueStatus:r;
+    if (body == SCRIPT_SCOPE && variable == GLOBAL_OBJECT) {
+        // A fresh script can run above an unrelated live activation.
+        // Its global record starts a new lexical chain in either case.
+        if (q.scopes[variable].kind != RecordKind.GlobalObject || q.scopes[variable].parent != -1i64) {
+            pass ValueStatus.Invalid;
+        }
+        r = raw open_record(h, views, q, variable, UNDEFINED);
+    } else { r = raw enter_record(h, views, q, variable); }
     if (r != ValueStatus.Ok) { pass r; }
     r = raw enter_record(h, views, q, body);
     if (r != ValueStatus.Ok && !(raw leave_record(h, variable))) { !!! Unreachable; }

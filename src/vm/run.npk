@@ -1,6 +1,7 @@
 mod:run;
 
 use "../work.npk".*;
+use "../source/lines.npk".*;
 use "../../.tools/npk/lib/nio.npk".*;
 use "../contracts.npk".*;
 use "../driver/io.npk".*;
@@ -154,7 +155,7 @@ func:show = NIL(Heap->:h, RootViews:views, Value:v, Instruction:ins, Diagnostic-
         } else if (v.kind == ValueKind.Boolean) {
             line = is (v.boolean) : "true" : "false";
         } else if (v.kind == ValueKind.Null) { line = "null"; }
-        else if ((raw closure_of(h, v)) != NIL) { line = "[Function]"; }
+        else if (raw callable(h, v)) { line = "[Function]"; }
         else if (v.kind == ValueKind.Object) {
             IndexedKind:kind = raw indexed_kind(h, v);
             Diagnostic:info = raw no_error();
@@ -233,13 +234,13 @@ func:trace_jump = NIL(BranchTrace->:trace, Instruction:ins, int64:at, int64:pc,
 };
 
 func:find_code = int64(Dispatch->:code, int64:active, int32:owner) never fails {
-    if (code.units[active].chunk.plan.owner == owner) { pass active; }
+    if ((raw view_code(code, active)).chunk.plan.owner == owner) { pass active; }
     // IDs increase in publication order. Failed compilations leave gaps.
     int64:lo = 0i64;
-    int64:hi = code.units.count;
+    int64:hi = raw code_count(code);
     while (lo < hi) decreases hi - lo {
         int64:mid = (lo + hi) / 2i64;
-        int32:id = code.units[mid].chunk.plan.owner;
+        int32:id = (raw view_code(code, mid)).chunk.plan.owner;
         if (id == owner) { pass mid; }
         if (id < owner) { lo = mid + 1i64; }
         else { hi = mid; }
@@ -248,21 +249,88 @@ func:find_code = int64(Dispatch->:code, int64:active, int32:owner) never fails {
 };
 
 #[derive(Copy)]
-struct:Entry = { int64:binding; Value:input; Value:receiver; };
+struct:Entry = { int64:binding; Value:input; bool:runner; };
+
+fixed Entry:PLAIN_ENTRY = Entry{ binding: -1i64, input: UNDEFINED, runner: false };
+
+func:start_script = bool(Heap->:h, Chunk->:script, VmRoots->:vm, Entry:init, Diagnostic->:d) never fails {
+    d.source = script.plan.owner;
+    if (!(raw needs_records(@script.plan))) { pass true; }
+    ValueStatus:status;
+    {
+        RootViews:views = RootViews{ constants: script.constants[0i64...script.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        status = raw enter_body(h, views, @script.plan, SCRIPT_SCOPE);
+        if (status == ValueStatus.Ok) { status = raw instantiate(h, views, @script.plan, GLOBAL_OBJECT, 0i64); }
+    }
+    if (status == ValueStatus.Ok) { status = raw install_global_this(h, script, vm); }
+    if (status == ValueStatus.Ok && init.binding >= 0i64) {
+        Value:v = init.input;
+        if (init.runner) {
+            RootViews:views = RootViews{ constants: script.constants[0i64...script.constants.count],
+                operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+            ValueResult:r = raw allocate_runner(h, views);
+            status = r.status;
+            v = r.value;
+        }
+        if (status == ValueStatus.Ok) { status = raw write_binding(h, @script.plan, init.binding, v, false); }
+    }
+    if (status == ValueStatus.Ok) { pass true; }
+    if (status == ValueStatus.Limit) { drop diagnose_limit(h, d, 0i64, "script bindings exceed budget"); }
+    else { drop diagnose(d, INTERNAL, 0i64, "invalid script environment"); }
+    pass false;
+};
+
+func:call_frame = Frame(int64:active, int64:pc, int64:slot, int64:base, List<Target>->:targets,
+    int64:records, Op:op) never fails {
+    int64:destination = slot;
+    if (op == Op.CallMethod) {
+        // GetMethod and LoadMethod leave the receiver below the callee.
+        discard(raw list_pop(targets));
+        destination -= 1i64;
+    }
+    pass Frame{ code_index: active, resume: pc, callee: slot, destination: destination, base: base,
+        targets: targets.count, records: records };
+};
+
+// At this boundary the instruction is a copy and no CodeView is live.
+// The table can move. The operand stack still owns all arguments and
+// pending completions. Every previously registered pool is pinned.
+func:generated_script = int64(Dispatch->:code, Heap->:h, VmRoots->:vm, Instruction:ins,
+    int64:slot, Diagnostic->:d) never fails {
+    if (ins.operand != 1i64 || vm.operands[slot + 1i64].kind != ValueKind.String) {
+        drop uncaught(d, GuestError.Type, ins.lo, "script runner requires one string");
+        pass -1i64;
+    }
+    RootViews:live = RootViews{ constants: NIL, operands: vm.operands[0i64...vm.operands.count],
+        realms: vm.realms[0i64...vm.realms.count] };
+    int32:caller = d.source;
+    int64:index = raw compile_active(code, h, live, vm.operands[slot + 1i64], d);
+    if (index < 0i64 && d.code != UNCAUGHT) {
+        // Unpublished sources have no entry for host diagnostics.
+        d.source = caller;
+        d.offset = ins.lo;
+    }
+    pass index;
+};
 
 // Capture before unwinding even one frame. Each suspended caller points
 // just past its call instruction. The synthetic script has no BodyCode
 // in hand-built chunks, so never index the body table for that frame.
 func:capture_stack = NIL(Dispatch->:code, int64:code_index, List<Frame>->:frames,
-    int64:pc, StackTrace->:trace) never fails {
+    int64:pc, int32:generated, int64:offset, StackTrace->:trace) never fails {
     drop list_clear(@trace.sites);
+    if (generated != 0i32) {
+        drop list_push(@trace.sites, StackSite{ name: GENERATED_NAME, lo: offset, hi: offset =>! int32, source: generated });
+    }
     int64:depth = frames.count;
-    for (int64:i in 0i64...MAX_TRACE_FRAMES) {
-        Chunk->:c = code.units[code_index].chunk;
-        List<StackMap>->:maps = code.units[code_index].maps;
+    for (int64:i in trace.sites.count...MAX_TRACE_FRAMES) {
+        CodeView:view = raw view_code(code, code_index);
+        Chunk->:c = view.chunk;
         Instruction:ins = c.instructions[pc];
-        int64:body = (<-maps)[pc].body;
+        int64:body = (<-view.maps)[pc].body;
         FrameName:name = is (body == SCRIPT_SCOPE) : SCRIPT_NAME : c.bodies[body].name;
+        if (body == SCRIPT_SCOPE && depth > 0i64) { name = GENERATED_NAME; }
         drop list_push(@trace.sites, StackSite{ name: name, lo: ins.lo, hi: ins.hi =>! int32, source: c.plan.owner });
         if (depth == 0i64) { trace.truncated = false; pass NIL; }
         depth -= 1i64;
@@ -280,10 +348,16 @@ func:route_abrupt = int64(Heap->:h, Dispatch->:code, int64->:active, VmRoots->:v
     List<Frame>->:frames, List<Target>->:targets, List<SavedCompletion>->:pending,
     int64->:base, int64:site, Completion:flow, Diagnostic->:d) never fails {
     // A caller's finally can resume a throw from a different script.
-    Instruction:origin = code.units[flow.code_index].chunk.instructions[flow.origin];
-    d.source = code.units[flow.code_index].chunk.plan.owner;
-    Chunk->:start = code.units[<-active].chunk;
-    List<StackMap>->:initial = code.units[<-active].maps;
+    Chunk->:source = (raw view_code(code, flow.code_index)).chunk;
+    Instruction:origin = source.instructions[flow.origin];
+    int32:generated = 0i32;
+    // A diagnostic from parsing or lowering belongs to its own source.
+    // Both SyntaxError and TypeError can precede the first instruction.
+    if (d.code == UNCAUGHT && d.source != source.plan.owner) { generated = d.source; }
+    else { d.source = source.plan.owner; }
+    CodeView:first = raw view_code(code, <-active);
+    Chunk->:start = first.chunk;
+    List<StackMap>->:initial = first.maps;
     Value:v = UNDEFINED;
     if (d.code == OK) { v = vm.operands[vm.operands.count - 1i64]; }
     int64:stop = -1i64;
@@ -300,14 +374,15 @@ func:route_abrupt = int64(Heap->:h, Dispatch->:code, int64->:active, VmRoots->:v
             && start.instructions[target].op == Op.ElementTarget && start.instructions[target].lo == d.offset) {
             at = target;
         }
-        drop capture_stack(code, <-active, frames, at, @d.trace);
+        drop capture_stack(code, <-active, frames, at, generated, d.offset, @d.trace);
     }
     while (true) decreases frames.count {
-        Chunk->:c = code.units[<-active].chunk;
-        int64:landing = raw exit_blocks(h, c, code.units[<-active].maps, pending, base, site, stop, flow.kind);
+        CodeView:view = raw view_code(code, <-active);
+        Chunk->:c = view.chunk;
+        int64:landing = raw exit_blocks(h, c, view.maps, pending, base, site, stop, flow.kind);
         if (landing == -2i64) {
             <-d = raw no_error();
-            d.source = code.units[flow.code_index].chunk.plan.owner;
+            d.source = source.plan.owner;
             drop diagnose(d, INTERNAL, origin.lo, "invalid handler environment");
             pass -1i64;
         }
@@ -323,7 +398,7 @@ func:route_abrupt = int64(Heap->:h, Dispatch->:code, int64->:active, VmRoots->:v
                 ValueResult:materialized = raw allocate_exception(h, views, d);
                 <-d = raw no_error();
                 if (materialized.status != ValueStatus.Ok) {
-                    d.source = code.units[flow.code_index].chunk.plan.owner;
+                    d.source = source.plan.owner;
                     drop failure(h, d, origin, materialized.status);
                     pass -1i64;
                 }
@@ -379,14 +454,12 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
         drop diagnose(d, INTERNAL, 0i64, "invalid bytecode");
         pass EMPTY_COMPLETION;
     }
-    Dispatch:code = Dispatch{ units: raw list_init::<CodeView>(1i64), peak: peak };
-    drop list_push(@code.units, CodeView{ chunk: c, maps: @maps });
-    Entry:init = Entry{ binding: -1i64, input: UNDEFINED, receiver: UNDEFINED };
-    pass raw dispatch(@code, 0i64, init, h, print_result, d, trace);
+    Dispatch:code = Dispatch{ program: NIL, single: CodeView{ chunk: c, maps: @maps } };
+    pass raw dispatch(@code, 0i64, peak, PLAIN_ENTRY, UNDEFINED, h, print_result, d, trace);
 };
 
-func:dispatch = Value(Dispatch->:code, int64:active, Entry:init, Heap->:h, bool:print_result,
-    Diagnostic->:d, BranchTrace->:trace) never fails {
+func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Value:receiver,
+    Heap->:h, bool:print_result, Diagnostic->:d, BranchTrace->:trace) never fails {
     int64:depth = h.records.count;
     defer {
         drop unwind(h, depth);
@@ -396,24 +469,9 @@ func:dispatch = Value(Dispatch->:code, int64:active, Entry:init, Heap->:h, bool:
             d.trace.truncated = false;
         }
     }
-    VmRoots:vm = raw new_vm_roots(code.peak);
-    if (init.receiver.kind != ValueKind.Undefined) { drop list_push(@vm.realms, init.receiver); }
-    Chunk->:script = code.units[active].chunk;
-    d.source = script.plan.owner;
-    if (raw needs_records(@script.plan)) {
-        RootViews:views = RootViews{ constants: script.constants[0i64...script.constants.count], operands: NIL, realms: NIL };
-        ValueStatus:status = raw enter_body(h, views, @script.plan, SCRIPT_SCOPE);
-        if (status == ValueStatus.Ok) { status = raw instantiate(h, views, @script.plan, GLOBAL_OBJECT, 0i64); }
-        if (status == ValueStatus.Ok) { status = raw install_global_this(h, script, @vm); }
-        if (status == ValueStatus.Ok && init.binding >= 0i64) {
-            status = raw write_binding(h, @script.plan, init.binding, init.input, false);
-        }
-        if (status != ValueStatus.Ok) {
-            if (status == ValueStatus.Limit) { drop diagnose_limit(h, d, 0i64, "script bindings exceed budget"); }
-            else { drop diagnose(d, INTERNAL, 0i64, "invalid script environment"); }
-            pass EMPTY_COMPLETION;
-        }
-    }
+    VmRoots:vm = raw new_vm_roots(peak);
+    if (receiver.kind != ValueKind.Undefined) { drop list_push(@vm.realms, receiver); }
+    if (!(raw start_script(h, (raw view_code(code, active)).chunk, @vm, init, d))) { pass EMPTY_COMPLETION; }
     List<Target>:targets = raw list_init::<Target>(4i64);
     List<Frame>:frames = raw list_init::<Frame>(4i64);
     int64:base = 0i64;
@@ -421,7 +479,27 @@ func:dispatch = Value(Dispatch->:code, int64:active, Entry:init, Heap->:h, bool:
     int64:pc = 0i64;
     List<SavedCompletion>:pending = raw list_init::<SavedCompletion>(1i64);
     Completion:flow = NORMAL;
+    Instruction?:request = NIL;
     while (true) decreases h.work.budget - h.work.used {
+        // Handle a paid call after the previous instruction's code view
+        // expires. On failure route the diagnostic at that same call.
+        if (request != NIL) {
+            Instruction:call = request ??! Unreachable;
+            request = NIL;
+            int64:slot = vm.operands.count - call.operand - 1i64;
+            int64:index = raw generated_script(code, h, @vm, call, slot, d);
+            if (index >= 0i64) {
+                Frame:caller = raw call_frame(active, pc, slot, base, @targets, h.records.count, call.op);
+                drop list_push(@frames, caller);
+                drop list_truncate(@vm.operands, slot);
+                base = slot;
+                active = index;
+                pc = 0i64;
+                if (!(raw start_script(h, (raw view_code(code, active)).chunk, @vm, PLAIN_ENTRY, d))) {
+                    pass EMPTY_COMPLETION;
+                }
+            }
+        }
         // Host failures bypass guest cleanup. Every abrupt exit is
         // dispatched after the originating instruction has paid its cost.
         if (d.code != OK && d.code != UNCAUGHT) { pass EMPTY_COMPLETION; }
@@ -432,11 +510,12 @@ func:dispatch = Value(Dispatch->:code, int64:active, Entry:init, Heap->:h, bool:
             if (pc < 0i64) { pass EMPTY_COMPLETION; }
             if (flow.kind == CompletionKind.Transfer) {
                 if (pc <= from) { drop note_backedge(@h.work); }
-                drop trace_jump(trace, code.units[active].chunk.instructions[from], from, pc, vm.operands.count - base,
+                drop trace_jump(trace, (raw view_code(code, active)).chunk.instructions[from], from, pc, vm.operands.count - base,
                     targets.count - (raw saved_targets(@frames)), true);
             }
         }
-        Chunk->:c = code.units[active].chunk;
+        CodeView:view = raw view_code(code, active);
+        Chunk->:c = view.chunk;
         d.source = c.plan.owner;
         if (pc >= c.instructions.count) { break; }
         Completion:incoming = flow;
@@ -607,8 +686,9 @@ func:dispatch = Value(Dispatch->:code, int64:active, Entry:init, Heap->:h, bool:
         if (op == Op.This) {
             // Script code uses the global receiver even in strict mode.
             ValueResult:r;
-            if (frames.count == 0i64) { r = raw global_receiver(h, c, @vm); }
-            else { r = raw call_receiver(h, c, @vm, frames[frames.count - 1i64], (<-code.units[active].maps)[at].body); }
+            int64:body = (<-view.maps)[at].body;
+            if (body == SCRIPT_SCOPE) { r = raw global_receiver(h, c, @vm); }
+            else { r = raw call_receiver(h, c, @vm, frames[frames.count - 1i64], body); }
             if (r.status != ValueStatus.Ok) {
                 drop failure(h, d, ins, r.status);
                 continue;
@@ -650,7 +730,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, Entry:init, Heap->:h, bool:
             int64:slot = vm.operands.count - ins.operand - 1i64;
             Value:callee = vm.operands[slot];
             Closure?:fn = raw closure_of(h, callee);
-            if (fn == NIL) {
+            if (fn == NIL && !(raw script_runner(h, callee))) {
                 ValueStatus:why = is (raw ready_value(h, callee)) : ValueStatus.TypeError : ValueStatus.Invalid;
                 drop failure(h, d, ins, why);
                 continue;
@@ -659,24 +739,17 @@ func:dispatch = Value(Dispatch->:code, int64:active, Entry:init, Heap->:h, bool:
                 drop diagnose(d, LIMIT_ERROR, ins.lo, "call depth limit exceeded");
                 pass EMPTY_COMPLETION;
             }
+            if (fn == NIL) { request = ins; continue; }
             Closure:target = fn ??! Unreachable;
             int64:code_index = raw find_code(code, active, target.owner);
             if (code_index < 0i64) {
                 drop diagnose(d, INTERNAL, ins.lo, "missing closure code");
                 pass EMPTY_COMPLETION;
             }
-            Chunk->:dest = code.units[code_index].chunk;
+            Chunk->:dest = (raw view_code(code, code_index)).chunk;
             int64:body = target.body => int64;
             int64:records = h.records.count;
-            int64:destination = slot;
-            if (op == Op.CallMethod) {
-                // Both GetMethod and LoadMethod leave a verified
-                // receiver/callee pair immediately below the arguments.
-                discard(raw list_pop(@targets));
-                destination = slot - 1i64;
-            }
-            Frame:frame = Frame{ code_index: active, resume: pc, callee: slot, destination: destination, base: base,
-                targets: targets.count, records: records };
+            Frame:frame = raw call_frame(active, pc, slot, base, @targets, records, op);
             int64:entry = raw closure_entry(@dest.plan, body);
             if (entry < 0i64) {
                 drop failure(h, d, ins, ValueStatus.Invalid);
@@ -844,6 +917,14 @@ func:dispatch = Value(Dispatch->:code, int64:active, Entry:init, Heap->:h, bool:
             vm.operands[top] = is (op == Op.PostInc || op == Op.PostDec) : previous : v;
         } else if (op == Op.Log || op == Op.End) {
             Value:b = vm.operands[vm.operands.count - 1i64];
+            if (op == Op.End && frames.count > 0i64) {
+                if (vm.operands.count != base + 1i64) {
+                    drop diagnose(d, INTERNAL, ins.lo, "invalid script completion");
+                    pass EMPTY_COMPLETION;
+                }
+                flow = Completion{ kind: CompletionKind.Return, code_index: active, origin: at };
+                continue;
+            }
             if (op == Op.Log || print_result) {
                 RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                     operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
@@ -893,43 +974,54 @@ func:dispatch = Value(Dispatch->:code, int64:active, Entry:init, Heap->:h, bool:
 // Native multi-script entry. Constants of every script, the global
 // receiver and exported results are pinned in the program's root scope.
 pub func:execute_program = Value(Program->:p, int64:index, string:input, Diagnostic->:d) never fails {
+    pass raw run_program(p, index, input, false, d);
+};
+
+// Explicit host opt-in. The named var receives a callable that runs a
+// String as a fresh script with its own bindings and the same receiver.
+pub func:execute_with_runner = Value(Program->:p, int64:index, string:name, Diagnostic->:d) never fails {
+    pass raw run_program(p, index, name, true, d);
+};
+
+func:run_program = Value(Program->:p, int64:index, string:input, bool:runner, Diagnostic->:d) never fails {
     if (d.code != OK) { pass EMPTY_COMPLETION; }
     if (!(raw program_ready(p)) || index < 0i64 || index >= p.code.units.count) {
         drop diagnose(d, INTERNAL, 0i64, "invalid script index");
         pass EMPTY_COMPLETION;
     }
-    d.source = p.sources[index].id;
+    d.source = p.code.units[index].chunk.plan.owner;
     int64:binding = -1i64;
-    if (input.len != 0i64) {
+    if (runner || input.len != 0i64) {
         binding = raw input_binding(p, index, input);
         if (binding < 0i64) {
             drop diagnose(d, INTERNAL, 0i64, "invalid script input");
             pass EMPTY_COMPLETION;
         }
     }
-    Value:v = raw run_registered(@p.code, @p.heap, index, binding, p.exported, @p.receiver, d);
+    Entry:init = Entry{ binding: binding, input: p.exported, runner: runner };
+    Value:v = raw run_registered(@p.code, @p.sources, @p.heap, index, init, @p.receiver, d);
     if (d.code != OK) { pass EMPTY_COMPLETION; }
     Value[1]:exported = [v];
-    if (!(raw pin_values(@p.heap, exported[0i64...1i64], d))) { pass EMPTY_COMPLETION; }
+    if (!(raw pin_values(@p.heap, NO_ROOTS, exported[0i64...1i64], d))) { pass EMPTY_COMPLETION; }
     p.exported = v;
     pass v;
 };
 
-func:run_registered = Value(CodeTable->:table, Heap->:h, int64:index, int64:binding,
-    Value:previous, Value->:receiver, Diagnostic->:d) never fails {
-    Dispatch:code = raw borrow_code(table);
+func:run_registered = Value(CodeTable->:units, List<Source>->:sources, Heap->:h, int64:index,
+    Entry:init, Value->:receiver, Diagnostic->:d) never fails {
+    Registry:table = Registry{ code: units, sources: sources };
+    Dispatch:code = Dispatch{ program: @table, single: NIL };
     if ((<-receiver).kind == ValueKind.Undefined) {
         VmRoots:vm = raw new_vm_roots(1i64);
-        ValueResult:r = raw global_receiver(h, code.units[index].chunk, @vm);
+        ValueResult:r = raw global_receiver(h, (raw view_code(@code, index)).chunk, @vm);
         if (r.status != ValueStatus.Ok) {
             if (r.status == ValueStatus.Limit) { drop diagnose_limit(h, d, 0i64, "global receiver exceeds budget"); }
             else { drop diagnose(d, INTERNAL, 0i64, "invalid global receiver"); }
             pass EMPTY_COMPLETION;
         }
-        if (!(raw pin_values(h, vm.realms[0i64...vm.realms.count], d))) { pass EMPTY_COMPLETION; }
+        if (!(raw pin_values(h, NO_ROOTS, vm.realms[0i64...vm.realms.count], d))) { pass EMPTY_COMPLETION; }
         <-receiver = r.value;
     }
     BranchTrace:trace = raw branch_trace(0i64);
-    Entry:init = Entry{ binding: binding, input: previous, receiver: <-receiver };
-    pass raw dispatch(@code, index, init, h, false, d, @trace);
+    pass raw dispatch(@code, index, units.peak, init, <-receiver, h, false, d, @trace);
 };

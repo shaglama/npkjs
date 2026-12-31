@@ -94,6 +94,9 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
                 && h.cells[i].text.len + n * #size_of<StackSite>() == h.cells[i].aux_bytes
                 && raw valid_trace(info.sites[0i64...n], info.truncated, info.offset, h.last_code);
         },
+        (Fields.ScriptRunner) {
+            pass h.cells[i].kind == ValueKind.Object && h.cells[i].aux_bytes == 0i64;
+        },
         (Fields.Closure(fn)) {
             pass h.cells[i].kind == ValueKind.Object && fn.owner > 0i32 && fn.owner <= h.last_code
                 && fn.body >= 0i32 && h.cells[i].aux_bytes == 0i64

@@ -33,11 +33,12 @@ pub func:guest_category = string(GuestError:kind) never fails {
 pub fixed int64:MAX_TRACE_FRAMES = 16i64;
 
 #[derive(Copy)]
-pub enum:FrameKind = { Script; Named; Anonymous; Arrow; };
+pub enum:FrameKind = { Script; Generated; Named; Anonymous; Arrow; };
 
 #[derive(Copy)]
 pub struct:FrameName = { FrameKind:kind; int64:lo; int64:hi; };
 
+pub fixed FrameName:GENERATED_NAME = FrameName{ kind: FrameKind.Generated, lo: 0i64, hi: 0i64 };
 pub fixed FrameName:SCRIPT_NAME = FrameName{ kind: FrameKind.Script, lo: 0i64, hi: 0i64 };
 
 pub func:valid_name_span = bool(FrameName:name, int64:size) never fails {
@@ -50,7 +51,7 @@ pub func:valid_name_span = bool(FrameName:name, int64:size) never fails {
 pub struct:StackSite = { FrameName:name; int64:lo; int32:hi; int32:source; };
 
 // A complete trace ends in one script frame. A truncated trace ends
-// in a function and fills the whole allowance.
+// before that frame and fills the whole allowance.
 pub func:valid_trace = bool(fixed StackSite[]:sites, bool:truncated, int64:offset, int32:last_code) never fails {
     int64:n = sites.len;
     if (n < 1i64 || n > MAX_TRACE_FRAMES || offset != sites[0i64].lo

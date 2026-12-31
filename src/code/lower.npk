@@ -96,6 +96,7 @@ func:logical_code = Op?(Kind:k) never fails {
 enum:Role = { Value; Assign; Modify; Query; Method; Console; Hidden; Log; Branch; Unsupported; };
 
 struct:Emission = {
+    RootViews:live;
     List<Role>:roles;
     List<int64>:after;
     List<int64>:pending;
@@ -115,8 +116,8 @@ func:indexed_access = bool(Script->:p, SourceView->:s, Node:n) never fails {
 
 // Parent nodes determine whether an identifier yields a value or a
 // reference. Classify first to keep emission iterative on long spines.
-func:classify = Emission(Script->:p, SourceView->:s) never fails {
-    Emission:e = Emission{ roles: raw list_init::<Role>(p.nodes.count),
+func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails {
+    Emission:e = Emission{ live: live, roles: raw list_init::<Role>(p.nodes.count),
         after: raw list_init::<int64>(p.nodes.count), pending: raw list_init::<int64>(4i64),
         completion: -1i64, control: false, in_function: false,
         destinations: raw list_init::<Destination>(4i64) };
@@ -317,7 +318,8 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission-
         } else if (n.kind == Expr.Numeric && t.kind == Kind.BigInt) {
             ValueResult:r;
             {
-                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count], operands: NIL, realms: NIL };
+                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                    operands: e.live.operands, realms: e.live.realms };
                 if (s.units == NIL) {
                     r = raw big_from_literal(h, views, string_from_bytes(s.bytes.ptr, s.bytes.len), t);
                 } else {
@@ -357,7 +359,8 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission-
             TextValue:text = p.parts[n.right].value;
             HeapHandle:ref;
             {
-                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count], operands: NIL, realms: NIL };
+                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                    operands: e.live.operands, realms: e.live.realms };
                 ref = (raw intern_string(h, views, p.units[text.cooked_lo...text.cooked_hi])) ?? NO_HANDLE;
             }
             if (ref.slot.index == 0u32) {
@@ -562,12 +565,18 @@ func:parameter_code = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emiss
 };
 
 pub func:lower_source = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s) never fails {
+    pass raw lower_with_roots(p, c, h, s, NO_ROOTS);
+};
+
+// Previously published pools are pinned. During a nested compilation
+// expose the growing pool alongside the suspended VM's live values.
+pub func:lower_with_roots = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, RootViews:live) never fails {
     if (c.plan.owner != 0i32) { pass raw diagnose(@p.diag, INTERNAL, 0i64, "code already bound"); }
     c.plan.owner = raw issue_code(h);
     if (c.plan.owner == 0i32) { pass raw diagnose(@p.diag, LIMIT_ERROR, 0i64, "code identity limit exceeded"); }
     drop copy_layouts(p, c, s);
     if (p.diag.code != OK) { pass NIL; }
-    Emission:e = raw classify(p, s);
+    Emission:e = raw classify(p, s, live);
     if (e.control) { drop emit(c, Op.Begin, 0i64, 0i64, 0i64); }
     drop statements(p, c, h, s, @e, p.body);
     if (p.diag.code != OK) { pass NIL; }
