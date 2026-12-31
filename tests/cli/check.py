@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 from branches import check_branches
+from control import check_control
 from limits import check_demo, check_limits
 from references import check_references
 
@@ -46,6 +47,7 @@ def fail(source, col, reason, code=1, category="SyntaxError", output=b""):
 
 with tempfile.TemporaryDirectory(dir="build") as directory:
     work = Path(directory).resolve()
+    check_control(check, fail)
     check_branches(check, fail)
     check_references(check, fail)
     check_limits(check)
@@ -155,8 +157,9 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check(["--check", "-"], data=b"if(x) let\ny=1")
     check(["-p", "console.log(7); {console.log(9)}"], b"7\n9\nundefined\n")
     check(["-p", "console.log(7); let x=3"], b"7\nundefined\n")
-    for stmt in ("if(false) console.log(9)", "function f(){return 1}",
-                 "debugger", "throw 0", "for(;;){}", "a:;"):
+    check(["-p", "console.log(7); if(false) console.log(9)"], b"7\nundefined\n")
+    check(["-p", "console.log(7); a:;"], b"7\nundefined\n")
+    for stmt in ("function f(){return 1}", "debugger", "throw 0", "for (x in y);", "for (x of y);"):
         fail("console.log(7); " + stmt, 17, "unsupported statement", 4, "Unsupported")
     for start, stop in (("{", "}"), ("if(x)", ""), ("function f(){", "}"), ("while(1)", "")):
         check(["--check", "-"], data=(start * 128 + ";" + stop * 128).encode())

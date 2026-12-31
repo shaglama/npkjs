@@ -20,7 +20,7 @@ The [declaration walk](../src/syntax/declarations.npk) builds a [plan](../src/re
 * A scope-producing statement's `scope` identifies the scope to enter for its body. A function statement points at its function record, the body statement at its declarative child. Evaluate a switch discriminant or `with` object in the enclosing scope. Each binding statement records its originating scope and the resolved `binding` ID. The binding stores its owner, slot, kind and declaration token.
 * Install lexical names throughout the tree before resolving variable declarations. Walk from the declaration site through the nearest variable environment, rejecting any conflict on that path. Repeated `var` names share one slot. A simple repeated parameter in non-strict code takes the last argument position. The last function declaration overrides a parameter or `var` initializer in the entry plan. Explicit initializer expressions still execute in statement order. Block functions are lexical. Annex B additions remain outside this subset.
 * A layout's `first` and each binding's `next` enumerate distinct slots in order. [Body entry](../src/vm/environment.npk) pushes the variable and declarative records together. Failure unwinds any partial entry. Plain `var` starts as `undefined`. Lexical, parameter, function and catch slots begin with `UNINITIALIZED` and are initialized exactly once by their respective operations. Function objects and argument processing are still pending in 04.05–06.
-* An ordinary read or assignment before initialization returns `ReferenceError`. Only an unresolved name can supply `undefined` to `typeof` without a read. Reassignment of a `const` gives `TypeError`. Straight-line blocks use the active record stack. On every exit from `execute`, unwind to its entry depth. Closure calls will require an explicit captured parent and a distinct caller chain.
+* An ordinary read or assignment before initialization returns `ReferenceError`. Only an unresolved name can supply `undefined` to `typeof` without a read. Reassignment of a `const` gives `TypeError`. Each block entry creates fresh lexical slots on the active record stack. On every exit from `execute`, unwind to its entry depth. Closure calls will require an explicit captured parent and a distinct caller chain.
 
 [Lowering](../src/code/lower.npk) walks `Script.body` in source order. A prepass identifies reference contexts, including grouped names, and marks comma discards. Emit each expression's postorder range iteratively so long left spines need no recursive walk. The chunk owns copies of layouts and binding descriptors. The spelling index is temporary. After compilation, the VM uses binding IDs and spans and can run after the syntax arena is released.
 
@@ -36,6 +36,15 @@ The current instruction record contains an opcode, one signed operand and a span
 | --- | --- | --- |
 | `Const k` | empty → value | Check every pool entry and the index. Accept Boolean, null, live String and unsigned BigInt literals and unsigned Numbers including +Infinity. Reject stale or incomplete handles, negative numbers, −0 and NaN. |
 | `Undefined` | empty → undefined | Supply an empty script result or the value for `let x`. |
+| `Begin` | empty → undefined | Reserve operand zero for the current result in scripts with statement control flow. |
+| `Clear` | previous → undefined | Begin a conditional statement, loop or switch. |
+| `Complete` | previous value → value | Replace the saved result after an expression statement. |
+| `Mark`, `Clause` | unchanged | Verified statement or switch body destination. Only the saved result may be live. |
+| `Go p`, `Unless p` | unchanged or test → empty | Jump unconditionally or consume a test and jump if falsy. |
+| `Transfer p` | unchanged | Unwind intervening lexical records and jump to a break or continue destination. |
+| `EnterSwitch s` | key → key | Enter the shared switch scope after evaluating the discriminant. |
+| `Case p` | key test → key or empty | Compare with strict equality. Jump on a match and discard the key. |
+| `NoMatch p` | key → empty | Go to default or the end of the clause list. |
 | `Enter s`, `Leave s` | unchanged | Push or pop exactly the next nested block record. |
 | `Init b` | value → empty | Initialize a lexical slot in the current record. |
 | `Load b`, `LoadType b` | empty → value | Read a visible binding. Only `LoadType` immediately before `TypeOf` tolerates a missing name. |
@@ -61,11 +70,21 @@ For `2 + 3 * 4` emit three constants, `Mul Add End`. Peak operand depth is three
 
 [Lowering](../src/code/lower.npk) marks the final node of each left subtree that needs an intervening instruction. Pending branch PCs nest in a stack. For `a ? b : c` the question mark emits `JumpFalse`. At the colon emit `Jump` over c and set the first destination to the start of c. Patch the second destination after c. For logical assignment the guard follows `Target` and `Read` and skips past `Store`. Source spans identify the operator responsible for each transfer.
 
-The [structural pass](../src/code/chunk.npk) checks all instruction spans, operands, branch destinations, scope nesting and initialization sites, even in unreachable code. Each `Enter`, `Leave` or `Init` starts a new region after that instruction. Expression jumps can land on such an instruction but cannot bypass or repeat it. They also cannot enter an update, logical assignment guard, `Read` or the second half of a direct `typeof` query. Statement jumps in 04.04 will need explicit scope and completion handling.
+The [structural pass](../src/code/chunk.npk) checks all instruction spans, operands, branch destinations, scope nesting and initialization sites, even in unreachable code. Scope changes, lexical initialization and statement control instructions delimit expression regions. Expression jumps can land on such an instruction but cannot bypass or repeat it. They also cannot enter an update, logical assignment guard, `Read` or the second half of a direct `typeof` query.
 
 The worklist starts with zero operands and no pending references. Each PC gets one entry map. Height −1 denotes unreachable code. A target index names the `Target` or `Read` instruction that produced the current reference. Following its entry map recovers the saved base and preceding state. Every later edge to that PC must agree on height and the same reference chain. This keeps the maps linear in the size of the chunk. Check underflow on each reachable path and reserve the maximum operand depth. Report verifier failure as an engine defect before any guest effect.
 
 The [VM](../src/vm/run.npk) charges each dispatched instruction, including every backward jump. The internal `execute_traced` entry point accepts a bounded branch trace. Each event records the source span, PC, selected successor, taken flag and outgoing operand and reference depths. The trace holds no guest values. A full trace marks truncation and execution continues. [Tests](../tests/unit/branches.npk) compare actual transfers to the verifier maps.
+
+### Statement control flow
+
+Scripts containing statement branches or labels use `Begin`. The verifier protects the saved result below every ordinary operand and reference. This slot is a GC root. Declarations and empty statements leave it alone. `Clear` models the initial undefined value of a conditional, loop or switch. Only `Complete` replaces it with an expression result. Scripts without statement control flow keep the compact straight-line encoding and its work costs.
+
+Each map records the opening instruction of the active scope and the latest lexical initialization in that scope. Ordinary statement jumps must land at a `Mark` in the same scope and initialization state. An outgoing `Transfer` can also walk the opening instructions up to an ancestor, restoring its state. The VM follows that verified path when dropping records. Only a forward case selection in the same switch may jump over a lexical initializer. The skipped slot remains uninitialized at runtime.
+
+The [destination stack](../src/code/labels.npk) resolves unlabelled breaks to the nearest loop or switch and unlabelled continues to the nearest loop. Named jumps use the declaration offset saved by the parser. Multiple labels can share the same continue target. Unresolved transfers link through their operand fields until the destination is known. For `for`, save the update's expression range and emit it after the body. A continue targets that update, or the loop head when no update exists. For `do…while` it targets the test.
+
+Each `Clause.c` records the first expression node for the clause. Emit all case tests before the bodies so that the discriminant stays rooted during the search and fallthrough skips the remaining tests. `Work.backedges` counts every taken transfer to the current or an earlier PC, even when the bounded trace is full. This counter is internal and the public statistics format stays unchanged.
 
 ### Frames and completions
 

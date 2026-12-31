@@ -1,0 +1,150 @@
+mod:flow;
+
+use "./compile.npk".*;
+use "../../src/contracts.npk".*;
+use "../../src/work.npk".*;
+use "../../src/code/chunk.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/utf16.npk".*;
+use "../../src/vm/run.npk".*;
+
+// Skipping the update once yields 5 instead of 4 without hanging the test.
+func:progress = int32() never fails {
+    string:s = "let n=0; for(let i=0;i<4;i++){ if (++n===2) continue; } n";
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    h.work = raw new_work(200i64);
+    Chunk:c = raw compile(@h, s);
+    Diagnostic:d = raw no_error();
+    BranchTrace:trace = raw branch_trace(32i64);
+    Value:v = raw execute_traced(@c, @h, s.len, false, @d, @trace);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 4.0f64) { pass 73i32; }
+    if (h.work.backedges != 4i64 || h.records.count != 0i64 || trace.truncated) { pass 74i32; }
+    List<StackMap>:maps = raw list_init::<StackMap>(1i64);
+    if ((raw verify_maps(@c, @h, s.len, @maps)) != 3i64) { pass 75i32; }
+    int64:count = 0i64;
+    for (int64:i in 0i64...trace.steps.count) {
+        BranchStep:b = trace.steps[i];
+        if (b.height != maps[b.next].height || b.targets != 0i64) { pass 76i32; }
+        if (c.instructions[b.pc].op == Op.Transfer) {
+            count += 1i64;
+            if (!b.taken || b.next <= b.pc || maps[b.pc].entry == maps[b.next].entry
+                || c.instructions[b.next].op != Op.Mark || c.instructions[b.next + 1i64].op != Op.Target) {
+                pass 77i32;
+            }
+        }
+    }
+    if (count != 1i64) { pass 78i32; }
+    pass 0i32;
+};
+
+func:bounded = int32() never fails {
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    string:s = "for(;;);";
+    Chunk:c = raw compile(@h, s);
+    h.work = raw new_work(37i64);
+    Diagnostic:d = raw no_error();
+    BranchTrace:trace = raw branch_trace(3i64);
+    discard(raw execute_traced(@c, @h, s.len, false, @d, @trace));
+    if (d.code != LIMIT_ERROR || d.offset != 0i64 || h.work.used != 37i64 || h.work.instructions != 34i64
+        || h.work.backedges != 15i64 || !trace.truncated || trace.steps.count != 3i64
+        || h.records.count != 0i64 || h.aux_bytes != 0i64 || !(raw verify_heap(@h))) { pass 79i32; }
+    pass 0i32;
+};
+
+func:locate = int64(Chunk->:c, Op:op, int64:first) never fails {
+    for (int64:i in first...c.instructions.count) {
+        if (c.instructions[i].op == op) { pass i; }
+    }
+    !!! Unreachable;
+};
+
+// Keep stack heights plausible while changing only the lexical path.
+func:reject_edge = bool(string:s, Op:op, bool:last) never fails {
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    Chunk:c = raw compile(@h, s);
+    if ((raw verify(@c, @h, s.len)) == 0i64) { pass false; }
+    int64:pc = raw locate(@c, op, 0i64);
+    Op:landing = is (op == Op.Case) : Op.Clause : Op.Mark;
+    int64:dest = raw locate(@c, landing, pc + 1i64);
+    if (last) {
+        for (int64:i in dest...c.instructions.count) {
+            if (c.instructions[i].op == landing) { dest = i; }
+        }
+    }
+    c.instructions[pc].operand = dest;
+    Diagnostic:d = raw no_error();
+    h.work = raw new_work(100i64);
+    discard(raw execute(@c, @h, s.len, false, @d));
+    pass d.code == INTERNAL && h.work.instructions == 0i64 && h.alloc.requests == 0i64;
+};
+
+func:malformed = int32() never fails {
+    if (!(raw reject_edge("if(false){while(false);}", Op.Unless, false))) { pass 80i32; }
+    if (!(raw reject_edge("if(false); let z=1; while(false);", Op.Unless, true))) { pass 81i32; }
+    if (!(raw reject_edge("{out:{break out;}} {while(false);}", Op.Transfer, true))) { pass 82i32; }
+    if (!(raw reject_edge("switch(1){case 1:2;} switch(1){}", Op.Case, true))) { pass 83i32; }
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    string:s = "if(true) 1";
+    Chunk:c = raw compile(@h, s);
+    int64:clear = raw locate(@c, Op.Clear, 0i64);
+    int64:value = raw locate(@c, Op.Complete, 0i64);
+    c.instructions[clear].op = Op.Pop;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 84i32; }
+    c.instructions[clear].op = Op.Clear;
+    c.instructions[value].op = Op.Clear;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 85i32; }
+    pass 0i32;
+};
+
+func:pressure = int32(bool:stress, int64:refusal, int64:budget) never fails {
+    string:s = "let i=''; outer:for(let j=0;j<3;j++){let z='a'+'b'; switch(j){case 1:continue outer; default:i+=z;}} i";
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    h.alloc.stress = stress;
+    Chunk:c = raw compile(@h, s);
+    if (h.alloc.requests != 3i64 || h.work.used != 5i64) { pass 86i32; }
+    h.work = raw new_work(budget);
+    h.alloc.fail_at = refusal;
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute(@c, @h, s.len, false, @d);
+    if (refusal != 0i64 || budget < 128i64) {
+        if (d.code != LIMIT_ERROR || v.kind != ValueKind.Empty || h.records.count != 0i64
+            || h.roots.count != 0i64 || raw scope_active(@h) || !(raw verify_heap(@h))) { pass 87i32; }
+        if (refusal != 0i64 && h.alloc.requests != refusal) { pass 88i32; }
+        h.alloc.fail_at = 0i64;
+        h.work = raw new_work(128i64);
+        d = raw no_error();
+        v = raw execute(@c, @h, s.len, false, @d);
+    }
+    if (d.code != OK || v.kind != ValueKind.String || (raw unit_count(@h, v.handle)) != 4i64
+        || h.work.backedges != 3i64 || h.work.used != 128i64 || h.work.instructions != 102i64) { pass 89i32; }
+    for (int64:i in 0i64...4i64) {
+        if ((raw unit_at(@h, v.handle, i)) != 97i64 + i % 2i64) { pass 90i32; }
+    }
+    if (h.records.count != 0i64 || h.roots.count != 0i64 || raw scope_active(@h)
+        || !(raw verify_heap(@h)) || !(raw collect_heap(@h, NO_ROOTS))
+        || h.live != 0i64 || h.aux_bytes != 0i64) { pass 91i32; }
+    pass 0i32;
+};
+
+pub func:check_flow = int32() never fails {
+    int32:status = raw progress();
+    if (status != 0i32) { pass status; }
+    status = raw bounded();
+    if (status != 0i32) { pass status; }
+    status = raw malformed();
+    if (status != 0i32) { pass status; }
+    for (int64:i in 0i64...2i64) {
+        for (int64:j in 0i64...130i64) {
+            status = raw pressure(i != 0i64, 0i64, j);
+            if (status != 0i32) { pass status; }
+        }
+    }
+    for (int64:i in 4i64...19i64) {
+        status = raw pressure(true, i, 128i64);
+        if (status != 0i32) { pass status; }
+    }
+    pass 0i32;
+};

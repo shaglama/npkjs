@@ -11,7 +11,8 @@ use "../heap/utf16.npk".*;
 pub enum:Op = {
     Const; Undefined; Log; Pop; End;
     Jump; JumpFalse; And; Or; Coalesce; AndAssign; OrAssign; CoalesceAssign;
-    Enter; Leave; Init; Load; LoadType; Target; Read; Store;
+    Begin; Clear; Complete; Mark; Clause; Go; Unless; Transfer; Case; NoMatch;
+    EnterSwitch; Enter; Leave; Init; Load; LoadType; Target; Read; Store;
     PreInc; PreDec; PostInc; PostDec;
     Pos; Neg; Not; BitNot; Void; TypeOf;
     Add; Sub; Mul; Div; Rem; Power;
@@ -66,7 +67,7 @@ pub func:needs_records = bool(Plan->:q) never fails {
     pass q.bindings.count > 0i64 || q.scopes.count > 2i64;
 };
 
-// Only straight-line script and block records can be executed. Validate
+// Only script and block records can be executed. Validate
 // every slot and link before instantiation follows any of these lists.
 func:valid_plan = bool(Plan->:q, int64:source_len) never fails {
     if (q.scopes.count == 0i64) { pass q.bindings.count == 0i64; }
@@ -114,9 +115,18 @@ pub func:logical_store = bool(Op:op) never fails {
     pass op == Op.AndAssign || op == Op.OrAssign || op == Op.CoalesceAssign;
 };
 
+pub func:statement_jump = bool(Op:op) never fails {
+    pass op == Op.Go || op == Op.Unless || op == Op.Transfer || op == Op.Case || op == Op.NoMatch;
+};
+
+func:statement_op = bool(Op:op) never fails {
+    pass op == Op.Begin || op == Op.Clear || op == Op.Complete || op == Op.Mark
+        || op == Op.Clause || op == Op.EnterSwitch || raw statement_jump(op);
+};
+
 pub func:is_jump = bool(Op:op) never fails {
     pass op == Op.Jump || op == Op.JumpFalse || op == Op.And || op == Op.Or
-        || op == Op.Coalesce || raw logical_store(op);
+        || op == Op.Coalesce || raw logical_store(op) || raw statement_jump(op);
 };
 
 // Entry state at each PC. A target points at the instruction that
@@ -127,6 +137,8 @@ pub struct:StackMap = {
     int64:height;  // -1 if unreachable
     int64:target;  // -1 if empty
     int64:region;
+    int64:entry;   // PC of the active Enter, or -1 for script scope
+    int64:last_init;
 };
 
 func:valid_pool = bool(Chunk->:c, Heap->:h) never fails {
@@ -149,35 +161,71 @@ func:valid_pool = bool(Chunk->:c, Heap->:h) never fails {
     pass true;
 };
 
-// Check domains even in dead code. Expression branches stay within a
-// region of identical lexical scope and declaration initialization state.
-// They may land on the next initializer, but cannot skip it or repeat it.
+// Expression branches stay in a single region. Statement branches
+// land on marked boundaries with a known lexical environment. Only a
+// break or continue may discard records, always up the ancestor chain.
+func:legal_edge = bool(Chunk->:c, List<StackMap>->:maps, int64:pc) never fails {
+    Instruction:ins = c.instructions[pc];
+    StackMap:src = (<-maps)[pc];
+    StackMap:dest = (<-maps)[ins.operand];
+    if (!(raw statement_jump(ins.op))) { pass src.region == dest.region; }
+    Op:landing = c.instructions[ins.operand].op;
+    if (ins.op == Op.Case || ins.op == Op.NoMatch) {
+        // Forward case selection can skip initializers. Those slots
+        // remain in the temporal dead zone until the switch exits.
+        pass landing == Op.Clause && ins.operand > pc && src.entry == dest.entry
+            && src.entry >= 0i64 && c.instructions[src.entry].op == Op.EnterSwitch;
+    }
+    if (landing != Op.Mark) { pass false; }
+    if (ins.op == Op.Transfer) {
+        while (src.entry >= 0i64 && src.entry != dest.entry) decreases src.entry {
+            src = (<-maps)[src.entry];
+        }
+    }
+    pass src.entry == dest.entry && src.last_init == dest.last_init;
+};
+
+// Check domains even in dead code. Enter maps preserve the enclosing
+// initialization state, restored after each lexical block.
 func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never fails {
     int64:count = c.instructions.count;
     if (count == 0i64 || c.instructions[count - 1i64].op != Op.End) { pass false; }
     int64:scope = SCRIPT_SCOPE;
     int64:next_scope = 2i64;
+    bool:control = c.instructions[0i64].op == Op.Begin;
     int64:region = 0i64;
+    int64:entry = -1i64;
+    int64:last_init = -1i64;
     buffer:initialized = buffer_new(c.plan.bindings.count);
     for (int64:i in 0i64...initialized.len) { initialized[i] = 0u8; }
     for (int64:pc in 0i64...count) {
-        drop list_push(maps, StackMap{ height: -1i64, target: -1i64, region: region });
+        drop list_push(maps, StackMap{ height: -1i64, target: -1i64, region: region,
+            entry: entry, last_init: last_init });
         Instruction:ins = c.instructions[pc];
         if (ins.lo < 0i64 || ins.hi < ins.lo || ins.hi > source_len) { pass false; }
         Op:op = ins.op;
         int64:arg = ins.operand;
+        if (raw statement_op(op)) {
+            if (!control || (op == Op.Begin && pc != 0i64)) { pass false; }
+            if (op == Op.Clause && (entry < 0i64 || c.instructions[entry].op != Op.EnterSwitch)) { pass false; }
+            region += 1i64;
+        }
         if (op == Op.Const) {
             if (arg < 0i64 || arg >= c.constants.count) { pass false; }
         } else if (op == Op.Log) {
             if (arg != 1i64) { pass false; }
-        } else if (op == Op.Enter || op == Op.Leave) {
+        } else if (op == Op.Enter || op == Op.EnterSwitch || op == Op.Leave) {
             if (arg < 2i64 || arg >= c.plan.scopes.count) { pass false; }
-            if (op == Op.Enter) {
+            if (op != Op.Leave) {
                 if (arg != next_scope || c.plan.scopes[arg].parent != scope) { pass false; }
+                entry = pc;
+                last_init = -1i64;
                 scope = arg;
                 next_scope += 1i64;
             } else {
-                if (scope != arg) { pass false; }
+                if (scope != arg || entry < 0i64) { pass false; }
+                last_init = (<-maps)[entry].last_init;
+                entry = (<-maps)[entry].entry;
                 scope = c.plan.scopes[arg].parent;
             }
             region += 1i64;
@@ -189,6 +237,7 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             if (op == Op.Init) {
                 if (c.plan.bindings[arg].owner != scope || initialized[arg] != 0u8) { pass false; }
                 initialized[arg] = 1u8;
+                last_init = pc;
                 region += 1i64;
             }
         } else if (raw is_jump(op)) {
@@ -211,8 +260,7 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
         if (c.plan.bindings[i].owner != GLOBAL_OBJECT && initialized[i] == 0u8) { pass false; }
     }
     for (int64:pc in 0i64...count) {
-        Instruction:ins = c.instructions[pc];
-        if (raw is_jump(ins.op) && (<-maps)[pc].region != (<-maps)[ins.operand].region) { pass false; }
+        if (raw is_jump(c.instructions[pc].op) && !(raw legal_edge(c, maps, pc))) { pass false; }
     }
     pass true;
 };
@@ -236,6 +284,9 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
     List<int64>:queue = raw list_init::<int64>(c.instructions.count);
     if (!(raw join_edge(maps, @queue, 0i64, 0i64, -1i64))) { pass 0i64; }
     int64:peak = 1i64;
+    // A control-flow script keeps its current result in operand zero.
+    // Expressions and declaration initializers cannot consume that slot.
+    int64:floor = is (c.instructions[0i64].op == Op.Begin) : 1i64 : 0i64;
     for (int64:i in 0i64...c.instructions.count) {
         if (i >= queue.count) { break; }
         int64:pc = queue[i];
@@ -243,7 +294,7 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
         Op:op = ins.op;
         int64:height = (<-maps)[pc].height;
         int64:target = (<-maps)[pc].target;
-        int64:base = is (target < 0i64) : 0i64 : (<-maps)[target].height;
+        int64:base = is (target < 0i64) : floor : (<-maps)[target].height;
         bool:read = target >= 0i64 && c.instructions[target].op == Op.Read;
         // The Read map points at its corresponding Target.
         int64:origin = is (read) : (<-maps)[target].target : target;
@@ -251,7 +302,21 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
             if (height != 1i64 || target >= 0i64) { pass 0i64; }
             continue;
         }
-        if (raw is_jump(op)) {
+        if (raw statement_op(op)) {
+            if (target >= 0i64) { pass 0i64; }
+            int64:need = 1i64;
+            if (op == Op.Begin) { need = 0i64; }
+            else if (op == Op.Case) { need = 3i64; }
+            else if (op == Op.Unless || op == Op.Complete || op == Op.EnterSwitch || op == Op.NoMatch) {
+                need = 2i64;
+            }
+            if (height != need) { pass 0i64; }
+            if (raw statement_jump(op)) {
+                if (!(raw join_edge(maps, @queue, ins.operand, 1i64, -1i64))) { pass 0i64; }
+                if (op != Op.Unless && op != Op.Case) { continue; }
+            }
+            height = is (op == Op.Case || op == Op.EnterSwitch) : 2i64 : 1i64;
+        } else if (raw is_jump(op)) {
             int64:taken = target;
             if (op != Op.Jump && height <= base) { pass 0i64; }
             if (raw logical_store(op)) {
@@ -274,7 +339,7 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
             if (target < 0i64 || height != base + 1i64 || (op != Op.Store && !read)) { pass 0i64; }
             target = (<-maps)[origin].target;
         } else if (op == Op.Enter || op == Op.Leave) {
-            if (target >= 0i64) { pass 0i64; }
+            if (target >= 0i64 || (floor == 1i64 && height != floor)) { pass 0i64; }
         } else if (op == Op.Pop || op == Op.Init) {
             if (height <= base || (op == Op.Init && target >= 0i64)) { pass 0i64; }
             height -= 1i64;

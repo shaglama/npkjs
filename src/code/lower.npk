@@ -15,6 +15,7 @@ use "../syntax/tokens.npk".*;
 use "../syntax/tree.npk".*;
 use "../syntax/scan.npk".*;
 use "./chunk.npk".*;
+use "./labels.npk".*;
 
 // Recognize only the original shell intrinsic. The parser sees a normal
 // call. Suppress its callee during postorder emission, leaving the
@@ -98,6 +99,8 @@ struct:Emission = {
     List<int64>:pending;
     int64:cursor;
     int64:completion;
+    bool:control;
+    List<Destination>:destinations;
 };
 
 // Parent nodes determine whether an identifier yields a value or a
@@ -105,7 +108,13 @@ struct:Emission = {
 func:classify = Emission(Script->:p, string:s) never fails {
     Emission:e = Emission{ roles: raw list_init::<Role>(p.nodes.count),
         after: raw list_init::<int64>(p.nodes.count), pending: raw list_init::<int64>(4i64),
-        cursor: 0i64, completion: -1i64 };
+        cursor: 0i64, completion: -1i64, control: false, destinations: raw list_init::<Destination>(4i64) };
+    // Straight-line programs keep their compact instruction sequence.
+    for (int64:i in 0i64...p.statements.count) {
+        Stmt:k = p.statements[i].kind;
+        if (k == Stmt.If || k == Stmt.While || k == Stmt.DoWhile || k == Stmt.For
+            || k == Stmt.Label || k == Stmt.Switch) { e.control = true; break; }
+    }
     for (int64:i in 0i64...p.nodes.count) {
         Node:n = p.nodes[i];
         drop list_push(@e.roles, Role.Value);
@@ -353,13 +362,26 @@ func:statements = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, i
                 drop emit(c, Op.Pop, 0i64, prev.lo, prev.hi);
             }
             drop expression(p, c, h, s, e, n.scope, n.a);
-            e.completion = n.a;
+            if (e.control) { drop emit(c, Op.Complete, 0i64, n.token.lo, n.token.hi); }
+            else { e.completion = n.a; }
         } else if (n.kind == Stmt.Var || n.kind == Stmt.Let || n.kind == Stmt.Const) {
             drop declarators(p, c, h, s, e, n);
         } else if (n.kind == Stmt.Block) {
             drop emit(c, Op.Enter, n.scope, n.token.lo, n.token.hi);
             drop statements(p, c, h, s, e, n.a);
             drop emit(c, Op.Leave, n.scope, n.token.lo, n.token.hi);
+        } else if (n.kind == Stmt.If) {
+            drop conditional(p, c, h, s, e, n);
+        } else if (n.kind == Stmt.While || n.kind == Stmt.DoWhile || n.kind == Stmt.For) {
+            drop iteration(p, c, h, s, e, n);
+        } else if (n.kind == Stmt.Switch) {
+            drop selection(p, c, h, s, e, n);
+        } else if (n.kind == Stmt.Label) {
+            drop open_destination(@e.destinations, n);
+            drop statements(p, c, h, s, e, n.a);
+            drop close_destination(c, @e.destinations, n.token, -1i64);
+        } else if (n.kind == Stmt.Break || n.kind == Stmt.Continue) {
+            drop transfer(c, @e.destinations, n);
         } else if (n.kind != Stmt.Empty) {
             pass raw diagnose(@p.diag, UNSUPPORTED, n.token.lo, "unsupported statement");
         }
@@ -373,11 +395,147 @@ pub func:lower_script = NIL(Script->:p, Chunk->:c, Heap->:h, string:s) never fai
     drop copy_layouts(p, c, s);
     if (p.diag.code != OK) { pass NIL; }
     Emission:e = raw classify(p, s);
+    if (e.control) { drop emit(c, Op.Begin, 0i64, 0i64, 0i64); }
     drop statements(p, c, h, s, @e, p.body);
     if (p.diag.code != OK) { pass NIL; }
     // Only lowering needs the spelling index for implicit globals.
     if (c.plan.index.count > 0i64) { c.plan.index = raw list_init::<int64>(1i64); }
-    if (e.completion < 0i64) { drop emit(c, Op.Undefined, 0i64, s.len, s.len); }
+    if (!e.control && e.completion < 0i64) { drop emit(c, Op.Undefined, 0i64, s.len, s.len); }
     drop emit(c, Op.End, 0i64, s.len, s.len);
+    pass NIL;
+};
+
+// If, iteration and switch fill an empty result with undefined. Blocks,
+// labels and declarations instead preserve the last nonempty completion.
+func:conditional = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, Statement:n) never fails {
+    Token:t = n.token;
+    drop emit(c, Op.Clear, 0i64, t.lo, t.hi);
+    drop expression(p, c, h, s, e, n.scope, n.a);
+    if (p.diag.code != OK) { pass NIL; }
+    int64:skip = c.instructions.count;
+    drop emit(c, Op.Unless, -1i64, t.lo, t.hi);
+    drop statements(p, c, h, s, e, n.b);
+    if (p.diag.code != OK) { pass NIL; }
+    if (n.c >= 0i64) {
+        int64:over_else = c.instructions.count;
+        drop emit(c, Op.Go, -1i64, t.lo, t.hi);
+        int64:no = raw mark(c, t);
+        c.instructions[skip].operand = no;
+        drop statements(p, c, h, s, e, n.c);
+        skip = over_else;
+    }
+    int64:done = raw mark(c, t);
+    c.instructions[skip].operand = done;
+    pass NIL;
+};
+
+func:effect = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, int64:scope, int64:id) never fails {
+    drop expression(p, c, h, s, e, scope, id);
+    Token:t = p.nodes[id].token;
+    drop emit(c, Op.Pop, 0i64, t.lo, t.hi);
+    pass NIL;
+};
+
+func:iteration = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, Statement:n) never fails {
+    Token:t = n.token;
+    drop emit(c, Op.Clear, 0i64, t.lo, t.hi);
+    drop open_destination(@e.destinations, n);
+    int64:test = n.a;
+    int64:step = -1i64;
+    if (n.kind == Stmt.For) {
+        drop emit(c, Op.Enter, n.scope, t.lo, t.hi);
+        Statement:header = p.statements[n.a];
+        if (header.a >= 0i64) {
+            Statement:init = p.statements[header.a];
+            if (init.kind == Stmt.Expression) { drop effect(p, c, h, s, e, n.scope, init.a); }
+            else { drop declarators(p, c, h, s, e, init); }
+            if (p.diag.code != OK) { pass NIL; }
+        }
+        test = header.b;
+        step = header.c;
+    }
+    int64:head = raw mark(c, t);
+    int64:stop = -1i64;
+    if (test >= 0i64 && n.kind != Stmt.DoWhile) {
+        drop expression(p, c, h, s, e, n.scope, test);
+        if (p.diag.code != OK) { pass NIL; }
+        stop = c.instructions.count;
+        drop emit(c, Op.Unless, -1i64, t.lo, t.hi);
+    }
+    // The for update occurs earlier in the arena than the body. Save
+    // its exact range and generate it after the body for a single backedge.
+    int64:step_start = e.cursor;
+    if (step >= 0i64) { e.cursor = step + 1i64; }
+    drop statements(p, c, h, s, e, n.b);
+    if (p.diag.code != OK) { pass NIL; }
+    int64:again = head;
+    if (step >= 0i64) {
+        again = raw mark(c, p.nodes[step].token);
+        int64:after_body = e.cursor;
+        e.cursor = step_start;
+        drop effect(p, c, h, s, e, n.scope, step);
+        e.cursor = after_body;
+    } else if (n.kind == Stmt.DoWhile) {
+        again = raw mark(c, p.nodes[test].token);
+        drop expression(p, c, h, s, e, n.scope, test);
+        stop = c.instructions.count;
+        drop emit(c, Op.Unless, -1i64, t.lo, t.hi);
+    }
+    drop emit(c, Op.Go, head, t.lo, t.hi);
+    if (stop >= 0i64) {
+        int64:done = raw mark(c, t);
+        c.instructions[stop].operand = done;
+    }
+    if (n.kind == Stmt.For) { drop emit(c, Op.Leave, n.scope, t.lo, t.hi); }
+    drop close_destination(c, @e.destinations, t, again);
+    pass NIL;
+};
+
+// Keep the discriminant on the operand stack until a match. Emit all
+// tests first so reaching another body by fallthrough skips its test.
+func:selection = NIL(Script->:p, Chunk->:c, Heap->:h, string:s, Emission->:e, Statement:n) never fails {
+    Token:t = n.token;
+    drop emit(c, Op.Clear, 0i64, t.lo, t.hi);
+    drop expression(p, c, h, s, e, p.plan.scopes[n.scope].parent, n.a);
+    if (p.diag.code != OK) { pass NIL; }
+    drop emit(c, Op.EnterSwitch, n.scope, t.lo, t.hi);
+    drop open_destination(@e.destinations, n);
+    List<int64>:tests = raw list_init::<int64>(4i64);
+    int64:id = n.b;
+    while (id >= 0i64) decreases p.statements.count - id {
+        Statement:clause = p.statements[id];
+        if (clause.a >= 0i64) {
+            e.cursor = clause.c;
+            drop expression(p, c, h, s, e, n.scope, clause.a);
+            if (p.diag.code != OK) { pass NIL; }
+            drop list_push(@tests, c.instructions.count);
+            drop emit(c, Op.Case, -1i64, clause.token.lo, clause.token.hi);
+        }
+        id = clause.next;
+    }
+    int64:fallback = c.instructions.count;
+    drop emit(c, Op.NoMatch, -1i64, t.lo, t.hi);
+    int64:index = 0i64;
+    id = n.b;
+    while (id >= 0i64) decreases p.statements.count - id {
+        Statement:clause = p.statements[id];
+        int64:jump = fallback;
+        if (clause.a >= 0i64) {
+            jump = tests[index];
+            index += 1i64;
+            e.cursor = clause.a + 1i64;
+        } else { e.cursor = clause.c; }
+        c.instructions[jump].operand = c.instructions.count;
+        drop emit(c, Op.Clause, 0i64, clause.token.lo, clause.token.hi);
+        drop statements(p, c, h, s, e, clause.b);
+        if (p.diag.code != OK) { pass NIL; }
+        id = clause.next;
+    }
+    if (c.instructions[fallback].operand < 0i64) {
+        c.instructions[fallback].operand = c.instructions.count;
+        drop emit(c, Op.Clause, 0i64, t.lo, t.hi);
+    }
+    drop emit(c, Op.Leave, n.scope, t.lo, t.hi);
+    drop close_destination(c, @e.destinations, t, -1i64);
     pass NIL;
 };

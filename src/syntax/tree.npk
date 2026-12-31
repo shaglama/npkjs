@@ -48,6 +48,7 @@ pub enum:Stmt = {
 // Lists of statements, bindings and switch clauses use next in source order.
 // Child indices refer to statements except for expression slots. -1 is absent.
 // Expression, Return, Throw, Binding and Clause hold their expression in a.
+// Clause.c starts its test range (or the default body) in the expression arena.
 // If/While/With/Switch use a for the test and b for the body, c for else.
 // For pairs a Header with a body. Header has initializer statement, test
 // and step. ForIn/ForOf carry the initializer, RHS expression and body.
