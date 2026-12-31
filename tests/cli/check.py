@@ -77,8 +77,43 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     fail("1 + /a\u2028b/", 5, "unterminated regular expression")
     fail("console.log(/", 13, "unterminated regular expression")
     fail("(`unfinished", 2, "unterminated template literal")
-    for source in ("/x/gi", "/[/]/", r"/a\/b/", "/=x/", "`text`", "`a${1}b`"):
+    for source in ("/x/gi", "/[/]/", r"/a\/b/", "/=x/"):
         fail(source, 1, "unsupported token", 4, "Unsupported")
+    for source in ("''", '""', r"'a\'b'", r'"a\"b"', r"'\x00\uD800\u{1f30d}\uDFFF'",
+                   "'a\u2028b\u2029'", r"'\0\07\377\400\8\9'", "`text`", "`a${1 + 2}b`",
+                   "`a${`b${2}c`}d${3}e`", "`${(1+2)*3}${console.log(4)}`", "`${x}`",
+                   r"tag`\xZ${1}\u{110000}${2}\8`", r"tag`ok${tag`\9`}tail`"):
+        check(["--check", "-"], data=source.encode())
+    for line in ("\n", "\r", "\r\n", "\u2028", "\u2029"):
+        check(["--check", "-"], data=("'a\\" + line + "b'").encode())
+        check(["--check", "-"], data=("`a" + line + "b`").encode())
+    for source in (r"'\x0'", r'"\u12g0"', r"'\u{}'", r"'\u{110000}'"):
+        fail(source, 2, "invalid string escape")
+    for escape in (r"\x", r"\u0", r"\u{}", r"\u{110000}", r"\01", r"\08", r"\7", r"\8", r"\9"):
+        check(["--check", "-"], data=("tag`" + escape + "`").encode())
+        fail("`" + escape + "`", 2, "invalid template escape")
+    fail("`${1}\\x`", 6, "invalid template escape")
+    fail("tag`${`\\8`}`", 8, "invalid template escape")
+    fail("`${}`", 4, "expected expression")
+    fail("`${1", 5, "expected '}' in template")
+    fail("`${1}abc", 5, "unterminated template literal")
+    for source in ("'a\nb'", "'\r'", '"x', "'\\", r"'a\'"):
+        fail(source, 1, "unterminated string literal")
+    fail("console.log(1); 'x'", 17, "unsupported string literal", 4, "Unsupported")
+    fail("`a${1}b`", 1, "unsupported template literal", 4, "Unsupported")
+    fail("console.log(1); '\\xZ'", 18, "invalid string escape")
+    fail(r"'use strict';'\07'", 15, "legacy escape in strict mode")
+    fail(r"'\1';'use strict'", 2, "legacy escape in strict mode")
+    fail(r'"use strict"; "\8"', 16, "legacy escape in strict mode")
+    fail("'use strict'; 077", 15, "legacy number in strict mode")
+    fail("'use strict'; 08.5", 15, "legacy number in strict mode")
+    fail(r"'use strict';p\u0075blic", 14, "reserved identifier in strict mode")
+    for source in (r"'use\x20strict';'\07'", r"('use strict');'\1'", r";'use strict';01",
+                   r"'ok';;'use strict';08", r"`use strict`;'\9'", r"'use strict';'\0'"):
+        check(["--check", "-"], data=source.encode())
+    check(["--check", "-"], data=b"'a\0b'")
+    check(["--check", "-"], data=b"`${" * 128 + b"1" + b"}`" * 128)
+    fail("`${" * 129 + "1" + "}`" * 129, 388, "expression nesting exceeds 128", 6, "LimitError")
     for source in ("1/2", "1/=2", "1>>>2", "1>>>=2", "1?.x", "1?.2:3", "1&&=2", "1??=2"):
         fail(source, 2, "unsupported token", 4, "Unsupported")
     fail("1 + /x/g", 5, "unsupported token", 4, "Unsupported")

@@ -1,0 +1,69 @@
+// Test-only JSON lines for the optional Node comparison. Output numeric
+// UTF-16 units so unpaired surrogates never pass through a UTF-8 encoder.
+mod:textprobe;
+
+use "../../.tools/npk/lib/nio.npk".*;
+use "../../src/contracts.npk".*;
+use "../../src/source/lines.npk".*;
+use "../../src/syntax/text.npk".*;
+use "../../src/syntax/parse.npk".*;
+use "../../src/driver/io.npk".*;
+
+error:Io;
+
+func:write_units = NIL(NioW->:out, List<uint16>->:units, int64:lo, int64:hi) {
+    if (lo < 0i64) { pass (relay nio_put(out, "null")); }
+    nio_put(out, "[") ?! Io;
+    for (int64:i in lo...hi) {
+        if (i != lo) { nio_put(out, ",") ?! Io; }
+        nio_put(out, int_to_string((<-units)[i] => int64)) ?! Io;
+    }
+    pass (relay nio_put(out, "]"));
+};
+
+func:main = int32(cstring[]:_~argv) {
+    string:s = "";
+    int32:status = raw load_bytes(0i32 =>! fd, @s);
+    if (status != OK) { exit status; }
+    Script:p = raw new_script();
+    List<int64>:starts = raw list_init::<int64>(8i64);
+    drop index_source(s, @starts, @p.diag);
+    if (p.diag.code == OK) { drop parse_script(@p, s); }
+    if (p.diag.code != OK) {
+        exit raw report(p.diag.code, p.diag.message + " at byte " + int_to_string(p.diag.offset));
+    }
+    NioW:out = raw nio_stdout();
+    for (int64:i in 0i64...p.parts.count) {
+        TextValue:v = p.parts[i].value;
+        nio_put(@out, "[") ?! Io;
+        write_units(@out, @p.units, v.raw_lo, v.raw_hi) ?! Io;
+        nio_put(@out, ",") ?! Io;
+        write_units(@out, @p.units, v.cooked_lo, v.cooked_hi) ?! Io;
+        nio_line(@out, "]") ?! Io;
+    }
+    nio_end(@out) ?! Io;
+    exit 0i32;
+};
+
+func:failsafe = int32(Error:e) {
+    pick (e) {
+        (Io)                { exit 74i32; },
+        (RequiresViolated)  { exit 83i32; },
+        (IntOverflow)       { exit 84i32; },
+        (CastRange)         { exit 91i32; },
+        (LimitViolated)     { exit 90i32; },
+        (OutOfBounds)       { exit 85i32; },
+        (DecreasesViolated) { exit 86i32; },
+        (ShiftRange)        { exit 87i32; },
+        (DivByZero)         { exit 88i32; },
+        (DivOverflow)       { exit 89i32; },
+        (HeapOom)           { exit 92i32; },
+        (HeapBadRequest)    { exit 93i32; },
+        (Unreachable)       { exit 94i32; },
+        (WildLeak)          { exit 95i32; },
+        (StackExhausted)    { exit 96i32; },
+        (MachineFault)      { exit 97i32; },
+        (*)                 { exit 99i32; }
+    }
+    exit 99i32;
+};

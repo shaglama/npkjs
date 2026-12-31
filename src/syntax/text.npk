@@ -1,0 +1,77 @@
+mod:text;
+
+use "../source/decode.npk".*;
+use "./tokens.npk".*;
+use "./escape.npk".*;
+
+// Offsets into a script-owned UTF-16 arena. The token still identifies
+// the exact original bytes. Missing cooked text differs from an empty value.
+#[derive(Copy)]
+pub struct:TextValue = {
+    int64:raw_lo;
+    int64:raw_hi;
+    int64:cooked_lo;
+    int64:cooked_hi;
+    int64:invalid_at;
+    int64:legacy_at;
+};
+
+func:append_point = NIL(List<uint16>->:units, int64:cp) never fails {
+    if (cp <= 65535i64) {
+        drop list_push(units, cp =>! uint16);
+    } else {
+        int64:n = cp - 65536i64;
+        drop list_push(units, (55296i64 + n / 1024i64) =>! uint16);
+        drop list_push(units, (56320i64 + n % 1024i64) =>! uint16);
+    }
+    pass NIL;
+};
+
+// Template raw and cooked forms both normalize source CR and CRLF to LF.
+// Escaped carriage returns are values, so they bypass this operation.
+func:normalized = Point(string:s, int64:i, int64:stop) never fails {
+    Point:cp = raw from_utf8(s, i);
+    if (cp.value == 13i64) {
+        cp.value = 10i64;
+        if (i + 1i64 < stop && s.ptr[i + 1i64] == 10u8) { cp.width = 2i64; }
+    }
+    pass cp;
+};
+
+// The input is validated UTF-8. Walk the original span for each form.
+// Untagged templates and quoted strings diagnose invalid_at in the parser.
+pub func:decode_text = TextValue(string:s, Token:t, List<uint16>->:units) never fails {
+    int64:start = t.lo + 1i64;
+    int64:stop = t.hi - 1i64;
+    if (t.kind == Kind.TemplateHead || t.kind == Kind.TemplateMiddle) { stop -= 1i64; }
+    int64:base = units.count;
+    int64:i = start;
+    while (i < stop) decreases stop - i {
+        Point:cp = raw normalized(s, i, stop);
+        drop append_point(units, cp.value);
+        i += cp.width;
+    }
+    TextValue:v = TextValue{
+        raw_lo: base, raw_hi: units.count, cooked_lo: base, cooked_hi: units.count,
+        invalid_at: -1i64, legacy_at: -1i64
+    };
+    if (!t.escaped) { pass v; }
+    v.cooked_lo = units.count;
+    i = start;
+    while (i < stop) decreases stop - i {
+        Point:cp = is (s.ptr[i] == 92u8)
+            : raw text_escape(s, i, stop, t.kind == Kind.Quoted, @v.legacy_at)
+            : raw normalized(s, i, stop);
+        if (cp.width <= 0i64) {
+            drop list_truncate(units, v.cooked_lo);
+            v.invalid_at = i;
+            v.cooked_lo = -1i64;
+            v.cooked_hi = -1i64;
+            pass v;
+        }
+        if (cp.value >= 0i64) { drop append_point(units, cp.value); }
+        i += cp.width;
+    }
+    v.cooked_hi = units.count;
+    pass v;
+};

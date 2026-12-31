@@ -1,6 +1,6 @@
 mod:identifier;
 
-use "./digits.npk".*;
+use "./escape.npk".*;
 use "../source/identifier_data.npk".*;
 use "../source/decode.npk".*;
 
@@ -28,31 +28,6 @@ pub func:id_part = bool(int64:cp) never fails {
     if (cp < 128i64) { pass (cp >= 48i64 && cp <= 57i64) || raw id_start(cp); }
     // ID_Continue in the pinned UCD includes U+200C and U+200D.
     pass raw inside(cp, ID_CONTINUE[0i64...ID_CONTINUE.len]);
-};
-
-fixed Point:BAD_ESCAPE = Point{ value: -1i64, width: -1i64 };
-
-// Start at the backslash. Accept the value of a surrogate here. It is the
-// caller's grammar that forbids surrogates in names but permits them in strings.
-pub func:unicode_escape = Point(string:s, int64:pos) never fails
-    requires pos >= 0i64 {
-    if (s.len - pos < 3i64 || s.ptr[pos] != 92u8 || s.ptr[pos + 1i64] != 117u8) { pass BAD_ESCAPE; }
-    bool:braced = s.ptr[pos + 2i64] == 123u8;
-    int64:start = is (braced) : pos + 3i64 : pos + 2i64;
-    int64:i = start;
-    int64:value = 0i64;
-    while (i < s.len) decreases s.len - i {
-        if (braced && s.ptr[i] == 125u8 && i > start) {
-            pass Point{ value: value, width: i + 1i64 - pos };
-        }
-        int64:d = raw digit_value(s.ptr[i]);
-        if (d < 0i64) { pass BAD_ESCAPE; }
-        value = value * 16i64 + d;
-        if (value > 1114111i64) { pass BAD_ESCAPE; }
-        i += 1i64;
-        if (!braced && i - start == 4i64) { pass Point{ value: value, width: 6i64 }; }
-    }
-    pass BAD_ESCAPE;
 };
 
 // Only validated name spans enter here. Every escape shrinks in UTF-8,

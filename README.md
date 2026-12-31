@@ -9,7 +9,7 @@
 
 The scanner recognizes Unicode identifier names and escapes. For example, `\u0063onsole.l\u{6f}g(42)` prints `42`. Only the built-in `console.log` call is executable by name so far.
 
-The scanner also recognizes [punctuators and the boundaries of regular expressions and template chunks](tests/unit/lexical.npk). The engine still reports division, regular expressions and templates as unsupported. Variables, strings, functions, modules and async I/O are ahead. See [progress](roadmap/STATUS.md) and the [implementation plan](roadmap/README.md). Both npkjs and its compiler are experimental. Use trusted inputs.
+The scanner also recognizes [punctuators and regular expression boundaries](tests/unit/lexical.npk). The syntax checker handles [quoted strings and templates](tests/unit/strings.npk), including nested substitutions. String and template evaluation, division, regular expressions, variables, functions, modules and async I/O are ahead. See [progress](roadmap/STATUS.md) and the [implementation plan](roadmap/README.md). Both npkjs and its compiler are experimental. Use trusted inputs.
 
 ## Build and run
 
@@ -38,6 +38,7 @@ build/O2/npkjs -p '0x2a + 0b1_0 * 0o10 - 1_6'
 # 42
 printf 'console.log(6 * 7)' | build/O2/npkjs -
 build/O2/npkjs --check examples/first.js
+printf '%s\n' '`total: ${2 + 3}`' | build/O2/npkjs --check -
 ```
 
 The [shell](roadmap/runtime.md) evaluates decimal, binary, octal and hexadecimal integers, including numeric separators. Execution currently requires literals and intermediate results in the range −2,147,483,647 through 2,147,483,647. It preserves negative zero.
@@ -48,7 +49,7 @@ The [shell](roadmap/runtime.md) evaluates decimal, binary, octal and hexadecimal
 
 Install curl and CPython 3.10–3.14 with pip on a glibc system. Run `scripts/test.sh` to build and check both `-O0` and `-O2`. The first run downloads the pinned Unicode properties, Test262 archive and a hashed PyYAML wheel. [Test262 discovery](tests/test262/README.md) checks the manifest and runner rules. All upstream variants remain pending.
 
-The suite checks [byte I/O](tests/seed.npk), [identifier properties for every code point](tests/unit/identifiers.npk), [tokens, syntax trees and bytecode](tests/unit/core.npk), [CLI behavior](tests/cli/check.py) and [generated expressions](tests/cli/arithmetic.py). The optional `python3 tests/cli/differential.py` compares 3,000 expressions, 94 identifier cases and 322 numeric syntax cases against a locally installed Node.js and checks both builds on 1,000 byte inputs.
+The suite checks [byte I/O](tests/seed.npk), [identifier properties for every code point](tests/unit/identifiers.npk), [tokens, syntax trees and bytecode](tests/unit/core.npk), [CLI behavior](tests/cli/check.py) and [generated expressions](tests/cli/arithmetic.py). After the suite passes, `python3 tests/cli/differential.py` optionally compares both builds with a locally installed Node.js. It checks 3,000 arithmetic expressions, 94 identifier cases, 322 numeric spellings and 289 string and template syntax cases. A [test-only reader](tests/unit/textprobe.npk) compares 1,200 raw and cooked UTF-16 values with Node.js. The script also checks agreement between builds on 1,000 byte inputs.
 
 ## What we're building
 

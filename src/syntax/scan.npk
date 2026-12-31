@@ -6,6 +6,7 @@ use "./tokens.npk".*;
 use "./punctuator.npk".*;
 use "./literal.npk".*;
 use "./digits.npk".*;
+use "./escape.npk".*;
 use "./numeric.npk".*;
 
 func:scan_name = Token(string:s, int64:lo) never fails {
@@ -51,6 +52,7 @@ pub func:is_word = bool(string:s, Token:t, string:word) never fails {
 func:scan_body = Token(string:s, int64:lo, Goal:goal) never fails {
     if (lo == s.len) { pass raw token(Kind.Eof, lo, lo); }
     uint8:b = s.ptr[lo];
+    if (b == 34u8 || b == 39u8) { pass raw quoted_literal(s, lo); }
     if (raw digit(b) || (b == 46u8 && lo + 1i64 < s.len && raw digit(s.ptr[lo + 1i64]))) {
         pass raw numeric_literal(s, lo);
     }
