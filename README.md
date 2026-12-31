@@ -239,6 +239,22 @@ The [checkout demo](examples/checkout.js) reserves stock for each item in a bask
 
 The engine has [internal Symbol operations](src/value/symbol.npk). Two local Symbols with the same description are distinct. Looking up the same string in the registry returns the same Symbol across realm tables in one heap. The [tests](tests/unit/symbols.npk) also check that private names stay out of public property keys. The shell can parse calls such as `Symbol.for("x")` with `--check`. Running them still gives an unsupported-feature diagnostic. The public constructor and prototype are planned for [06.01](roadmap/steps/06-library.md).
 
+## Trace a script
+
+The [ticket demo](examples/tickets.js) closes each request in `finally`. It skips a cancelled request and stops when it encounters a duplicate ticket. Trace the run to see both labelled transfers and the caught exception.
+
+```sh
+build/O2/npkjs --trace 256 examples/tickets.js 2>build/tickets.jsonl
+# Duplicate ticket = 42
+# Requests closed = 4
+grep '"flow"' build/tickets.jsonl
+tail -1 build/tickets.jsonl
+```
+
+The summary counts 181 instructions, 20 branches and five handler entries. The four visits to `Finally` show `normal`, `transfer`, `normal` and `transfer`. The `Catch` entry points back to the instruction that threw ticket 42.
+
+`--trace N` writes up to 65,536 [instruction records](roadmap/runtime.md#execution-traces) to stderr as JSON lines. Use `--trace 0` for just the summary. Execution continues after the trace fills. Script output stays on stdout.
+
 ## Inspect an error
 
 Pass `--diagnostic-json` before the input to get [one JSON record](roadmap/runtime.md#structured-diagnostics) on stderr for a located failure. A successful run produces no diagnostic. Without the flag you get the usual single line of text.
@@ -280,6 +296,8 @@ The [resource tests](tests/limits/budgets.npk) sweep every work allowance from 0
 The [allocation tests](tests/unit/allocation.npk) force collection before every guest allocation in `'a' + 1 + ('b' + 'c')`. They check the result `a1bc`, then fail each reservation in turn and check the error location and cleanup. An [optional memory test](roadmap/verification.md#heap-teardown) repeats teardown under a process memory limit.
 
 Run `python3 -B tests/unit/bigint_model.py` for an optional [comparison with Python integers](tests/unit/bigint_model.py). It checks both builds on 15,667 cases, including signed division, shifts, powers, bitwise operations, width truncation and output in bases 2 through 36.
+
+The [trace model](tests/cli/trace_model.py) independently evaluates 1,200 generated programs in the CLI suite. It checks each result or throw, every branch decision and the order of handler entries and resumptions. To replay a seed, run `python3 -B tests/cli/trace_model.py build/O2/npkjs 411000`. See [trace verification](roadmap/verification.md#execution-traces) for the failure files.
 
 With Node.js installed, `python3 -B tests/unit/coercion_model.py` compares 14 [conversion results](tests/unit/coerceprobe.npk) per input for 3,540 UTF-16 strings. These include every midpoint for clamping a byte, strings containing unpaired surrogates and large signed numbers.
 

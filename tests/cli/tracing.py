@@ -1,0 +1,107 @@
+"""Bounded execution trace contract and black-box control flow checks."""
+
+import json
+import subprocess
+from pathlib import Path
+
+
+def observe(binary, work, source, limit=256, flags=()):
+    proc = subprocess.run([binary, "--trace", str(limit), "--diagnostic-json", "--stats",
+                           *flags, "-p", source], cwd=work, capture_output=True, timeout=5)
+    lines = [json.loads(line) for line in proc.stderr.splitlines()]
+    error = lines.pop(0) if proc.returncode else None
+    steps, summary, stats = lines[:-2], lines[-2], lines[-1]
+    assert all(step["trace"] == "step" for step in steps)
+    assert summary["trace"] == "summary" and summary["instructions"] == stats["instructions"]
+    assert stats["liveAfterGC"] == 0 and len(steps) == min(limit, stats["instructions"])
+    assert summary["truncated"] is (stats["instructions"] > limit)
+    return proc.returncode, proc.stdout, error, steps, summary, stats
+
+
+def check_traces(check, binary, work):
+    for args in ([], [""], ["-1"], ["1.0"], ["65537"], ["9" * 100]):
+        check(["--trace", *args], code=2, error=b"npkjs: --trace expects an integer from 0 to 65536\n")
+    check(["--trace", "0", "--trace", "1", "-p", "42"], code=2, error=b"npkjs: duplicate --trace\n")
+    check(["--trace", "65536", "--check", "-"], data=b"if(true)2")
+    check(["--trace", "65536", "-p", "1+"], code=1, error=b"<eval>:1:3: SyntaxError: expected expression\n")
+    check(["-p", "1", "--trace", "5"], b"1\n")
+    check(["--trace", "0", "-p", "42"], b"42\n", error=(
+        b'{"trace":"summary","instructions":2,"branches":0,"handlers":0,"completion":"normal","truncated":true}\n'))
+
+    for condition, pcs, result in (("true", [0, 1, 2, 3, 5], b"1\n"), ("false", [0, 1, 4, 5], b"2\n")):
+        code, out, error, steps, summary, _ = observe(binary, work, condition + " ? 1 : 2")
+        assert (code, out, error) == (0, result, None)
+        assert [step["pc"] for step in steps] == pcs
+        assert summary["branches"] == len(pcs) - 3 and summary["completion"] == "normal"
+        assert all(s["depth"] == 0 and s["source"] == 1 for s in steps)
+        jump = steps[1]
+        assert (jump["op"], jump["operand"], jump["offset"], jump["end"]) == (
+            "JumpFalse", 4, len(condition) + 1, len(condition) + 2)
+        assert (jump["taken"], jump["next"], jump["height"], jump["targets"]) == (
+            condition == "false", pcs[2], 0, 0)
+
+    # A limit is a bound on retained instructions only. In particular,
+    # a later transfer must never annotate an earlier retained step.
+    source = "outer:{try{try{7;break outer}finally{3}}finally{1}}"
+    code, out, error, steps, summary, stats = observe(binary, work, source)
+    assert (code, out, error) == (0, b"7\n", None)
+    assert [(s["pc"], s["next"]) for s in steps if "next" in s] == [(6, 8), (11, 14), (17, 20)]
+    assert [(s["op"], s["flow"], s["originPc"]) for s in steps if "flow" in s] == [
+        ("Finally", "transfer", 6), ("Resume", "transfer", 6)] * 2
+    for n in range(len(steps) + 2):
+        short = observe(binary, work, source, n)
+        expected = dict(summary, truncated=n < len(steps))
+        assert short == (code, out, error, steps[:n], expected, stats), (n, short)
+
+    # A denied dispatch has no record. An operation that fails after
+    # paying for dispatch does, even if it produces no result.
+    for source, budget, expected in (("true", 0, []), ("true", 1, ["Const"]),
+                                     ("2**3", 5, ["Const", "Const", "Power"])):
+        code, out, error, steps, summary, stats = observe(binary, work, source, flags=["--work-limit", str(budget)])
+        assert (code, out, error["category"], summary["completion"]) == (6, b"", "LimitError", "limit")
+        assert [s["op"] for s in steps] == expected and stats["work"] == budget
+
+    # Leaving a handler by throwing skips Resume. A returning function
+    # runs its cleanup before resuming in the older frame.
+    for source, kind, expected in (
+        ("try{throw 1}catch(e){e+1}finally{0}", "normal",
+         [("Catch", "throw", 3), ("Finally", "normal", None), ("Resume", "normal", None)]),
+        ("function f(){try{return 1}finally{2}}f()", "normal", [("Finally", "return", 8), ("Resume", "return", 8)]),
+        ("try{throw 1}finally{throw 2}", "throw", [("Finally", "throw", 3)]),
+        ("try{1n+2}catch{}finally{0}", "normal",
+         [("Catch", "throw", 4), ("Finally", "normal", None), ("Resume", "normal", None)]),
+    ):
+        code, _, _, steps, summary, _ = observe(binary, work, source)
+        assert code == int(kind == "throw") and summary["completion"] == kind
+        assert [(s["op"], s["flow"], s.get("originPc")) for s in steps if "flow" in s] == expected
+
+    # A failed parse has a source ID but executes nothing. A throw in
+    # the next source retains its UTF-16 span through the caller's cleanup.
+    source = """try{eval(")")}catch{}try{eval("'🌍';throw 9")}finally{0}"""
+    code, out, error, steps, summary, _ = observe(binary, work, source, flags=["--gc-stress"])
+    assert (code, out, error["source"], summary["completion"]) == (1, b"", "<eval:2>", "throw")
+    assert {s["source"] for s in steps} == {1, 3}
+    [throw] = [s for s in steps if s["op"] == "Throw"]
+    assert (throw["source"], throw["offset"], throw["end"], throw["depth"]) == (3, 5, 10, 1)
+    for s in steps:
+        if s["op"] in ("Finally", "Resume"):
+            assert (s["originSource"], s["originPc"], s["flow"]) == (3, throw["pc"], "throw")
+    assert summary["handlers"] == 2 and steps[-1]["op"] == "Resume"
+
+    # Actual replacement skips both the old return and forwarding jumps.
+    source = "'use strict';function f(n){return n ? f(n-1) : 42}f(2)"
+    _, out, _, steps, summary, _ = observe(binary, work, source)
+    assert out == b"42\n" and max(s["depth"] for s in steps) == 1 and summary["branches"] == 3
+    assert [s["op"] for s in steps if s.get("tail")] == ["Call", "Call"]
+    assert sum(s["op"] == "Return" for s in steps) == 1 and all(s["op"] != "Jump" for s in steps)
+
+    # Observe labelled break and continue with a live closure. Compare
+    # all seven counters against the same untraced run in each GC mode.
+    demo = Path("examples/tickets.js").read_text(encoding="utf-8")
+    output = b"Duplicate ticket = 42\nRequests closed = 4\n42\n"
+    for flags in ([], ["--gc-stress"]):
+        plain = check(["--stats", *flags, "-p", demo], output, stats={})
+        code, out, error, steps, summary, stats = observe(binary, work, demo, flags=flags)
+        assert (code, out, error, stats) == (0, output, None, plain)
+        assert (len(steps), summary["branches"], summary["handlers"]) == (181, 20, 5)
+        assert [s["flow"] for s in steps if s["op"] == "Finally"] == ["normal", "transfer"] * 2

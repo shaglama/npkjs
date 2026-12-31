@@ -4,6 +4,8 @@ use "../.tools/npk/lib/nio.npk".*;
 use "./contracts.npk".*;
 use "./work.npk".*;
 use "./driver/stats.npk".*;
+use "./driver/trace_output.npk".*;
+use "./vm/trace.npk".*;
 use "./driver/diagnostics.npk".*;
 use "./source/lines.npk".*;
 use "./source/decode.npk".*;
@@ -20,7 +22,7 @@ use "./vm/run.npk".*;
 use "./driver/io.npk".*;
 use "./driver/cli.npk".*;
 
-func:run_input = int32(Input->:input, Stats->:stats) never fails {
+func:run_input = int32(Input->:input, Stats->:stats, ExecutionTrace->:trace) never fails {
     if (input.body.len > MAX_SOURCE) { pass raw report(LIMIT_ERROR, "source exceeds 1048576 bytes"); }
     List<int64>:starts = raw list_init::<int64>(32i64);
     List<Source>:sources = raw list_init::<Source>(1i64);
@@ -47,11 +49,11 @@ func:run_input = int32(Input->:input, Stats->:stats) never fails {
                     if (raw needs_compiler(@c.plan)) {
                         if ((raw register_entry(@program, input.label, input.body, @starts, move(c), @p.diag)) >= 0i64) {
                             phase = "runtime";
-                            discard(raw execute_shell(@program, print_result, @p.diag));
+                            discard(raw execute_shell_traced(@program, print_result, @p.diag, trace));
                         }
                     } else {
                         phase = "runtime";
-                        discard(raw execute(@c, @program.heap, input.body.len, print_result, @p.diag));
+                        discard(raw execute_traced(@c, @program.heap, input.body.len, print_result, @p.diag, trace));
                     }
                 }
             }
@@ -91,7 +93,10 @@ func:main = int32(cstring[]:argv) {
     int32:status = raw read_args(argv, @input);
     if (status != OK || !input.ready) { exit status; }
     Stats:stats = NO_STATS;
-    status = raw run_input(@input, @stats);
+    ExecutionTrace:trace = raw branch_trace(0i64);
+    if (input.trace_limit >= 0i64) { trace = raw instruction_trace(input.trace_limit); }
+    status = raw run_input(@input, @stats, @trace);
+    if (trace.full && trace.started && !(raw write_trace(@trace, status))) { exit IO_ERROR; }
     if (input.stats && !(raw send_text(raw nio_stderr_fd(), raw stats_line(stats)))) { exit IO_ERROR; }
     exit status;
 };

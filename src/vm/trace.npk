@@ -1,0 +1,93 @@
+mod:trace;
+
+use "../code/chunk.npk".*;
+use "../code/program.npk".*;
+use "./completion.npk".*;
+
+// Copy scalars only. A registry can grow between a call and its first
+// generated instruction. No code views, guest values or roots escape.
+#[derive(Copy)]
+pub struct:TraceStep = {
+    Instruction:ins;
+    int32:source;
+    int64:pc;
+    int64:depth;
+    // A handler consumes or restores a completion from a different PC,
+    // possibly in another source. Normal flow has no origin.
+    CompletionKind:flow;
+    int32:origin_source;
+    int64:origin;
+    bool:tail;
+    // Completed branch only. Depths are relative to the outgoing frame.
+    int64:next;
+    int64:height;
+    int64:targets;
+    bool:taken;
+};
+
+pub struct:ExecutionTrace = {
+    List<TraceStep>:steps;
+    int64:max_steps;
+    bool:full;
+    bool:started;
+    bool:truncated;
+    int64:instructions;
+    int64:branches;
+    int64:handlers;
+};
+
+// Branch-only callers keep a separate storage budget from the CLI.
+// Zero disables recording in this mode.
+pub func:branch_trace = ExecutionTrace(int64:max_steps) never fails {
+    pass ExecutionTrace{ steps: raw list_init::<TraceStep>(1i64), max_steps: max_steps, full: false,
+        started: false, truncated: false, instructions: 0i64, branches: 0i64, handlers: 0i64 };
+};
+
+pub func:instruction_trace = ExecutionTrace(int64:max_steps) never fails {
+    ExecutionTrace:t = raw branch_trace(max_steps);
+    t.full = true;
+    pass move(t);
+};
+
+// Capture only after the dispatch charge. A failing operation counts,
+// whereas an instruction denied the initial charge has no step.
+pub func:trace_instruction = NIL(ExecutionTrace->:t, Dispatch->:code, int32:source,
+    int64:pc, Instruction:ins, int64:depth, Completion:incoming, List<SavedCompletion>->:pending) never fails {
+    t.instructions += 1i64;
+    Completion:flow = NORMAL;
+    if (ins.op == Op.Catch || ins.op == Op.Finally) {
+        t.handlers += 1i64;
+        flow = incoming;
+    } else if (ins.op == Op.Resume && pending.count > 0i64) {
+        flow = (<-pending)[pending.count - 1i64].flow;
+    }
+    if (!t.full && !(raw is_jump(ins.op)) && !(ins.op == Op.Resume && flow.kind == CompletionKind.Transfer)) { pass NIL; }
+    if (t.steps.count >= t.max_steps) {
+        t.truncated = true;
+        pass NIL;
+    }
+    int32:owner = 0i32;
+    if (flow.kind != CompletionKind.Normal) {
+        Chunk->:origin = (raw view_code(code, flow.code_index)).chunk;
+        owner = origin.plan.owner;
+    }
+    drop list_push(@t.steps, TraceStep{ ins: ins, source: source, pc: pc, depth: depth,
+        flow: flow.kind, origin_source: owner, origin: flow.origin, tail: false,
+        next: -1i64, height: -1i64, targets: -1i64, taken: false });
+    pass NIL;
+};
+
+// Transfer and Resume can reach the selected destination only after
+// unwinding. Annotate their paid step without emitting a second step.
+// Once full, later branches must never modify the retained prefix.
+pub func:trace_jump = NIL(ExecutionTrace->:t, int64:pc, int64:height, int64:targets, bool:taken) never fails {
+    if (!t.full && t.max_steps <= 0i64) { pass NIL; }
+    t.branches += 1i64;
+    if (t.truncated) { pass NIL; }
+    int64:i = t.steps.count - 1i64;
+    t.steps[i].next = pc;
+    t.steps[i].height = height;
+    t.steps[i].targets = targets;
+    t.steps[i].taken = taken;
+    pass NIL;
+};

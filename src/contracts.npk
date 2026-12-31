@@ -30,6 +30,7 @@ pub func:guest_category = string(GuestError:kind) never fails {
 
 // A trace outlives bytecode and heap teardown. Its source IDs select
 // inputs retained by the host. No frame contains a guest or VM pointer.
+pub fixed int64:MAX_TRACE_STEPS = 65536i64;
 pub fixed int64:MAX_TRACE_FRAMES = 16i64;
 
 #[derive(Copy)]

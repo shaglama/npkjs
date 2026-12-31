@@ -7,6 +7,7 @@ use "../../src/code/chunk.npk".*;
 use "../../src/heap/slots.npk".*;
 use "../../src/value/value.npk".*;
 use "../../src/vm/run.npk".*;
+use "../../src/vm/trace.npk".*;
 
 // Both finalizers must be checked even though the function never runs.
 // The outer catch is protected by its cleanup. Neither finalizer can
@@ -63,7 +64,7 @@ func:check_transfer = int32() never fails {
     if ((raw verify_maps(@c, @h, s.len, @maps)) == 0i64) { pass 12i32; }
     Handler:a = c.handlers[0i64];
     Handler:b = c.handlers[1i64];
-    BranchTrace:trace = raw branch_trace(3i64);
+    ExecutionTrace:trace = raw branch_trace(3i64);
     Diagnostic:d = raw no_error();
     Value:v = raw execute_traced(@c, @h, s.len, false, @d, @trace);
     if (d.code != OK || v.kind != ValueKind.Number || v.number != 7.0f64
@@ -73,7 +74,7 @@ func:check_transfer = int32() never fails {
         || trace.steps[1i64].pc != b.after - 1i64 || trace.steps[1i64].next != a.finally_pc
         || trace.steps[2i64].pc != a.after - 1i64 || trace.steps[2i64].next != jump.operand) { pass 18i32; }
     for (int64:i in 0i64...3i64) {
-        BranchStep:step = trace.steps[i];
+        TraceStep:step = trace.steps[i];
         if (!step.taken || step.targets != 0i64 || step.height != 1i64 || maps[step.next].height != step.height
             || maps[step.next].target != -1i64) { pass 19i32; }
     }

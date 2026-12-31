@@ -10,6 +10,7 @@ use "../../src/heap/verify.npk".*;
 use "../../src/heap/collect.npk".*;
 use "../../src/heap/utf16.npk".*;
 use "../../src/vm/run.npk".*;
+use "../../src/vm/trace.npk".*;
 
 // Skipping the update once yields 5 instead of 4 without hanging the test.
 func:progress = int32() never fails {
@@ -18,7 +19,7 @@ func:progress = int32() never fails {
     h.work = raw new_work(200i64);
     Chunk:c = raw compile(@h, s);
     Diagnostic:d = raw no_error();
-    BranchTrace:trace = raw branch_trace(32i64);
+    ExecutionTrace:trace = raw branch_trace(32i64);
     Value:v = raw execute_traced(@c, @h, s.len, false, @d, @trace);
     if (d.code != OK || v.kind != ValueKind.Number || v.number != 4.0f64) { pass 73i32; }
     if (h.work.backedges != 4i64 || h.records.count != 0i64 || trace.truncated) { pass 74i32; }
@@ -26,7 +27,7 @@ func:progress = int32() never fails {
     if ((raw verify_maps(@c, @h, s.len, @maps)) != 3i64) { pass 75i32; }
     int64:count = 0i64;
     for (int64:i in 0i64...trace.steps.count) {
-        BranchStep:b = trace.steps[i];
+        TraceStep:b = trace.steps[i];
         if (b.height != maps[b.next].height || b.targets != 0i64) { pass 76i32; }
         if (c.instructions[b.pc].op == Op.Transfer) {
             count += 1i64;
@@ -46,7 +47,7 @@ func:bounded = int32() never fails {
     Chunk:c = raw compile(@h, s);
     h.work = raw new_work(37i64);
     Diagnostic:d = raw no_error();
-    BranchTrace:trace = raw branch_trace(3i64);
+    ExecutionTrace:trace = raw branch_trace(3i64);
     discard(raw execute_traced(@c, @h, s.len, false, @d, @trace));
     if (d.code != LIMIT_ERROR || d.offset != 0i64 || h.work.used != 37i64 || h.work.instructions != 34i64
         || h.work.backedges != 15i64 || !trace.truncated || trace.steps.count != 3i64

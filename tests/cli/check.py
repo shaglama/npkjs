@@ -22,6 +22,8 @@ from receivers import check_receivers
 from references import check_references
 from rest import check_rest
 from tail_calls import check_tail_calls
+from trace_model import check_model
+from tracing import check_traces
 from with_scope import check_with
 
 binary = Path(sys.argv[1]).resolve()
@@ -60,6 +62,8 @@ def fail(source, col, reason, code=1, category="SyntaxError", output=b""):
 
 with tempfile.TemporaryDirectory(dir="build") as directory:
     work = Path(directory).resolve()
+    check_traces(check, binary, work)
+    check_model(binary, work)
     check_with(check, fail)
     check_tail_calls(check, fail)
     check_diagnostics(check, fail, work)
@@ -576,6 +580,10 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
                              stderr=subprocess.PIPE, timeout=5)
         if run.returncode != 3 or b"cannot write standard output" not in run.stderr:
             raise AssertionError("output failure did not propagate")
+        run = subprocess.run([binary, "--trace", "1", "-e", "1"], cwd=work, stdout=subprocess.PIPE,
+                             stderr=full, timeout=5)
+        if run.returncode != 3 or run.stdout:
+            raise AssertionError("trace write failure did not propagate")
         run = subprocess.run([binary, "--stats", "-e", "1"], cwd=work, stdout=subprocess.PIPE,
                              stderr=full, timeout=5)
         if run.returncode != 3 or run.stdout:

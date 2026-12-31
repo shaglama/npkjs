@@ -10,6 +10,7 @@ use "../../src/heap/verify.npk".*;
 use "../../src/heap/collect.npk".*;
 use "../../src/heap/utf16.npk".*;
 use "../../src/vm/run.npk".*;
+use "../../src/vm/trace.npk".*;
 
 func:skip = int32() never fails {
     string:s = "let x=0; false && x++; x";
@@ -28,7 +29,7 @@ func:paths = int32() never fails {
     Chunk:c = raw compile(@h, s);
     List<StackMap>:maps = raw list_init::<StackMap>(1i64);
     if ((raw verify_maps(@c, @h, s.len, @maps)) != 2i64 || maps.count != 32i64) { pass 53i32; }
-    BranchTrace:trace = raw branch_trace(6i64);
+    ExecutionTrace:trace = raw branch_trace(6i64);
     Diagnostic:d = raw no_error();
     Value:v = raw execute_traced(@c, @h, s.len, false, @d, @trace);
     if (d.code != OK || v.kind != ValueKind.Number || v.number != 8.0f64
@@ -39,8 +40,8 @@ func:paths = int32() never fails {
     int64[6]:hi = [14i64, 22i64, 35i64, 43i64, 51i64, 61i64];
     int64[6]:target = [3i64, 3i64, 13i64, 13i64, 13i64, -1i64];
     for (int64:i in 0i64...6i64) {
-        BranchStep:b = trace.steps[i];
-        if (b.pc != from[i] || b.next != to[i] || b.lo != lo[i] || b.hi != hi[i]
+        TraceStep:b = trace.steps[i];
+        if (b.pc != from[i] || b.next != to[i] || b.ins.lo != lo[i] || b.ins.hi != hi[i]
             || b.taken != (to[i] != from[i] + 1i64)) { pass 55i32; }
         if (maps[b.next].height != b.height || maps[b.next].target != target[i]
             || b.targets != (is (target[i] < 0i64) : 0i64 : 1i64)) { pass 56i32; }
@@ -71,7 +72,7 @@ func:branch_joins = int32() never fails {
     // A compatible backedge can run only up to the exact budget.
     c.instructions[1i64].operand = 0i64;
     h.work = raw new_work(9i64);
-    BranchTrace:trace = raw branch_trace(2i64);
+    ExecutionTrace:trace = raw branch_trace(2i64);
     Diagnostic:d = raw no_error();
     discard(raw execute_traced(@c, @h, s.len, false, @d, @trace));
     if (d.code != LIMIT_ERROR || d.offset != 6i64 || h.work.used != 9i64 || h.work.instructions != 9i64

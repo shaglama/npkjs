@@ -32,7 +32,7 @@ A guest's explicit exit code supersedes normal completion. Keep test results on 
 
 ## Structured diagnostics
 
-`--diagnostic-json` replaces a located error line with one UTF-8 JSON object followed by LF on stderr. Success and handled exceptions produce no record. The shell preserves earlier stdout, the process exit status and the order of any following `--stats` record. Usage errors, file-open failures and other failures without a source position retain the `npkjs:` prefix. A failed write exits 3.
+`--diagnostic-json` replaces a located error line with one UTF-8 JSON object followed by LF on stderr. Success and handled exceptions produce no error record. The shell preserves earlier stdout, the process exit status and the order of any following `--stats` record. Usage errors, file-open failures and other failures without a source position retain the `npkjs:` prefix. A failed write exits 3.
 
 | Field | Meaning |
 | --- | --- |
@@ -45,15 +45,34 @@ A guest's explicit exit code supersedes normal completion. Keep test results on 
 
 [Function names](../src/driver/diagnostics.npk) come from the decoded declaration or expression identifier. An identifier longer than 128 source bytes displays as `<long name>`. Other labels are `<script>`, `<generated>`, `<anonymous>` and `<arrow>`. The top span is the failing token. Each caller points to the opening parenthesis of its call. A rethrown runtime error preserves its creation sites, while throwing a caught primitive starts a fresh trace. No guest method runs to obtain a name or message.
 
+## Execution traces
+
+`--trace N` accepts a decimal integer from 0 through 65,536. It records the first N instructions that begin execution. A rejected dispatch charge has no record. A paid instruction that later fails still has one. A full buffer stops recording steps while the VM continues counting. Syntax checks and failures before dispatch produce no trace.
+
+The [writer](../src/driver/trace_output.npk) emits one JSON object per line on stderr after any diagnostic and before `--stats`. The summary appears even with `--trace 0`. A failed write exits 3. For machine-readable errors too, use `--diagnostic-json`. Tracing records positions and control decisions without inspecting guest values.
+
+| Step fields | Meaning |
+| --- | --- |
+| `trace`, `source`, `pc` | `"step"`, the positive source ID and the zero-based instruction index within that source. The shell starts at ID 1. A failed guest parse can consume an ID without producing any steps. |
+| `op`, `operand` | [Opcode name](../src/code/chunk.npk) and signed instruction operand. A jump operand names its static destination. A `Resume` operand identifies the finalizer scope. Its saved transfer supplies the destination. |
+| `depth`, `offset`, `end` | Number of suspended callers on entry, then the half-open source span in bytes for the entry script or UTF-16 units for generated sources. |
+| `next`, `taken`, `height`, `targets` | For a completed branch, the actual successor PC, branch decision and outgoing operand and reference depths relative to this frame. A transfer can visit cleanup before reaching its static destination. |
+| `flow` | `Catch`, `Finally` and `Resume` report the received or restored completion as `normal`, `throw`, `return` or `transfer`. |
+| `originSource`, `originPc` | For abrupt handler flow, the instruction that initiated it. The diagnostic can point inside a string that failed to compile. |
+| `tail` | Present and true only on a call that actually replaced its frame. |
+
+The last trace object has `trace` set to `"summary"`. It counts paid `instructions`, completed `branches` (including fallthrough decisions and each transfer through cleanup) and `handlers` (entries into catch or finally). A normal resume contributes no branch. The final `completion` is `normal`, `throw`, `limit`, `unsupported`, `io` or `internal`. The `truncated` flag means one or more steps were omitted. An exactly full trace is complete.
+
 ## Resource limits
 
-Before `-e`, `-p`, `--check`, `--`, a filename or `-`, the [driver](../src/driver/cli.npk) accepts the following options in any order. Each can appear once. For either numeric limit supply a separate argument of ASCII decimal digits between 0 and 9,223,372,036,854,775,807 inclusive. Missing arguments, duplicates, signs, separators and overflow are usage errors. A limit-looking token after the input selector is handled by that selector or left as a script argument.
+Before `-e`, `-p`, `--check`, `--`, a filename or `-`, the [driver](../src/driver/cli.npk) accepts the following options in any order. Each can appear once. For the heap and work limits supply a separate argument of ASCII decimal digits between 0 and 9,223,372,036,854,775,807 inclusive. Missing arguments, duplicates, signs, separators and overflow are usage errors. A limit-looking token after the input selector is handled by that selector or left as a script argument.
 
 | Option | Effect |
 | --- | --- |
 | `--heap-bytes N` | Set the guest storage budget, default 67,108,864 bytes. A value below the initial footprint gives a located limit error before lowering. |
 | `--work-limit N` | Set the cumulative [work allowance](engine.md#work-accounting), default 67,108,864 units. The first unaffordable charge stops the run. |
 | `--diagnostic-json` | Report [located failures](#structured-diagnostics) as JSON. |
+| `--trace N` | Retain up to N [instruction records](#execution-traces) and report totals. |
 | `--stats` | Append one JSON line to stderr after diagnostics for a loaded input. No extra stdout. |
 | `--gc-stress` | Collect before every logical guest reservation. Omit the usual post-instruction threshold collection and the redundant retry. Verify the heap at teardown. |
 

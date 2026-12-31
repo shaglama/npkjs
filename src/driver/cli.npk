@@ -16,13 +16,14 @@ pub struct:Input = {
     int64:heap_bytes;
     int64:work_limit;
     bool:json;
+    int64:trace_limit;
     bool:stats;
     bool:stress;
 };
 
 pub func:new_input = Input() never fails {
     pass Input{ mode: Mode.Run, label: "", body: "", ready: false,
-        heap_bytes: DEFAULT_HEAP_BYTES, work_limit: DEFAULT_WORK_LIMIT, json: false, stats: false, stress: false };
+        heap_bytes: DEFAULT_HEAP_BYTES, work_limit: DEFAULT_WORK_LIMIT, json: false, trace_limit: -1i64, stats: false, stress: false };
 };
 
 func:usage_error = int32() never fails {
@@ -53,7 +54,14 @@ pub func:read_args = int32(cstring[]:argv, Input->:input) never fails {
     while (i < argv.len) decreases argv.len - i {
         string:option = raw arg_text(argv[i]);
         bool:heap = string_equals(option, "--heap-bytes");
-        if (heap || string_equals(option, "--work-limit")) {
+        if (string_equals(option, "--trace")) {
+            if (input.trace_limit >= 0i64) { pass raw report(USAGE, "duplicate --trace"); }
+            i += 1i64;
+            if (i < argv.len) { input.trace_limit = raw amount(argv[i]); }
+            if (input.trace_limit < 0i64 || input.trace_limit > MAX_TRACE_STEPS) {
+                pass raw report(USAGE, "--trace expects an integer from 0 to " + int_to_string(MAX_TRACE_STEPS));
+            }
+        } else if (heap || string_equals(option, "--work-limit")) {
             if (is (heap) : heap_set : work_set) { pass raw report(USAGE, "duplicate " + option); }
             i += 1i64;
             int64:n = -1i64;
@@ -82,6 +90,7 @@ pub func:read_args = int32(cstring[]:argv, Input->:input) never fails {
                 + "  --heap-bytes N  Limit guest heap bytes (default " + int_to_string(DEFAULT_HEAP_BYTES) + ")\n"
                 + "  --work-limit N  Limit total work units (default " + int_to_string(DEFAULT_WORK_LIMIT) + ")\n"
                 + "  --diagnostic-json  Write a located error and its stack to stderr as JSON\n"
+                + "  --trace N       Write up to N instruction records and a summary to stderr as JSON lines\n"
                 + "  --stats         Write JSON counters to stderr\n"
                 + "  --gc-stress     Collect before every guest reservation\n"
                 + "  -e SOURCE     Run a script\n  -p SOURCE     Print the result\n"

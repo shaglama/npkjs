@@ -1,0 +1,62 @@
+mod:trace_output;
+
+use "../../.tools/npk/lib/nio.npk".*;
+use "../contracts.npk".*;
+use "../code/chunk.npk".*;
+use "../vm/completion.npk".*;
+use "../vm/trace.npk".*;
+use "./io.npk".*;
+
+func:flow_name = string(CompletionKind:kind) never fails {
+    pick (kind) {
+        (CompletionKind.Normal) { pass "normal"; },
+        (CompletionKind.Return) { pass "return"; },
+        (CompletionKind.Throw) { pass "throw"; },
+        (CompletionKind.Transfer) { pass "transfer"; }
+    }
+};
+
+func:outcome = string(int32:status) never fails {
+    if (status == OK) { pass "normal"; }
+    if (status == UNCAUGHT) { pass "throw"; }
+    if (status == LIMIT_ERROR) { pass "limit"; }
+    if (status == UNSUPPORTED) { pass "unsupported"; }
+    if (status == IO_ERROR) { pass "io"; }
+    pass "internal";
+};
+
+// Each line contains only fixed names and bounded scalars. No guest
+// string, property read, source lookup or VM handle survives teardown.
+func:step_line = string(TraceStep:s) never fails {
+    Instruction:ins = s.ins;
+    string:line = "{\"trace\":\"step\",\"source\":" + int_to_string(s.source => int64)
+        + ",\"pc\":" + int_to_string(s.pc) + ",\"op\":\"" + (raw opcode_name(ins.op))
+        + "\",\"operand\":" + int_to_string(ins.operand) + ",\"depth\":" + int_to_string(s.depth)
+        + ",\"offset\":" + int_to_string(ins.lo) + ",\"end\":" + int_to_string(ins.hi);
+    if (ins.op == Op.Catch || ins.op == Op.Finally || ins.op == Op.Resume) {
+        line = line + ",\"flow\":\"" + (raw flow_name(s.flow)) + "\"";
+        if (s.flow != CompletionKind.Normal) {
+            line = line + ",\"originSource\":" + int_to_string(s.origin_source => int64)
+                + ",\"originPc\":" + int_to_string(s.origin);
+        }
+    }
+    if (s.next >= 0i64) {
+        line = line + ",\"next\":" + int_to_string(s.next)
+            + ",\"taken\":" + (is (s.taken) : "true" : "false")
+            + ",\"height\":" + int_to_string(s.height) + ",\"targets\":" + int_to_string(s.targets);
+    }
+    if (s.tail) { line = line + ",\"tail\":true"; }
+    pass line + "}\n";
+};
+
+pub func:write_trace = bool(ExecutionTrace->:t, int32:status) never fails {
+    fd:sink = raw nio_stderr_fd();
+    for (int64:i in 0i64...t.steps.count) {
+        if (!(raw send_text(sink, raw step_line(t.steps[i])))) { pass false; }
+    }
+    string:line = "{\"trace\":\"summary\",\"instructions\":" + int_to_string(t.instructions)
+        + ",\"branches\":" + int_to_string(t.branches) + ",\"handlers\":" + int_to_string(t.handlers)
+        + ",\"completion\":\"" + (raw outcome(status)) + "\",\"truncated\":"
+        + (is (t.truncated) : "true" : "false") + "}\n";
+    pass raw send_text(sink, line);
+};
