@@ -10,6 +10,7 @@ use "../../src/heap/slots.npk".*;
 use "../../src/heap/verify.npk".*;
 use "../../src/heap/collect.npk".*;
 use "../../src/vm/run.npk".*;
+use "../../src/vm/roots.npk".*;
 
 // Even a function which never runs must have well-nested ranges and
 // exactly one exception value at every catch, with no saved references.

@@ -20,7 +20,7 @@ use "./environment.npk".*;
 #[derive(Copy)]
 pub struct:GlobalSlot = {
     int64:code_index; int64:binding; Value:cell;
-    bool:declared; bool:lexical;
+    bool:restricted; bool:lexical;
     int64:source; Token:token; int64:hash; int64:next;
 };
 
@@ -63,7 +63,7 @@ pub func:session_slot = GlobalSlot?(GlobalTable->:g, int64:code_index, int64:slo
     pass g.slots[i];
 };
 
-func:find_global = int64(GlobalTable->:g, List<Source>->:sources, string:w, int64:hash, Work->:meter) never fails {
+pub func:find_global = int64(GlobalTable->:g, List<Source>->:sources, string:w, int64:hash, Work->:meter) never fails {
     if (g.heads.count == 0i64) { pass -1i64; }
     int64:i = g.heads[hash % g.heads.count];
     while (i >= 0i64) decreases i {
@@ -95,6 +95,15 @@ func:insert = NIL(GlobalTable->:g, GlobalSlot:entry) never fails {
     g.heads[k] = g.slots.count;
     drop list_push(@g.slots, entry);
     pass NIL;
+};
+
+// A new name from non-strict eval or a sloppy write is configurable.
+// A later script lexical may shadow it. Callers check for an existing
+// entry first and pin the captured cell before publishing its name.
+pub func:publish_eval_global = NIL(GlobalTable->:g, int64:code_index, int64:source, int64:id,
+    Token:token, int64:hash, Value:cell) never fails {
+    pass raw insert(g, GlobalSlot{ code_index: code_index, binding: id, cell: cell, restricted: false,
+        lexical: false, source: source, token: token, hash: hash, next: -1i64 });
 };
 
 #[derive(Copy)]
@@ -132,13 +141,17 @@ pub func:link_script = NIL(Heap->:h, Dispatch->:code, int64:code_index, GlobalTa
             int64:prior = raw find_global(g, sources, w, hash, @h.work);
             if (h.work.denied) { pass raw diagnose(d, LIMIT_ERROR, b.token.lo, "work limit exceeded"); }
             bool:lexical = record == SCRIPT_SCOPE;
-            if (prior >= 0i64 && b.declared && (g.slots[prior].lexical || (lexical && g.slots[prior].declared))) {
+            if (prior >= 0i64 && b.declared && (g.slots[prior].lexical || (lexical && g.slots[prior].restricted))) {
                 pass raw uncaught(d, GuestError.Syntax, b.token.lo, "conflicting global declaration");
             }
             Value:cell = raw context_link(h, ctx, b.cell + 1i64);
             if (cell.kind != ValueKind.Captured) { pass raw diagnose(d, INTERNAL, b.token.lo, "invalid global cell"); }
             if (prior < 0i64 || lexical) { drop list_push(@pins, cell); }
-            GlobalSlot:entry = GlobalSlot{ code_index: code_index, binding: binding, cell: cell, declared: b.declared,
+            // Script functions and newly created var properties are
+            // non-configurable. A var for eval, Function or globalThis
+            // reuses a configurable intrinsic even on the first entry.
+            bool:restricted = b.kind == BindingKind.Function || (b.kind == BindingKind.Var && !b.eval_name);
+            GlobalSlot:entry = GlobalSlot{ code_index: code_index, binding: binding, cell: cell, restricted: restricted,
                 lexical: lexical, source: source, token: b.token, hash: hash, next: -1i64 };
             drop list_push(@changes, Change{ entry: entry, prior: prior });
         }
@@ -159,7 +172,7 @@ pub func:link_script = NIL(Heap->:h, Dispatch->:code, int64:code_index, GlobalTa
         if (index < 0i64) {
             index = g.slots.count;
             drop insert(g, entry);
-        } else if (entry.declared) {
+        } else if (b.declared) {
             GlobalSlot:prior = g.slots[index];
             // A lexical has a fresh cell for Init and shadows the
             // existing property without writing to that property.
@@ -171,6 +184,10 @@ pub func:link_script = NIL(Heap->:h, Dispatch->:code, int64:code_index, GlobalTa
                     int64:from = raw slot_index(h, entry.cell.handle, ValueKind.Captured);
                     Value:v = raw field_at(h.cells[from].fields, 0i64);
                     h.cells[dest].fields = Fields.Captured(v);
+                } else {
+                    // Redeclaring an existing property with var keeps
+                    // its attributes, including configurability.
+                    entry.restricted = prior.restricted;
                 }
                 entry.cell = prior.cell;
             }

@@ -142,7 +142,15 @@ build/O2/sessionprobe 'var x=40;let y=2;function sum(){return x+y}' 'sum()' 'var
 # 42
 ```
 
-Each session owns its heap and globals. The probe reports numbers, undefined and exception categories. The session API currently refuses string compilation and the shell's special `console.log` syntax. Regular `npkjs` invocations still run one script each.
+Each session owns its heap and globals. The native `execute_script` entry point declines string compilation. Hosts can use `execute_script_with_compilation` to enable `eval` and `Function` for a single entry. The probe opts in for each script. Here the first script defines a function that uses a global introduced by the second.
+
+```sh
+build/O2/sessionprobe 'let x=40; function read(){return eval("x+later")} 0' 'var later=2; read()'
+# 0
+# 42
+```
+
+The probe reports numbers, undefined and exception categories. Sessions do not provide the shell's special `console.log` syntax. Regular `npkjs` invocations still run one script each.
 
 A function created by direct [eval](roadmap/runtime.md#eval-calls) can keep using a local variable after its caller returns. The [sequences demo](examples/sequences.js) compiles two recurrence formulas. Each returned function remembers its own pair of numbers, so you can alternate calls to produce Fibonacci and Pell numbers.
 
@@ -310,7 +318,7 @@ The [allocation tests](tests/unit/allocation.npk) force collection before every 
 
 Run `python3 -B tests/unit/bigint_model.py` for an optional [comparison with Python integers](tests/unit/bigint_model.py). It checks both builds on 15,667 cases, including signed division, shifts, powers, bitwise operations, width truncation and output in bases 2 through 36.
 
-For an optional [session comparison](tests/cli/session_matrix.py) with a local Node.js, run `python3 -B tests/cli/session_matrix.py`. It checks 640 sequences of seven scripts on each build, with collection between scripts and before guest reservations.
+For an optional [session comparison](tests/cli/session_matrix.py) with a local Node.js that supports `vm.constants.DONT_CONTEXTIFY`, run `python3 -B tests/cli/session_matrix.py`. It checks 1,216 sequences of seven scripts on each build, with collection between scripts and before guest reservations.
 
 The [trace model](tests/cli/trace_model.py) independently evaluates 1,200 generated programs in the CLI suite. It checks each result or throw, every branch decision and the order of handler entries and resumptions. To replay a seed, run `python3 -B tests/cli/trace_model.py build/O2/npkjs 411000`. See [trace verification](roadmap/verification.md#execution-traces) for the failure files.
 

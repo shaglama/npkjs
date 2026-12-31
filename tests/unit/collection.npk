@@ -11,6 +11,7 @@ use "../../src/syntax/parse.npk".*;
 use "../../src/code/chunk.npk".*;
 use "../../src/code/lower.npk".*;
 use "../../src/vm/run.npk".*;
+use "../../src/vm/roots.npk".*;
 
 func:atom = Value(Heap->:h, string:s) never fails {
     HeapHandle:ref = (raw intern_utf8(h, NO_ROOTS, s)) ??! Unreachable;

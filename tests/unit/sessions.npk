@@ -88,7 +88,7 @@ func:redeclarations = int32(bool:stress) never fails {
     }
     if (!(raw number(@s, "globalThis=10;eval=11;Function=21;0", 0.0f64))
         || !(raw number(@s, "var globalThis,eval,Function; this===root?globalThis+eval+Function:0", 42.0f64))
-        || !(raw reject(@s, "let globalThis=3", GuestError.Syntax))) { pass 19i32; }
+        || !(raw number(@s, "let globalThis=3;this===root?globalThis:0", 3.0f64))) { pass 19i32; }
     if (!(raw reject(@s, "'use strict';notYet=1", GuestError.Reference))
         || !(raw number(@s, "var notYet; notYet===undefined?1:0", 1.0f64))
         || !(raw reject(@s, "let notYet", GuestError.Syntax))) { pass 20i32; }
@@ -129,51 +129,67 @@ func:abrupt = int32(bool:stress) never fails {
     pass 0i32;
 };
 
+func:dynamic_number = bool(Session->:s, string:source, flt64:expected) never fails {
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute_script_with_compilation(s, "caller.js", source, @d);
+    pass d.code == OK && v.kind == ValueKind.Number && v.number == expected && raw between(s);
+};
+
 // Measure the second declaration pass, then deny each reservation and
 // work charge. Before dispatch the old function must remain intact. Once
 // evaluation begins, all declarations have already been installed.
-func:retry = int32(bool:stress, int64:budget, int64:refusal, int64->:cost, int64->:requests) never fails {
+func:retry = int32(bool:stress, bool:dynamic, int64:budget, int64:refusal,
+    int64->:cost, int64->:requests) never fails {
     Session:s = raw fresh(stress);
-    if (!(raw number(@s, "function f(){return 1} function read(){return f()} 0", 0.0f64))) { pass 31i32; }
+    string:setup = "function f(){return 1} function read(){return f()} 0";
+    if (dynamic) { setup = "var caller=eval;" + setup; }
+    if (!(raw number(@s, setup, 0.0f64))) { pass 31i32; }
+    int64:before = s.globals.slots.count;
+    int64:after = before + (is (dynamic) : 8i64 : 9i64);
     int64:start = s.program.heap.alloc.requests;
     s.program.heap.work = raw new_work(budget);
     if (refusal > 0i64) { s.program.heap.alloc.fail_at = start + refusal; }
-    string:source = "function f(){return 42} var a,b,c,d,e,g,h,i;let check=1;read()";
+    string:decls = "function f(){return 42} var a,b,c,d,e,g,h,i;";
+    string:source = is (dynamic) : "caller('" + decls + "');read()" : decls + "let check=1;read()";
     Diagnostic:d = raw no_error();
-    Value:v = raw execute_script(@s, "next.js", source, @d);
+    Value:v = raw execute_script_with_compilation(@s, "next.js", source, @d);
     if ((<-cost) == 0i64) {
-        if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64) { pass 32i32; }
+        if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64
+            || s.globals.slots.count != after) { pass 32i32; }
         <-cost = s.program.heap.work.used;
         <-requests = s.program.heap.alloc.requests - start;
     } else {
         if (d.code != LIMIT_ERROR || v.kind != ValueKind.Empty || !(raw between(@s))) { pass 33i32; }
         if (refusal > 0i64 && s.program.heap.alloc.requests != start + refusal) { pass 34i32; }
         if (refusal == 0i64 && !s.program.heap.work.denied) { pass 35i32; }
-        if (s.globals.slots.count != 2i64 && s.globals.slots.count != 11i64) { pass 40i32; }
-        bool:entered = s.globals.slots.count == 11i64;
-        if (!entered && s.program.heap.work.instructions > 0i64) { pass 41i32; }
+        if (s.globals.slots.count != before && s.globals.slots.count != after) { pass 40i32; }
+        bool:entered = s.globals.slots.count == after;
+        if (!dynamic && !entered && s.program.heap.work.instructions > 0i64) { pass 41i32; }
         s.program.heap.alloc.fail_at = 0i64;
         s.program.heap.work = raw new_work(DEFAULT_WORK_LIMIT);
         if (entered) {
-            if (!(raw number(@s, "read()", 42.0f64)) || !(raw reject(@s, "let a", GuestError.Syntax))) { pass 36i32; }
-        } else if (!(raw number(@s, "read()", 1.0f64)) || !(raw number(@s, source, 42.0f64))) { pass 37i32; }
+            if (!(raw number(@s, "read()", 42.0f64))) { pass 36i32; }
+            if (dynamic) {
+                if (!(raw number(@s, "let a=2; a", 2.0f64))) { pass 69i32; }
+            } else if (!(raw reject(@s, "let a", GuestError.Syntax))) { pass 36i32; }
+        } else if (!(raw number(@s, "read()", 1.0f64)) || !(raw dynamic_number(@s, source, 42.0f64))) { pass 37i32; }
     }
     if (!(raw finish(@s))) { pass 38i32; }
     pass 0i32;
 };
 
-func:sweep = int32(bool:stress) never fails {
+func:sweep = int32(bool:stress, bool:dynamic) never fails {
     int64:cost = 0i64;
     int64:requests = 0i64;
-    int32:r = raw retry(stress, DEFAULT_WORK_LIMIT, 0i64, @cost, @requests);
+    int32:r = raw retry(stress, dynamic, DEFAULT_WORK_LIMIT, 0i64, @cost, @requests);
     if (r != 0i32) { pass r; }
     if (cost < 20i64 || requests < 10i64) { pass 39i32; }
     for (int64:i in 0i64...cost) {
-        r = raw retry(stress, i, 0i64, @cost, @requests);
+        r = raw retry(stress, dynamic, i, 0i64, @cost, @requests);
         if (r != 0i32) { pass r; }
     }
     for (int64:i in 1i64...(requests + 1i64)) {
-        r = raw retry(stress, DEFAULT_WORK_LIMIT, i, @cost, @requests);
+        r = raw retry(stress, dynamic, DEFAULT_WORK_LIMIT, i, @cost, @requests);
         if (r != 0i32) { pass r; }
     }
     pass 0i32;
@@ -206,6 +222,87 @@ func:policy = int32(bool:stress) never fails {
     pass 0i32;
 };
 
+// Compilation permission belongs to one entry. Earlier functions use
+// the current grant when they are called by a later script.
+func:compilation = int32(bool:stress) never fails {
+    Session:s = raw fresh(stress);
+    if (!(raw number(@s, "let x=40; function read(){return eval('x+later')} 0", 0.0f64))) { pass 50i32; }
+    if (!(raw dynamic_number(@s, "var later=2;read()", 42.0f64))) { pass 51i32; }
+    Diagnostic:d = raw no_error();
+    discard(raw execute_script(@s, "blocked.js", "read()", @d));
+    if (d.code != UNSUPPORTED || s.program.sources.count != 4i64
+        || !string_equals(d.message, "unsupported direct eval source") || !(raw between(@s))) { pass 52i32; }
+    if (!(raw dynamic_number(@s, "function f(x){return eval('x')+(0,eval)('x')+Function('return x')()} f(7)", 87.0f64))) {
+        pass 53i32;
+    }
+    if (!(raw number(@s, "function local(eval,p){return eval('p+later')} 0", 0.0f64))
+        || !(raw dynamic_number(@s, "local(eval,40)", 42.0f64))) { pass 54i32; }
+    if (!(raw dynamic_number(@s, "const saved=Function('return x+future');0", 0.0f64))
+        || !(raw number(@s, "let future=2;saved()", 42.0f64))) { pass 55i32; }
+    if (!(raw finish(@s))) { pass 56i32; }
+    pass 0i32;
+};
+
+func:generated_globals = int32(bool:stress) never fails {
+    Session:s = raw fresh(stress);
+    Session:t = raw fresh(stress);
+    if (!(raw number(@s, "let x=40; var y=2; const indirect=eval, F=Function;0", 0.0f64))) { pass 57i32; }
+    // A conflict anywhere in the list blocks publication of all names.
+    Diagnostic:d = raw no_error();
+    discard(raw execute_script_with_compilation(@s, "collision.js",
+        "indirect('var leak;function y(){return 0} var x')", @d));
+    if (d.code != UNCAUGHT || d.guest != GuestError.Syntax || !(raw between(@s))
+        || !(raw number(@s, "let leak=0; x+y", 42.0f64))) { pass 58i32; }
+    // The assignment target was unresolvable before the RHS created it.
+    d = raw no_error();
+    discard(raw execute_script_with_compilation(@s, "strict.js",
+        "eval(\"'use strict';missing=indirect('missing=41')+1\")", @d));
+    if (d.code != UNCAUGHT || d.guest != GuestError.Reference || !(raw number(@s, "missing", 41.0f64))) {
+        pass 59i32;
+    }
+    if (!(raw dynamic_number(@s, "indirect('var a=2;function get(){return x+a}');get()", 42.0f64))
+        || !(raw dynamic_number(@t, "eval('var a=77');typeof get==='undefined' && typeof missing==='undefined'?a:0", 77.0f64))
+        || !(raw number(@s, "var a;get()", 42.0f64))
+        || !(raw number(@s, "let a=3;get()", 43.0f64))) { pass 60i32; }
+    if (!(raw dynamic_number(@s, "eval('function y(){return x}');y()", 40.0f64))
+        || !(raw reject(@s, "let y", GuestError.Syntax))
+        || !(raw number(@s, "function missing(){return 2} missing()", 2.0f64))
+        || !(raw reject(@s, "let missing", GuestError.Syntax))) { pass 61i32; }
+    d = raw no_error();
+    discard(raw execute_script(@s, "denied.js", "F('return x')()", @d));
+    if (d.code != UNSUPPORTED || !(raw between(@s))) { pass 62i32; }
+    d = raw no_error();
+    discard(raw execute_script(@s, "denied.js", "indirect('x=0')", @d));
+    if (d.code != UNSUPPORTED || !(raw number(@s, "x", 40.0f64))) { pass 63i32; }
+    if (!(raw finish(@s)) || !(raw number(@t, "a", 77.0f64)) || !(raw finish(@t))) { pass 64i32; }
+    pass 0i32;
+};
+
+func:generated_scopes = int32(bool:stress) never fails {
+    Session:s = raw fresh(stress);
+    if (!(raw number(@s, "let x=40; function make(p){eval('var v=p');return eval(\"()=>eval('v+x')\")} 0", 0.0f64))
+        || !(raw dynamic_number(@s, "var get=make(2);get()", 42.0f64))
+        || !(raw reject(@s, "v", GuestError.Reference))) { pass 65i32; }
+    if (!(raw dynamic_number(@s, "function size(...a){with(a){return eval('x+length')}} size(1,2)", 42.0f64))
+        || !(raw dynamic_number(@s, "eval(\"'use strict';var x=3;x\")+x", 43.0f64))) { pass 66i32; }
+    // Leave a gap between source and code indices before publishing
+    // names from both kinds of generated code. Grow both registries.
+    for (int64:i in 0i64...16i64) {
+        string:n = int_to_string(i);
+        string:source = "try{eval('let =')}catch(e){} eval('var a" + n + "=" + n
+            + "');Function('b" + n + "=a" + n + "+x')();get()";
+        if (!(raw dynamic_number(@s, source, 42.0f64))) { pass 67i32; }
+    }
+    if (!(raw dynamic_number(@s, "a0+b15+eval('a15+b0')", 110.0f64))) { pass 68i32; }
+    // Only the operand stack keeps the callee alive while the root
+    // table grows for writes absent from every earlier script.
+    string:writes = "eval('(()=>42)(";
+    for (int64:i in 0i64...64i64) { writes = writes + "newName" + int_to_string(i) + "=1,"; }
+    if (!(raw dynamic_number(@s, writes + "0)')", 42.0f64))
+        || !(raw number(@s, "newName0+newName63", 2.0f64)) || !(raw finish(@s))) { pass 70i32; }
+    pass 0i32;
+};
+
 pub func:check_sessions = int32() never fails {
     if ((raw new_session(0i64)) != NIL) { pass 48i32; }
     for (int64:mode in 0i64...2i64) {
@@ -222,7 +319,15 @@ pub func:check_sessions = int32() never fails {
         if (r != 0i32) { pass r; }
         r = raw policy(stress);
         if (r != 0i32) { pass r; }
-        r = raw sweep(stress);
+        r = raw compilation(stress);
+        if (r != 0i32) { pass r; }
+        r = raw generated_globals(stress);
+        if (r != 0i32) { pass r; }
+        r = raw generated_scopes(stress);
+        if (r != 0i32) { pass r; }
+        r = raw sweep(stress, false);
+        if (r != 0i32) { pass r; }
+        r = raw sweep(stress, true);
         if (r != 0i32) { pass r; }
     }
     pass 0i32;

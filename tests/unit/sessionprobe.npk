@@ -16,7 +16,7 @@ func:probe = int32(Session->:s, cstring[]:argv) never fails {
     for (int64:i in 1i64...argv.len) {
         string:text = string_from_bytes(argv[i].ptr, argv[i].len);
         Diagnostic:d = raw no_error();
-        Value:v = raw execute_script(s, int_to_string(i) + ".js", text, @d);
+        Value:v = raw execute_script_with_compilation(s, int_to_string(i) + ".js", text, @d);
         string:line = "undefined";
         if (d.code == UNCAUGHT) { line = raw guest_category(d.guest); }
         else if (d.code != OK) { pass raw report(d.code, d.message); }
