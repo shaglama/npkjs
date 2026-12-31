@@ -41,8 +41,6 @@ pub func:ordinary_function = int64(Script->:p, string:s, int64:depth, bool:decla
         if (!(raw binding_name(p, s, false))) { pass -1i64; }
         id = raw statement_node(p, Stmt.Binding, name, -1i64, -1i64, -1i64);
     }
-    int64:params = raw parameters(p, s);
-    if (p.diag.code != OK) { pass -1i64; }
     bool:inherited = p.strict;
     Control:local = raw context(p, true);
     // A deferred shorthand error in a surrounding assignment pattern
@@ -52,6 +50,14 @@ pub func:ordinary_function = int64(Script->:p, string:s, int64:depth, bool:decla
         drop diagnose(@pending, p.cover.code, p.cover.offset, p.cover.message);
         p.cover = raw no_error();
     }
+    // A default may contain another function before we reach the
+    // block. Carry the nesting budget through that path as well.
+    int64:saved = p.statement_depth;
+    p.statement_depth = depth + 1i64;
+    int64:params = raw parameters(p, s);
+    p.statement_depth = saved;
+    if (p.diag.code != OK) { pass -1i64; }
+    local.non_simple = raw has_defaults(p, params);
     int64:body = raw block(p, s, local, depth, true, after);
     p.cover = move(pending);
     if (p.diag.code == OK && p.strict) { drop strict_signature(p, s, name, params); }
@@ -284,13 +290,18 @@ func:parse_statement = int64(Script->:p, string:s, Control:ctx, int64:depth, boo
     pass raw statement_node(p, Stmt.Expression, t, value, -1i64, -1i64);
 };
 
-func:directive = bool(Script->:p, string:s, Statement:stmt) never fails {
+func:directive = bool(Script->:p, string:s, Statement:stmt, bool:non_simple) never fails {
     if (stmt.kind != Stmt.Expression || stmt.token.kind != Kind.Quoted) { pass false; }
     Node:n = p.nodes[stmt.a];
     if (n.kind != Expr.Text || n.token.lo != stmt.token.lo) { pass false; }
     if (!n.token.escaped && n.token.hi - n.token.lo == 12i64) {
         string:text = string_slice(s, n.token.lo + 1i64, n.token.hi - 1i64) ?| "";
-        if (string_equals(text, "use strict")) { p.strict = true; }
+        if (string_equals(text, "use strict")) {
+            if (non_simple) {
+                drop diagnose(@p.diag, SYNTAX, n.token.lo, "strict directive with non-simple parameters");
+            }
+            p.strict = true;
+        }
     }
     pass true;
 };
@@ -307,7 +318,7 @@ func:statement_list = int64(Script->:p, string:s, Control:ctx, int64:depth,
         int64:id = raw statement(p, s, ctx, depth, true);
         if (p.diag.code != OK) { pass -1i64; }
         drop append_stmt(p, @body, id);
-        if (prologue) { prologue = raw directive(p, s, p.statements[id]); }
+        if (prologue) { prologue = raw directive(p, s, p.statements[id], ctx.non_simple); }
     }
     // A strict enclosing body checks its own full range, including children.
     if (p.diag.code == OK && !inherited && p.strict) { drop strict_body(p, s, start); }

@@ -687,3 +687,42 @@ for _ in range(640):
                  f"return function update(n){{return {update}}}}} let a=make({start}), b=make(4);"
                  + "".join(f"console.log({action}({arg}));" for action in actions) + "read()")
 compare_effects("call", calls)
+
+# A strict directive in a function with defaults is illegal even when
+# the function would already inherit strictness. Bare strings after the
+# prologue and escaped spellings do not introduce a strict directive.
+default_signatures = set()
+for outer in ("", "'use strict';"):
+    for formals in ("x=1", "x=1,x", r"x,\u0078=2", "x,x,y=1", "x=1,y=x,", "x=", "x=(1,2)",
+                    "x=eval", "eval=1", "arguments=1", "x=function(y=2){return y}", "x='k' in obj"):
+        for body in ("", "let x", "var x", "function x(){}", "return x", "'use strict'", "'other';'use strict'",
+                     r"'use\x20strict'", "0;'use strict'", "('use strict')"):
+            for start in ("function f", "let f=function"):
+                default_signatures.add(f"{outer}{start}({formals}){{{body}}}")
+compare_syntax("default parameter", default_signatures)
+
+# Parameter and body closures must keep their own lexical chains even
+# when both escape. Compare side effects, throws and final values.
+default_calls = []
+for prefix in ("", "'use strict';"):
+    for init in ("1", "x", "typeof x", "x+1", "y", "typeof y", "(console.log(3),7)", "z"):
+        for later in ("a", "++a", "x", "typeof z", "y", "console.log(4)"):
+            for args in ("", "undefined,2", "null", "0,3", "console.log(1),console.log(2)"):
+                default_calls.append(prefix + f"let x=9,y=5;function f(a={init},y={later}){{"
+                                     "var x=1,z=2;console.log(a);return y}f(" + args + ")")
+for decl in ("", "var a;", "var a=8;", "if(false){var a}", "function a(){return 4}"):
+    for change in ("", "a=7;", "a=null;", "a=read();"):
+        for args in ("", "0", "5", "undefined", "null", "2n"):
+            default_calls.append("let after;function f(a=3,read=function(){return ++a}){"
+                                 + decl + change + "after=function(){return typeof a==='function'?a():a};"
+                                 "return read}let r=f(" + args + ");console.log(after());console.log(r());after()")
+default_rng = random.Random(406)
+for _ in range(400):
+    init = default_rng.choice(("1", "x", "inner(1)", "console.log(3)", "y", "typeof b", "a"))
+    later = default_rng.choice(("a", "a+1", "++a", "inner(a)", "console.log(a)", "b", "read()"))
+    args = default_rng.choice(("", "0", "undefined", "null,5", "console.log(1),console.log(2)", "'x'", "10n"))
+    body = default_rng.choice(("var a;", "var x=2;", "var b=3;", "a=b;", "let y=b;", ""))
+    default_calls.append("let x=4,y=9;function inner(v,z=v+1){return z}"
+                         f"function f(a={init},b={later},read=function(){{return a}}){{{body}"
+                         "console.log(a);console.log(b);return read}f(" + args + ")()")
+compare_effects("default parameter", default_calls)

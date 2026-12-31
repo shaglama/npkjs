@@ -23,6 +23,7 @@ use "../value/print_number.npk".*;
 #[derive(Copy)]
 struct:Frame = {
     int64:resume;
+    int64:callee;
     int64:base;
     int64:targets;
     int64:records;
@@ -226,7 +227,8 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
                 discard(raw list_pop(@vm.operands));
             } else if (op != Op.Jump && op != Op.Go) {
                 Value:v = vm.operands[vm.operands.count - 1i64];
-                if (op == Op.Coalesce || op == Op.CoalesceAssign) {
+                if (op == Op.IfDefined) { taken = v.kind != ValueKind.Undefined; }
+                else if (op == Op.Coalesce || op == Op.CoalesceAssign) {
                     taken = v.kind != ValueKind.Null && v.kind != ValueKind.Undefined;
                 } else {
                     RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
@@ -259,10 +261,18 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
             continue;
         }
         if (op == Op.Mark || op == Op.Clause) { continue; }
+        if (op == Op.Argument) {
+            // During parameter evaluation the entire argument list is
+            // below this frame's base, including later actuals.
+            int64:slot = frames[frames.count - 1i64].callee + 1i64 + c.plan.bindings[ins.operand].argument;
+            Value:actual = is (slot < base) : vm.operands[slot] : UNDEFINED;
+            drop list_push(@vm.operands, actual);
+            continue;
+        }
         if (op == Op.Return) {
             Frame:caller = raw list_pop(@frames);
             Value:returned = raw list_pop(@vm.operands);
-            if (vm.operands.count != base + 1i64 || targets.count != caller.targets) {
+            if (base != caller.callee || vm.operands.count != base + 1i64 || targets.count != caller.targets) {
                 drop diagnose(d, INTERNAL, ins.lo, "invalid return state");
                 pass EMPTY_COMPLETION;
             }
@@ -332,22 +342,25 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
             }
             int64:body = (fn ??! Unreachable).body;
             int64:records = h.records.count;
+            bool:split = false;
             ValueStatus:status;
             {
                 RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                     operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
                 status = raw enter_closure(h, views, @c.plan, callee);
                 if (status == ValueStatus.Ok) {
-                    status = raw instantiate(h, views, @c.plan, c.plan.scopes[body].variable, ins.operand);
+                    int64:vars = c.plan.scopes[body].variable;
+                    split = c.plan.scopes[vars].kind == RecordKind.Variables;
+                    if (!split) { status = raw instantiate(h, views, @c.plan, vars, ins.operand); }
                 }
             }
             if (status != ValueStatus.Ok) {
                 drop failure(h, d, ins, status);
                 pass EMPTY_COMPLETION;
             }
-            drop list_push(@frames, Frame{ resume: pc, base: base, targets: targets.count, records: records });
-            while (vm.operands.count > slot) decreases vm.operands.count { discard(raw list_pop(@vm.operands)); }
-            base = slot;
+            drop list_push(@frames, Frame{ resume: pc, callee: slot, base: base, targets: targets.count, records: records });
+            if (!split) { drop list_truncate(@vm.operands, slot); }
+            base = vm.operands.count;
             pc = c.bodies[body].pc;
         } else if (op == Op.Closure) {
             ValueResult:r;
@@ -361,12 +374,24 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
                 pass EMPTY_COMPLETION;
             }
             drop list_push(@vm.operands, r.value);
-        } else if (op == Op.Enter || op == Op.EnterSwitch || op == Op.NextIteration) {
+        } else if (op == Op.Enter || op == Op.EnterSwitch || op == Op.NextIteration || op == Op.StartBody) {
+            if (op == Op.StartBody) {
+                // Parameters have taken ownership of their values. Drop
+                // the actuals before reserving body records and closures.
+                base = frames[frames.count - 1i64].callee;
+                drop list_truncate(@vm.operands, base + 1i64);
+                vm.operands[base] = UNDEFINED;
+            }
             RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                 operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
             ValueStatus:status;
             if (op == Op.NextIteration) { status = raw next_iteration(h, views, @c.plan, ins.operand); }
-            else {
+            else if (op == Op.StartBody) {
+                status = raw enter_body(h, views, @c.plan, ins.operand);
+                if (status == ValueStatus.Ok) {
+                    status = raw instantiate(h, views, @c.plan, c.plan.scopes[ins.operand].variable, 0i64);
+                }
+            } else {
                 status = raw enter_record(h, views, @c.plan, ins.operand);
                 if (status == ValueStatus.Ok) { status = raw instantiate(h, views, @c.plan, ins.operand, 0i64); }
             }

@@ -42,7 +42,7 @@ def check_functions(check, fail):
     ):
         fail(prefix + suffix, len(prefix) + 1, reason)
     fail("x = function*(){}", 5, "unsupported generator", 4, "Unsupported")
-    fail("x = function(a=1){}", 15, "unsupported parameter default", 4, "Unsupported")
+    fail("x = function(a=1,a){}", 18, "duplicate binding")
     # Check all scopes before executing any preceding effects.
     for prefix in ("let f = function(){", "function f(){", "if(false) {function f(){"):
         source = "console.log(1); " + prefix + "debugger}" + ("}" if prefix.startswith("if") else "")

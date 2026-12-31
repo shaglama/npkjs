@@ -140,6 +140,14 @@ pub func:statement_node = int64(Script->:p, Stmt:kind, Token:t, int64:a, int64:b
 
 pub struct:Chain = { int64:first; int64:last; };
 
+pub func:has_defaults = bool(Script->:p, int64:id) never fails {
+    while (id >= 0i64) decreases p.statements.count - id {
+        if (p.statements[id].a >= 0i64) { pass true; }
+        id = p.statements[id].next;
+    }
+    pass false;
+};
+
 pub func:new_chain = Chain() never fails {
     pass Chain{ first: -1i64, last: -1i64 };
 };

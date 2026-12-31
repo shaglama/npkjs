@@ -11,7 +11,7 @@ pub fixed int64:UNRESOLVED = -1i64;
 pub fixed int64:DYNAMIC_NAME = -2i64;
 
 #[derive(Copy)]
-pub enum:RecordKind = { GlobalObject; Function; FunctionName; Declarative; Block; With; };
+pub enum:RecordKind = { GlobalObject; Function; Variables; FunctionName; Declarative; Block; With; };
 
 #[derive(Copy)]
 pub enum:BindingKind = {
@@ -51,6 +51,8 @@ pub struct:Binding = {
     int64:declaration;
     int64:function;
     int64:argument;
+    // A body var can take its initial value from a separate parameter.
+    int64:copy_from;
     // Compact cell index within the owner, or -1 for an uncaptured slot.
     int64:cell;
 };
@@ -69,10 +71,39 @@ pub func:new_plan = Plan() never fails {
 pub func:add_layout = int64(Plan->:q, RecordKind:kind, int64:parent, bool:strict) never fails {
     int64:id = q.scopes.count;
     int64:variable = id;
-    if (kind != RecordKind.GlobalObject && kind != RecordKind.Function) { variable = q.scopes[parent].variable; }
+    if (kind != RecordKind.GlobalObject && kind != RecordKind.Function && kind != RecordKind.Variables) {
+        variable = q.scopes[parent].variable;
+    }
     drop list_push(@q.scopes, Layout{ kind: kind, parent: parent, variable: variable, strict: strict,
         outer: -1i64, cells: 0i64, first: -1i64, last: -1i64, count: 0i64 });
     pass id;
+};
+
+// Default expressions run in Function before Variables and its
+// declarative child exist. All three records belong to one activation.
+pub func:separate_vars = bool(Plan->:q, int64:fn) never fails {
+    pass fn > SCRIPT_SCOPE && fn < q.scopes.count - 1i64 && q.scopes[fn].kind == RecordKind.Function
+        && q.scopes[fn + 1i64].kind == RecordKind.Variables;
+};
+
+pub func:activation = int64(Plan->:q, int64:scope) never fails {
+    int64:id = q.scopes[scope].variable;
+    pass is (q.scopes[id].kind == RecordKind.Variables) : q.scopes[id].parent : id;
+};
+
+// Return the closure's entry layout for a validated body or -1 for
+// malformed metadata. Layouts for one activation are contiguous.
+pub func:closure_entry = int64(Plan->:q, int64:body) never fails {
+    if (body <= 2i64 || body >= q.scopes.count) { pass -1i64; }
+    Layout:l = q.scopes[body];
+    if (l.kind != RecordKind.Declarative || l.parent != body - 1i64 || l.variable != l.parent) { pass -1i64; }
+    int64:fn = l.parent;
+    if (q.scopes[fn].kind == RecordKind.Variables) {
+        if (q.scopes[fn].parent != fn - 1i64) { pass -1i64; }
+        fn -= 1i64;
+    }
+    if (fn <= SCRIPT_SCOPE || q.scopes[fn].kind != RecordKind.Function) { pass -1i64; }
+    pass fn;
 };
 
 pub func:append_binding = int64(Plan->:q, Binding:b) never fails {
@@ -126,7 +157,7 @@ pub func:resolve_name = int64(Plan->:q, string:s, int64:start, string:w) never f
 pub func:note_capture = NIL(Plan->:q, int64:scope, int64:id) never fails {
     if (id < 0i64 || q.bindings[id].cell >= 0i64) { pass NIL; }
     int64:owner = q.bindings[id].owner;
-    if (q.scopes[scope].variable == q.scopes[owner].variable) { pass NIL; }
+    if ((raw activation(q, scope)) == (raw activation(q, owner))) { pass NIL; }
     q.bindings[id].cell = q.scopes[owner].cells;
     q.scopes[owner].cells += 1i64;
     pass NIL;

@@ -143,7 +143,7 @@ pub func:resolve_binding = Reference(Heap->:h, Plan->:q, int64:id) never fails {
             i -= 1i64;
             int64:layout = h.records[i].layout;
             if (layout == b.owner) { r.record = i; break; }
-            if (layout == q.scopes[site].variable) { break; }
+            if (layout == (raw activation(q, site))) { break; }
         }
     }
     pass r;
@@ -221,19 +221,8 @@ pub func:write_binding = ValueStatus(Heap->:h, Plan->:q, int64:id, Value:v, bool
     pass raw write_reference(h, q, r, v, initialize);
 };
 
-// The declarative body ID is stable after the syntax arena is dropped.
-// The matching Function layout supplies its formal and variable slots.
-func:function_layout = int64(Plan->:q, int64:body) never fails {
-    if (body <= SCRIPT_SCOPE || body >= q.scopes.count) { pass -1i64; }
-    Layout:l = q.scopes[body];
-    int64:fn = l.variable;
-    if (l.kind != RecordKind.Declarative || l.parent != fn || fn <= SCRIPT_SCOPE || fn >= body
-        || q.scopes[fn].kind != RecordKind.Function) { pass -1i64; }
-    pass fn;
-};
-
 pub func:make_closure = ValueResult(Heap->:h, RootViews:views, Plan->:q, int64:body) never fails {
-    int64:fn = raw function_layout(q, body);
+    int64:fn = raw closure_entry(q, body);
     if (fn < 0i64 || h.records.count == 0i64) { pass INVALID_VALUE; }
     int64:parent = q.scopes[fn].parent;
     if (parent < SCRIPT_SCOPE || parent >= fn) { pass INVALID_VALUE; }
@@ -264,14 +253,16 @@ pub func:enter_closure = ValueStatus(Heap->:h, RootViews:views, Plan->:q, Value:
     Closure?:target = raw closure_of(h, callee);
     if (target == NIL) { pass ValueStatus.TypeError; }
     Closure:f = target ??! Unreachable;
-    int64:fn = raw function_layout(q, f.body);
+    int64:fn = raw closure_entry(q, f.body);
     if (fn < 0i64) { pass ValueStatus.Invalid; }
     RootScope:scope = raw begin_roots(h);
     defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
     Value[1]:args = [callee];
     if (!(raw root_values(h, views, args[0i64...1i64]))) { pass (raw allocation_refusal(h)).status; }
     ValueStatus:r = raw open_record(h, views, q, fn, f.outer);
-    if (r != ValueStatus.Ok) { pass r; }
+    // When initializers run, only the parameters exist. StartBody
+    // enters the body records after the last parameter is bound.
+    if (r != ValueStatus.Ok || raw separate_vars(q, fn)) { pass r; }
     r = raw enter_record(h, views, q, f.body);
     if (r != ValueStatus.Ok && !(raw leave_record(h, fn))) { !!! Unreachable; }
     pass r;
@@ -300,7 +291,14 @@ pub func:instantiate = ValueStatus(Heap->:h, RootViews:views, Plan->:q, int64:id
     int64:slot = q.scopes[id].first;
     while (slot >= 0i64) decreases q.bindings.count - slot {
         Binding:b = q.bindings[slot];
-        if (b.kind == BindingKind.Function) {
+        if (b.copy_from >= 0i64) {
+            // A body var starts with the parameter's current value.
+            // A closure from a default keeps the original binding.
+            ValueResult:r = raw read_binding(h, q, b.copy_from, false);
+            if (r.status != ValueStatus.Ok) { pass r.status; }
+            ValueStatus:status = raw write_binding(h, q, slot, r.value, false);
+            if (status != ValueStatus.Ok) { pass status; }
+        } else if (b.kind == BindingKind.Function) {
             ValueResult:r = raw make_closure(h, views, q, b.function);
             if (r.status != ValueStatus.Ok) { pass r.status; }
             ValueStatus:status = raw write_binding(h, q, slot, r.value, true);

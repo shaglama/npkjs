@@ -45,10 +45,15 @@ func:collect_function = NIL(Script->:p, List<Declared>->:names, int64:id, int64:
         drop record_names(p, names, n.a, owner, BindingKind.FunctionName, id);
     }
     int64:fn = raw add_layout(@p.plan, RecordKind.Function, owner, n.strict);
-    int64:body = raw add_layout(@p.plan, RecordKind.Declarative, fn, n.strict);
+    int64:vars = fn;
+    if (raw has_defaults(p, n.b)) {
+        vars = raw add_layout(@p.plan, RecordKind.Variables, fn, n.strict);
+    }
+    int64:body = raw add_layout(@p.plan, RecordKind.Declarative, vars, n.strict);
     p.statements[id].scope = fn;
     p.statements[n.c].scope = body;
-    drop record_names(p, names, n.b, body, BindingKind.Parameter, -1i64);
+    int64:params = is (vars == fn) : body : fn;
+    drop record_names(p, names, n.b, params, BindingKind.Parameter, -1i64);
     drop collect(p, names, p.statements[n.c].a, body);
     pass NIL;
 };
@@ -136,12 +141,23 @@ func:declare = NIL(Script->:p, string:s, Declared:n) never fails {
     int64:h = raw name_hash(w);
     int64:owner = n.origin;
     int64:target = is (n.lexical) : owner : p.plan.scopes[owner].variable;
+    bool:distinct = n.kind == BindingKind.Parameter && raw separate_vars(@p.plan, target);
+    if (distinct) {
+        // Parameter resolution starts outside the body. The body's own
+        // lexical declarations must still be disjoint from the formals.
+        int64:body = target + 2i64;
+        int64:key = raw binding_bucket(@p.plan, s, body, w, h);
+        int64:conflict = p.plan.index[key];
+        if (conflict >= 0i64) {
+            pass raw diagnose(@p.diag, SYNTAX, p.plan.bindings[conflict].token.lo, "duplicate binding");
+        }
+    }
     while (owner >= target) decreases owner {
         int64:k = raw binding_bucket(@p.plan, s, owner, w, h);
         int64:id = p.plan.index[k];
         if (id >= 0i64) {
             Binding:b = p.plan.bindings[id];
-            if (n.lexical || owner != target || (n.kind == BindingKind.Parameter && p.plan.scopes[owner].strict)) {
+            if (n.lexical || owner != target || distinct || (n.kind == BindingKind.Parameter && p.plan.scopes[owner].strict)) {
                 int64:at = is (t.lo > b.token.lo) : t.lo : b.token.lo;
                 pass raw diagnose(@p.diag, SYNTAX, at, "duplicate binding");
             }
@@ -150,14 +166,22 @@ func:declare = NIL(Script->:p, string:s, Declared:n) never fails {
                 p.plan.bindings[id].declaration = n.id;
                 p.plan.bindings[id].function = n.function;
                 p.plan.bindings[id].argument = n.argument;
+                p.plan.bindings[id].copy_from = -1i64;
                 p.plan.bindings[id].token = t;
             }
             p.statements[n.id].binding = id;
             pass NIL;
         }
         if (owner == target) {
+            int64:source = -1i64;
+            if (n.kind == BindingKind.Var && p.plan.scopes[owner].kind == RecordKind.Variables) {
+                int64:params = p.plan.scopes[owner].parent;
+                int64:key = raw binding_bucket(@p.plan, s, params, w, h);
+                source = p.plan.index[key];
+            }
             id = raw append_binding(@p.plan, Binding{ kind: n.kind, token: t, owner: owner,
-                slot: -1i64, next: -1i64, declaration: n.id, function: n.function, argument: n.argument, cell: -1i64 });
+                slot: -1i64, next: -1i64, declaration: n.id, function: n.function, argument: n.argument,
+                copy_from: source, cell: -1i64 });
             p.plan.index[k] = id;
             p.statements[n.id].binding = id;
             pass NIL;

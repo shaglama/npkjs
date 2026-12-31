@@ -1,0 +1,105 @@
+mod:parameters;
+
+use "./compile.npk".*;
+use "../../src/contracts.npk".*;
+use "../../src/work.npk".*;
+use "../../src/code/chunk.npk".*;
+use "../../src/resolve/layout.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/vm/run.npk".*;
+
+// Keep each mutation local. The function is never called, but its
+// parameter code must be verified before any declaration is installed.
+func:check_entry = int32() never fails {
+    string:s = "function f(a=1,b=a){var a;return b}";
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    Chunk:c = raw compile(@h, s);
+    if ((raw verify(@c, @h, s.len)) != 2i64) { pass 210i32; }
+    int64:body = c.plan.bindings[c.plan.scopes[GLOBAL_OBJECT].first].function;
+    int64:fn = raw closure_entry(@c.plan, body);
+    int64:vars = c.plan.scopes[body].variable;
+    if (!(raw separate_vars(@c.plan, fn)) || (raw activation(@c.plan, body)) != fn
+        || vars == fn || c.plan.scopes[vars].parent != fn) { pass 211i32; }
+    int64:a = c.plan.scopes[fn].first;
+    int64:b = c.plan.bindings[a].next;
+    int64:local = c.plan.scopes[vars].first;
+    int64:pc = c.bodies[body].pc + 1i64;
+    if (c.plan.bindings[local].copy_from != a || c.plan.bindings[a].cell != -1i64
+        || c.instructions[pc].op != Op.Argument || c.instructions[pc].operand != a
+        || c.instructions[pc + 1i64].op != Op.IfDefined || c.instructions[pc + 1i64].operand != pc + 3i64
+        || c.instructions[pc + 3i64].op != Op.Init || c.instructions[pc + 4i64].operand != b
+        || c.instructions[pc + 6i64].op != Op.Load || c.instructions[pc + 6i64].operand != a
+        || c.instructions[pc + 8i64].op != Op.StartBody) { pass 212i32; }
+    c.plan.bindings[local].copy_from = local;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 213i32; }
+    c.plan.bindings[local].copy_from = a;
+    c.plan.bindings[b].argument = 0i64;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 214i32; }
+    c.plan.bindings[b].argument = 1i64;
+    c.instructions[pc].operand = b;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 215i32; }
+    c.instructions[pc].operand = a;
+    c.instructions[pc + 1i64].operand = pc + 7i64;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 216i32; }
+    c.instructions[pc + 1i64].operand = pc + 3i64;
+    c.instructions[pc + 6i64].operand = local;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 217i32; }
+    c.instructions[pc + 6i64].operand = a;
+    if ((raw verify(@c, @h, s.len)) != 2i64) { pass 218i32; }
+    c.instructions[pc + 8i64].op = Op.Mark;
+    c.instructions[pc + 8i64].operand = 0i64;
+    Diagnostic:d = raw no_error();
+    discard(raw execute(@c, @h, s.len, false, @d));
+    if (d.code != INTERNAL || h.alloc.requests != 0i64 || h.work.instructions != 0i64) { pass 219i32; }
+    pass 0i32;
+};
+
+func:released = bool(Heap->:h) never fails {
+    pass h.records.count == 0i64 && h.roots.count == 0i64 && !(raw scope_active(h))
+        && raw verify_heap(h) && raw collect_heap(h, NO_ROOTS) && h.live == 0i64 && h.aux_bytes == 0i64;
+};
+
+// A later default calls a closure from an earlier one. After the
+// factory returns, the two closures still see different bindings for a.
+func:exercise = int32(bool:stress, int64:budget, int64:refusal) never fails {
+    string:s = "function make(a=2,read=function(){return a},x=read()){var a;++a;"
+        + "return function(){return read()*100+a*10+x}} make()()";
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    h.alloc.stress = stress;
+    Chunk:c = raw compile(@h, s);
+    if (h.work.used != 6i64 || h.alloc.requests != 0i64) { pass 220i32; }
+    h.work = raw new_work(budget);
+    h.alloc.fail_at = refusal;
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute(@c, @h, s.len, false, @d);
+    if (budget < 63i64 || refusal != 0i64) {
+        if (d.code != LIMIT_ERROR || v.kind != ValueKind.Empty || !(raw released(@h))) { pass 221i32; }
+        if (refusal != 0i64 && h.alloc.requests != refusal) { pass 222i32; }
+        h.work = raw new_work(63i64);
+        h.alloc.fail_at = 0i64;
+        d = raw no_error();
+        v = raw execute(@c, @h, s.len, false, @d);
+    } else if (h.alloc.requests != 20i64) { pass 223i32; }
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 232.0f64 || h.work.used != 63i64
+        || h.work.instructions != 43i64 || !(raw released(@h))) { pass 224i32; }
+    pass 0i32;
+};
+
+pub func:check_parameters = int32() never fails {
+    int32:status = raw check_entry();
+    if (status != 0i32) { pass status; }
+    for (int64:i in 0i64...2i64) {
+        for (int64:j in 0i64...65i64) {
+            status = raw exercise(i != 0i64, j, 0i64);
+            if (status != 0i32) { pass status; }
+        }
+        for (int64:j in 1i64...21i64) {
+            status = raw exercise(i != 0i64, 63i64, j);
+            if (status != 0i32) { pass status; }
+        }
+    }
+    pass 0i32;
+};
