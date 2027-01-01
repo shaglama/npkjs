@@ -110,6 +110,23 @@ def member_programs():
         yield [setup, f"{callee}({effect})", "calls", "old.m()", "o[key]()", "o===old?1:0", "calls"]
 
 
+def console_programs():
+    # Native sessions have no stdout. Capture the real method but invoke
+    # only guest replacements. Earlier closures see later binding changes.
+    changes = ("0", "var console;0", "console=other;0", "let console=other;0",
+               "delete console?1:0", "eval('var console;0')", "eval('console=other;0')",
+               "eval('delete console?1:0')")
+    edits = ("old.log=replacement;0", "delete old.log?1:0", "old.log=0",
+             "eval('old.log=replacement;0')")
+    for change, edit, form, strict in product(changes, edits, ("console.log", "(console?.log)", "(0,console.log)",
+                                                              "console['log']"), ("", "'use strict';")):
+        setup = (strict + "let old=console,original=old.log,other=Object(),calls=0;"
+                 "function replacement(x){'use strict';calls++;return x+(this===old?1:this===other?2:3)}"
+                 f"other.log=replacement;function read(){{return {form}?.(40)}}0")
+        yield [setup, change, edit, "read()", "calls", "old.log===original?1:0",
+               "typeof console==='undefined'?-1:console===old?1:2"]
+
+
 def optional_programs():
     # Record key, getter, argument and call in order. Rebind the name
     # in the argument, then ask which receiver actually reached the body.
@@ -211,9 +228,9 @@ process.stdout.write(JSON.stringify(results));
 
 def main():
     cases = [*programs(), *dynamic_programs(), *deletion_programs(), *member_programs(),
-             *optional_programs(), *presence_programs(), *accessor_programs()]
-    if len(cases) != 4672 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 4,672 distinct sessions")
+             *console_programs(), *optional_programs(), *presence_programs(), *accessor_programs()]
+    if len(cases) != 4928 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 4,928 distinct sessions")
     oracle = subprocess.run(["node", "-e", REFERENCE], input=json.dumps(cases), text=True,
                             stdout=subprocess.PIPE, check=True, timeout=30)
     expected = json.loads(oracle.stdout)

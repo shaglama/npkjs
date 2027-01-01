@@ -109,10 +109,14 @@ func:install_globals = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics
             r = raw global_receiver(h, c, vm);
         } else if (raw eval_binding(b)) {
             r = raw intrinsic(h, c, vm, Builtin.Eval, @builtins.evaluator);
-        } else if (raw object_binding(b)) {
+        } else if (raw object_binding(b) || raw console_binding(b)) {
             ValueStatus:s = raw ensure_realm(h, c, vm, builtins);
             if (s != ValueStatus.Ok) { pass s; }
-            r = raw value_ok(builtins.object_constructor);
+            if (raw console_binding(b)) {
+                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                r = raw console_object(h, views, builtins);
+            } else { r = raw value_ok(builtins.object_constructor); }
         } else if (raw constructor_binding(b)) {
             r = raw intrinsic(h, c, vm, Builtin.Function, @builtins.function_constructor);
         } else { continue; }
@@ -153,7 +157,7 @@ func:failure = NIL(Heap->:h, Diagnostic->:d, Instruction:ins, ValueStatus:status
 
 // Display preserves -0 and the BigInt suffix. JavaScript ToString uses
 // different spellings for both. The caller keeps v on the operand stack.
-func:show = NIL(Heap->:h, RootViews:views, Value:v, Instruction:ins, Diagnostic->:d) never fails {
+func:display_text = NIL(Heap->:h, RootViews:views, Value:v, Instruction:ins, Diagnostic->:d, string->:out) never fails {
     bool:suffix = v.kind == ValueKind.BigInt;
     if (suffix) {
         ValueResult:r = raw big_to_string(h, views, v, 10i64);
@@ -198,8 +202,51 @@ func:show = NIL(Heap->:h, RootViews:views, Value:v, Instruction:ins, Diagnostic-
             pass raw diagnose(d, LIMIT_ERROR, ins.lo, "work limit exceeded");
         }
     }
+    <-out = move(line);
+    pass NIL;
+};
+
+func:show = NIL(Heap->:h, RootViews:views, Value:v, Instruction:ins, Diagnostic->:d) never fails {
+    string:line = "";
+    drop display_text(h, views, v, ins, d, @line);
+    if (d.code != OK) { pass NIL; }
     if (ins.op == Op.Throw) { pass raw uncaught(d, GuestError.Thrown, ins.lo, line); }
     if (!(raw send_text(raw nio_stdout_fd(), line + "\n"))) { drop diagnose(d, IO_ERROR, ins.lo, "cannot write standard output"); }
+    pass NIL;
+};
+
+// Finish every conversion before writing anything. Keep arguments
+// rooted in the operand stack through any BigInt allocations. Assemble
+// the line in one pass so repeated arguments do not recopy the prefix.
+func:log_arguments = NIL(Heap->:h, RootViews:views, Instruction:ins, Diagnostic->:d) never fails {
+    fixed Value[]:values = views.operands ??! Unreachable;
+    int64:n = ins.operand;
+    if (n == 1i64) { pass raw show(h, views, values[values.len - 1i64], ins, d); }
+    if (n > 1i64 && !(raw charge_work(@h.work, n - 1i64))) {
+        pass raw diagnose(d, LIMIT_ERROR, ins.lo, "work limit exceeded");
+    }
+    List<string>:parts = raw list_init::<string>(n);
+    int64:size = is (n == 0i64) : 1i64 : n;
+    for (int64:i in values.len - n...values.len) {
+        string:part = "";
+        drop display_text(h, views, values[i], ins, d, @part);
+        if (d.code != OK) { pass NIL; }
+        size += part.len;
+        drop list_push(@parts, move(part));
+    }
+    buffer:out = buffer_new(size);
+    int64:k = 0i64;
+    for (int64:i in 0i64...n) {
+        if (i != 0i64) { out[k] = 32u8; k += 1i64; }
+        for (int64:j in 0i64...parts[i].len) {
+            out[k] = parts[i].ptr[j];
+            k += 1i64;
+        }
+    }
+    out[k] = 10u8;
+    if (!(raw send_text(raw nio_stdout_fd(), string_from_bytes(out.ptr, out.len)))) {
+        drop diagnose(d, IO_ERROR, ins.lo, "cannot write standard output");
+    }
     pass NIL;
 };
 
@@ -1076,9 +1123,9 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 }
             }
             vm.operands[top] = is (op == Op.PostInc || op == Op.PostDec) : previous : v;
-        } else if (op == Op.Log || op == Op.End) {
+        } else if (op == Op.End) {
             Value:b = vm.operands[vm.operands.count - 1i64];
-            if (op == Op.End && frames.count > 0i64) {
+            if (frames.count > 0i64) {
                 if (vm.operands.count != base + 1i64) {
                     drop diagnose(d, INTERNAL, ins.lo, "invalid script completion");
                     pass EMPTY_COMPLETION;
@@ -1086,14 +1133,13 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 flow = Completion{ kind: CompletionKind.Return, code_index: active, origin: at };
                 continue;
             }
-            if (op == Op.Log || print_result) {
+            if (print_result) {
                 RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                     operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
                 drop show(h, views, b, ins, d);
                 if (d.code != OK) { pass EMPTY_COMPLETION; }
             }
-            if (op == Op.End) { pass b; }
-            vm.operands[vm.operands.count - 1i64] = UNDEFINED;
+            pass b;
         } else if (!invoke) {
             Value:b = raw list_pop(@vm.operands);
             Value:a = UNDEFINED;
@@ -1156,6 +1202,21 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     goal = Compilation{ kind: SourceKind.Dynamic, strict: false };
                 } else if (op == Op.Construct) {
                     drop uncaught(d, GuestError.Type, ins.lo, "value is not a constructor");
+                    continue;
+                } else if (native == Builtin.ConsoleLog) {
+                    // Sessions have no output sink. The check belongs to
+                    // the native callee, even after detachment or eval.
+                    if (globals != NIL) {
+                        drop diagnose(d, UNSUPPORTED, ins.lo, "console output unavailable in sessions");
+                        pass EMPTY_COMPLETION;
+                    }
+                    {
+                        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                        drop log_arguments(h, views, ins, d);
+                    }
+                    if (d.code != OK) { pass EMPTY_COMPLETION; }
+                    drop publish_result(@vm, frame, UNDEFINED);
                     continue;
                 } else if (native == Builtin.FunctionPrototype) {
                     drop publish_result(@vm, frame, UNDEFINED);

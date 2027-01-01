@@ -140,7 +140,7 @@ pub func:prepare_vars = NIL(Heap->:h, Dispatch->:code, int64:index, Plan->:q, Va
             // which a new eval var must initialize to undefined.
             if (dest.cell.kind == ValueKind.Undefined && b.kind == BindingKind.Var
                 && (string_equals(w, "globalThis") || string_equals(w, "eval")
-                    || string_equals(w, "Function") || string_equals(w, "Object"))) { continue; }
+                    || string_equals(w, "Function") || string_equals(w, "Object") || string_equals(w, "console"))) { continue; }
         }
         drop list_push(pending, dest);
     }

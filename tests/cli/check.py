@@ -9,6 +9,7 @@ from pathlib import Path
 from arguments import check_arguments
 from arrows import check_arrows
 from branches import check_branches
+from console import check_console
 from constructors import check_constructors
 from control import check_control
 from delete_names import check_delete_names
@@ -80,6 +81,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check_delete_names(check, fail)
     check_arguments(check, fail)
     check_functions(check, fail)
+    check_console(check, fail)
     check_constructors(check, fail)
     check_parameters(check, fail)
     check_rest(check, fail)
@@ -229,7 +231,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     fail(r"a\u{2d}", 2, "invalid identifier escape")
     fail(r"#\u{30}", 2, "invalid identifier escape")
     fail(r"console.log(1); \u0069f", 17, "escaped reserved word")
-    fail(r"console.\u0069f", 1, "unsupported token", 4, "Unsupported")
+    check(["-p", r"console.\u0069f"], b"undefined\n")
     fail("1 + /* unterminated", 5, "unterminated block comment")
     fail("/unterminated", 1, "unterminated regular expression")
     fail("console.log(1); /[/", 17, "unterminated regular expression")
@@ -362,10 +364,8 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     fail("'use strict'; delete ((x))", 15, "cannot delete a name in strict mode")
     check(["-p", "(x/*\n*/++)"], code=1, error=b"<eval>:2:3: SyntaxError: expected ')'\n")
     check(["-p", "(1);(console.log((2),));((3))"], b"2\n3\n")
-    for source in ("console.log()", "console.log(...xs)", "console.log(1,2)", "console?.log(1)",
-                   "console.log?.(1)", "console['log'](1)"):
-        fail("console.log(7); " + source, 17, "unsupported token", 4, "Unsupported")
-    fail("console.log(7); new console.log(2)", 21, "unsupported token", 4, "Unsupported")
+    fail("console.log(7); console.log(...xs)", 29, "unsupported token", 4, "Unsupported")
+    fail("console.log(7); new console.log(2)", 17, "value is not a constructor", 1, "TypeError", b"7\n")
     check(["-p", "console.log(7); 1**2"], b'7\n1\n')
     fail("console.log(7); a?.x=1", 21, "invalid assignment target")
     for start, stop in (("new ", ""), ("x**", ""), ("x=", ""), ("x?", ":y"),
@@ -583,10 +583,12 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
         check(["-"], data=b"console.log(1);\n" + bad, code=3,
               error=b"<stdin>:2:1: InputOutputError: invalid UTF-8\n")
     with open("/dev/full", "wb") as full:
-        run = subprocess.run([binary, "-p", "1"], cwd=work, stdout=full,
-                             stderr=subprocess.PIPE, timeout=5)
-        if run.returncode != 3 or b"cannot write standard output" not in run.stderr:
-            raise AssertionError("output failure did not propagate")
+        for mode, source in (("-p", "1"), ("-e", "console.log(42)"), ("-e", "let f=console.log;f(1,2)"),
+                             ("-e", "try{eval('console.log()')}catch{}")):
+            run = subprocess.run([binary, mode, source], cwd=work, stdout=full,
+                                 stderr=subprocess.PIPE, timeout=5)
+            if run.returncode != 3 or b"cannot write standard output" not in run.stderr:
+                raise AssertionError(("output failure did not propagate", source, run))
         run = subprocess.run([binary, "--trace", "1", "-e", "1"], cwd=work, stdout=subprocess.PIPE,
                              stderr=full, timeout=5)
         if run.returncode != 3 or run.stdout:

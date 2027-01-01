@@ -87,8 +87,8 @@ func:property_at = bool(Heap->:h, Value:owner, int64:at, string:name,
 };
 
 func:function_shape = bool(Heap->:h, Value:fn, Builtin:target, string:name, Value:base) never fails {
-    flt64:length = is (target == Builtin.FunctionPrototype) : 0.0f64 : 1.0f64;
-    int64:count = is (target == Builtin.Eval) : 2i64 : 3i64;
+    flt64:length = is (target == Builtin.FunctionPrototype || target == Builtin.ConsoleLog) : 0.0f64 : 1.0f64;
+    int64:count = is (target == Builtin.Eval || target == Builtin.ConsoleLog) : 2i64 : 3i64;
     pass (raw builtin_of(h, fn)) == target && raw callable(h, fn) && raw parent(h, fn, base)
         && (raw own_count(h, fn)) == count
         && raw property_at(h, fn, 0i64, "length", raw number_value(length), false, true)
@@ -289,6 +289,51 @@ func:session_retry = int32(bool:stress) never fails {
     pass 0i32;
 };
 
+// A failed lazy install must keep the original realm usable. A successful
+// one pins the console, leaving the method collectible after deletion.
+func:console_retry = int32(bool:stress, int64:refusal, int64:budget, Cost->:cost) never fails {
+    Program:p = (raw new_program(32768i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    if ((raw prepare_realm(@p)) != ValueStatus.Ok || !(raw graph(@p))) { pass 50i32; }
+    int64:roots = p.heap.roots.count;
+    int64:live = p.heap.live;
+    int64:start = p.heap.alloc.requests;
+    if (refusal != 0i64) { p.heap.alloc.fail_at = start + refusal; }
+    p.heap.work = raw new_work(budget);
+    ValueResult:r = raw console_object(@p.heap, NO_ROOTS, @p.builtins);
+    if (refusal == 0i64 && budget == DEFAULT_WORK_LIMIT) {
+        cost.requests = p.heap.alloc.requests - start;
+        cost.work = p.heap.work.used;
+        if (cost.requests < 2i64 || cost.work <= 0i64) { pass 51i32; }
+    } else {
+        if (r.status != ValueStatus.Limit || p.heap.alloc.invalid || !(raw program_ready(@p))
+            || (is (refusal > 0i64) : p.heap.alloc.requests != start + refusal : !p.heap.work.denied)
+            || p.builtins.console.kind != ValueKind.Undefined || p.heap.roots.count != roots
+            || !(raw collect_heap(@p.heap, NO_ROOTS)) || p.heap.live != live || !(raw verify_heap(@p.heap))) { pass 52i32; }
+        p.heap.alloc.fail_at = 0i64;
+        p.heap.work = raw new_work(DEFAULT_WORK_LIMIT);
+        r = raw console_object(@p.heap, NO_ROOTS, @p.builtins);
+    }
+    Value:obj = r.value;
+    if (r.status != ValueStatus.Ok || p.heap.roots.count != roots + 1i64 || !(raw graph(@p))
+        || !(raw parent(@p.heap, obj, p.builtins.object_prototype)) || (raw own_count(@p.heap, obj)) != 1i64) {
+        pass 53i32;
+    }
+    Value:k = raw key(@p.heap, "log");
+    OwnResult:found = raw get_own(@p.heap, obj, k);
+    if (found.status != ValueStatus.Ok || found.property == NIL) { pass 54i32; }
+    Descriptor:d = raw describe_property(found.property ??! Unreachable);
+    Value:fn = d.value;
+    if (!(d.writable ??! Unreachable) || !(d.enumerable ??! Unreachable) || !(d.configurable ??! Unreachable)
+        || !(raw function_shape(@p.heap, fn, Builtin.ConsoleLog, "log", p.builtins.function_prototype))) { pass 55i32; }
+    if (!(raw accepted(raw delete_own(@p.heap, NO_ROOTS, obj, k))) || !(raw collect_heap(@p.heap, NO_ROOTS))
+        || (raw slot_index(@p.heap, fn.handle, ValueKind.Object)) >= 0i64) { pass 56i32; }
+    r = raw console_object(@p.heap, NO_ROOTS, @p.builtins);
+    if (r.status != ValueStatus.Ok || !(raw same(@p.heap, obj, r.value)) || (raw own_count(@p.heap, obj)) != 0i64
+        || !(raw clean(@p))) { pass 57i32; }
+    pass 0i32;
+};
+
 pub func:check_realms = int32() never fails {
     for (int64:i in 0i64...2i64) {
         bool:stress = i == 1i64;
@@ -301,6 +346,16 @@ pub func:check_realms = int32() never fails {
         r = raw session_retry(stress);
         if (r != 0i32) { pass r; }
         Cost:cost = Cost{ requests: 0i64, work: 0i64 };
+        r = raw console_retry(stress, 0i64, DEFAULT_WORK_LIMIT, @cost);
+        if (r != 0i32) { pass r; }
+        for (int64:j in 1i64...(cost.requests + 1i64)) {
+            r = raw console_retry(stress, j, DEFAULT_WORK_LIMIT, @cost);
+            if (r != 0i32) { pass r; }
+        }
+        for (int64:j in 0i64...cost.work) {
+            r = raw console_retry(stress, 0i64, j, @cost);
+            if (r != 0i32) { pass r; }
+        }
         r = raw retry(stress, 0i64, DEFAULT_WORK_LIMIT, @cost);
         if (r != 0i32) { pass r; }
         int64:n = cost.requests;

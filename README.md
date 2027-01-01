@@ -9,7 +9,7 @@
 
 Use `Object()` to create an ordinary object. You can [read, write and delete properties](tests/cli/members.py), check for inherited properties with `in` and call methods with their original receiver. [Optional chains](tests/cli/optional.py) support named properties, computed keys, calls and deletion.
 
-The shell accepts a leading hashbang, comments, Unicode whitespace and escaped identifiers. For example, `\u0063onsole.l\u{6f}g(42)` prints `42`. The shell supplies a single-argument `console.log` intrinsic. Declaring a local `console` hides it.
+The shell accepts a leading hashbang, comments, Unicode whitespace and escaped identifiers. For example, `\u0063onsole.l\u{6f}g(42)` prints `42`. The shell provides a writable `console` object. You can replace its `log` method, save it as a callback or shadow `console` with a local declaration.
 
 The scanner also recognizes [punctuators and regular expression boundaries](tests/unit/lexical.npk). The syntax checker handles [quoted strings and templates](tests/unit/strings.npk), including nested substitutions. It also checks [expression precedence](tests/unit/expressions.npk), assignment targets, calls, `new`, optional chains and spread in calls, arrays and data objects.
 
@@ -103,6 +103,18 @@ build/O2/npkjs -p 'const fact = function f(n) { return n ? n * f(n-1) : 1 }; fac
 printf 'console.log(6 * 7)\nconsole.log(8 - 3)\n' | build/O2/npkjs -
 ```
 
+The [lap reporter](examples/reporter.js) saves `console.log` before replacing it. The replacement adds a lap number and calls the saved method. A `finally` block restores the original even if the race throws.
+
+```sh
+build/O2/npkjs examples/reporter.js
+# Lap 1 took 58 s, elapsed 58 s
+# Lap 2 took 61 s, elapsed 119 s
+# Lap 3 took 55 s, elapsed 174 s
+# Finish time 174 s
+```
+
+The [built-in logger](tests/cli/console.py) separates arguments with a space and ends each call with a newline. Calling it without arguments prints a blank line. It returns `undefined`. Format placeholders such as `%s` print literally, and ordinary objects display as `[Object]`.
+
 The [strings demo](examples/strings.js) shows how grouping changes `+`. For example, `"Digits " + 2 + 3` gives `Digits 23`, while `"Sum " + (2 + 3)` gives `Sum 5`. Strings retain [UTF-16 code units](src/heap/utf16.npk), including NUL and unpaired surrogates. Both `-p` and `console.log` print unquoted UTF-8 and replace unpaired surrogates at output. Templates without substitutions run in the shell. Substitutions and tagged templates still require `--check`.
 
 The [numbers demo](examples/numbers.js) shows rounding, signed zero, underflow and overflow. The [VM](src/vm/run.npk) supports unary signs and the binary operators `+`, `-`, `*`, `/`, `%` and `**`. It evaluates decimal fractions and exponents as well as decimal, binary, octal and hexadecimal integers. You can use underscores between digits. Non-strict scripts also accept legacy leading-zero numbers. The engine rounds literals to the nearest binary64 value, with ties to even. For example, adding one to `9_007_199_254_740_992` leaves it unchanged. Adding two reaches the next representable Number.
@@ -126,7 +138,7 @@ The [Tower of Hanoi demo](examples/hanoi.js) solves a three-disk puzzle in seven
 The [circle demo](examples/circle.js) estimates π by counting squares whose centers lie inside a quarter circle. Two strict functions pass the running total back and forth in tail position. Together they scan a 10,000 by 10,000 grid in fewer than 30,000 calls.
 
 ```sh
-build/O2/npkjs --heap-bytes 4096 examples/circle.js
+build/O2/npkjs --heap-bytes 8192 examples/circle.js
 # Squares in a quarter circle = 78539847
 # Approximate pi = 3.14159388
 ```
@@ -152,7 +164,7 @@ build/O2/sessionprobe 'let x=40; function read(){return eval("x+later")} 0' 'var
 # 42
 ```
 
-The probe reports numbers, undefined and exception categories. Sessions do not provide the shell's special `console.log` syntax. Regular `npkjs` invocations still run one script each.
+The probe reports numbers, undefined and exception categories. Sessions can inspect and replace the console method. Calling the original method in a session reports that console output is unavailable. Regular `npkjs` invocations still run one script each.
 
 A function created by direct [eval](roadmap/runtime.md#eval-calls) can keep using a local variable after its caller returns. The [sequences demo](examples/sequences.js) compiles two recurrence formulas. Each returned function remembers its own pair of numbers, so you can alternate calls to produce Fibonacci and Pell numbers.
 
@@ -168,7 +180,7 @@ build/O2/npkjs -p 'function make(n){let read=()=>value; eval("var value=n"); ret
 
 Direct `eval` sees the caller's local variables, strictness and `this`. Indirect calls such as `(0,eval)("x")` or `let e=eval; e("x")` see the script globals. Non-string arguments pass through unchanged.
 
-In `make`, each call adds its own `value` binding. Even the function created before `eval` can read it. Non-strict `eval` can declare `var` and functions in the caller or, for an indirect call, in the global scope. Conflicts with intervening lexical bindings throw `SyntaxError` before the string runs. Strict declarations, `let` and `const` stay local to the string. The shell's special `console.log` form in strings and non-strict eval declarations that could shadow that shortcut still exit 4.
+In `make`, each call adds its own `value` binding. Even the function created before `eval` can read it. Non-strict `eval` can declare `var` and functions in the caller or, for an indirect call, in the global scope. Conflicts with intervening lexical bindings throw `SyntaxError` before the string runs. Strict declarations, `let` and `const` stay local to the string. Generated code can read, replace and shadow `console` under the same rules.
 
 Use `Function` or `new Function` to compile a function from strings. The last argument is the body. Earlier arguments supply the parameters. The function sees the script's globals and gets its own parameters, locals and strictness.
 
@@ -324,7 +336,7 @@ grep '"flow"' build/tickets.jsonl
 tail -1 build/tickets.jsonl
 ```
 
-The summary counts 181 instructions, 20 branches and five handler entries. The four visits to `Finally` show `normal`, `transfer`, `normal` and `transfer`. The `Catch` entry points back to the instruction that threw ticket 42.
+The summary counts 187 instructions, 20 branches and five handler entries. The four visits to `Finally` show `normal`, `transfer`, `normal` and `transfer`. The `Catch` entry points back to the instruction that threw ticket 42.
 
 `--trace N` writes up to 65,536 [instruction records](roadmap/runtime.md#execution-traces) to stderr as JSON lines. Use `--trace 0` for just the summary. Execution continues after the trace fills. Script output stays on stdout.
 
@@ -378,13 +390,13 @@ The [allocation tests](tests/unit/allocation.npk) force collection before every 
 
 Run `python3 -B tests/unit/bigint_model.py` for an optional [comparison with Python integers](tests/unit/bigint_model.py). It checks both builds on 15,667 cases, including signed division, shifts, powers, bitwise operations, width truncation and output in bases 2 through 36.
 
-For an optional [session comparison](tests/cli/session_matrix.py) with a local Node.js that supports `vm.constants.DONT_CONTEXTIFY`, run `python3 -B tests/cli/session_matrix.py`. It checks 4,672 sequences of seven scripts on each build. These include 768 assignments and updates on data properties, 128 method calls, 1,008 accessor cases, 256 sequences for property presence and deletion, 576 for name deletion and 720 for optional chains with inherited getters. The probe collects between scripts and before guest reservations.
+For an optional [session comparison](tests/cli/session_matrix.py) with a local Node.js that supports `vm.constants.DONT_CONTEXTIFY`, run `python3 -B tests/cli/session_matrix.py`. It checks 4,928 sequences of seven scripts on each build. These include 768 assignments and updates on data properties, 128 method calls, 1,008 accessor cases, 256 sequences for property presence and deletion, 576 for name deletion, 720 for optional chains with inherited getters and 256 for console bindings and methods. The probe collects between scripts and before guest reservations.
 
 The [trace model](tests/cli/trace_model.py) independently evaluates 1,200 generated programs in the CLI suite. It checks each result or throw, every branch decision and the order of handler entries and resumptions. To replay a seed, run `python3 -B tests/cli/trace_model.py build/O2/npkjs 411000`. See [trace verification](roadmap/verification.md#execution-traces) for the failure files.
 
 With Node.js installed, `python3 -B tests/unit/coercion_model.py` compares 14 [conversion results](tests/unit/coerceprobe.npk) per input for 3,540 UTF-16 strings. These include every midpoint for clamping a byte, strings containing unpaired surrogates and large signed numbers.
 
-After the suite passes, `python3 tests/cli/differential.py` optionally compares both builds with a locally installed Node.js. It checks 1,101 binding cases, 1,280 expression branches, 1,255 statement cases, 1,020 call cases, 1,000 defaults, 1,000 rest cases, 384 nested assignments, 1,177 `arguments` cases, 2,088 receiver cases, 640 optional chains, 1,920 arrow cases, 1,312 exception cases, 1,920 `finally` cases, 2,000 `with` cases, 1,216 non-string `eval` cases, 1,024 string `eval` cases, 1,288 name lookups, 1,608 declaration cases, 1,856 `Function` constructor cases and 1,536 strict call cases under forced collection for matching results, output order and error classes. Six results differ from Node.js v22.22.1. The comparison checks [two finalizers](roadmap/verification.md#finalizer-results), [one strict assignment](roadmap/verification.md#eval-name-lookup) and [three declaration cases](roadmap/verification.md#eval-declarations) separately against ECMAScript. The suite covers primitive comparisons, shifts, BigInt operations and special powers, plus 3,000 arithmetic expressions, 94 identifier cases, 322 numeric spellings, 289 string and template cases, 1,017 expression syntax cases, 1,040 function expression syntax cases, 480 default parameter syntax cases, 512 rest signatures, 1,136 arrow syntax cases and 577 statement syntax cases. A [test-only reader](tests/unit/textprobe.npk) compares 1,200 raw and cooked UTF-16 values with Node.js. The script also compares the exact output bytes of 2,416 string expressions.
+After the suite passes, `python3 tests/cli/differential.py` optionally compares both builds with a locally installed Node.js. It checks 512 console cases, 1,101 binding cases, 1,280 expression branches, 1,255 statement cases, 1,020 call cases, 1,000 defaults, 1,000 rest cases, 384 nested assignments, 1,177 `arguments` cases, 2,088 receiver cases, 640 optional chains, 1,920 arrow cases, 1,312 exception cases, 1,920 `finally` cases, 2,000 `with` cases, 1,216 non-string `eval` cases, 1,024 string `eval` cases, 1,288 name lookups, 1,608 declaration cases, 1,856 `Function` constructor cases and 1,536 strict call cases under forced collection for matching results, output order and error classes. Six results differ from Node.js v22.22.1. The comparison checks [two finalizers](roadmap/verification.md#finalizer-results), [one strict assignment](roadmap/verification.md#eval-name-lookup) and [three declaration cases](roadmap/verification.md#eval-declarations) separately against ECMAScript. The suite covers primitive comparisons, shifts, BigInt operations and special powers, plus 3,000 arithmetic expressions, 94 identifier cases, 322 numeric spellings, 289 string and template cases, 1,017 expression syntax cases, 1,040 function expression syntax cases, 480 default parameter syntax cases, 512 rest signatures, 1,136 arrow syntax cases and 577 statement syntax cases. A [test-only reader](tests/unit/textprobe.npk) compares 1,200 raw and cooked UTF-16 values with Node.js. The script also compares the exact output bytes of 2,416 string expressions.
 
 The same script checks decimal output on both sides of every positive, representable power of two. A [Number probe](tests/unit/numberprobe.npk) compares arithmetic, equality and decimal round trips on 2,624 pairs of binary64 values, including subnormals, infinities and NaNs. An independent rational model checks nondecimal output. The script also checks agreement between builds on 1,000 byte inputs.
 

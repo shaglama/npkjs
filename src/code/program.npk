@@ -31,11 +31,11 @@ pub struct:CodeTable = {
 #[derive(Copy)]
 pub struct:Intrinsics = {
     Value:object_prototype; Value:function_prototype;
-    Value:object_constructor; Value:function_constructor; Value:evaluator;
+    Value:object_constructor; Value:function_constructor; Value:evaluator; Value:console;
 };
 pub fixed Intrinsics:NO_INTRINSICS = Intrinsics{
     object_prototype: UNDEFINED, function_prototype: UNDEFINED,
-    object_constructor: UNDEFINED, function_constructor: UNDEFINED, evaluator: UNDEFINED
+    object_constructor: UNDEFINED, function_constructor: UNDEFINED, evaluator: UNDEFINED, console: UNDEFINED
 };
 
 pub struct:Program = {
@@ -87,7 +87,8 @@ pub func:needs_compiler = bool(Chunk->:c) never fails {
     for (int64:i in 0i64...c.plan.bindings.count) {
         Binding:b = c.plan.bindings[i];
         if (b.owner == GLOBAL_OBJECT && (raw eval_binding(b) || raw constructor_binding(b))) { pass true; }
-        if (raw object_binding(b) || b.kind == BindingKind.GlobalThis || b.kind == BindingKind.Receiver) { ordinary = true; }
+        if (raw object_binding(b) || raw console_binding(b)
+            || b.kind == BindingKind.GlobalThis || b.kind == BindingKind.Receiver) { ordinary = true; }
     }
     bool:member = false;
     bool:call = false;
@@ -123,7 +124,7 @@ pub func:input_binding = int64(Program->:p, int64:index, string:name) never fail
     int64:id = q.scopes[GLOBAL_OBJECT].first;
     while (id >= 0i64) decreases q.bindings.count - id {
         Binding:b = q.bindings[id];
-        if ((b.kind == BindingKind.Var || b.kind == BindingKind.ConstructorVar || b.kind == BindingKind.ObjectVar)
+        if ((b.kind == BindingKind.Var || raw intrinsic_var(b.kind))
             && string_equals(raw name_value(@s, b.token), name)) {
             pass id;
         }
