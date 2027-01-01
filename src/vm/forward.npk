@@ -156,7 +156,7 @@ func:query = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, List<Forw
         Access:a = raw resume_operand(h, c, vm, conversions, b, d, @ignored);
         if (d.code != OK || a != Access.None) { pass a; }
     } else {
-        r = raw start_query(h, c, vm, b, fn, dest, job.count, targets);
+        r = raw start_query(h, c, vm, b, fn, dest, job.count, targets, d, at);
         if (r.status == ValueStatus.Ok && r.value.kind == ValueKind.Missing
             && vm.operands[dest + 1i64].kind == ValueKind.Object) {
             (<-jobs)[last].step = ForwardStep.QueryKey(fn);

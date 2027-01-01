@@ -89,7 +89,7 @@ pub struct:SavedError = {
 #[derive(Copy)]
 pub enum:Builtin = {
     None; ScriptRunner; Eval; Function; Object; Array; ArrayIsArray; FunctionPrototype; FunctionCall; FunctionApply; FunctionBind; ThrowTypeError; HasInstance; ConsoleLog; ObjectValueOf; ObjectToString;
-    ObjectIs; ObjectHasOwn; HasOwnProperty; PropertyIsEnumerable; IsPrototypeOf;
+    ObjectGetPrototypeOf; ReflectGetPrototypeOf; ObjectCreate; ObjectIs; ObjectHasOwn; HasOwnProperty; PropertyIsEnumerable; IsPrototypeOf;
     ArrayValues; ArrayKeys; ArrayEntries; ArrayNext; StringIterator; StringNext; IteratorIdentity;
     Boolean; Number; BigInt; BooleanValueOf; NumberValueOf; BigIntValueOf;
     BooleanToString; NumberToString; BigIntToString;

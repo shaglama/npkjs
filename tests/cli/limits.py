@@ -63,6 +63,9 @@ def check_limits(check):
         ("-e", "2**3", 68, 5, 2, b""),
         ("-e", "1n<1.2", 44, 10, 3, b""),
         ("-e", "3n**45n", 20, 12, 3, b""),
+        # Resolving the Reflect identifier can run out of work while
+        # reading its descriptor after successful namespace creation.
+        ("-p", "Reflect", 316, 316, 1, b""),
         ("-p", "1+2", 6, 6, 4, b""),
         ("-p", "2n ** 64n", 78, 58, 10, b""),
         ("-e", 'console.log("a","second",3n)', 292, 291, 12, b""),

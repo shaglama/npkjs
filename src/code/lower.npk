@@ -206,6 +206,7 @@ func:global_kind = BindingKind(string:w) never fails {
     if (string_equals(w, "eval")) { pass BindingKind.Eval; }
     if (string_equals(w, "console")) { pass BindingKind.Console; }
     if (string_equals(w, "Object")) { pass BindingKind.ObjectConstructor; }
+    if (string_equals(w, "Reflect")) { pass BindingKind.Reflect; }
     if (string_equals(w, "Array")) { pass BindingKind.ArrayConstructor; }
     if (string_equals(w, "Symbol")) { pass BindingKind.SymbolConstructor; }
     if (string_equals(w, "Function")) { pass BindingKind.Constructor; }
@@ -251,6 +252,9 @@ func:copy_layouts = NIL(Script->:p, Chunk->:c, SourceView->:s) never fails {
                 b.kind = BindingKind.SymbolVar;
             } else if (k == BindingKind.ArrayConstructor && b.owner == GLOBAL_OBJECT && b.kind == BindingKind.Var) {
                 b.kind = BindingKind.ArrayVar;
+            } else if (k == BindingKind.Reflect && b.owner == GLOBAL_OBJECT) {
+                b.reflect_name = true;
+                if (b.kind == BindingKind.Var) { b.kind = BindingKind.ReflectVar; }
             } else if (k == BindingKind.Console && b.owner == GLOBAL_OBJECT && b.kind == BindingKind.Var) {
                 b.kind = BindingKind.ConsoleVar;
             } else if (k == BindingKind.GlobalThis && b.owner == GLOBAL_OBJECT && b.kind == BindingKind.Var) {
@@ -282,6 +286,7 @@ func:global_slot = int64(Plan->:q, SourceView->:s, Token:t, string:w, int64:node
     if (q.index[k] >= 0i64) { pass q.index[k]; }
     int64:id = raw append_binding(q, Binding{ kind: raw global_kind(w), with_key: WithKey.Absent, token: t,
         owner: GLOBAL_OBJECT, slot: -1i64, next: -1i64, eval_name: string_equals(w, "eval"), declared: false,
+        reflect_name: string_equals(w, "Reflect"),
         function: -1i64, argument: -1i64,
         copy_from: -1i64, cell: -1i64 });
     q.index[k] = id;

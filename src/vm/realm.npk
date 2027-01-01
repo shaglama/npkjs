@@ -137,7 +137,9 @@ func:install_method = ValueStatus(Heap->:h, RootViews:views, Value:owner, Value:
         || kind == Builtin.SymbolFor || kind == Builtin.SymbolKeyFor || kind == Builtin.HasOwnProperty
         || kind == Builtin.PropertyIsEnumerable || kind == Builtin.IsPrototypeOf;
     flt64:length = is (unary) : 1.0f64 : 0.0f64;
-    if (kind == Builtin.FunctionApply || kind == Builtin.ObjectIs || kind == Builtin.ObjectHasOwn) { length = 2.0f64; }
+    if (kind == Builtin.ObjectGetPrototypeOf || kind == Builtin.ReflectGetPrototypeOf) { length = 1.0f64; }
+    if (kind == Builtin.FunctionApply || kind == Builtin.ObjectIs || kind == Builtin.ObjectHasOwn
+        || kind == Builtin.ObjectCreate) { length = 2.0f64; }
     s = raw install_function(h, views, fn, parent, name, length);
     if (s != ValueStatus.Ok) { pass s; }
     pass raw define(h, views, owner, name, fn, true, enumerable, true);
@@ -476,7 +478,7 @@ struct:LazyMethod = { uint32:bit; Builtin:kind; Value:owner; };
 fixed LazyMethod:NO_METHOD = LazyMethod{ bit: 0u32, kind: Builtin.None, owner: MISSING };
 
 func:object_method = LazyMethod(Heap->:h, Intrinsics->:b, Value:key) never fails {
-    if (key.kind != ValueKind.String || b.object_methods == 31u32) { pass NO_METHOD; }
+    if (key.kind != ValueKind.String || b.object_methods == 127u32) { pass NO_METHOD; }
     int64:n = raw unit_count(h, key.handle);
     if ((b.object_methods & 1u32) == 0u32 && raw ascii_matches(h, key.handle, 0i64, n, "is")) {
         pass LazyMethod{ bit: 1u32, kind: Builtin.ObjectIs, owner: b.object_constructor };
@@ -493,6 +495,12 @@ func:object_method = LazyMethod(Heap->:h, Intrinsics->:b, Value:key) never fails
     if ((b.object_methods & 16u32) == 0u32 && raw ascii_matches(h, key.handle, 0i64, n, "propertyIsEnumerable")) {
         pass LazyMethod{ bit: 16u32, kind: Builtin.PropertyIsEnumerable, owner: b.object_prototype };
     }
+    if ((b.object_methods & 32u32) == 0u32 && raw ascii_matches(h, key.handle, 0i64, n, "getPrototypeOf")) {
+        pass LazyMethod{ bit: 32u32, kind: Builtin.ObjectGetPrototypeOf, owner: b.object_constructor };
+    }
+    if ((b.object_methods & 64u32) == 0u32 && raw ascii_matches(h, key.handle, 0i64, n, "create")) {
+        pass LazyMethod{ bit: 64u32, kind: Builtin.ObjectCreate, owner: b.object_constructor };
+    }
     pass NO_METHOD;
 };
 
@@ -508,8 +516,48 @@ func:materialize_method = ValueStatus(Heap->:h, RootViews:views, Intrinsics->:b,
     pass s;
 };
 
+// Install the entire namespace before publishing its global property.
+// Its rooted identity survives assignment and deletion. Keep the name
+// rooted too so identifier operations need no guest allocation to read it.
+pub func:reflect_object = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b) never fails {
+    if (b.reflect.kind == ValueKind.Object) { pass raw value_ok(b.reflect); }
+    if (b.global_object.kind != ValueKind.Object || !(raw scope_active(h))) { pass INVALID_VALUE; }
+    RootScope:scope = raw begin_roots(h);
+    bool:published = false;
+    defer { if (!published && !(raw end_roots(h, scope))) { !!! Unreachable; } }
+    Value:obj = UNDEFINED;
+    ValueStatus:s = raw protect(h, views, raw ordinary_object(h, views, b.object_prototype), @obj);
+    if (s == ValueStatus.Ok) {
+        s = raw install_method(h, views, obj, b.function_prototype, Builtin.ReflectGetPrototypeOf, "getPrototypeOf", false);
+    }
+    if (s == ValueStatus.Ok) { s = raw prototype_tag(h, views, obj, "Reflect"); }
+    if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
+    HeapHandle?:ref = raw intern_utf8(h, views, "Reflect");
+    if (ref == NIL) { pass raw allocation_refusal(h); }
+    Value:key = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
+    Value[1]:group = [key];
+    if (!(raw root_values(h, views, group[0i64...1i64]))) { pass raw allocation_refusal(h); }
+    Descriptor:d = raw literal_data(obj);
+    d.enumerable = false;
+    s = raw required(raw define_own(h, views, b.global_object, key, d));
+    if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
+    if (!(raw commit_roots(h, scope))) { !!! Unreachable; }
+    published = true;
+    b.reflect = obj;
+    b.reflect_key = key;
+    pass raw value_ok(obj);
+};
+
+func:pending_reflect = bool(Heap->:h, Intrinsics->:b, Value:key) never fails {
+    pass b.reflect.kind == ValueKind.Undefined && key.kind == ValueKind.String
+        && raw ascii_matches(h, key.handle, 0i64, raw unit_count(h, key.handle), "Reflect");
+};
+
 // A delete or an own query must also see methods before their first read.
 pub func:ensure_own_method = ValueStatus(Heap->:h, RootViews:views, Intrinsics->:b, Value:owner, Value:key) never fails {
+    if (owner.handle.slot.index == b.global_object.handle.slot.index && raw pending_reflect(h, b, key)) {
+        pass (raw reflect_object(h, views, b)).status;
+    }
     if ((raw builtin_of(h, owner)) == Builtin.FunctionPrototype) { pass raw ensure_function_method(h, views, b, key); }
     LazyMethod:m = raw object_method(h, b, key);
     if (m.bit == 0u32 || m.owner.handle.slot.index != owner.handle.slot.index) { pass ValueStatus.Ok; }
@@ -555,8 +603,15 @@ pub func:realm_lookup = PropertyLookup(Heap->:h, RootViews:views, Intrinsics->:b
     <-pending = PendingMember.None;
     Value:tail = MISSING;
     LazyMethod:m = raw object_method(h, b, key);
-    PropertyLookup:found = raw find_explicit(h, owner, key, true, m.owner.handle.slot.index, @tail);
+    bool:global = raw pending_reflect(h, b, key);
+    uint32:stop = is (global) : b.global_object.handle.slot.index : m.owner.handle.slot.index;
+    PropertyLookup:found = raw find_explicit(h, owner, key, true, stop, @tail);
     if (tail.kind == ValueKind.Missing) { pass found; }
+    if (global && tail.handle.slot.index == stop) {
+        ValueResult:r = raw reflect_object(h, views, b);
+        if (r.status != ValueStatus.Ok) { pass PropertyLookup.Table(OwnResult{ status: r.status, at: -1i64, property: NIL }); }
+        pass raw find_property(h, tail, b.reflect_key);
+    }
     if (tail.handle.slot.index == m.owner.handle.slot.index) { pass raw object_lookup(h, views, b, tail, key, m); }
     IndexedKind:kind = raw indexed_kind(h, tail);
     if (kind != IndexedKind.Array) {
@@ -794,6 +849,7 @@ pub func:build_realm = ValueStatus(Heap->:h, RootViews:views, Value->:global, In
     // Transfer just the identities. Property keys and values remain
     // collectible when a guest deletes the last edge to them.
     if (!(raw commit_roots(h, scope))) { !!! Unreachable; }
+    b.global_object = receiver;
     <-global = receiver;
     <-cache = b;
     pass ValueStatus.Ok;

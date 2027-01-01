@@ -358,6 +358,7 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
     bool:constructor = false;
     bool:object_ctor = false;
     bool:symbol_ctor = false;
+    bool:reflect = false;
     bool:array_ctor = false;
     bool:console = false;
     for (int64:i in 0i64...q.scopes.count) {
@@ -427,6 +428,11 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
                 if (console || b.eval_name) { pass false; }
                 console = true;
             }
+            if (b.reflect_name) {
+                if (reflect || i != GLOBAL_OBJECT || b.eval_name || (b.kind != BindingKind.Reflect && b.kind != BindingKind.ReflectVar
+                    && (b.kind != BindingKind.Function || q.eval_code))) { pass false; }
+                reflect = true;
+            } else if (b.kind == BindingKind.Reflect || b.kind == BindingKind.ReflectVar) { pass false; }
             if (raw array_binding(b)) {
                 if (array_ctor || b.eval_name) { pass false; }
                 array_ctor = true;

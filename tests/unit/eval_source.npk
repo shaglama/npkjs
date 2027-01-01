@@ -413,6 +413,15 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     status = raw sweep(shard, "function F(){}let p=F.prototype,x=new F;"
         + "p.isPrototypeOf.bind(p)(x)?eval('42'):0");
     if (status != 0i32) { pass status; }
+    // A first read of an array parent can initialize both the Reflect
+    // namespace and the entire array graph without an Array binding.
+    status = raw sweep(shard, "let p=Reflect.getPrototypeOf([]);p===eval('Object.getPrototypeOf([])')?42:0");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let p={get x(){return this.y}},o=Object.create(p);o.y=42;"
+        + "this.Reflect.getPrototypeOf(o)===p?eval('o.x'):0");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "eval('var Reflect');Reflect.getPrototypeOf(Object.getPrototypeOf('a'))===Object.prototype?42:0");
+    if (status != 0i32) { pass status; }
     // Bound edges survive metadata allocation, ordinary property edits,
     // nested calls, construction and the instance check on the result.
     status = raw sweep(shard, "function f(x,y){return this.n+x.n+y}let g=f.bind({n:38},{n:2}).bind(0);"

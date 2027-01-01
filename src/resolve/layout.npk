@@ -19,7 +19,7 @@ pub enum:RecordKind = { GlobalObject; Function; Variables; FunctionName; Declara
 pub enum:BindingKind = {
     Var; Let; Const; Parameter; Arguments; Receiver; NewTarget; Function; FunctionName; Catch;
     Implicit; GlobalThis; Eval; Constructor; ConstructorVar; ObjectConstructor; ObjectVar;
-    SymbolConstructor; SymbolVar; ArrayConstructor; ArrayVar; Console; ConsoleVar; Undefined; NaN; Infinity; WithBase;
+    SymbolConstructor; SymbolVar; ArrayConstructor; ArrayVar; Reflect; ReflectVar; Console; ConsoleVar; Undefined; NaN; Infinity; WithBase;
 };
 
 // Distinguish the indexed objects' supported own property from names
@@ -87,6 +87,8 @@ pub struct:Binding = {
     // Retain the decoded name test even for a shadowing declaration.
     // The caller's source and syntax tree may be gone at call time.
     bool:eval_name;
+    // A global property binding, including a hoisted replacement.
+    bool:reflect_name;
     // Preserve the distinction between a var and a fallback such as globalThis.
     bool:declared;
     int64:function;
@@ -124,7 +126,7 @@ pub func:console_binding = bool(Binding:b) never fails {
 
 pub func:intrinsic_var = bool(BindingKind:k) never fails {
     pass k == BindingKind.ConstructorVar || k == BindingKind.ObjectVar
-        || k == BindingKind.SymbolVar || k == BindingKind.ArrayVar || k == BindingKind.ConsoleVar;
+        || k == BindingKind.SymbolVar || k == BindingKind.ArrayVar || k == BindingKind.ReflectVar || k == BindingKind.ConsoleVar;
 };
 
 pub struct:Plan = {
@@ -249,7 +251,7 @@ pub func:free_eval_name = bool(Plan->:q, Binding:b) never fails {
 pub func:writable_global = bool(BindingKind:k) never fails {
     pass k == BindingKind.Implicit || k == BindingKind.Eval || k == BindingKind.Constructor
         || k == BindingKind.ObjectConstructor || k == BindingKind.SymbolConstructor || k == BindingKind.ArrayConstructor
-        || k == BindingKind.Console || k == BindingKind.GlobalThis;
+        || k == BindingKind.Reflect || k == BindingKind.Console || k == BindingKind.GlobalThis;
 };
 
 // A new script var is permanent. A var redeclaring a writable
