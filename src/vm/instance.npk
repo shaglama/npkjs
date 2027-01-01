@@ -1,0 +1,62 @@
+mod:instance;
+
+use "../code/program.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/indexed.npk".*;
+use "../object/constructor.npk".*;
+use "../object/ordinary.npk".*;
+use "../object/property.npk".*;
+use "../object/property_read.npk".*;
+use "../value/value.npk".*;
+use "../work.npk".*;
+use "./realm.npk".*;
+
+// Follow the same implicit links as realm_lookup. An Array prototype
+// that has never been exposed cannot be the object we are looking for.
+func:parent_of = Value(Heap->:h, Intrinsics->:b, Value:owner) never fails {
+    if ((raw indexed_kind(h, owner)) == IndexedKind.Array) {
+        Value:proto = b.arrays.prototype;
+        if (proto.kind == ValueKind.Object && proto.handle.slot.index != owner.handle.slot.index) { pass proto; }
+        pass b.object_prototype;
+    }
+    ObjectHeader?:header = raw object_header(h, owner);
+    if (header == NIL) { pass b.object_prototype; }
+    ObjectHeader:state = header ??! Unreachable;
+    if (state.object_parent) { pass b.object_prototype; }
+    if ((raw null_ref(state.prototype)) && (raw closure_of(h, owner)) != NIL) { pass b.function_prototype; }
+    pass raw prototype_value(state);
+};
+
+// OrdinaryHasInstance tests the argument before Get("prototype").
+// In particular, arrows with no prototype accept primitive arguments.
+pub func:ordinary_instance = ReadStep(Heap->:h, RootViews:views, Intrinsics->:b, Value:fn, Value:item) never fails {
+    if (!(raw callable(h, fn)) || item.kind != ValueKind.Object) {
+        pass ReadStep.Done(raw value_ok(raw boolean_value(false)));
+    }
+    ValueResult:key = raw public_prototype_key(h, views);
+    if (key.status != ValueStatus.Ok) { pass ReadStep.Done(key); }
+    PendingMember:pending = PendingMember.None;
+    PropertyLookup:found = raw realm_lookup(h, views, b, fn, key.value, false, @pending);
+    ReadStep:step = raw read_result(h, views, raw read_lookup(h, views, found), fn);
+    pick (step) {
+        (ReadStep.Done(r)) {
+            if (r.status != ValueStatus.Ok) { pass step; }
+            pass ReadStep.Done(raw finish_instance(h, b, item, r.value));
+        },
+        (ReadStep.Call(_)) { pass step; }
+    }
+};
+
+pub func:finish_instance = ValueResult(Heap->:h, Intrinsics->:b, Value:item, Value:proto) never fails {
+    if (proto.kind != ValueKind.Object) { pass TYPE_ERROR; }
+    // Only ancestors count. Both handles are live in this heap and the
+    // walk allocates nothing, even for an implicit realm parent.
+    for (int64:i in 0i64...h.live) {
+        if (!(raw charge_work(@h.work, 1i64))) { pass VALUE_LIMIT; }
+        item = raw parent_of(h, b, item);
+        if (item.kind == ValueKind.Null) { pass raw value_ok(raw boolean_value(false)); }
+        if (item.handle.slot.index == proto.handle.slot.index) { pass raw value_ok(raw boolean_value(true)); }
+    }
+    pass INVALID_VALUE;
+};

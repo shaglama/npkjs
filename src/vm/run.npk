@@ -16,6 +16,7 @@ use "../object/constructor.npk".*;
 use "../object/property.npk".*;
 use "../object/property_read.npk".*;
 use "./tags.npk".*;
+use "./instance.npk".*;
 use "./operate.npk".*;
 use "./primitive.npk".*;
 use "./wrappers.npk".*;
@@ -427,70 +428,101 @@ func:publish_result = NIL(VmRoots->:vm, Frame:frame, Value:v) never fails {
     pass NIL;
 };
 
-// A tag getter reuses the original method's operand slots. Keep the
-// outer result destination, including a possible setter continuation.
-// Strict tail calls can leave several pending tags at the same depth.
+// Remember the outer destination, including a possible setter. A tag
+// getter reuses the method pair. A prototype getter also keeps the
+// original candidate rooted immediately below its receiver.
 #[derive(Copy)]
-struct:TagCall = { Frame:caller; int64:depth; ObjectTag:fallback; };
+struct:BuiltinRead = { Frame:caller; int64:depth; bool:instance; ObjectTag:fallback; };
 
-// Return true only when normal call dispatch must enter a getter.
-// A native getter can itself be Object.prototype.toString. Count this
-// recursion against the same bound without growing the host stack.
-func:begin_tag = bool(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, List<TagCall>->:tags,
-    int64:depth, Frame:frame, Instruction:ins, Diagnostic->:d) never fails {
-    int64:slot = frame.callee;
-    while (true) decreases MAX_CALLS - tags.count {
+func:read_builtin = bool(Builtin:native) never fails {
+    pass native == Builtin.ObjectToString || native == Builtin.HasInstance;
+};
+
+func:read_failure = NIL(Heap->:h, Diagnostic->:d, Instruction:ins, ValueStatus:s) never fails {
+    if (s == ValueStatus.TypeError) {
+        pass raw uncaught(d, GuestError.Type, ins.lo, "instanceof prototype is not an object");
+    }
+    pass raw failure(h, d, ins, s);
+};
+
+// A native getter can itself invoke a built-in that needs a getter.
+// Iterate without growing the host stack. Return true only when normal
+// call dispatch must enter the final getter.
+func:begin_read = bool(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, List<BuiltinRead>->:reads,
+    int64:depth, Frame->:next, Instruction:ins, Diagnostic->:d) never fails {
+    Frame:frame = <-next;
+    while (true) decreases MAX_CALLS - reads.count {
+        int64:slot = frame.callee;
         Value:owner = is (frame.destination < slot) : vm.operands[frame.destination] : UNDEFINED;
+        bool:instance = (raw builtin_of(h, vm.operands[slot])) == Builtin.HasInstance;
+        Value:item = is (slot + 1i64 < vm.operands.count) : vm.operands[slot + 1i64] : UNDEFINED;
         ObjectTag:fallback = ObjectTag.Object;
         ReadStep:step;
         {
             RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                 operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-            step = raw object_tag(h, views, owner, b, @fallback);
+            if (instance) { step = raw ordinary_instance(h, views, b, owner, item); }
+            else { step = raw object_tag(h, views, owner, b, @fallback); }
         }
         pick (step) {
             (ReadStep.Done(r)) {
                 if (r.status == ValueStatus.Ok) { drop publish_result(vm, frame, r.value); }
-                else { drop failure(h, d, ins, r.status); }
+                else { drop read_failure(h, d, ins, r.status); }
                 pass false;
             },
             (ReadStep.Call(get)) {
+                Frame:caller = frame;
+                if (instance) {
+                    // Only a method with an object argument reaches Get.
+                    // Rotate [fn, hook, item] into [item, fn, getter].
+                    vm.operands[frame.destination] = item;
+                    frame.destination += 1i64;
+                    frame.callee += 1i64;
+                }
                 vm.operands[frame.destination] = get.receiver;
-                vm.operands[slot] = get.callee;
-                drop list_truncate(@vm.operands, slot + 1i64);
+                vm.operands[frame.callee] = get.callee;
+                drop list_truncate(@vm.operands, frame.callee + 1i64);
                 if (!(raw release_getter(h, get))) {
-                    drop diagnose(d, INTERNAL, ins.lo, "invalid tag getter roots");
+                    drop diagnose(d, INTERNAL, ins.lo, "invalid built-in getter roots");
                     pass false;
                 }
-                if (tags.count >= MAX_CALLS) {
+                if (reads.count >= MAX_CALLS) {
                     drop diagnose(d, LIMIT_ERROR, ins.lo, "call depth limit exceeded");
                     pass false;
                 }
-                drop list_push(tags, TagCall{ caller: frame, depth: depth, fallback: fallback });
-                if ((raw builtin_of(h, get.callee)) != Builtin.ObjectToString) { pass true; }
+                drop list_push(reads, BuiltinRead{ caller: caller, depth: depth, instance: instance, fallback: fallback });
                 frame.setter = false;
+                if (!(raw read_builtin(raw builtin_of(h, get.callee)))) { <-next = frame; pass true; }
             }
         }
     }
     !!! Unreachable;
 };
 
-func:complete_tags = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, List<TagCall>->:tags,
+func:complete_reads = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, List<BuiltinRead>->:reads,
     int64:depth, Diagnostic->:d) never fails {
-    while (tags.count > 0i64) decreases tags.count {
-        TagCall:job = (<-tags)[tags.count - 1i64];
+    while (reads.count > 0i64) decreases reads.count {
+        BuiltinRead:job = (<-reads)[reads.count - 1i64];
         // A tail-called Function may still be converting arguments
         // above the destination. Only consume the actual return value.
         int64:slot = job.caller.destination;
-        if (job.depth != depth || vm.operands.count != slot + 1i64) { break; }
-        discard(raw list_pop(tags));
+        int64:width = is (job.instance) : 2i64 : 1i64;
+        if (job.depth != depth || vm.operands.count != slot + width) { break; }
+        discard(raw list_pop(reads));
         ValueResult:r;
-        {
+        if (job.instance) {
+            // Resumption can throw before the first prototype hop.
+            // Pay for that step before routing the new completion.
+            if (!(raw charge_work(@h.work, 1i64))) {
+                pass raw failure(h, d, c.instructions[job.caller.site], ValueStatus.Limit);
+            }
+            r = raw finish_instance(h, b, vm.operands[slot], vm.operands[slot + 1i64]);
+        } else {
             RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                 operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
             r = raw finish_tag(h, views, job.fallback, vm.operands[slot]);
         }
-        if (r.status != ValueStatus.Ok) { pass raw failure(h, d, c.instructions[job.caller.site], r.status); }
+        if (r.status != ValueStatus.Ok) { pass raw read_failure(h, d, c.instructions[job.caller.site], r.status); }
         drop publish_result(vm, job.caller, r.value);
     }
     pass NIL;
@@ -776,7 +808,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
     List<Frame>:frames = raw list_init::<Frame>(4i64);
     List<Coercion>:conversions = raw list_init::<Coercion>(0i64);
     List<IteratorCall>:iterators = raw list_init::<IteratorCall>(0i64);
-    List<TagCall>:tags = raw list_init::<TagCall>(0i64);
+    List<BuiltinRead>:reads = raw list_init::<BuiltinRead>(0i64);
     List<Spread>:spreads = raw list_init::<Spread>(0i64);
     List<Expansion>:expansions = raw list_init::<Expansion>(0i64);
     int64:base = 0i64;
@@ -886,8 +918,8 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 while (spreads.count > 0i64 && spreads[spreads.count - 1i64].depth >= frames.count) decreases spreads.count {
                     discard(raw list_pop(@spreads));
                 }
-                while (tags.count > 0i64 && tags[tags.count - 1i64].depth >= frames.count) decreases tags.count {
-                    discard(raw list_pop(@tags));
+                while (reads.count > 0i64 && reads[reads.count - 1i64].depth >= frames.count) decreases reads.count {
+                    discard(raw list_pop(@reads));
                 }
                 while (constructors.count > 0i64 && constructors[constructors.count - 1i64].depth >= frames.count)
                     decreases constructors.count {
@@ -903,8 +935,9 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         CodeView:view = raw view_code(code, active);
         Chunk->:c = view.chunk;
         d.source = c.plan.owner;
-        if (tags.count > 0i64) {
-            drop complete_tags(h, c, @vm, @tags, frames.count, d);
+        if (reads.count > 0i64) {
+            drop complete_reads(h, c, @vm, builtins, @reads, frames.count, d);
+            if (d.code == UNCAUGHT) { continue; }
             if (d.code != OK) { pass EMPTY_COMPLETION; }
         }
         // Calls made by the conversion return to the paid instruction.
@@ -1061,6 +1094,29 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 drop diagnose(d, INTERNAL, ins.lo, "invalid block exit");
                 pass EMPTY_COMPLETION;
             }
+            continue;
+        }
+        if (op == Op.BindInstance) {
+            // The getter may have run arbitrary code. Both originals
+            // are still rooted below the result. Rotate into call order.
+            int64:slot = vm.operands.count - 3i64;
+            Value:item = vm.operands[slot];
+            Value:owner = vm.operands[slot + 1i64];
+            Value:hook = vm.operands[slot + 2i64];
+            if (hook.kind == ValueKind.Undefined || hook.kind == ValueKind.Null) {
+                if (!(raw callable(h, owner))) {
+                    drop uncaught(d, GuestError.Type, ins.lo, "right operand of instanceof is not callable");
+                    continue;
+                }
+                hook = builtins.has_instance;
+            } else if (!(raw callable(h, hook))) {
+                drop uncaught(d, GuestError.Type, ins.lo, "Symbol.hasInstance is not callable");
+                continue;
+            }
+            vm.operands[slot] = owner;
+            vm.operands[slot + 1i64] = hook;
+            vm.operands[slot + 2i64] = item;
+            drop list_push(@targets, Target.Method);
             continue;
         }
         if (op == Op.BindMethod) {
@@ -1257,6 +1313,24 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 if (s != ValueStatus.Ok) { drop failure(h, d, ins, s); continue; }
             }
             drop literal_step(h, c, @vm, builtins.object_prototype, ins, d);
+            if (d.code != OK) { continue; }
+        } else if (op == Op.InstanceOf) {
+            Value:owner = vm.operands[vm.operands.count - 1i64];
+            if (owner.kind != ValueKind.Object) {
+                drop uncaught(d, GuestError.Type, ins.lo, "right operand of instanceof is not an object");
+                continue;
+            }
+            ValueStatus:s = raw ensure_realm(h, c, @vm, builtins);
+            if (s != ValueStatus.Ok) { drop failure(h, d, ins, s); continue; }
+            ReadStep:step;
+            {
+                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                ValueResult:key = raw has_instance_key(h, views, builtins);
+                if (key.status != ValueStatus.Ok) { drop failure(h, d, ins, key.status); continue; }
+                step = raw read_symbol(h, views, builtins, owner, key.value);
+            }
+            access = raw push_read(h, @vm, step, ins.lo, d);
             if (d.code != OK) { continue; }
         } else if (op == Op.GetElement || op == Op.ElementTarget || op == Op.GetMethod
             || op == Op.GetPair || op == Op.DeleteElement || op == Op.Has) {
@@ -1515,10 +1589,13 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             Value:callee = vm.operands[slot];
             bool:tail = invoke && (<-view.maps)[at].tail;
             Builtin:native = raw builtin_of(h, callee);
-            bool:tag_call = native == Builtin.ObjectToString && op != Op.Construct;
-            if (tag_call) {
-                if (!(raw begin_tag(h, c, @vm, builtins, @tags, frames.count, frame, ins, d))) { continue; }
-                frame.setter = false;
+            bool:reading = op != Op.Construct && raw read_builtin(native);
+            if (reading) {
+                // A prototype getter returns to a pending comparison
+                // with a live candidate below the getter's receiver.
+                if (native == Builtin.HasInstance) { tail = false; }
+                if (!(raw begin_read(h, c, @vm, builtins, @reads, frames.count, @frame, ins, d))) { continue; }
+                slot = frame.callee;
                 callee = vm.operands[slot];
                 native = raw builtin_of(h, callee);
                 op = Op.Call;
@@ -1698,11 +1775,11 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     pass EMPTY_COMPLETION;
                 }
                 frame = prior ??! Unreachable;
-                if (tag_call) {
+                if (reading) {
                     // The getter now returns directly to the surviving
                     // caller. Format its result before any outer conversion.
-                    tags[tags.count - 1i64].caller = frame;
-                    tags[tags.count - 1i64].depth = frames.count;
+                    reads[reads.count - 1i64].caller = frame;
+                    reads[reads.count - 1i64].depth = frames.count;
                     frame.setter = false;
                     frame.constructed = -1i64;
                 }

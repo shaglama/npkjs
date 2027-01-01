@@ -86,6 +86,12 @@ diff -u tests/test262/execute-baseline.json build/test262-execute.json
 
 Inspect `build/O0/test262-execute.jsonl` and `build/O2/test262-execute.jsonl` for each original and its optional control. The records include input and probe hashes, engine and corpus revisions, byte counts, elapsed nanoseconds, phase, exception category, input index and instruction count. The selection digest covers paths, variants, sections, expected outcomes and input hashes including the controls. Changes require review. Both builds must agree on the observations, including instruction counts.
 
+### Optional object and function probe
+
+After `scripts/test.sh`, run `PYTHONPATH="$PWD" python3 -B tests/test262/object_probe.py`. The [probe](object_probe.py) uses the pinned inventory, unmodified helpers and the Script adapter. It compares both builds for each variant and writes `build/O0/object-probe.jsonl` and `build/O2/object-probe.jsonl`. Match a harness index to the zero-based `harness` list in the record. A helper that throws is an infrastructure verdict. A failed probe process or a difference between builds stops the comparison.
+
+These [549 observations per build](../../roadmap/verification.md#instance-checks) are unscored. They do not change the execution selection or its baseline.
+
 ## Milestone 02 reproduction
 
 The [pins](../../.github/ci/pins.env) record the digests for Nitpick `2ab8d2c4`, LLVM 20.1.8, Unicode 18.0.0 and Test262 `3bdf15a6`. The [wheel hashes](../../.github/ci/requirements.txt) cover the metadata reader. With verified caches present, `scripts/test.sh` regenerated the identifier tables, manifest and parser summary offline. Both builds matched all selected cases and all 67 controls, with zero failures. The [source limits](../../src/contracts.npk) are 1 MiB and 128 levels of nesting for statements and expressions separately.

@@ -381,9 +381,6 @@ func:set_element = WriteStep(Heap->:h, RootViews:views, Intrinsics->:b, Value:ow
         drop diagnose(d, UNSUPPORTED, ref.at, "unsupported property access");
         pass WriteStep.Done(INVALID_VALUE);
     }
-    if (pending == PendingMember.HasInstance) {
-        pass WriteStep.Done(raw value_ok(raw boolean_value(false)));
-    }
     pick (found) {
         (PropertyLookup.Prototype(_)) {
             pass raw set_result(h, views, b.object_prototype, k.name, v, owner, raw writable_target());

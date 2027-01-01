@@ -20,6 +20,7 @@ pub enum:Op = {
     Begin; Clear; Complete; Mark; Clause; Go; Unless; Transfer; Case; NoMatch;
     EnterSwitch; EnterWith; Enter; Leave; Init; Load; LoadType; LoadMethod; DeleteName; Target; Read; Store;
     GetElement; ElementTarget; GetMethod; GetPair; BindMethod; CallMethod; DeleteElement; Has;
+    InstanceOf; BindInstance; ToBoolean;
     PreInc; PreDec; PostInc; PostDec;
     Pos; Neg; Not; BitNot; Void; TypeOf;
     Add; Sub; Mul; Div; Rem; Power;
@@ -104,6 +105,9 @@ pub func:opcode_name = string(Op:op) never fails {
         (Op.GetElement) { pass "GetElement"; },
         (Op.DeleteElement) { pass "DeleteElement"; },
         (Op.Has) { pass "Has"; },
+        (Op.InstanceOf) { pass "InstanceOf"; },
+        (Op.BindInstance) { pass "BindInstance"; },
+        (Op.ToBoolean) { pass "ToBoolean"; },
         (Op.ElementTarget) { pass "ElementTarget"; },
         (Op.GetMethod) { pass "GetMethod"; },
         (Op.GetPair) { pass "GetPair"; },
@@ -144,7 +148,7 @@ pub func:opcode_name = string(Op:op) never fails {
 
 // Shared by verification and execution. Zero denotes a non-operator.
 pub func:operator_arity = int64(Op:op) never fails {
-    if (op == Op.Pos || op == Op.Neg || op == Op.Not || op == Op.BitNot || op == Op.Void || op == Op.TypeOf) { pass 1i64; }
+    if (op == Op.Pos || op == Op.Neg || op == Op.Not || op == Op.ToBoolean || op == Op.BitNot || op == Op.Void || op == Op.TypeOf) { pass 1i64; }
     if (op == Op.Has || op == Op.Add || op == Op.Sub || op == Op.Mul || op == Op.Div || op == Op.Rem || op == Op.Power
         || op == Op.BitAnd || op == Op.BitOr || op == Op.BitXor || op == Op.ShiftLeft || op == Op.ShiftRight
         || op == Op.UnsignedShiftRight || op == Op.Equal || op == Op.NotEqual || op == Op.StrictEqual
@@ -709,6 +713,14 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             || op == Op.GetPair || op == Op.DeleteElement) {
             if (arg != 1i64 && arg != 2i64) { pass false; }
             if (op == Op.GetPair && !(raw pair_join(c, pc + 4i64))) { pass false; }
+        } else if (op == Op.InstanceOf) {
+            // The hook must receive one argument and its return value
+            // must be converted even inside a strict return expression.
+            if (arg != 0i64 || pc + 3i64 >= count || c.instructions[pc + 1i64].op != Op.BindInstance
+                || c.instructions[pc + 2i64].op != Op.CallMethod || c.instructions[pc + 2i64].operand != 1i64
+                || c.instructions[pc + 3i64].op != Op.ToBoolean) { pass false; }
+        } else if (op == Op.BindInstance) {
+            if (arg != 0i64 || pc == 0i64 || c.instructions[pc - 1i64].op != Op.InstanceOf) { pass false; }
         } else if (op == Op.BindMethod) {
             if (arg != 0i64 || !(raw pair_join(c, pc))) { pass false; }
         } else if (op == Op.Call || op == Op.CallMethod || op == Op.Construct) {
@@ -828,6 +840,8 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             } else if (dest == Op.Undefined && arg + 2i64 < count && c.instructions[arg + 2i64].op == Op.BindMethod) {
                 pass false;
             }
+            if (dest == Op.BindInstance || (arg > 0i64 && c.instructions[arg - 1i64].op == Op.BindInstance)
+                || (arg > 1i64 && c.instructions[arg - 2i64].op == Op.BindInstance)) { pass false; }
             if ((dest == Op.BindMethod && pc != arg - 3i64)
                 || (arg > 0i64 && c.instructions[arg - 1i64].op == Op.GetPair)
                 || (arg + 1i64 < count && c.instructions[arg + 1i64].op == Op.BindMethod)) { pass false; }
@@ -946,9 +960,12 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
         // GetMethod consumes either the receiver or receiver and key,
         // then protects the receiver and callee through all arguments.
         // BindMethod protects two values already present at the join.
-        bool:method = target >= 0i64 && (c.instructions[target].op == Op.GetMethod
+        // BindInstance rotates the left operand above the protected pair.
+        bool:instance = target >= 0i64 && c.instructions[target].op == Op.BindInstance;
+        bool:method = target >= 0i64 && (instance || c.instructions[target].op == Op.GetMethod
             || c.instructions[target].op == Op.LoadMethod || c.instructions[target].op == Op.BindMethod);
-        if (method && c.instructions[target].op != Op.BindMethod) {
+        if (instance) { base -= 1i64; }
+        else if (method && c.instructions[target].op != Op.BindMethod) {
             int64:consumed = is (c.instructions[target].op == Op.GetMethod) : c.instructions[target].operand : 0i64;
             base += 2i64 - consumed;
         }
@@ -1088,8 +1105,11 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
         } else if (op == Op.EndObject) {
             if (!literal || height != base) { pass 0i64; }
             target = (<-maps)[target].target;
-        } else if (op == Op.BindMethod) {
+        } else if (op == Op.InstanceOf) {
             if (height - base < 2i64) { pass 0i64; }
+            height += 1i64;
+        } else if (op == Op.BindMethod || op == Op.BindInstance) {
+            if (height - base < (is (op == Op.BindInstance) : 3i64 : 2i64)) { pass 0i64; }
             target = pc;
         } else if (op == Op.GetElement || op == Op.ElementTarget || op == Op.GetMethod
             || op == Op.GetPair || op == Op.DeleteElement) {

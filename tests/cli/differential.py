@@ -1054,6 +1054,31 @@ for read in ("new.target", "eval('new.target')", "(()=>new.target)()", "(()=>eva
                         + ";let a=read();console.log(a===saved);console.log(a===o);a===undefined?1:0")
 compare_effects("new.target", new_targets)
 
+# Read the current prototype after both effects. An object saved before
+# replacement may still have the original function's default prototype.
+instances = []
+for item in ("new F", "F.prototype", "F", "[]", "({})", "({__proto__:null})", "1n", "null"):
+    for parent in ("p", "{}", "null", "42", "Object.prototype", "Function.prototype", "Array.prototype", "F"):
+        for rhs in ("F", "Object", "Array", "Function", "f", "1", "{}", "({m(){}}).m"):
+            for strict in ("", "'use strict';"):
+                instances.append(strict + "function F(){}let p=F.prototype,f=()=>0;"
+                    + "function left(){console.log(1);return " + item + "}"
+                    + "function right(){console.log(2);f.prototype=F.prototype=" + parent + ";return " + rhs + "}"
+                    + "left() instanceof right()")
+
+# Check the getter, receiver, argument and boolean result separately.
+for item in ("({})", "0", "Symbol()", "new F"):
+    for action in ("return 0n", "return x", "return {}", "return x instanceof F", "return NaN",
+                   "return eval('this===o')", "throw 42", "return Symbol()"):
+        for getter in ("return hook", "return null", "return 1", "throw 2", "return eval('hook')",
+                       "return undefined", "delete p[k];return hook", "return Function.prototype[k]"):
+            for owner in ("p", "{__proto__:p}", "{__proto__:{__proto__:p}}", "{__proto__:p,[k]:hook}"):
+                instances.append("function F(){}let k=Symbol.hasInstance,a=" + item + ";"
+                    + "function hook(x){console.log(this===o);console.log(x===a);console.log(arguments.length);"
+                    + action + "}let p={get [k](){console.log(this===o);" + getter + "}},o=" + owner
+                    + ";function test(){'use strict';return a instanceof o}test()")
+compare_effects("instanceof", instances)
+
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
     for expr in ("x++", "--x", "++(x)", "(x)--", "x+=x++", "x*=(x=3)", "x+=(x=5n)", "x=(x++,x)"):

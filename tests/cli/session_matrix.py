@@ -531,6 +531,21 @@ def new_target_programs():
                observe("a"), observe("b"), "eval(" + json.dumps(observe("a")) + ")"]
 
 
+def instance_programs():
+    # Retain an old instance across a changed public prototype, a hook
+    # edit and a second construction. An abrupt check must not end the session.
+    for item, parent, change, dynamic in product(
+            ("new F", "p", "F", "[]", "{}", "null", "42", "{__proto__:p}"),
+            ("p", "{}", "null", "42", "Object.prototype", "Function.prototype", "Array.prototype", "F"),
+            ("delete h[k]", "h[k]=()=>0", "h[k]=x=>x instanceof F", "h[k]=42"),
+            (False, True)):
+        setup = "function F(){}let p=F.prototype,k=Symbol.hasInstance,h={[k](x){return x===a}},o={__proto__:h};0"
+        action = "eval(" + json.dumps(change) + ")" if dynamic else change
+        yield [setup, "let a=" + item + ";a instanceof o?1:0", "a instanceof F?1:0",
+               "F.prototype=" + parent + ";" + action + ";0", "a instanceof o?1:0",
+               "new F instanceof F?1:0", "eval('a instanceof F?1:0')"]
+
+
 def array_child_programs():
     # Publish a shared property after saving a child. Check the parent,
     # the child's own copy and the result after removing any override.
@@ -655,9 +670,9 @@ def main():
              *array_child_programs(), *array_child_descriptor_programs(), *array_iterator_programs(),
              *array_spread_programs(), *string_iterator_programs(), *function_property_programs(),
              *function_length_programs(), *function_name_programs(), *constructor_prototype_programs(),
-             *guest_construction_programs(), *new_target_programs()]
-    if len(cases) != 15716 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 15,716 distinct sessions")
+             *guest_construction_programs(), *new_target_programs(), *instance_programs()]
+    if len(cases) != 16228 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 16,228 distinct sessions")
     oracle = subprocess.run(["node", "-e", REFERENCE], input=json.dumps(cases), text=True,
                             stdout=subprocess.PIPE, check=True, timeout=30)
     expected = json.loads(oracle.stdout)

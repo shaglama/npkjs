@@ -496,8 +496,33 @@ func:function_members = int32(bool:stress) never fails {
     if (d.code != OK || !(raw install(@s.program.heap, p, "x", set, false))
         || !(raw ready(@s.program)) || !(raw number(@s, "f.x+=1;f.y", 43.0f64))) { pass 83i32; }
     if (!(raw number(@s, "let o={__proto__:f,extra:()=>1};o.x=41;o.y", 41.0f64))
-        || !(raw number(@s, "delete f.y;delete f.extra;f()", 41.0f64))
-        || !(raw clean(@s))) { pass 84i32; }
+        || !(raw number(@s, "delete f.y;delete f.extra;f()", 41.0f64))) { pass 84i32; }
+    // A non-constructor can inherit a prototype getter. Keep the fresh
+    // candidate rooted through eval and use the callable as receiver.
+    get = raw execute_script(@s, "get", "(function(){'use strict';++hits;"
+        + "if(this!==f)throw 2;return eval('parent')})", @d);
+    if (d.code != OK || !(raw install(@s.program.heap, p, "prototype", get, true))
+        || !(raw number(@s, "let hits=0,parent={};1 instanceof f?1:hits", 0.0f64))
+        || !(raw number(@s, "({__proto__:parent}) instanceof f?hits:0", 1.0f64))
+        || !(raw number(@s, "function test(){'use strict';return f[Symbol.hasInstance]({__proto__:parent})}"
+            + "test()?hits:0", 2.0f64))
+        || !(raw number(@s, "parent=0;try{({}) instanceof f}catch{hits}", 3.0f64))
+        || !(raw number(@s, "try{({}) instanceof (()=>1)}catch(e){e+40}", 42.0f64))) { pass 92i32; }
+    // Define an own hook despite the inherited locked descriptor.
+    // Only the nullish cases fall back to OrdinaryHasInstance.
+    Value:fn = raw execute_script(@s, "fn", "f", @d);
+    ValueResult:key = raw well_known_symbol(@s.program.heap, NO_ROOTS, WellKnown.HasInstance);
+    if (d.code != OK || key.status != ValueStatus.Ok) { pass 93i32; }
+    Descriptor:desc = EMPTY_DESCRIPTOR;
+    desc.value = JS_NULL;
+    desc.writable = true;
+    ValueResult:r = raw define_own(@s.program.heap, NO_ROOTS, fn, key.value, desc);
+    if (r.status != ValueStatus.Ok || !r.value.boolean
+        || !(raw number(@s, "parent=Object.prototype;({}) instanceof f?hits:0", 5.0f64))
+        || !(raw number(@s, "f[Symbol.hasInstance]=undefined;({}) instanceof f?hits:0", 6.0f64))
+        || !(raw number(@s, "f[Symbol.hasInstance]=0;try{({}) instanceof f}catch{hits}", 6.0f64))
+        || !(raw number(@s, "f[Symbol.hasInstance]=x=>x===42;42 instanceof f?hits:0", 6.0f64))
+        || !(raw clean(@s))) { pass 94i32; }
     pass 0i32;
 };
 

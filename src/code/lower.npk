@@ -31,6 +31,7 @@ func:operator_code = Op?(SourceView->:s, Node:n) never fails {
         if (raw is_word(s, n.token, "void")) { pass Op.Void; }
         pass NIL;
     }
+    if (k == Kind.Name && raw is_word(s, n.token, "instanceof")) { pass Op.InstanceOf; }
     if (k == Kind.Name && raw is_word(s, n.token, "in")) { pass Op.Has; }
     pick (k) {
         (Kind.Plus) { pass Op.Add; },
@@ -544,6 +545,12 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission-
             Op?:code = raw operator_code(s, n);
             if (code == NIL) { pass raw diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token"); }
             op = code ??! Unreachable;
+            if (op == Op.InstanceOf) {
+                drop emit(c, op, 0i64, t.lo, t.hi);
+                drop emit(c, Op.BindInstance, 0i64, t.lo, t.hi);
+                drop emit(c, Op.CallMethod, 1i64, t.lo, t.hi);
+                op = Op.ToBoolean;
+            }
         } else if (n.kind == Expr.Function) {
             op = Op.Closure;
             arg = p.statements[p.statements[n.left].c].scope;

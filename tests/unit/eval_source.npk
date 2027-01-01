@@ -201,6 +201,38 @@ func:constructor_stack = int32() never fails {
     pass 28i32;
 };
 
+// No jump may skip lookup or the rotation, and the hook result
+// must become a boolean even if the call appears in tail position.
+func:instance_stack = int32() never fails {
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    string:s = "0 && (1 instanceof 2)";
+    Chunk:c = raw compile(@h, s);
+    if ((raw verify(@c, @h, s.len)) == 0i64) { pass 29i32; }
+    int64:guard = -1i64;
+    for (int64:i in 0i64...c.instructions.count) {
+        if (c.instructions[i].op == Op.And) { guard = i; }
+        if (c.instructions[i].op != Op.InstanceOf) { continue; }
+        if (guard < 0i64 || i <= guard + 1i64) { pass 30i32; }
+        int64:landing = c.instructions[guard].operand;
+        for (int64:j in 1i64...4i64) {
+            c.instructions[guard].operand = i + j;
+            if ((raw verify(@c, @h, s.len)) != 0i64) { pass 31i32; }
+        }
+        c.instructions[guard].operand = landing;
+        c.instructions[i + 3i64].op = Op.Not;
+        if ((raw verify(@c, @h, s.len)) != 0i64) { pass 32i32; }
+        c.instructions[i + 3i64].op = Op.ToBoolean;
+        c.instructions[i + 2i64].operand = 0i64;
+        if ((raw verify(@c, @h, s.len)) != 0i64) { pass 33i32; }
+        c.instructions[i + 2i64].operand = 1i64;
+        c.instructions[i - 1i64].op = Op.Not;
+        c.instructions[i - 1i64].operand = 0i64;
+        if ((raw verify(@c, @h, s.len)) != 0i64) { pass 34i32; }
+        pass 0i32;
+    }
+    pass 35i32;
+};
+
 // Each shard checks both collection modes against the same successful
 // counters. Interleave the more expensive late cutoffs evenly. With no
 // shard selected, run the original exhaustive sequence in one process.
@@ -250,7 +282,9 @@ pub func:check_eval_source = int32() never fails {
         status = raw constructor_policy(stress);
         if (status != 0i32) { pass status; }
     }
-    pass raw constructor_stack();
+    status = raw constructor_stack();
+    if (status != 0i32) { pass status; }
+    pass raw instance_stack();
 };
 
 pub func:check_source_sweeps = int32(int64:shard) never fails {
@@ -340,6 +374,13 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     status = raw sweep(shard, "function F(){return eval('()=>new.target')}let read=new F;read()===F?42:0");
     if (status != 0i32) { pass status; }
     status = raw sweep(shard, "function F(x=()=>eval('new.target')){return x}let read=new F;read()===F?42:0");
+    if (status != 0i32) { pass status; }
+    // Exercise lazy installation without Symbol, then reenter through
+    // an inherited getter while both original operands are live.
+    status = raw sweep(shard, "function F(){}let o=eval('new F');o instanceof F&&o instanceof Object?42:0");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let p={get [Symbol.hasInstance](){return eval('x=>x.n===this.n')}};"
+        + "({n:42}) instanceof {__proto__:p,n:42}?42:0");
     if (status != 0i32) { pass status; }
     // Refuse the first read and the first unrelated write separately.
     // Each can allocate both sides of the constructor cycle.

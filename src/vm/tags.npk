@@ -78,13 +78,7 @@ pub func:object_tag = ReadStep(Heap->:h, RootViews:views, Value:owner, Intrinsic
         pass ReadStep.Done(raw finish_tag(h, views, <-fallback, UNDEFINED));
     }
     Value:k = (raw reference_value(ValueKind.Symbol, key)) ??! Unreachable;
-    Value:start = owner;
-    if ((<-fallback) != ObjectTag.Array && (raw object_header(h, owner)) == NIL) {
-        start = b.object_prototype;
-    }
-    PendingMember:pending = PendingMember.None;
-    PropertyLookup:found = raw realm_lookup(h, views, b, start, k, false, @pending);
-    ReadStep:step = raw read_result(h, views, raw read_lookup(h, views, found), owner);
+    ReadStep:step = raw read_symbol(h, views, b, owner, k);
     pick (step) {
         (ReadStep.Done(r)) {
             if (r.status != ValueStatus.Ok) { pass ReadStep.Done(r); }
