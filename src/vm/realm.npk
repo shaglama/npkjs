@@ -139,6 +139,7 @@ func:install_method = ValueStatus(Heap->:h, RootViews:views, Value:owner, Value:
     flt64:length = is (unary) : 1.0f64 : 0.0f64;
     if (kind == Builtin.ObjectGetPrototypeOf || kind == Builtin.ReflectGetPrototypeOf) { length = 1.0f64; }
     if (kind == Builtin.FunctionApply || kind == Builtin.ObjectIs || kind == Builtin.ObjectHasOwn
+        || kind == Builtin.ObjectGetOwnPropertyDescriptor || kind == Builtin.ReflectGetOwnPropertyDescriptor
         || kind == Builtin.ObjectSetPrototypeOf || kind == Builtin.ReflectSetPrototypeOf || kind == Builtin.ObjectCreate) { length = 2.0f64; }
     s = raw install_function(h, views, fn, parent, name, length);
     if (s != ValueStatus.Ok) { pass s; }
@@ -481,7 +482,7 @@ struct:LazyMethod = { uint32:bit; Builtin:kind; Value:owner; };
 fixed LazyMethod:NO_METHOD = LazyMethod{ bit: 0u32, kind: Builtin.None, owner: MISSING };
 
 func:object_method = LazyMethod(Heap->:h, Intrinsics->:b, Value:key) never fails {
-    if (key.kind != ValueKind.String || b.object_methods == 511u32) { pass NO_METHOD; }
+    if (key.kind != ValueKind.String) { pass NO_METHOD; }
     int64:n = raw unit_count(h, key.handle);
     if ((b.object_methods & 1u32) == 0u32 && raw ascii_matches(h, key.handle, 0i64, n, "is")) {
         pass LazyMethod{ bit: 1u32, kind: Builtin.ObjectIs, owner: b.object_constructor };
@@ -507,15 +508,22 @@ func:object_method = LazyMethod(Heap->:h, Intrinsics->:b, Value:key) never fails
     if ((b.object_methods & 128u32) == 0u32 && raw ascii_matches(h, key.handle, 0i64, n, "setPrototypeOf")) {
         pass LazyMethod{ bit: 128u32, kind: Builtin.ObjectSetPrototypeOf, owner: b.object_constructor };
     }
+    if ((b.object_methods & 512u32) == 0u32 && raw ascii_matches(h, key.handle, 0i64, n, "getOwnPropertyDescriptor")) {
+        pass LazyMethod{ bit: 512u32, kind: Builtin.ObjectGetOwnPropertyDescriptor, owner: b.object_constructor };
+    }
     pass NO_METHOD;
 };
 
 // Object and Reflect expose different functions with the same name.
 // Select the lazy definition only on reaching its owner.
-func:reflect_setter = LazyMethod(Heap->:h, Intrinsics->:b, Value:owner, Value:key) never fails {
-    if (owner.handle.slot.index == b.reflect.handle.slot.index && (b.object_methods & 256u32) == 0u32
-        && key.kind == ValueKind.String && raw ascii_matches(h, key.handle, 0i64, raw unit_count(h, key.handle), "setPrototypeOf")) {
+func:reflect_method = LazyMethod(Heap->:h, Intrinsics->:b, Value:owner, Value:key) never fails {
+    if (owner.handle.slot.index != b.reflect.handle.slot.index || key.kind != ValueKind.String) { pass NO_METHOD; }
+    int64:n = raw unit_count(h, key.handle);
+    if ((b.object_methods & 256u32) == 0u32 && raw ascii_matches(h, key.handle, 0i64, n, "setPrototypeOf")) {
         pass LazyMethod{ bit: 256u32, kind: Builtin.ReflectSetPrototypeOf, owner: b.reflect };
+    }
+    if ((b.object_methods & 1024u32) == 0u32 && raw ascii_matches(h, key.handle, 0i64, n, "getOwnPropertyDescriptor")) {
+        pass LazyMethod{ bit: 1024u32, kind: Builtin.ReflectGetOwnPropertyDescriptor, owner: b.reflect };
     }
     pass NO_METHOD;
 };
@@ -576,7 +584,7 @@ pub func:ensure_own_method = ValueStatus(Heap->:h, RootViews:views, Intrinsics->
     }
     if ((raw builtin_of(h, owner)) == Builtin.FunctionPrototype) { pass raw ensure_function_method(h, views, b, key); }
     LazyMethod:m = raw object_method(h, b, key);
-    if (m.owner.handle.slot.index != owner.handle.slot.index) { m = raw reflect_setter(h, b, owner, key); }
+    if (m.owner.handle.slot.index != owner.handle.slot.index) { m = raw reflect_method(h, b, owner, key); }
     if (m.bit == 0u32) { pass ValueStatus.Ok; }
     pass raw materialize_method(h, views, b, m, key);
 };
@@ -612,7 +620,7 @@ pub func:realm_lookup = PropertyLookup(Heap->:h, RootViews:views, Intrinsics->:b
             if (r.status != ValueStatus.Ok) { pass raw lookup_error(r.status); }
             pass raw lookup_member(h, owner, b.reflect_key);
         }
-        LazyMethod:method = is (id == m.owner.handle.slot.index) : m : raw reflect_setter(h, b, owner, key);
+        LazyMethod:method = is (id == m.owner.handle.slot.index) : m : raw reflect_method(h, b, owner, key);
         if (method.bit != 0u32) {
             ValueStatus:s = raw materialize_method(h, views, b, method, key);
             if (s != ValueStatus.Ok) { pass raw lookup_error(s); }

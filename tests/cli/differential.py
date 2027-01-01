@@ -1295,6 +1295,47 @@ for parent, call, operation, dynamic in product(
     created_objects.append("let make=Object.create,p=" + parent + ",o=" + call + ";o.y=42;" + operation)
 compare_effects("object creation", created_objects)
 
+# Describe data and accessor fields separately. Printing only
+# primitive observations avoids calling a value's conversion hooks.
+descriptor_calls = ("Object.getOwnPropertyDescriptor(o,k)", "Reflect.getOwnPropertyDescriptor(o,k)",
+                    "get.call(null,o,k)", "read.bind(null,o)(k)")
+descriptor_sources = ("{}", "{x:undefined}", "{x:42,0:40}", "{get x(){throw 7}}",
+                      "{get x(){console.log(8);return 1},set x(v){console.log(v)}}", "{set x(v){throw v}}",
+                      "Object.create({x:42})", "Object.create(null)", "{[sym]:1n}", "{[sym](){}}",
+                      "[]", "[,2]", "[undefined]", "Object('xy')", "Object(1)", "function named(a,b){}",
+                      "x=>x", "(function f(a){}).bind(0)", "(function(){return arguments})(1,2)",
+                      "(function(){'use strict';return arguments})(3)", "Object", "Reflect", "Array", "Array.prototype")
+snapshot_observations = (";if(d){console.log(d.enumerable);console.log(d.configurable);console.log(d.writable);"
+                         "console.log('value' in d);console.log(typeof d.get);console.log(typeof d.set);"
+                         "console.log('set' in d)}d&&typeof d.value==='function'?d.value.name:d?.value")
+descriptor_reads = []
+for target, key, call, dynamic in product(
+        descriptor_sources, ("'x'", "0", "'name'", "'length'", "sym", "'getOwnPropertyDescriptor'"),
+        descriptor_calls, (False, True)):
+    if dynamic:
+        call = "eval(" + json.dumps(call) + ")"
+    descriptor_reads.append("let sym=Symbol(),o=" + target + ",k=" + key
+                            + ",get=Object.getOwnPropertyDescriptor,read=Reflect.getOwnPropertyDescriptor,d=" + call
+                            + snapshot_observations)
+compare_effects("own descriptors", descriptor_reads)
+
+# User code runs during key conversion. Test both the observed key
+# and when the receiver becomes eligible for lookup.
+descriptor_keys = []
+for target, hook, call, dynamic in product(
+        ("null", "undefined", "'a'", "1", "{x:1}", "[2]", "Object.create({x:42})", "{get x(){throw 7}}"),
+        ("toString(){console.log(1);return 'x'}", "toString(){console.log(2);throw 7}",
+         "get toString(){console.log(3);return ()=>0}", "toString(){console.log(delete o.x);return 'x'}",
+         "toString(){o.x=42;return eval(\"'x'\")}", "toString(){return {}},valueOf(){console.log(4);return -0}",
+         "[Symbol.toPrimitive](h){console.log(h);return 'x'}", "[Symbol.toPrimitive](){console.log(5);return {}}"),
+        descriptor_calls, (False, True)):
+    if dynamic:
+        call = "eval(" + json.dumps(call) + ")"
+    descriptor_keys.append("let o=" + target + ",k={" + hook
+                           + "},get=Object.getOwnPropertyDescriptor,read=Reflect.getOwnPropertyDescriptor,d=" + call
+                           + snapshot_observations)
+compare_effects("descriptor keys", descriptor_keys)
+
 # Observe the original receiver, including through inherited getters,
 # index holes and a setter that replaces the parent during the write.
 prototype_targets = ("{}", "[]", "[,2]", "(function(){return arguments})()", "Object.create(null)",

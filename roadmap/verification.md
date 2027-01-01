@@ -1656,6 +1656,49 @@ Compare the [optional object probe](../tests/test262/README.md#optional-object-a
 | Reflect.setPrototypeOf | 28 | 6 | 16 | 0 | 6 | 0 | 0 |
 | Full object probe | 2,527 | 657 | 949 | 496 | 301 | 2 | 122 |
 
+### Own property descriptors
+
+Run `scripts/test.sh`. The [CLI suite](../tests/cli/own_descriptors.py) starts with the 22 [previous handoff programs](https://github.com/shaglama/npkjs/blob/d6ca9270bbd86275348ba0a6023b9f325c4abb90/roadmap/STATUS.md#next-for-0506). Line 17 returned `0` and the others threw `TypeError` before this change. All 61 positive programs return `42` in fresh Node.js v22.22.1 Script contexts and both builds with and without forced collection. Three errors check invalid targets and construction. Three more check unsupported intrinsic descriptors and caught engine errors. The [realm checks](../tests/unit/realms.npk) inspect method metadata, the order and flags of all four result properties, and survival of both an object value and a getter after collection. [Source sweeps](../tests/unit/eval_source.npk) include a String unit, a constructor prototype and a key conversion that runs eval.
+
+Run each row with `--stats --gc-stress -p` at default limits, then with the exact work and heap limits shown and with both raised by one. Both builds returned `42` with matching counters, a collection per request and zero live cells after teardown. Hold one limit exact while testing every smaller work limit or heap sizes starting at zero in steps of 17 below peak, plus the last byte below peak. Each build had 8,737 clean refusals with `LimitError`, exit 6, no stdout and zero live cells at teardown.
+
+| Program | Work | Peak bytes | Requests |
+| --- | ---: | ---: | ---: |
+| `let d=Object.getOwnPropertyDescriptor('ab',1);d.value==='b'&&!d.writable?42:0` | 757 | 15,038 | 100 |
+| `function F(){}let d=Reflect.getOwnPropertyDescriptor(F,'prototype');d.value===F.prototype&&d.value.constructor===F?42:0` | 579 | 13,456 | 75 |
+| `let o={get x(){return this.n},set x(v){this.n=v}},k={toString(){return eval("'x'")}};let d=Object.getOwnPropertyDescriptor(o,k);d.set.call(o,42);d.get.call(o)` | 652 | 13,472 | 93 |
+| `function f(x){let a=arguments,k={toString(){x=42;return '0'}};return Reflect.getOwnPropertyDescriptor(a,k).value}f(1)` | 579 | 13,708 | 85 |
+| `let f=Object.getOwnPropertyDescriptor.bind(null,{'0':42});delete Object.getOwnPropertyDescriptor;f(-0).value` | 608 | 12,950 | 72 |
+| `let f=Reflect.getOwnPropertyDescriptor,d=f(Object,'getOwnPropertyDescriptor');d.value({x:42},'x').value` | 688 | 14,080 | 84 |
+
+In a disposable copy of [finish_query](../src/vm/object_query.npk), follow a successful `get_own` miss with `read_lookup` on `find_property` for the same base and key. Run the third handoff program with `--gc-stress -p`. Returning the inherited descriptor changed `42` to `0` at both optimization levels. Discard the faulty builds.
+
+Run each loop with `--stats --heap-bytes 32768 -p` at 100 and 10,000 iterations, both with and without `--gc-stress`. Both builds returned `42` with matching counters and zero live cells at teardown. The 10,000-iteration forced runs peaked at 8,482, 13,282 and 15,006 bytes respectively.
+
+```js
+let o={x:42};for(let i=0;i<10000;i++){let d=Object.getOwnPropertyDescriptor(o,'x');if(d.value!==42)throw 1;d.value=i}o.x
+let o={get x(){return 42}};for(let i=0;i<10000;i++){let d=Reflect.getOwnPropertyDescriptor(o,'x');if(d.get()!==42)throw 1}42
+let f=Object.getOwnPropertyDescriptor;for(let i=0;i<10000;i++){if(f('ab',1).value!=='b')throw 1}42
+```
+
+For an inherited setter check, copy [sessionprobe](../tests/unit/sessionprobe.npk) under `build/`, adjust its relative imports and repeat the `--accessor` installation for `value`, `writable`, `get`, `set`, `enumerable` and `configurable` on `Object.prototype`. Use `(function(){throw 7})` for both endpoints. In a fresh Node.js context install the same accessors with null-prototype descriptor bags. Run these lines as separate scripts in order. Both builds and Node.js returned `42` three times. Defining the snapshot fields bypasses all six inherited setters.
+
+```js
+let d=Object.getOwnPropertyDescriptor({x:42},'x');d.writable&&d.enumerable&&d.configurable?d.value:0
+let g=Reflect.getOwnPropertyDescriptor({get x(){return 42}},'x');g.set===undefined&&g.enumerable&&g.configurable?g.get():0
+let a=[],s=Object.getOwnPropertyDescriptor({set x(v){this.n=v}},'x');s.set.call(a,42);s.get===undefined?a.n:0
+```
+
+The [effect comparison](../tests/cli/differential.py) combines 24 targets, six keys, four call forms and direct or evaluated calls for 1,152 descriptor reads. Another 512 programs combine eight inputs and eight conversion hooks with those call forms. Observe endpoint types and field presence separately from the values. The [session matrix](../tests/cli/session_matrix.py) adds 512 cases that discard the source binding and public methods before using the old snapshot and 512 that compare array and arguments descriptors before and after edits. The latter set checks getter and setter counters independently.
+
+Compare the [optional object probe](../tests/test262/README.md#optional-object-and-function-probe) by path and variant against [#110](https://github.com/shaglama/npkjs/pull/110). Eight arguments variants now pass. The other 2,519 earlier verdicts match. Running the two new directories on both revisions shows 186 new passes. Of 46 newly unsupported variants, 42 inspect pending Array methods, two inspect `Function.prototype.toString` and two convert an array key. Four construction tests now reach the missing `TypeError` global. Keep the scored baselines unchanged.
+
+| Selection | Variants | Pass | Runtime mismatch | Unsupported in test | Unsupported in helper | Helper threw | Async skipped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Object.getOwnPropertyDescriptor | 620 | 180 | 378 | 58 | 4 | 0 | 0 |
+| Reflect.getOwnPropertyDescriptor | 26 | 6 | 14 | 0 | 6 | 0 | 0 |
+| Full object probe | 3,173 | 851 | 1,333 | 554 | 311 | 2 | 122 |
+
 ## Values and heap checkpoint
 
 Run `python3 -B tests/limits/replay.py` immediately after `scripts/test.sh` to capture the [milestone 03 results](../research/values.md). The [CLI cases](../tests/cli/limits.py) enforce exact counters, positions, exit codes and output around both boundaries. The [Nitpick checks](../tests/limits/budgets.npk) exercise each intermediate work cutoff, verify constant and result types, force reclamation during evaluation and check that a final collection removes every cell. Refusing one charge must leave the accepted total unchanged. The [allocation checks](../tests/unit/allocation.npk) ensure that a retry never repeats a work charge.

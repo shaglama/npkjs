@@ -433,6 +433,16 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     status = raw sweep(shard, "let a={n:40},f=function(){};f.x=2;Object.setPrototypeOf(f,a);"
         + "Reflect.setPrototypeOf(a,f)?0:eval('f.x+f.n')");
     if (status != 0i32) { pass status; }
+    // Include virtual units, constructor realization and both endpoints
+    // of an accessor after a reentrant property key conversion.
+    status = raw sweep(shard, "let d=Object.getOwnPropertyDescriptor('ab',1);d.value==='b'&&!d.writable?eval('42'):0");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "function F(){}let d=Reflect.getOwnPropertyDescriptor(F,'prototype');"
+        + "d.value===F.prototype&&d.value.constructor===F?eval('42'):0");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let o={get x(){return this.n},set x(v){this.n=v}},k={toString(){return eval(\"'x'\")}};"
+        + "let d=Object.getOwnPropertyDescriptor(o,k);d.set.call(o,42);d.get.call(o)");
+    if (status != 0i32) { pass status; }
     // Bound edges survive metadata allocation, ordinary property edits,
     // nested calls, construction and the instance check on the result.
     status = raw sweep(shard, "function f(x,y){return this.n+x.n+y}let g=f.bind({n:38},{n:2}).bind(0);"

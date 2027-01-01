@@ -640,6 +640,42 @@ def function_bind_programs():
                "v.n=4;f=o=v=null;n", call, "100*n+10*g.length+(g.name==='bound f'?1:0)"]
 
 
+def own_descriptor_programs():
+    # Discard the source and both public methods. Keep the snapshot's
+    # payload or accessor alive through the result object alone.
+    for source, call, edit, dynamic in product(
+            ("{x:42}", "{x:undefined}", "{x:{n:42}}", "{get x(){return this.n}}", "{get x(){throw 7}}",
+             "{set x(v){this.n=v}}", "{get x(){return 40},set x(v){this.n=v+2}}", "Object.create({x:42})",
+             "Object.create(null)", "[]", "function F(){}", "(()=>1).bind(null)", "Object(1)", "Object('a')",
+             "(function(){return arguments})(1)", "Object.setPrototypeOf([],{x:42})"),
+            ("get(o,'x')", "read(o,'x')", "get.call(null,o,'x')", "read.bind(null,o)('x')"),
+            ("delete o.x", "o.x=2", "o.n=8", "Object.setPrototypeOf(o,null)"), (False, True)):
+        if dynamic:
+            call = "eval(" + json.dumps(call) + ")"
+        yield ["let o=" + source + ",get=Object.getOwnPropertyDescriptor,read=Reflect.getOwnPropertyDescriptor;"
+               "let d=" + call + ";d?1:0",
+               edit + ";delete Object.getOwnPropertyDescriptor;delete Reflect.getOwnPropertyDescriptor;0",
+               "o=null;get=null;read=null;let r={n:42};d&&d.enumerable?1:0",
+               "d&&d.set?d.set.call(r,40):0", "r.n",
+               "d&&d.get?d.get.call(r):d&&d.value!==undefined?(d.value.n??d.value):0",
+               "d?(d.writable?1:0)+(d.configurable?2:0)+('value' in d?4:0):0"]
+
+    # Configure non-default descriptors via the native fixture and
+    # compare their snapshots before and after edits to the receiver.
+    for args, mode, key, edit, dynamic in product(
+            (False, True), ("locked", "frozen", "hidden", "fixed", "closed", "read", "pair", "empty"),
+            ("0", "1", "2", "'length'"), ("a[1]=9", "delete a[1]", "a.length=1", "a[0]=3"), (False, True)):
+        prefix = (["--arguments", mode, "let hits=0;function f(x,y){return arguments}let a=f(40,1);"]
+                  if args else ["--array", mode])
+        call = "Object.getOwnPropertyDescriptor(a,k)"
+        if dynamic:
+            call = "eval(" + json.dumps(call) + ")"
+        yield [*prefix, "let k=" + key + ",d=" + call + ";hits",
+               "function flags(q){return q?(q.writable?1:0)+(q.configurable?2:0)+(q.enumerable?4:0)"
+               "+(q.get?8:0)+(q.set?16:0):-1}flags(d)", edit + ";hits",
+               "let e=Reflect.getOwnPropertyDescriptor(a,k);flags(e)", "d?.value", "e?.value", "hits"]
+
+
 def prototype_change_programs():
     # Keep the parent alive only through the child. Exercise edits,
     # detachment and restoration even after deleting both public methods.
@@ -928,9 +964,9 @@ def main():
              *guest_construction_programs(), *new_target_programs(), *instance_programs(), *argument_member_programs(),
              *argument_descriptor_programs(), *callee_programs(), *argument_iterator_programs(), *function_call_programs(),
              *function_apply_programs(), *function_bind_programs(), *forwarding_accessors(), *object_query_programs(),
-             *prototype_read_programs(), *prototype_change_programs()]
-    if len(cases) != 22828 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 22,828 distinct sessions")
+             *prototype_read_programs(), *prototype_change_programs(), *own_descriptor_programs()]
+    if len(cases) != 23852 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 23,852 distinct sessions")
     # Bound the number of VM contexts in a single reference process as
     # the matrix grows. Each sequence still runs in one shared realm.
     expected = []
