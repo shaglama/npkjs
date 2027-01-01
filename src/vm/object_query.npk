@@ -10,7 +10,6 @@ use "../heap/allocate.npk".*;
 use "../heap/utf16.npk".*;
 use "../object/property.npk".*;
 use "../object/descriptor.npk".*;
-use "../object/array_own.npk".*;
 use "../object/ordinary.npk".*;
 use "../value/value.npk".*;
 use "../value/compare.npk".*;
@@ -21,6 +20,7 @@ use "./primitive.npk".*;
 use "./realm.npk".*;
 use "./own_keys.npk".*;
 use "./define_property.npk".*;
+use "./integrity.npk".*;
 
 func:descriptor_query = bool(Builtin:fn) never fails {
     pass fn == Builtin.ObjectGetOwnPropertyDescriptor || fn == Builtin.ReflectGetOwnPropertyDescriptor;
@@ -35,7 +35,7 @@ func:looks_up_accessor = bool(Builtin:fn) never fails {
 };
 
 pub func:is_query = bool(Builtin:fn) never fails {
-    pass fn == Builtin.ObjectIs || fn == Builtin.ObjectHasOwn || fn == Builtin.HasOwnProperty
+    pass raw is_integrity(fn) || fn == Builtin.ObjectIs || fn == Builtin.ObjectHasOwn || fn == Builtin.HasOwnProperty
         || fn == Builtin.PropertyIsEnumerable || fn == Builtin.IsPrototypeOf
         || raw defines_accessor(fn) || raw looks_up_accessor(fn)
         || fn == Builtin.ProtoGetter || fn == Builtin.ProtoSetter
@@ -53,6 +53,11 @@ pub func:start_query = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics
     Value:x = is (count > 0i64) : vm.operands[slot + 1i64] : UNDEFINED;
     Value:y = is (count > 1i64) : vm.operands[slot + 2i64] : UNDEFINED;
     Value:base = is (dest < slot) : vm.operands[dest] : UNDEFINED;
+    if (raw is_integrity(fn)) {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        pass raw integrity(h, views, b, fn, x, d, at);
+    }
     if (fn == Builtin.ProtoGetter) { x = base; }
     if (fn == Builtin.ProtoSetter) {
         // The legacy setter checks the receiver first, ignores an
@@ -187,12 +192,6 @@ func:from_property_descriptor = ValueResult(Heap->:h, RootViews:views, Value:pro
     if (s == ValueStatus.Ok) { s = raw descriptor_field(h, views, r.value, "configurable", raw boolean_value(p.configurable)); }
     if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
     pass r;
-};
-
-func:own_descriptor = Definition(Heap->:h, RootViews:views, Value:base, Value:key) never fails {
-    if ((raw indexed_kind(h, base)) != IndexedKind.None) { pass raw indexed_get_own(h, base, key); }
-    OwnResult:own = raw get_own(h, views, base, key);
-    pass Definition{ status: own.status, property: own.property };
 };
 
 // A bulk read includes non-enumerable names and Symbols. No Get is

@@ -114,6 +114,10 @@ func:check_function = bool(Heap->:h, Value:fn, Builtin:target, string:name, Valu
     }
     if (target == Builtin.HasOwnProperty || target == Builtin.PropertyIsEnumerable || target == Builtin.IsPrototypeOf
         || target == Builtin.LookupGetter || target == Builtin.LookupSetter || target == Builtin.ProtoSetter
+        || target == Builtin.ObjectFreeze || target == Builtin.ObjectSeal
+        || target == Builtin.ObjectIsFrozen || target == Builtin.ObjectIsSealed
+        || target == Builtin.ObjectIsExtensible || target == Builtin.ReflectIsExtensible
+        || target == Builtin.ObjectPreventExtensions || target == Builtin.ReflectPreventExtensions
         || target == Builtin.ObjectGetOwnPropertyDescriptors || target == Builtin.ReflectOwnKeys
         || target == Builtin.ObjectGetOwnPropertyNames || target == Builtin.ObjectGetOwnPropertySymbols
         || target == Builtin.ObjectKeys || target == Builtin.ObjectValues || target == Builtin.ObjectEntries
@@ -868,15 +872,16 @@ func:bulk_descriptors = int32(bool:stress) never fails {
     if (d.code != OK || !(raw bag_order(@s.program.heap, v, function[0i64...3i64]))) { pass 84i32; }
     v = raw execute_script(@s, "order", "Object.setPrototypeOf;Object.z=3;Object.is=2;Object[1]=0;"
         + "delete Object.hasOwn;Object[k]=1;Object.hasOwn=42;let c=all(Object);c", @d);
-    fixed string[21]:ctor = ["1","length","name","prototype","assign","getOwnPropertyDescriptor",
-        "getOwnPropertyDescriptors","getOwnPropertyNames","getOwnPropertySymbols","is","create",
-        "defineProperties","defineProperty","getPrototypeOf","setPrototypeOf","keys","entries","values","z","hasOwn","@"];
-    if (d.code != OK || !(raw bag_order(@s.program.heap, v, ctor[0i64...21i64]))) { pass 85i32; }
+    fixed string[27]:ctor = ["1","length","name","prototype","assign","getOwnPropertyDescriptor",
+        "getOwnPropertyDescriptors","getOwnPropertyNames","getOwnPropertySymbols","is","preventExtensions",
+        "seal","create","defineProperties","defineProperty","freeze","getPrototypeOf","setPrototypeOf",
+        "isExtensible","isFrozen","isSealed","keys","entries","values","z","hasOwn","@"];
+    if (d.code != OK || !(raw bag_order(@s.program.heap, v, ctor[0i64...27i64]))) { pass 85i32; }
     v = raw execute_script(@s, "reflect", "Reflect.extra=0;Reflect.setPrototypeOf;"
         + "delete Reflect.getPrototypeOf;Reflect.getPrototypeOf=2;let r=all(Reflect);r", @d);
-    fixed string[11]:names = ["defineProperty","deleteProperty","get","getOwnPropertyDescriptor",
-        "has","ownKeys","set","setPrototypeOf","extra","getPrototypeOf","@"];
-    if (d.code != OK || !(raw bag_order(@s.program.heap, v, names[0i64...11i64]))
+    fixed string[13]:names = ["defineProperty","deleteProperty","get","getOwnPropertyDescriptor",
+        "has","isExtensible","ownKeys","preventExtensions","set","setPrototypeOf","extra","getPrototypeOf","@"];
+    if (d.code != OK || !(raw bag_order(@s.program.heap, v, names[0i64...13i64]))
         || !(raw collect_heap(@s.program.heap, NO_ROOTS)) || !(raw verify_heap(@s.program.heap))) { pass 86i32; }
     v = raw execute_script(@s, "retain", "fn.prototype.value.constructor===F&&data[k].value===3"
         + "&&c.is.value===2&&r.extra.value===0?c.hasOwn.value:0", @d);
@@ -1020,10 +1025,46 @@ func:prototype_methods = int32(bool:stress) never fails {
     pass 0i32;
 };
 
+// Close an object in one script, seal a sparse array in the next
+// and freeze both through saved methods after a collection.
+func:integrity_methods = int32(bool:stress) never fails {
+    Session:s = (raw new_session(262144i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute_script(@s, "save", "let lock=Object.freeze,seal=Object.seal,close=Object.preventExtensions,"
+        + "open=Object.isExtensible,sealed=Object.isSealed,frozen=Object.isFrozen,"
+        + "stop=Reflect.preventExtensions,test=Reflect.isExtensible,k=Symbol(),a=[,2],o={[k]:{n:40}};close(o)", @d);
+    Intrinsics:b = s.program.builtins;
+    Value:ctor = b.object_constructor;
+    {
+        Heap->:h = @s.program.heap;
+        if (d.code != OK || v.kind != ValueKind.Object || ((raw object_header(h, v)) ??! Unreachable).extensible
+            || !(raw method_at(h, b, ctor, 3i64, "freeze", Builtin.ObjectFreeze))
+            || !(raw method_at(h, b, ctor, 4i64, "seal", Builtin.ObjectSeal))
+            || !(raw method_at(h, b, ctor, 5i64, "preventExtensions", Builtin.ObjectPreventExtensions))
+            || !(raw method_at(h, b, ctor, 6i64, "isExtensible", Builtin.ObjectIsExtensible))
+            || !(raw method_at(h, b, ctor, 7i64, "isSealed", Builtin.ObjectIsSealed))
+            || !(raw method_at(h, b, ctor, 8i64, "isFrozen", Builtin.ObjectIsFrozen))
+            || !(raw method_at(h, b, b.reflect, 1i64, "preventExtensions", Builtin.ReflectPreventExtensions))
+            || !(raw method_at(h, b, b.reflect, 2i64, "isExtensible", Builtin.ReflectIsExtensible))) { pass 104i32; }
+    }
+    v = raw execute_script(@s, "seal", "delete Object.freeze;delete Object.seal;delete Reflect.isExtensible;"
+        + "delete Object.isFrozen;delete Reflect.preventExtensions;seal(a)", @d);
+    IndexedState:state = raw indexed_state(@s.program.heap, v);
+    if (d.code != OK || state.extensible || !state.writable || !state.custom
+        || !(raw collect_heap(@s.program.heap, NO_ROOTS)) || !(raw verify_heap(@s.program.heap))) { pass 105i32; }
+    v = raw execute_script(@s, "freeze", "if(test(a)||open(o)||!sealed(a)||frozen(a)||!stop(o))throw 0;"
+        + "lock(a);lock(o);a[1]=0;o[k]=0;frozen(a)&&frozen(o)?o[k].n+a[1]:0", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64 || !(raw finish(@s))) { pass 106i32; }
+    pass 0i32;
+};
+
 pub func:check_realms = int32() never fails {
     for (int64:i in 0i64...2i64) {
         bool:stress = i == 1i64;
-        int32:r = raw prototype_methods(stress);
+        int32:r = raw integrity_methods(stress);
+        if (r != 0i32) { pass r; }
+        r = raw prototype_methods(stress);
         if (r != 0i32) { pass r; }
         r = raw enumeration(stress);
         if (r != 0i32) { pass r; }

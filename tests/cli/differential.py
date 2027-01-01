@@ -1629,6 +1629,58 @@ for target, key, kind, edit, dynamic in product(
                           "console.log(o.n);console.log(Object.hasOwn(o,k))}o[k]")
 compare_effects("legacy accessors", legacy_effects)
 
+# Observe flags and side effects first, then do the final read. In
+# particular no getter should run while walking a seal or a freeze.
+locks = ("Object.preventExtensions", "Reflect.preventExtensions", "Object.seal", "Object.freeze")
+integrity_effects = []
+for key, desc, lock, edit, dynamic in product(
+        ("'x'", "3", "Symbol()", "'__proto__'"),
+        ("{value:3,configurable:true}", "{value:5,writable:true,enumerable:true}",
+         "{get(){console.log(7);return 8},configurable:true}", "{set(v){console.log(v)}}"), locks,
+        ("o[k]=9", "delete o[k]", "o[k]++", "console.log(Reflect.set(o,k,4))",
+         "Object.defineProperty(o,k,{value:6})", "Object.seal(o)", "Object.freeze(o)",
+         "console.log(Reflect.setPrototypeOf(o,null))"), (False, True)):
+    if dynamic:
+        edit = "eval(" + json.dumps(edit) + ")"
+    integrity_effects.append("let k=" + key + ",o=Object.defineProperty(Object.create(null),k," + desc + ");"
+                             + lock + "(o);try{" + edit + "}finally{console.log(Reflect.isExtensible(o));"
+                             "console.log(Object.isSealed(o));console.log(Object.isFrozen(o));"
+                             "console.log(Object.getOwnPropertyDescriptor(o,k)?.writable)}o[k]")
+compare_effects("integrity descriptors", integrity_effects)
+
+# Include sparse lengths, named properties, strict stores and parameter
+# mapping. Test sealed arrays without elements separately below.
+indexed_locks = []
+for target, lock, edit, dynamic, strict in product(
+        ("[,1]", "[2,,3]", "Object.defineProperty([4],0,{writable:false})", "[5]",
+         "f(1)", "f(2,3)", "g(4)", "g(5,6)"), locks,
+        ("o[0]=9", "o[1]=7", "delete o[1]", "o.length=0", "o.length=5", "o.x=2",
+         "console.log(Reflect.defineProperty(o,0,{value:4}))", "change(8)"), (False, True), ("", "'use strict';")):
+    if dynamic:
+        edit = "eval(" + json.dumps(edit) + ")"
+    indexed_locks.append("let change=v=>v,read=()=>0;function f(x){change=v=>x=v;read=()=>x;return arguments}"
+                         "function g(x){'use strict';change=v=>x=v;read=()=>x;return arguments}let o=" + target
+                         + ";o.x=1;" + lock + "(o);try{(function(){" + strict + edit + "})()}finally{"
+                         "console.log(read());console.log(o[0]);console.log(o[1]);console.log(o.x);"
+                         "console.log(o.length);console.log(Object.isSealed(o))}Object.isExtensible(o)")
+compare_effects("integrity indexed", indexed_locks)
+
+# A closed target can still call a setter. A closed receiver can
+# update existing data but cannot create a shadowing property.
+closed_receivers = []
+for base, receiver, lock, edit, dynamic in product(
+        ("{}", "{x:2}", "{get x(){console.log(1);return 3}}", "{set x(v){console.log(v);this.n=v}}"),
+        ("{}", "{x:1}", "{n:2}", "{set x(v){console.log(v+1)}}"), locks,
+        ("console.log(Reflect.set(p,'x',7,o))", "o.x=7", "o.y=1", "o.__proto__=null",
+         "Object.assign(o,{x:4,y:5})", "o.__defineGetter__('x',()=>3)", "Object.defineProperty(o,'x',{value:8})",
+         "console.log(Reflect.setPrototypeOf(o,p))"), (False, True)):
+    if dynamic:
+        edit = "eval(" + json.dumps(edit) + ")"
+    closed_receivers.append("let p=" + base + ",o=Object.setPrototypeOf(" + receiver + ",p);" + lock +
+                            "(o);try{" + edit + "}finally{console.log(Object.hasOwn(o,'x'));console.log(o.n);"
+                            "console.log(Object.getPrototypeOf(o)===p);console.log(o.x)}o.y")
+compare_effects("integrity receivers", closed_receivers)
+
 # Observe the original receiver, including through inherited getters,
 # index holes and a setter that replaces the parent during the write.
 prototype_targets = ("{}", "[]", "[,2]", "(function(){return arguments})()", "Object.create(null)",
@@ -2219,8 +2271,12 @@ compare_effects("finally", finalizers)
 # compound key reuse, two ArraySetLength cases with ToUint32(-1),
 # three with assignments whose RHS deletes the chosen property and
 # the length getter of an exhausted array-like iterator. It also
-# suppresses restricted arguments setter exceptions in sloppy code.
+# suppresses restricted arguments setter exceptions in sloppy code
+# and overlooks writable length on non-extensible arrays without elements.
 for source, expected, observed in (
+    ("let a=Object.seal([]);!Object.isFrozen(a)&&Reflect.set(a,'length',42)?a.length:0", "42", "0"),
+    ("let a=Object.preventExtensions(Array(3));Object.freeze(a);!Reflect.set(a,'length',42)"
+     "&&!Object.getOwnPropertyDescriptor(a,'length').writable?42:0", "42", "0"),
     ("function f(x=0){return arguments}let a=f();try{a.callee=0}catch{42}", "42", "0"),
     ("function f(){'use strict';return arguments}let a=f(),o={__proto__:a},n=0;"
      "try{o.callee}catch{n+=40}try{o.callee=(n++,7)}catch{n++}n", "42", "41"),

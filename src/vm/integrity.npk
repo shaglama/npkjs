@@ -1,0 +1,111 @@
+mod:integrity;
+
+use "../contracts.npk".*;
+use "../code/program.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/indexed.npk".*;
+use "../heap/slots.npk".*;
+use "../object/descriptor.npk".*;
+use "../object/ordinary.npk".*;
+use "../object/property.npk".*;
+use "../value/value.npk".*;
+use "./define_property.npk".*;
+use "./own_keys.npk".*;
+use "./realm.npk".*;
+
+pub func:is_integrity = bool(Builtin:fn) never fails {
+    pass fn == Builtin.ObjectIsExtensible || fn == Builtin.ReflectIsExtensible
+        || fn == Builtin.ObjectPreventExtensions || fn == Builtin.ReflectPreventExtensions
+        || fn == Builtin.ObjectSeal || fn == Builtin.ObjectFreeze
+        || fn == Builtin.ObjectIsSealed || fn == Builtin.ObjectIsFrozen;
+};
+
+// A seal fixes the property set. Freezing also locks data values,
+// including array length and mapped arguments. Never read a getter.
+func:lock_properties = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b, Value:obj,
+    KeySnapshot:keys, bool:frozen, bool:test, Diagnostic->:d, int64:at) never fails {
+    for (int64:i in 0i64...keys.count) {
+        Value:key = raw snapshot_key(h, keys, i);
+        Definition:entry = raw own_descriptor(h, views, obj, key);
+        if (entry.status != ValueStatus.Ok) { pass ValueResult{ status: entry.status, value: EMPTY_COMPLETION }; }
+        if (entry.property == NIL) { continue; }
+        Property:p = entry.property ??! Unreachable;
+        bool:lock = false;
+        pick (p.body) {
+            (PropertyBody.Data(data)) { lock = frozen && data.writable; },
+            (PropertyBody.Accessor(_)) {}
+        }
+        if (!p.configurable && !lock) { continue; }
+        if (test) { pass raw value_ok(raw boolean_value(false)); }
+
+        // Omit the value. indexed_define snapshots a parameter's live
+        // value only when the write lock disconnects its mapping.
+        Descriptor:edit = EMPTY_DESCRIPTOR;
+        if (p.configurable) { edit.configurable = false; }
+        if (lock) { edit.writable = false; }
+        ValueResult:r = raw apply_definition(h, views, b, obj, key, edit, d, at);
+        if (r.status != ValueStatus.Ok) { pass r; }
+        if (!r.value.boolean) {
+            drop uncaught(d, GuestError.Type, at, "cannot define property");
+            pass TYPE_ERROR;
+        }
+    }
+    pass raw value_ok(is (test) : raw boolean_value(true) : obj);
+};
+
+pub func:integrity = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b, Builtin:fn,
+    Value:obj, Diagnostic->:d, int64:at) never fails {
+    bool:query = fn == Builtin.ObjectIsExtensible || fn == Builtin.ReflectIsExtensible;
+    bool:prevent = fn == Builtin.ObjectPreventExtensions || fn == Builtin.ReflectPreventExtensions;
+    bool:test = fn == Builtin.ObjectIsSealed || fn == Builtin.ObjectIsFrozen;
+    bool:reflect = fn == Builtin.ReflectIsExtensible || fn == Builtin.ReflectPreventExtensions;
+    if (obj.kind != ValueKind.Object) {
+        if (reflect) {
+            drop uncaught(d, GuestError.Type, at, "Reflect target must be an object");
+            pass TYPE_ERROR;
+        }
+        if (query || test) { pass raw value_ok(raw boolean_value(test)); }
+        pass raw value_ok(obj);
+    }
+    if (!(raw valid_prototype(h, obj))) {
+        drop diagnose(d, UNSUPPORTED, at, "unsupported property access");
+        pass INVALID_VALUE;
+    }
+    bool:indexed = (raw indexed_kind(h, obj)) != IndexedKind.None;
+    bool:open = is (indexed) : (raw indexed_state(h, obj)).extensible
+        : ((raw object_header(h, obj)) ??! Unreachable).extensible;
+    if (query) { pass raw value_ok(raw boolean_value(open)); }
+    if (test && open) { pass raw value_ok(raw boolean_value(false)); }
+    if (prevent && !open) { pass raw value_ok(is (reflect) : raw boolean_value(true) : obj); }
+    if (!prevent && (obj.handle.slot.index == b.function_prototype.handle.slot.index
+        || obj.handle.slot.index == b.arrays.prototype.handle.slot.index)) {
+        drop diagnose(d, UNSUPPORTED, at, "unsupported intrinsic descriptor");
+        pass INVALID_VALUE;
+    }
+
+    // Prepare persistent realm roots before opening the key scope.
+    // With no proxy traps or guest calls the key set stays stable.
+    // Install deferred own methods while their owner is still open.
+    ValueStatus:s = raw prepare_own_keys(h, views, b, obj);
+    if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
+    RootScope:scope = raw begin_roots(h);
+    defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
+    KeySnapshot:keys = KeySnapshot{ start: 0i64, count: 0i64 };
+    InitialRange:order = raw initial_range(b, obj);
+    if (!prevent || order.first != order.stop) {
+        s = raw snapshot_own_keys(h, views, b, obj, @keys);
+        if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
+    }
+    if (open) {
+        ValueResult:r = is (indexed) : raw indexed_prevent_extensions(h, views, obj)
+            : raw prevent_extensions(h, views, obj);
+        if (r.status != ValueStatus.Ok || reflect) { pass r; }
+        if (!r.value.boolean) {
+            drop uncaught(d, GuestError.Type, at, "cannot prevent extensions");
+            pass TYPE_ERROR;
+        }
+    }
+    if (prevent) { pass raw value_ok(obj); }
+    bool:frozen = fn == Builtin.ObjectFreeze || fn == Builtin.ObjectIsFrozen;
+    pass raw lock_properties(h, views, b, obj, keys, frozen, test, d, at);
+};

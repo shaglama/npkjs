@@ -893,7 +893,7 @@ Refuse the two reservations for an accessor separately. The old data value must 
 
 Run `python3 -B tests/cli/session_matrix.py`. The [probe](../tests/unit/sessionprobe.npk) installs one of eight initial states. The [reference](../tests/cli/session_matrix.py) uses Object methods. Apply 16 edits with and without strict mode, directly and in eval. Across 512 sessions compare the result or exception, length, first value, presence of index 1 before and after copying, the value at index 1 and the number of calls to guest code.
 
-The [definition tests](#defining-a-property) replay the first four controls at both levels. All five return `42` in Node.js v22.22.1. Repeat the fifth after `Object.preventExtensions` lands in 05.06.
+The [definition tests](#defining-a-property) replay the first four controls. With [integrity methods](#object-integrity), all five return `42` in Node.js v22.22.1 and at both optimization levels with and without forced collection.
 
 ```sh
 build/O2/npkjs -p 'let a=[40,1,2,3];Object.defineProperty(a,"1",{configurable:false});a.length=0;2 in a||3 in a?0:a.length+a[0]'
@@ -1873,7 +1873,7 @@ let a=[42],v={valueOf(){return 1}};for(let i=0;i<10000;i++){if(!Reflect.set({},'
 
 The [effect matrix](../tests/cli/differential.py) adds 512 key conversions and target checks, 1,024 receiver cases and 512 length writes. The [session matrix](../tests/cli/session_matrix.py) adds 1,024 sequences of seven scripts. Vary the key, descriptor, receiver, inherited lookup and direct or evaluated call. Observe the receiver and original property separately after setter throws, successful writes and deletions.
 
-Compare the [unscored object probe](../tests/test262/README.md#optional-object-and-function-probe) by path and variant with [#114](https://github.com/shaglama/npkjs/pull/114). All 6,747 previous records stayed identical. The four new directories yielded 44 passes from zero. Of the new mismatches, 24 variants refer to the missing `TypeError` constructor, four need `Proxy` and two call `Object.freeze` before checking a rejected deletion. Retry `Reflect/deleteProperty/return-boolean.js` with integrity levels. Keep helper failures separate from guest outcomes.
+Compare the [unscored object probe](../tests/test262/README.md#optional-object-and-function-probe) by path and variant with [#114](https://github.com/shaglama/npkjs/pull/114). All 6,747 previous records stayed identical. The four new directories yielded 44 passes from zero. Of the new mismatches, 24 variants refer to the missing `TypeError` constructor, four need `Proxy` and two call `Object.freeze` before checking a rejected deletion. Both variants of `Reflect/deleteProperty/return-boolean.js` pass with [integrity methods](#object-integrity). Keep helper failures separate from guest outcomes.
 
 | Selection | Variants | Pass | Runtime mismatch | Unsupported in test | Unsupported in helper | Helper threw | Async skipped |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1972,7 +1972,7 @@ let o={get toString(){throw 42}},n=0;for(let i=0;i<10000;i++){try{o.toLocaleStri
 
 The [effect comparison](../tests/cli/differential.py) adds 1,024 cases each for locale delegation, the prototype accessor and the four legacy accessor methods. Check getter and method calls, primitive and object parents, data shadows, inherited setters and abrupt completions. The [session matrix](../tests/cli/session_matrix.py) adds 512 sequences per group. Drop references to methods and inputs, then check returned objects, changed links and saved endpoints after collection.
 
-Compare [unscored object probe](../tests/test262/README.md#optional-object-and-function-probe) records by path and variant with [#116](https://github.com/shaglama/npkjs/pull/116). Only the two `Object/getOwnPropertyDescriptor/15.2.3.3-4-33.js` variants changed in the old selection. Both advanced from `TypeError` to pass. The six new directories contributed 52 passes from zero. Their remaining six runtime `TypeError` outcomes come from `define-non-extensible.js` and `set-non-extensible.js`. Recheck those files after adding integrity levels. Both builds produced identical reports.
+Compare [unscored object probe](../tests/test262/README.md#optional-object-and-function-probe) records by path and variant with [#116](https://github.com/shaglama/npkjs/pull/116). Only the two `Object/getOwnPropertyDescriptor/15.2.3.3-4-33.js` variants changed in the old selection. Both advanced from `TypeError` to pass. The six new directories contributed 52 passes from zero. Their remaining six runtime `TypeError` outcomes come from `define-non-extensible.js` and `set-non-extensible.js`. The [integrity checks](#object-integrity) record the new outcomes. Both builds produced identical reports.
 
 | Selection | Variants | Pass | Runtime mismatch | Unsupported in test | Unsupported in helper | Helper threw | Async skipped |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1983,6 +1983,69 @@ Compare [unscored object probe](../tests/test262/README.md#optional-object-and-f
 | `__lookupGetter__` | 32 | 16 | 10 | 0 | 6 | 0 | 0 |
 | `__lookupSetter__` | 32 | 16 | 10 | 0 | 6 | 0 | 0 |
 | Full object probe | 7,423 | 2,640 | 2,066 | 834 | 1,759 | 2 | 122 |
+
+### Object integrity
+
+The first 30 programs in [the CLI suite](../tests/cli/integrity.py) reproduce [the handoff at #117](https://github.com/shaglama/npkjs/blob/8f3281fc6c13dc73c2ae8420c94579eb2dc95cc1/roadmap/STATUS.md#next-for-0506). Run each with `-p` and `--gc-stress -p` at O0 and O2. All 87 positive cases return `42`. Check 42 diagnostics for primitive Reflect targets, invalid construction, strict writes and deletion, failed descriptor or prototype updates, assignment, incomplete intrinsic descriptors and caught engine errors.
+
+Fresh Node.js v22.22.1 Script contexts agree on 85 results. The following two programs return `0` there. Keep both as independent checks in [the comparison](../tests/cli/differential.py).
+
+```js
+let a=Object.seal([]);!Object.isFrozen(a)&&Reflect.set(a,'length',42)?a.length:0
+let a=Object.preventExtensions(Array(3));Object.freeze(a);!Reflect.set(a,'length',42)&&!Object.getOwnPropertyDescriptor(a,'length').writable?42:0
+```
+
+In the first program `length` remains writable. [TestIntegrityLevel](https://262.ecma-international.org/17.0/#sec-testintegritylevel) therefore returns false for frozen. In the second program even an array consisting only of holes has an own `length`. [SetIntegrityLevel](https://262.ecma-international.org/17.0/#sec-setintegritylevel) must make that property read-only. Node reports the first array as frozen and allows the second length write.
+
+Run `scripts/test.sh`. The [realm tests](../tests/unit/realms.npk) check method identity, names, arity, flags, initial ordering and saved methods across deletion and collection. The [source sweeps](../tests/unit/eval_source.npk) cover a Symbol and an accessor, a sparse array, a mapped argument and a constructor with a deferred prototype. Under forced collection the sparse case needs one extra request. Sweep that request too.
+
+Use the numbered handoff programs below with `--gc-stress --stats -p`. Both builds returned `42` at the measured work and heap bounds and again with both increased by one. Each request triggered a collection. At the exact heap bound, try every smaller work limit. At the exact work bound, try every smaller multiple of 17 bytes and one byte below the peak. Both builds reported exit 6, `LimitError`, empty stdout and zero live cells for 9,557 work and 10,631 heap refusals per build.
+
+| Handoff line | Work | Peak bytes | Requests |
+| ---: | ---: | ---: | ---: |
+| 2 | 670 | 13,682 | 78 |
+| 3 | 552 | 13,054 | 73 |
+| 5 | 730 | 13,304 | 83 |
+| 8 | 526 | 13,156 | 79 |
+| 11 | 818 | 13,982 | 91 |
+| 12 | 544 | 12,776 | 70 |
+| 13 | 1,809 | 27,480 | 181 |
+| 15 | 514 | 12,574 | 74 |
+| 16 | 889 | 16,360 | 123 |
+| 20 | 550 | 13,140 | 81 |
+| 24 | 667 | 13,790 | 83 |
+| 28 | 1,288 | 17,144 | 117 |
+
+Repeat these loops with `--heap-bytes 32768 --stats -p`, replacing every `10000` in the short run with `100`. Both builds and both collection modes returned `42` at each size with zero live cells. Peak bytes with `--gc-stress` stayed at 26,018, 8,106, 12,750 and 13,122 respectively.
+
+```js
+let k=Symbol();for(let i=0;i<10000;i++){let o={[k]:42};Object.freeze(o);if(!Object.isFrozen(o)||o[k]!==42)throw 0}42
+for(let i=0;i<10000;i++){let a=Object.seal([,1]);a[1]=42;if(!Object.isSealed(a)||a[1]!==42)throw 0}42
+function f(x){Object.freeze(arguments);x=0;return arguments[0]}for(let i=0;i<10000;i++){if(f(42)!==42)throw 0}42
+let n=0;for(let i=0;i<10000;i++){let o={};Reflect.preventExtensions(o);try{Object.defineProperty(o,'x',{value:1})}catch{n++}}n===10000?42:0
+```
+
+In disposable builds, skip Symbol keys and array length in [the descriptor walk](../src/vm/integrity.npk). Handoff lines 13 and 16 independently changed to `0` under forced collection at O0 and O2. Line 13 inspects the Symbol descriptor and line 16 tries a real length write, so a matching defect in the integrity query cannot hide the missing edit.
+
+The [effect comparison](../tests/cli/differential.py) adds 1,024 cases each for descriptors, indexed objects and receiver writes. Observe getter and setter calls, mutation results, parameter values and exceptions. The [session matrix](../tests/cli/session_matrix.py) adds 1,024 sequences that delete a public method and invoke a saved reference, plus 512 sequences observing holes, lengths and parameter mappings across collections.
+
+Compare the [unscored object probe](../tests/test262/README.md#optional-object-and-function-probe) with [#117](https://github.com/shaglama/npkjs/pull/117) by path and variant. Both builds produced identical reports. All 2,640 earlier passes remain. Of the 70 previous `TypeError` outcomes that changed, 48 passed and 22 reached `ReferenceError`. The eight new directories went from zero to 241 passes.
+
+| Selection | Variants | Pass | Runtime mismatch | Unsupported in test | Unsupported in helper | Helper threw | Async skipped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `Object.freeze` | 104 | 35 | 23 | 0 | 46 | 0 | 0 |
+| `Object.isExtensible` | 76 | 44 | 30 | 0 | 2 | 0 | 0 |
+| `Object.isFrozen` | 118 | 70 | 46 | 0 | 2 | 0 | 0 |
+| `Object.isSealed` | 66 | 20 | 44 | 0 | 2 | 0 | 0 |
+| `Object.preventExtensions` | 78 | 27 | 9 | 0 | 42 | 0 | 0 |
+| `Object.seal` | 186 | 41 | 93 | 8 | 44 | 0 | 0 |
+| `Reflect.isExtensible` | 16 | 2 | 8 | 0 | 6 | 0 | 0 |
+| `Reflect.preventExtensions` | 20 | 2 | 12 | 0 | 6 | 0 | 0 |
+| Full object probe | 8,087 | 2,929 | 2,283 | 842 | 1,909 | 2 | 122 |
+
+Of the 14 outcomes flagged in #113, ten pass and four now reach `ReferenceError`. All four from #114 reach `ReferenceError`. Both variants of `Reflect/deleteProperty/return-boolean.js` from #115 pass. Of the 28 outcomes flagged in #116 and #117, all six `Object.keys` variants and ten `Object.assign` variants now pass.
+
+All 22 changed variants that now reach `ReferenceError` use `assert.throws(TypeError, …)` in eleven files. They cover six assignment, six legacy prototype, four single definition, four bulk definition and two static prototype setter variants. The missing error constructor raises `ReferenceError` before the callback runs. Recheck them in [05.12](steps/05-objects.md). The CLI suite checks the underlying exceptions directly.
 
 ## Values and heap checkpoint
 

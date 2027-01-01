@@ -178,7 +178,7 @@ The [median example](../examples/median.js) uses indexed reads and writes. Array
 
 [Array properties](engine.md#array-properties) include ordinary strings and Symbols. Numeric `-0` selects index 0. The strings `"-0"`, `"01"` and `"4294967295"` are ordinary names. Creating them leaves the length unchanged. Changing the length preserves them. A hole can expose a property on the [current prototype chain](#prototype-changes). The default chain visits `Array.prototype`, then `Object.prototype`. Methods and inherited accessors receive the array. The shell recognizes pending `Array.prototype` members for `in`. Reading one without an override along that chain reports `Unsupported` until the built-in methods are installed.
 
-Read [array descriptors](engine.md#array-descriptors) with [`Object.getOwnPropertyDescriptor`](#own-property-descriptors). A read-only length blocks growth and direct length writes. An extensible array can still fill a hole below that length. A non-extensible array can still update an existing writable element. Strict assignment throws `TypeError` on a refused write. The [native fixture](../tests/unit/array_descriptors.npk) also prepares non-extensible arrays while the integrity methods are pending.
+Read [array descriptors](engine.md#array-descriptors) with [`Object.getOwnPropertyDescriptor`](#own-property-descriptors). A read-only length blocks growth and direct length writes. An extensible array can still fill a hole below that length. A non-extensible array can still update an existing writable element. Strict assignment throws `TypeError` on a refused write. Use [`Object.preventExtensions`](#object-integrity) to prevent new entries. The [native fixture](../tests/unit/array_descriptors.npk) exercises the same restriction directly.
 
 An array with writable length converts an ordinary object assigned to `length` [twice](engine.md#array-length-conversion). Each conversion tries `valueOf` before `toString`. The first result becomes an unsigned 32-bit integer and the second becomes a Number. They must compare equal, counting both signs of zero as equal. A mismatch throws `RangeError`. A BigInt result throws `TypeError`. On failure, any effects of the conversion methods remain visible. A successful assignment expression returns the original object.
 
@@ -324,6 +324,28 @@ The shell supports these legacy Object prototype properties in strict and non-st
 | `__lookupGetter__(key)` and `__lookupSetter__(key)` | Return the requested function from the first matching descriptor on the chain. Return `undefined` for a data property, missing endpoint or absent property. No getter runs during the search. |
 
 Both `__proto__` functions and all four helpers reject nullish receivers. A saved reference still works after deletion of the original property. Deleting the inherited `__proto__` accessor lets a subsequent assignment create a normal data property. A null-prototype object has no inherited accessor to begin with. `Object.assign` honors an inherited setter. A computed literal key such as `{["__proto__"]: value}` and object spread create own properties directly. Looking up a guarded intrinsic descriptor or resolving a `with` accessor reports `Unsupported`.
+
+### Object integrity
+
+The [integrity methods](engine.md#object-integrity) inspect or change an object's own properties. They leave its prototype and the contents of nested objects alone.
+
+| Call | Effect on an object |
+| --- | --- |
+| `Object.isExtensible(o)` or `Reflect.isExtensible(o)` | Return whether `o` can acquire new own properties. |
+| `Object.preventExtensions(o)` | Block new own properties and changes to the prototype link. Return `o`. |
+| `Reflect.preventExtensions(o)` | Request the same change and return a boolean. Repeating it succeeds. |
+| `Object.seal(o)` | Prevent extensions and make every own property non-configurable. Return `o`. |
+| `Object.freeze(o)` | Seal the object and make each own data property read-only. Return `o`. |
+| `Object.isSealed(o)` | Return true if extensions are blocked and no own property is configurable. |
+| `Object.isFrozen(o)` | Require a sealed object with no writable own data properties. |
+
+On primitives, including `null` and `undefined`, the three Object operations return the input unchanged. `Object.isExtensible` returns false and both `Object.isSealed` and `Object.isFrozen` return true. Both Reflect operations require an object and throw `TypeError` on primitives.
+
+An inherited setter can still run on a non-extensible receiver. Sealing and freezing never call a getter and preserve accessor endpoints. An ordinary write to a frozen data property fails, even if the proposed value equals the current value. A sloppy assignment ignores that failure, a strict assignment throws `TypeError` and `Reflect.set` returns false. Redefining just the value with `Reflect.defineProperty` succeeds when `Object.is` considers the two values equal.
+
+A sealed array can grow its writable `length`, but it cannot fill a hole. Shrinking stops at the highest protected index. Freezing also locks `length`, even on an empty array. In a non-strict function with a simple parameter list, sealing `arguments` preserves mapped parameters. Freezing snapshots their current values and disconnects the mappings.
+
+`Array.prototype` and `Function.prototype` still have incomplete descriptors. Their extensibility can be queried and disabled. Sealing, freezing and testing their integrity once non-extensible report `Unsupported`. The same diagnostic applies to integrity operations on caught engine errors. Global object operations cover the currently exposed properties. Full synchronization with global bindings remains in [05.06](steps/05-objects.md).
 
 ### Eval calls
 
