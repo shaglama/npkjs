@@ -314,6 +314,10 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     // Refuse setup and edits during eval, then retry with the same realm.
     status = raw sweep(shard, "let a=[40];a.x=1;eval('Array.prototype.n=1');a[0]+a.x+a.n");
     if (status != 0i32) { pass status; }
+    // The prototype has no other owner when eval first installs Array.
+    // Refuse setup, then the shadowing write on the ordinary child.
+    status = raw sweep(shard, "let o={__proto__:[40]};o[0]+=eval('o.constructor.isArray(o)?0:2');o[0]");
+    if (status != 0i32) { pass status; }
     // Recompile during the second length conversion, then allocate
     // the truncated vector while the original object is still live.
     status = raw sweep(shard, "function f(...a){let k=Object(),n=0;k.valueOf=()=>++n===1?1:eval('1');"

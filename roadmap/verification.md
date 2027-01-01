@@ -167,7 +167,7 @@ Each of these changes in a disposable copy failed the [fixture](../tests/unit/se
 * In [dispatch](../src/vm/run.npk) change the test that selects `child.outer` to `goal.kind == SourceKind.Direct || globals != NIL`. Indirect eval and the constructor see the caller's 7 in place of the global 40. The sum changes from 87 to 21 and `compilation` returns 53.
 * In [global_target](../src/vm/lookup.npk) pass `operands: NIL` when pinning a new global. The last call in `generated_scopes` relies on the operand stack to keep its callee alive through 64 new names. The fixture returns 70.
 
-Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Check 70,588 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion, 720 with optional chains, 256 with console changes, 128 with array length conversions, 96 with wrapper prototype edits, 240 with String wrappers, 512 with accessors on primitive receivers, 64 with Symbol registry and binding changes, 224 with conversion getters, 52 with well-known keys, 512 with tag getters, 512 with object data properties, 384 with literal methods and accessors, 384 with object spread, 512 with array literals, 512 with array properties, 512 with array descriptors and 512 with prototype changes. Compare 70,556 observations directly with Node.js v22.22.1 and check the [32 strict tag receivers](#object-tags) separately. Host errors and unexpected values fail the comparison.
+Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Check 77,756 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion, 720 with optional chains, 256 with console changes, 128 with array length conversions, 96 with wrapper prototype edits, 240 with String wrappers, 512 with accessors on primitive receivers, 64 with Symbol registry and binding changes, 224 with conversion getters, 52 with well-known keys, 512 with tag getters, 512 with object data properties, 384 with literal methods and accessors, 384 with object spread, 512 with array literals, 512 with array properties, 512 with array descriptors, 512 with prototype changes, 512 with ordinary children of arrays and 512 with inherited array descriptors. Compare 77,724 observations directly with Node.js v22.22.1 and check the [32 strict tag receivers](#object-tags) separately. Host errors and unexpected values fail the comparison.
 
 ### Guest source
 
@@ -911,18 +911,39 @@ The [descriptor fixture](../tests/unit/array_descriptors.npk) locks the receiver
 
 The [differential matrix](../tests/cli/differential.py) adds 1,280 prototype edits across five ways to create an array and 256 constructor cases covering calls, construction and the inherited constructor. The [session matrix](../tests/cli/session_matrix.py) adds 512 sequences. Save an array and a named property, install an inherited key in the next script and edit one or both arrays directly or through eval. Compare the resulting length, both values and presence in an object copy.
 
-Run each source with `--gc-stress --stats -p`. Both builds returned `42` with a collection per request. Repeat at the exact work and byte limits and with both increased by one. Hold bytes at the peak and try each smaller work limit. Then hold work at its measured value and try byte limits from zero in steps of 17 through peak minus two, plus peak minus one. Both builds gave 3,458 refusals each with exit 6, `LimitError`, empty stdout and zero live bytes after collection.
+Run each source with `--gc-stress --stats -p`. Both builds returned `42` with a collection per request. Repeat at the exact work and byte limits and with both increased by one. Hold bytes at the peak and try each smaller work limit. Then hold work at its measured value and try byte limits from zero in steps of 17 through peak minus two, plus peak minus one. Both builds gave 3,960 refusals each after installing `Array.isArray` with exit 6, `LimitError`, empty stdout and zero live bytes after collection.
 
 | Source | Work | Peak bytes | Requests |
 | --- | ---: | ---: | ---: |
-| `let a=[40];a.x=1;eval('Array.prototype.n=1');a[0]+a.x+a.n` | 420 | 12,254 | 67 |
-| `Array.prototype.f=function(){return this[0]+2};let a=[40];a.label=1;a.f()` | 369 | 7,728 | 64 |
-| `let a=new Array(4294967295);a.length===4294967295&&!(0 in a)?42:0` | 324 | 7,172 | 52 |
-| `let a=Array(40,2);a[0]+a[1]` | 305 | 7,436 | 56 |
+| `let a=[40];a.x=1;eval('Array.prototype.n=1');a[0]+a.x+a.n` | 460 | 12,604 | 72 |
+| `Array.prototype.f=function(){return this[0]+2};let a=[40];a.label=1;a.f()` | 409 | 12,174 | 69 |
+| `let a=new Array(4294967295);a.length===4294967295&&!(0 in a)?42:0` | 364 | 7,706 | 57 |
+| `let a=Array(40,2);a[0]+a[1]` | 345 | 7,898 | 61 |
 
 For an unscored [Test262](../tests/test262/README.md) check select manifest entries directly under `test/built-ins/Array/`, excluding subdirectories. Use [read_sources](../tests/test262/corpus.py) on those 50 paths and their [harness dependencies](../tests/test262/runner.py). For each script send the output of `variant_source` to `--check -`. Both builds accepted all 100 variants. Using [run_variant](../tests/test262/runner.py) with the [Script adapter](../tests/test262/execute_adapter.py), both builds reported Unsupported while loading the first harness script for all 100. No test body ran. Separately run each helper alone with `--gc-stress -`. Both builds stopped at `assert.js` line 64 on a function property write and at `sta.js` line 14 and `propertyHelper.js` line 174 on `instanceof`. Both ran `isConstructor.js` successfully. Revisit the helpers in 05.05. Leave the [execution baseline](../tests/test262/execute-baseline.json) unchanged.
 
-In a disposable copy of `array_lookup`, require `table.kind == ValueKind.Missing` before searching the shared array. The second source changed from `42` to exit 1 with `TypeError: value is not callable` on both builds. An unrelated own property hid the inherited method.
+In [the original implementation](https://github.com/shaglama/npkjs/pull/89), the negative control skipped the shared array whenever the receiver had its own named table. To replay it in `realm_lookup`, require `(raw array_names(h, tail)).kind == ValueKind.Missing` before searching the shared array. The second source changed from `42` to exit 1 with `TypeError: value is not callable` on both builds. An unrelated own property hid the inherited method.
+
+### Arrays as prototypes
+
+Run `scripts/test.sh`. The [realm fixture](../tests/unit/realms.npk) checks the attributes, name and arity of `Array.isArray` within the bootstrap failure sweeps. The [descriptor fixture](../tests/unit/array_descriptors.npk) tests an ordinary child inheriting a getter and setter through a second ordinary object. The setter removes the parent's accessor and updates the child through eval. Check strict and sloppy writes through a locked length and a read-only index. A throwing tag getter must run for `Object.prototype.toString` and stay untouched by `Array.isArray`.
+
+In the [depth fixture](../tests/unit/ordinary_tests.npk), attach an array to the bottom of a chain of 4,097 ordinary objects. Attempt to make the top object the bottom object's prototype. Require false, then collect with only the top and a search key rooted. Require the array at the far end to survive, a missing name to remain absent and index zero to yield `42`. The separate deliberately corrupted cycle must still fail verification.
+
+The [differential comparison](../tests/cli/differential.py) includes 1,024 writes and deletions with one or two ordinary objects above the array, plus 64 calls to `Array.isArray`. In [the session comparison](../tests/cli/session_matrix.py), run 512 sequences that publish an inherited property in a later script, then remove an override after observing the object copy. In 512 more, use the eight native array descriptor configurations as prototypes. Start the child at 5 and the parent at 40 for index zero. Compare both after reading or updating the inherited getter and setter. Include strict and non-strict execution both directly and in eval.
+
+Repeat the unscored [Test262 checks](#array-constructor-and-prototype) under `test/built-ins/Array/isArray/`. All 58 variants across 29 files parsed on both builds. Each stopped at the first harness script, `assert.js`, before reaching the test body. Keep these execution cases pending.
+
+Repeat the [work and heap checks](#array-constructor-and-prototype) with these sources. The [native eval sweep](../tests/unit/eval_source.npk) also retries the first source after injected failures. Each build produced `42` at the measured limits and 5,502 clean refusals below them.
+
+| Source | Work | Peak bytes | Requests |
+| --- | ---: | ---: | ---: |
+| `let o={__proto__:[40]};o[0]+=eval('o.constructor.isArray(o)?0:2');o[0]` | 465 | 12,316 | 69 |
+| `let p=[40],o={__proto__:p};o[0]+=2;p[0]===40&&delete o[0]?o[0]+2:0` | 290 | 6,834 | 45 |
+| `let p=[40],o={__proto__:p};o.length=2;let b={...o};delete o.length&&o.length===1?b.length+p[0]:0` | 314 | 6,898 | 47 |
+| `let p=[40],o={__proto__:p,x:2};p[Symbol.toPrimitive]=function(){return this[0]+this.x};+o` | 1,419 | 25,108 | 143 |
+
+In a disposable copy of [set_element](../src/vm/elements.npk), pass the immediate array prototype as the receiver of `set_result` when lookup finds a descriptor on it. The second source changed from `42` to `0` on both builds under forced collection. The bad write changed the parent's stored 40.
 
 ## Values and heap checkpoint
 

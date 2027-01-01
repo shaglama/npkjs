@@ -839,6 +839,23 @@ for args in ("", "0", "-0", "42", "4294967295", "4294967296", "-1", "0.5", "NaN"
             array_prototypes.append(f"let a={callee}({args});{result}")
 compare_effects("array prototype", array_prototypes)
 
+array_children = []
+for parent in ("[]", "[,40]", "Array(2)", "((...xs)=>xs)(40)"):
+    for key in ("0", "1", "4294967294", "'length'", "'x'", "'01'", "4294967295", "Symbol()"):
+        for edit in ("o[k]++", "o[k]=undefined", "o[k]=42", "o.length=-1", "delete p[k]", "p.length=0",
+                     "o[k]+=eval('2')", "o[k]=(delete p[k],42)"):
+            for proto in ("p", "{__proto__:p}"):
+                for strict in ("", "'use strict';"):
+                    array_children.append(strict + f"let p={parent},k={key},o={{__proto__:{proto}}};"
+                                          f"Array.prototype[k]=2;p[k]=40;{edit};let b={{...o}};"
+                                          "console.log(o[k]);console.log(p[k]);console.log(o.length);"
+                                          "console.log(p.length);console.log(k in b);delete o[k];o[k]")
+for v in ("undefined", "null", "true", "42", "42n", "'abc'", "Symbol()", "Object(2)", "Array",
+          "Array.prototype", "[]", "[,,]", "new Array(42)", "{__proto__:[]}", "{}", "(()=>42)"):
+    for fn in ("Array.isArray", "([].constructor.isArray)", "test", "holder.test"):
+        array_children.append("let test=Array.isArray,holder={test};" + f"{fn}({v})")
+compare_effects("array child", array_children)
+
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
     for expr in ("x++", "--x", "++(x)", "(x)--", "x+=x++", "x*=(x=3)", "x+=(x=5n)", "x=(x++,x)"):

@@ -5,6 +5,43 @@ from pathlib import Path
 
 def check_arrays(check, fail):
     for source, expected in (
+        ("Array.isArray(Array.prototype)&&!Array.isArray({[Symbol.toStringTag]:'Array'})?42:0", "42"),
+        ("let a=Array(42);a[Symbol.toStringTag]='Other';Array.isArray(a)?a.length:0", "42"),
+        ("let holder={__proto__:[40]};holder[1]=2;holder.length===1?holder[0]+holder[1]:0", "42"),
+        ("let p=[40],o={__proto__:p};o[0]+=2;p[0]===40&&delete o[0]?o[0]+2:0", "42"),
+        ("let p=[40],o={__proto__:p};o.length=0;p.length===1&&o.length===0?o[0]+2:0", "42"),
+        ("let p=[40];p.f=function(){return this[0]+this.n};let o={__proto__:p,n:2};o.f()", "42"),
+        ("Array.prototype[2]=2;let o={__proto__:[40]};let c={...o};2 in o&&!(0 in c)&&!(2 in c)?o[0]+o[2]:0", "42"),
+        ("let p=[42],o={__proto__:p};Array.isArray(p)&&Array.isArray(Array.prototype)&&!Array.isArray(o)?o[0]:0", "42"),
+        ("Array.isArray.length===1&&Array.isArray.name==='isArray'&&Array.isArray.constructor===Function", "true"),
+        ("let test=Array.isArray;test([])&&test([,,])&&test(new Array(1))&&test(Object([]))", "true"),
+        ("let test=Array.isArray;!test()&&!test(null)&&!test(0)&&!test(Object(1))&&!test('x')&&!test(Array)&&!test(Symbol())", "true"),
+        ("function f(...rest){return Array.isArray(rest)&&!Array.isArray(arguments)}f(42)", "true"),
+        ("let n=0;Array.isArray([],n=42)?n:0", "42"),
+        ("let a={get [Symbol.toStringTag](){throw 1}};Array.isArray(a)", "false"),
+        ("let f=Array.isArray;delete Array.isArray&&Array.isArray===undefined&&f([])", "true"),
+        ("let f=Array.isArray;Array.isArray=()=>42;f([])?Array.isArray(0):0", "42"),
+        ("let C=Array;Array=0;[].constructor.isArray([])&&C.isArray([])", "true"),
+        ("let o={__proto__:[42]};o.constructor.isArray(o)?0:o[0]", "42"),
+        ("let p=[,],o={__proto__:p};Object.prototype[0]=42;o[0]", "42"),
+        ("let p=[40],o={__proto__:p};o.length=-2;o[9]=1;o.length===-2&&p.length===1?o[0]+2:0", "42"),
+        ("let p=[40],o={__proto__:p},n={valueOf(){throw 0}};o.length=n;o.length===n?p[0]+2:0", "42"),
+        ("let p=[40],o={__proto__:p};o.length=2;let b={...o};delete o.length&&o.length===1?b.length+p[0]:0", "42"),
+        ("let a=[,,42],o={__proto__:a};delete o[2]&&2 in o&&!(1 in o)?o[2]:0", "42"),
+        ("let p=[0],o={__proto__:p};p[0]=42;p=0;eval('o[0]')", "42"),
+        ("let p=[40],o={__proto__:p};o[0]+=(delete p[0],2);0 in p?0:o[0]", "42"),
+        ("let k=Symbol(),p=[],o={__proto__:p};p[k]=40;o[k]+=2;p[k]===40?o[k]:0", "42"),
+        ("let a=[40],o={__proto__:a,x:2};a[Symbol.toPrimitive]=function(){return this[0]+this.x};+o", "42"),
+        ("let p=[40],o={__proto__:p,x:2};p.valueOf=function(){eval('Array.prototype.toString=function(){return this[0]+this.x}');return this};+o", "42"),
+        ("let p=[],o={__proto__:p,t:Object.prototype.toString};o.t()", "[object Object]"),
+        ("let o={__proto__:[],t:Object.prototype.toString};Array.prototype[Symbol.toStringTag]='Ticket';o.t()", "[object Ticket]"),
+        ("let o={__proto__:[],x:42};Array.prototype.map=function(){return this.x};o.map()", "42"),
+        ("let o={__proto__:[]};'map' in o&&Symbol.iterator in o&&'length' in o", "true"),
+        ("let o={__proto__:Array.prototype};delete Array.prototype.constructor;o.constructor===Object", "true"),
+        ("let o={__proto__:[40]};for(let i=0;i<256;i++)o={__proto__:o};'x' in o?0:o[0]+o.length+1", "42"),
+        ("let p=[40];let o={__proto__:{__proto__:p}};p[1]=2;o?.[0]+o?.[1]", "42"),
+        ("let p=[40];p.x=1;let a={x:2,__proto__:p};a.x+a[0]", "42"),
+        ("let a=[2];a[4294967294]=40;let o={__proto__:a};o[4294967294n]+o['0']", "42"),
         ("Array.prototype.n=2;let a=[40],r=(...x)=>x;a.n===2?r(40)[0]+r().n:0", "42"),
         ("Array.prototype[1]=2;let a=[40,,];let b={...a};1 in b?0:a[0]+a[1]", "42"),
         ("Array.prototype.f=function(){return this[0]+2};let a=[40];a.label=1;a.f()", "42"),
@@ -155,6 +192,8 @@ def check_arrays(check, fail):
     for size in ("-1", "0.5", "NaN", "Infinity", "4294967296"):
         fail(f"Array({size})", 6, "invalid array length", 1, "RangeError")
         fail(f"new Array({size})", 1, "invalid array length", 1, "RangeError")
+    fail("new Array.isArray([])", 1, "value is not a constructor", 1, "TypeError")
+    fail("({__proto__:[]}).map", 17, "unsupported array prototype property", 4, "Unsupported")
     fail("Array.prototype.map", 16, "unsupported array prototype property", 4, "Unsupported")
     fail("[1 2]", 4, "expected ']'")
     fail("([,x]=a)", 6, "unsupported assignment pattern", 4, "Unsupported")

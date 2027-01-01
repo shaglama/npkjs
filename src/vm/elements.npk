@@ -3,8 +3,6 @@ mod:elements;
 use "./roots.npk".*;
 use "./realm.npk".*;
 use "../code/program.npk".*;
-use "../code/with_names.npk".*;
-use "../resolve/layout.npk".*;
 use "../value/symbol.npk".*;
 use "../code/chunk.npk".*;
 use "../object/ordinary.npk".*;
@@ -66,7 +64,7 @@ pub func:literal_step = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, Value:proto, Inst
             r = raw convert_primitive(h, views, Conversion.PropertyKey, vm.operands[top - 1i64]);
         } else if (ins.op == Op.SetPrototype) {
             Value:v = vm.operands[top - 1i64];
-            if (v.kind == ValueKind.Object && (raw object_header(h, v)) == NIL) {
+            if (v.kind == ValueKind.Object && !(raw valid_prototype(h, v))) {
                 pass raw diagnose(d, UNSUPPORTED, ins.lo, "unsupported literal prototype");
             }
             if (v.kind == ValueKind.Object || v.kind == ValueKind.Null) {
@@ -127,20 +125,6 @@ pub func:array_needs_realm = bool(Heap->:h, VmRoots->:vm, int64:slot, int64:widt
         && (raw element_key(h, vm.operands[slot + 1i64])) == NIL;
 };
 
-// Never silently return undefined or a different inherited method for
-// an unimplemented Array.prototype member. Own definitions still win.
-func:pending_array_member = bool(Heap->:h, Value:key) never fails {
-    if (key.kind == ValueKind.Symbol) {
-        pass key.handle.slot.index == h.known[(WellKnown.Iterator =>! int32) => int64].slot.index
-            || key.handle.slot.index == h.known[(WellKnown.Unscopables =>! int32) => int64].slot.index;
-    }
-    if ((raw unit_count(h, key.handle)) > 24i64) { pass false; }
-    string:w = (raw to_utf8(h, key.handle, Utf8Policy.Strict)) ?? "";
-    WithKey:kind = raw with_key(w);
-    pass kind == WithKey.ArrayMember || kind == WithKey.Blocked
-        || (kind == WithKey.ObjectMember && !string_equals(w, "valueOf"));
-};
-
 // A missing name selects the indexed path. Width one means the
 // implicit "length" key and never needs a string for indexed storage.
 #[derive(Copy)]
@@ -188,8 +172,6 @@ func:resolve_key = MemberKey(Heap->:h, RootViews:views, Value:owner, ElementRef:
             drop diagnose(d, UNSUPPORTED, ref.at, "unsupported property key");
             pass k;
         }
-        // A named array property uses realm-aware lookup.
-        k.holder = MISSING;
     }
     k.name = key;
     pass k;
@@ -209,13 +191,7 @@ func:resolve_member = MemberKey(Heap->:h, RootViews:views, Intrinsics->:b, Value
     if (!(raw boxable(receiver))) {
         MemberKey:k = raw resolve_key(h, views, receiver, ref, d);
         if (d.code != OK || (raw indexed_kind(h, receiver)) != IndexedKind.Array) { pass k; }
-        if (k.name.kind != ValueKind.Missing) {
-            if (b.arrays.constructor.kind == ValueKind.Undefined && k.name.kind == ValueKind.String
-                && raw ascii_matches(h, k.name.handle, 0i64, raw unit_count(h, k.name.handle), "constructor")) {
-                ValueResult:r = raw array_constructor(h, views, b);
-                if (r.status != ValueStatus.Ok) { drop property_error(h, d, ref.at, r.status); }
-            }
-        } else if (k.index >= 0i64) {
+        if (k.name.kind == ValueKind.Missing && k.index >= 0i64) {
             Value:proto = b.arrays.prototype;
             bool:shared = proto.kind == ValueKind.Object && receiver.handle.slot.index != proto.handle.slot.index;
             bool:ordinary = raw has_index_keys(h, b.object_prototype);
@@ -268,12 +244,16 @@ pub func:property_test = Value(Heap->:h, RootViews:views, Intrinsics->:b, Value:
     ValueResult:r;
     if (op == Op.Has) {
         if (k.name.kind == ValueKind.Missing) { r = raw indexed_has(h, k.holder, k.index); }
-        else if ((raw indexed_kind(h, owner)) == IndexedKind.Array && raw pending_array_member(h, k.name)) {
-            r = raw value_ok(raw boolean_value(true));
-        } else if (k.holder.kind == ValueKind.Missing) {
-            OwnResult:entry = raw array_lookup(h, views, b, owner, k.name, false);
-            r = ValueResult{ status: entry.status, value: raw boolean_value(entry.property != NIL) };
-        } else { r = raw ordinary_has(h, k.holder, k.name); }
+        else {
+            bool:pending = false;
+            PropertyLookup:found = raw realm_lookup(h, views, b, k.holder, k.name, false, @pending);
+            pick (found) {
+                (PropertyLookup.Unit(_)) { r = raw value_ok(raw boolean_value(true)); },
+                (PropertyLookup.Table(entry)) {
+                    r = ValueResult{ status: entry.status, value: raw boolean_value(pending || entry.property != NIL) };
+                }
+            }
+        }
     } else {
         if (k.name.kind == ValueKind.Missing) { r = raw indexed_delete(h, views, owner, k.index); }
         else if ((raw indexed_kind(h, owner)) == IndexedKind.Array) {
@@ -329,16 +309,13 @@ func:read_element = ReadStep(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, 
     if (ref.width == 2i64) { vm.operands[ref.slot + 1i64] = k.name; }
     RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
         operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-    if (k.holder.kind == ValueKind.Missing) {
-        bool:pending = raw pending_array_member(h, k.name);
-        OwnResult:r = raw array_lookup(h, views, b, owner, k.name, pending);
-        if (pending && r.status == ValueStatus.Ok && r.property == NIL) {
-            drop diagnose(d, UNSUPPORTED, ref.at, "unsupported array prototype property");
-            pass ReadStep.Done(INVALID_VALUE);
-        }
-        pass raw read_result(h, views, r, owner);
+    bool:pending = false;
+    PropertyLookup:found = raw realm_lookup(h, views, b, k.holder, k.name, false, @pending);
+    if (pending) {
+        drop diagnose(d, UNSUPPORTED, ref.at, "unsupported array prototype property");
+        pass ReadStep.Done(INVALID_VALUE);
     }
-    pass raw ordinary_get(h, views, k.holder, k.name, owner);
+    pass raw read_result(h, views, raw read_lookup(h, views, found), owner);
 };
 
 // Transfer pending roots to the operand stack before reentry. A guest
@@ -393,11 +370,14 @@ func:set_element = WriteStep(Heap->:h, RootViews:views, Intrinsics->:b, Value:ow
         bool:ok = raw write_element(h, views, owner, k.index, ref.at, v, d, at);
         pass WriteStep.Done(raw value_ok(raw boolean_value(ok)));
     }
-    if (k.holder.kind == ValueKind.Missing) {
-        OwnResult:r = raw array_lookup(h, views, b, owner, k.name, raw pending_array_member(h, k.name));
-        pass raw set_result(h, views, b.object_prototype, k.name, v, owner, r);
+    bool:pending = false;
+    PropertyLookup:found = raw realm_lookup(h, views, b, k.holder, k.name, false, @pending);
+    pick (found) {
+        (PropertyLookup.Unit(_)) { pass WriteStep.Done(raw value_ok(raw boolean_value(false))); },
+        (PropertyLookup.Table(entry)) {
+            pass raw set_result(h, views, b.object_prototype, k.name, v, owner, entry);
+        }
     }
-    pass raw ordinary_set(h, views, k.holder, k.name, v, owner);
 };
 
 pub func:write_member = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, ElementRef:ref, Value:v,

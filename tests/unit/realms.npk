@@ -92,7 +92,8 @@ func:property_at = bool(Heap->:h, Value:owner, int64:at, string:name,
 func:function_shape = bool(Heap->:h, Value:fn, Builtin:target, string:name, Value:base) never fails {
     bool:method = target == Builtin.ConsoleLog || target == Builtin.ObjectValueOf || target == Builtin.ObjectToString;
     flt64:length = is (target == Builtin.FunctionPrototype || method) : 0.0f64 : 1.0f64;
-    int64:count = is (target == Builtin.Eval || method) : 2i64 : 3i64;
+    int64:count = is (target == Builtin.Eval || target == Builtin.ArrayIsArray || method) : 2i64 : 3i64;
+    if (target == Builtin.Array) { count = 4i64; }
     pass (raw builtin_of(h, fn)) == target && raw callable(h, fn) && raw parent(h, fn, base)
         && (raw own_count(h, fn)) == count
         && raw property_at(h, fn, 0i64, "length", raw number_value(length), false, true)
@@ -506,6 +507,13 @@ func:array_retry = int32(bool:stress, int64:refusal, int64:budget, Cost->:cost) 
         || (raw array_length(@p.heap, proto)) != 0i64 || !(raw array_state(@p.heap, proto)).writable
         || !(raw parent(@p.heap, table, p.builtins.object_prototype))
         || !(raw property_at(@p.heap, table, 0i64, "constructor", ctor, true, true))) { pass 67i32; }
+    OwnResult:entry = raw get_own(@p.heap, NO_ROOTS, ctor, raw key(@p.heap, "isArray"));
+    if (entry.status != ValueStatus.Ok || entry.property == NIL) { pass 70i32; }
+    Value:method = (raw describe_property(entry.property ??! Unreachable)).value;
+    if (!(raw property_at(@p.heap, ctor, 3i64, "isArray", method, true, true))
+        || !(raw function_shape(@p.heap, method, Builtin.ArrayIsArray, "isArray", p.builtins.function_prototype))) {
+        pass 71i32;
+    }
     if (!(raw accepted(raw delete_own(@p.heap, NO_ROOTS, table, raw key(@p.heap, "constructor"))))
         || !(raw collect_heap(@p.heap, NO_ROOTS))) { pass 68i32; }
     int64:before = p.heap.alloc.requests;

@@ -1,6 +1,8 @@
 mod:realm;
 
 use "../code/program.npk".*;
+use "../code/with_names.npk".*;
+use "../resolve/layout.npk".*;
 use "../code/chunk.npk".*;
 use "./roots.npk".*;
 use "../heap/indexed.npk".*;
@@ -13,6 +15,7 @@ use "../object/descriptor.npk".*;
 use "../object/property.npk".*;
 use "../object/ordinary.npk".*;
 use "../value/value.npk".*;
+use "../value/numeric_text.npk".*;
 use "../value/symbol.npk".*;
 
 // Pass one creates all identities without following any dependency.
@@ -99,7 +102,8 @@ func:install_method = ValueStatus(Heap->:h, RootViews:views, Value:owner, Value:
     Value:fn = UNDEFINED;
     ValueStatus:s = raw protect(h, views, raw allocate_builtin(h, views, kind), @fn);
     if (s != ValueStatus.Ok) { pass s; }
-    bool:unary = kind == Builtin.NumberToString || kind == Builtin.SymbolFor || kind == Builtin.SymbolKeyFor;
+    bool:unary = kind == Builtin.ArrayIsArray || kind == Builtin.NumberToString
+        || kind == Builtin.SymbolFor || kind == Builtin.SymbolKeyFor;
     flt64:length = is (unary) : 1.0f64 : 0.0f64;
     s = raw install_function(h, views, fn, parent, name, length);
     if (s != ValueStatus.Ok) { pass s; }
@@ -251,6 +255,9 @@ pub func:array_constructor = ValueResult(Heap->:h, RootViews:views, Intrinsics->
     }
     if (s == ValueStatus.Ok) { s = raw install_function(h, views, ctor, b.function_prototype, "Array", 1.0f64); }
     if (s == ValueStatus.Ok) { s = raw define(h, views, ctor, "prototype", proto, false, false, false); }
+    if (s == ValueStatus.Ok) {
+        s = raw install_method(h, views, ctor, b.function_prototype, Builtin.ArrayIsArray, "isArray", false);
+    }
     if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
     HeapHandle?:ref = raw intern_utf8(h, views, "constructor");
     if (ref == NIL) { pass raw allocation_refusal(h); }
@@ -265,24 +272,52 @@ pub func:array_constructor = ValueResult(Heap->:h, RootViews:views, Intrinsics->
     pass raw value_ok(ctor);
 };
 
-// The realm supplies the parent even for arrays created before the
-// constructor was first requested. Table offsets are local to a holder.
-// A pending built-in may be overridden on either array, but cannot
-// fall through to the unrelated Object.prototype method.
-pub func:array_lookup = OwnResult(Heap->:h, RootViews:views, Intrinsics->:b, Value:owner,
-    Value:key, bool:overrides_only) never fails {
-    Value:table = raw array_names(h, owner);
-    if (table.kind == ValueKind.Object) {
-        OwnResult:r = raw get_own(h, views, table, key);
-        if (r.status != ValueStatus.Ok || r.property != NIL) { pass r; }
+// Never silently return undefined or a different inherited method for
+// an unimplemented Array.prototype member. Own definitions still win.
+func:pending_array_member = bool(Heap->:h, Value:key) never fails {
+    if (key.kind == ValueKind.Symbol) {
+        pass key.handle.slot.index == h.known[(WellKnown.Iterator =>! int32) => int64].slot.index
+            || key.handle.slot.index == h.known[(WellKnown.Unscopables =>! int32) => int64].slot.index;
+    }
+    if ((raw unit_count(h, key.handle)) > 24i64) { pass false; }
+    string:w = (raw to_utf8(h, key.handle, Utf8Policy.Strict)) ?? "";
+    WithKey:kind = raw with_key(w);
+    pass kind == WithKey.ArrayMember || kind == WithKey.Blocked
+        || (kind == WithKey.ObjectMember && !string_equals(w, "valueOf"));
+};
+
+// Search explicit links first, including the first array's own entries.
+// Only a miss at that array crosses into the implicit realm chain. Keep
+// String units lazy so presence and assignment never allocate their value.
+pub func:realm_lookup = PropertyLookup(Heap->:h, RootViews:views, Intrinsics->:b, Value:owner,
+    Value:key, bool:overrides_only, bool->:pending) never fails {
+    <-pending = false;
+    Value:tail = MISSING;
+    PropertyLookup:found = raw find_explicit(h, owner, key, @tail);
+    if (tail.kind == ValueKind.Missing) { pass found; }
+    if (b.arrays.constructor.kind == ValueKind.Undefined && key.kind == ValueKind.String
+        && raw ascii_matches(h, key.handle, 0i64, raw unit_count(h, key.handle), "constructor")) {
+        ValueResult:r = raw array_constructor(h, views, b);
+        if (r.status != ValueStatus.Ok) {
+            pass PropertyLookup.Table(OwnResult{ status: r.status, at: -1i64, property: NIL });
+        }
     }
     Value:proto = b.arrays.prototype;
-    if (proto.kind == ValueKind.Object && proto.handle.slot.index != owner.handle.slot.index) {
-        OwnResult:r = raw get_own(h, views, raw array_names(h, proto), key);
-        if (r.status != ValueStatus.Ok || r.property != NIL) { pass r; }
+    if (proto.kind == ValueKind.Object && proto.handle.slot.index != tail.handle.slot.index) {
+        OwnResult:entry = raw array_entry(h, proto, key);
+        if (entry.status != ValueStatus.Ok || entry.property != NIL) { pass PropertyLookup.Table(entry); }
     }
-    if (overrides_only) { pass OwnResult{ status: ValueStatus.Ok, at: -1i64, property: NIL }; }
-    pass raw read_lookup(h, views, raw find_property(h, b.object_prototype, key));
+    <-pending = raw pending_array_member(h, key);
+    if (overrides_only || (<-pending)) { pass found; }
+    pass raw find_property(h, b.object_prototype, key);
+};
+
+// Object environments use the same lookup, with extra restrictions on
+// accessors and names of methods that are still pending.
+pub func:array_lookup = OwnResult(Heap->:h, RootViews:views, Intrinsics->:b, Value:owner,
+    Value:key, bool:overrides_only) never fails {
+    bool:pending = false;
+    pass raw read_lookup(h, views, raw realm_lookup(h, views, b, owner, key, overrides_only, @pending));
 };
 
 pub func:symbol_constructor = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b) never fails {

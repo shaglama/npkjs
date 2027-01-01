@@ -1477,6 +1477,11 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 } else if (op == Op.Construct) {
                     drop uncaught(d, GuestError.Type, ins.lo, "value is not a constructor");
                     continue;
+                } else if (native == Builtin.ArrayIsArray) {
+                    // IsArray inspects the object itself. Neither the prototype
+                    // nor a guest-provided tag can supply the array brand.
+                    drop publish_result(@vm, frame, raw boolean_value((raw indexed_kind(h, first)) == IndexedKind.Array));
+                    continue;
                 } else if (native == Builtin.ObjectValueOf) {
                     Value:owner = is (frame.destination < slot) : vm.operands[frame.destination] : UNDEFINED;
                     ValueResult:r;

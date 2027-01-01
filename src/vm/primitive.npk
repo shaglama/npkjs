@@ -128,7 +128,7 @@ func:lookup = ReadStep(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, Coerci
     int64:attempt = job.attempt;
     // A conversion method can publish the first Array prototype or
     // change its properties. Use the live realm on every attempt.
-    bool:on_array = (raw indexed_kind(h, request.receiver)) == IndexedKind.Array;
+    bool:pending = false;
     RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
         operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
     if (attempt == 0i64) {
@@ -137,10 +137,8 @@ func:lookup = ReadStep(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, Coerci
         HeapHandle:key = h.known[(WellKnown.ToPrimitive =>! int32) => int64];
         if (raw absent_handle(key)) { pass ReadStep.Done(raw value_ok(UNDEFINED)); }
         Value:v = (raw reference_value(ValueKind.Symbol, key)) ??! Unreachable;
-        if (on_array) {
-            pass raw read_result(h, views, raw array_lookup(h, views, b, request.receiver, v, false), request.receiver);
-        }
-        pass raw ordinary_get(h, views, request.receiver, v, request.receiver);
+        PropertyLookup:found = raw realm_lookup(h, views, b, request.receiver, v, false, @pending);
+        pass raw read_result(h, views, raw read_lookup(h, views, found), request.receiver);
     }
     // OrdinaryToPrimitive uses number order for the default hint.
     bool:text = request.hint == Hint.String;
@@ -149,17 +147,13 @@ func:lookup = ReadStep(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, Coerci
     HeapHandle?:ref = raw intern_utf8(h, views, name);
     if (ref == NIL) { pass ReadStep.Done(raw allocation_refusal(h)); }
     Value:k = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
-    if (on_array) {
-        // Default Array.prototype.toString needs join. A guest method
-        // on either the receiver or Array.prototype can run today.
-        OwnResult:r = raw array_lookup(h, views, b, request.receiver, k, text);
-        if (text && r.status == ValueStatus.Ok && r.property == NIL) {
-            drop diagnose(d, UNSUPPORTED, at, "unsupported object conversion");
-            pass ReadStep.Done(INVALID_VALUE);
-        }
-        pass raw read_result(h, views, r, request.receiver);
+    PropertyLookup:found = raw realm_lookup(h, views, b, request.receiver, k, false, @pending);
+    if (pending) {
+        // The default Array.prototype.toString still requires join.
+        drop diagnose(d, UNSUPPORTED, at, "unsupported object conversion");
+        pass ReadStep.Done(INVALID_VALUE);
     }
-    pass raw ordinary_get(h, views, request.receiver, k, request.receiver);
+    pass raw read_result(h, views, raw read_lookup(h, views, found), request.receiver);
 };
 
 // A getter can return a closure with no other owner. Put the method
