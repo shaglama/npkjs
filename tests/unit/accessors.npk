@@ -175,6 +175,33 @@ func:abrupt = int32(bool:stress) never fails {
     pass 0i32;
 };
 
+// An inherited getter can delete its only edge and recompile code.
+// Its return is a method, which must receive the original key or value.
+func:conversion = int32(bool:stress) never fails {
+    Session:s = (raw new_session(262144i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    string:body = "(function(){'use strict';delete Object.prototype.valueOf;this.box=Object();this.box.n=this.n;return eval('(function(){return this.box.n+arguments.length})')})";
+    if (!(raw install_endpoint(@s, "valueOf", body, true))
+        || !(raw number(@s, "let a=Object();a.n=41;a+1", 42.0f64))
+        || !(raw number(@s, "'valueOf' in a?0:a.box.n", 41.0f64))) { pass 61i32; }
+    if (!(raw install_endpoint(@s, "valueOf", "(function(){return function(){return this}})", true))
+        || !(raw install_endpoint(@s, "toString", "(function(){this.n++;return function(){return this.n}})", true))
+        || !(raw number(@s, "+a", 42.0f64))
+        || !(raw number(@s, "let b=Object();b[43]=42;b[a]", 42.0f64))) { pass 62i32; }
+    if (!(raw install_endpoint(@s, "valueOf", "(function(){throw this.n})", true))
+        || !(raw number(@s, "try{+a}catch(e){e===43?a.n:0}", 43.0f64))
+        || !(raw install_endpoint(@s, "valueOf", "(function(){return 0})", true))
+        || !(raw number(@s, "+a", 44.0f64))) { pass 63i32; }
+    Diagnostic:d = raw no_error();
+    if (!(raw install_endpoint(@s, "toString", "(function key(){throw 7})", true))) { pass 64i32; }
+    discard(raw execute_script(@s, "key", "b[a]=42", @d));
+    if (d.code != UNCAUGHT || d.guest != GuestError.Thrown || !string_equals(d.message, "7")
+        || d.trace.sites.count != 2i64 || d.trace.sites[1i64].lo != 1i64 || d.trace.sites[1i64].hi != 2i32
+        || !(raw ready(@s.program)) || !(raw number(@s, "b[43]", 42.0f64))) { pass 65i32; }
+    if (!(raw clean(@s))) { pass 66i32; }
+    pass 0i32;
+};
+
 // Stop at the handoff to call dispatch. Remove the only edge to the
 // holder, then collect using the VM's operands alone. No temporary
 // scope may still own the receiver, callee or setter argument.
@@ -214,7 +241,7 @@ func:detach = int32(bool:read) never fails {
 
 struct:Cost = { int64:requests; int64:work; };
 
-// Only the tested dispatch uses the injected limit. Both accessors are
+// Only the tested dispatch uses the injected limit. All accessors are
 // ordinary closures from other chunks. Retry on the same program after
 // every refused reservation and each shorter prefix of the work meter.
 func:retry = int32(bool:stress, Cost->:cost, int64:refusal, int64:budget) never fails {
@@ -222,11 +249,14 @@ func:retry = int32(bool:stress, Cost->:cost, int64:refusal, int64:budget) never 
     p.heap.alloc.stress = stress;
     if ((raw prepare_realm(@p)) != ValueStatus.Ok) { pass 51i32; }
     Diagnostic:d = raw no_error();
-    int64:get = raw add_script(@p, "get", "(function(){return 40n+1n})", @d);
+    int64:get = raw add_script(@p, "get", "(function(){return Object()})", @d);
+    int64:convert = raw add_script(@p, "convert", "(function(){return function(){return 40n+1n}})", @d);
     int64:set = raw add_script(@p, "set", "(function(v){if(v!==42n)throw 0;return v+1n})", @d);
     int64:test = raw add_script(@p, "update", "Object().x++===41n?42:0", @d);
     Value:fn = raw execute_program(@p, get, "", @d);
     if (d.code != OK || !(raw install(@p.heap, p.builtins.object_prototype, "x", fn, true))) { pass 52i32; }
+    fn = raw execute_program(@p, convert, "", @d);
+    if (d.code != OK || !(raw install(@p.heap, p.builtins.object_prototype, "valueOf", fn, true))) { pass 57i32; }
     fn = raw execute_program(@p, set, "", @d);
     if (d.code != OK || !(raw install(@p.heap, p.builtins.object_prototype, "x", fn, false))
         || !(raw ready(@p))) { pass 53i32; }
@@ -264,6 +294,8 @@ pub func:check_accessors = int32() never fails {
         r = raw generated(stress);
         if (r != 0i32) { pass r; }
         r = raw abrupt(stress);
+        if (r != 0i32) { pass r; }
+        r = raw conversion(stress);
         if (r != 0i32) { pass r; }
         r = raw detach(i == 0i64);
         if (r != 0i32) { pass r; }

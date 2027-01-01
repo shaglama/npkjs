@@ -12,6 +12,7 @@ from branches import check_branches
 from console import check_console
 from constructors import check_constructors
 from control import check_control
+from conversion import check_conversion
 from delete_names import check_delete_names
 from diagnostics import check_diagnostics
 from eval_calls import check_eval
@@ -82,6 +83,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check_arguments(check, fail)
     check_functions(check, fail)
     check_console(check, fail)
+    check_conversion(check, fail)
     check_constructors(check, fail)
     check_parameters(check, fail)
     check_rest(check, fail)

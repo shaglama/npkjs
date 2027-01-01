@@ -472,11 +472,38 @@ For a CLI budget replay use `--gc-stress --stats -e` with the following source.
 let log=console.log;delete console.log;log('a',2n,3n)
 ```
 
-Sweep `--work-limit` from 0 through 228. Separately, sweep `--heap-bytes` from 0 in steps of 17 below 6,483 and include 6,483 and 6,484. At the exact limits expect `a 2n 3n`, 14 instructions and 45 collections. Every smaller tested budget must exit 6 with no live cells. Work allowance 227 prints the complete line before failing at `End`. All other smaller allowances give empty stdout.
+Sweep `--work-limit` from 0 through 304. Separately, sweep `--heap-bytes` from 0 in steps of 17 below 7,185 and include 7,185 and 7,186. At the exact limits expect `a 2n 3n`, 14 instructions and 55 collections. Every smaller tested budget must exit 6 with no live cells. Work allowance 303 prints the complete line before failing at `End`. All other smaller allowances give empty stdout.
 
 Run `python3 -B tests/cli/session_matrix.py` for 256 console sequences. Earlier closures observe later global declarations, writes and deletions. Vary four edits, eight binding changes, four call forms and strictness. In `python3 -B tests/cli/differential.py`, compare 512 console programs with Node.js. Use its bound `Console.log` on a plain object so deletion removes the method as it does on the Node global console. Check primitive output, calls through aliases, errors and argument effects with and without eval.
 
 In disposable copies, repeat the [inherited getter check](#accessor-calls) at both levels. Passing the prototype in place of the receiver in `ordinary_get` must make `check_accessors` return 2. Separately, make `log` non-configurable in [realm setup](../src/vm/realm.npk). The descriptor check in `check_realms` must return 55.
+
+### Ordinary object conversion
+
+Run `scripts/test.sh`. The [CLI cases](../tests/cli/conversion.py) check both method orders, skipped calls, errors, nested conversions, a tail call, generated code and property references. [Tracing](../tests/cli/tracing.py) must count a single `Add` and four guest returns in the first program below. In the second, both fallback calls compile source and the first result stays live during the second call.
+
+```js
+let a=Object();a.valueOf=()=>a;a.toString=()=>21;a+a
+```
+
+```js
+let a=Object();a.valueOf=()=>a;a.toString=()=>eval("'a'+'b'");a+a
+```
+
+Run each with `--gc-stress --stats -p`. Expect `42` at 350 work units and 7,178 bytes, and `abab` at 401 work units and 11,428 bytes. Test those limits together. Then reduce one budget at a time. Try every smaller work allowance and heap allowances from zero in steps of 17 plus one byte below the peak. Require exit 6, empty stdout and zero live cells after collection at every smaller limit.
+
+The [accessor fixture](../tests/unit/accessors.npk) deletes an inherited getter during lookup, allocates an object and compiles a closure. Both calls must see the original receiver. For `Object().x++`, return an object from the getter for `x` and a function from the getter for `valueOf`. The setter must receive `42n` and the expression must yield `41n`. Refuse each allocation and every shorter work allowance, collect and retry in the same program. Repeat with collection on every allocation.
+
+In [the optional Node comparison](../tests/cli/differential.py), vary six `valueOf` bodies, four `toString` bodies and 28 expressions. Compare the printed sequence of calls, result and exception class for all 672 cases. Check compound key reuse separately against the pinned [GetValue](https://262.ecma-international.org/17.0/#sec-getvalue) rules. In the following program the initial read stores the converted key in the reference. The write reuses it, giving `1`. Node.js v22.22.1 converts twice and gives `2`.
+
+```js
+let k=Object(),a=Object(),n=0;a.x=40;k.toString=()=>{n++;return 'x'};a[k]+=2;n
+```
+
+Apply these faults separately in disposable copies at O0 and O2. The unmodified build must produce `42` in both cases under forced collection.
+
+1. Reverse the first candidate in [method lookup](../src/vm/primitive.npk). For `let a=Object();a.n=41;a.valueOf=function(){return this.n};a+1` expect `[object Object]1`.
+2. In [lowering](../src/code/lower.npk), mark the left subtree of binary `+` in `e.after`. In `between` emit `Op.Pos` for that parent to force numeric conversion before the right operand. For `let a=Object();a.valueOf=()=>1;a+(a.valueOf=()=>41,1)` expect `2`.
 
 ## Values and heap checkpoint
 

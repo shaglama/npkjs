@@ -12,6 +12,7 @@ use "../heap/allocate.npk".*;
 use "../heap/collect.npk".*;
 use "../object/ordinary.npk".*;
 use "./operate.npk".*;
+use "./primitive.npk".*;
 use "./elements.npk".*;
 use "../heap/indexed.npk".*;
 use "./environment.npk".*;
@@ -263,19 +264,6 @@ func:binding_error = NIL(Plan->:q, Diagnostic->:d, int64:at, int64:id, bool:dele
     pass raw diagnose(d, INTERNAL, at, "invalid binding state");
 };
 
-// Function objects already support identity, truthiness and typeof.
-// Conversions that could call a guest method need property lookup first.
-func:needs_conversion = bool(Op:op, Value:a, Value:b) never fails {
-    if (a.kind != ValueKind.Object && b.kind != ValueKind.Object) { pass false; }
-    if (op == Op.TypeOf || op == Op.Not || op == Op.Void || op == Op.StrictEqual
-        || op == Op.StrictNotEqual) { pass false; }
-    if (op == Op.Equal || op == Op.NotEqual) {
-        pass a.kind != b.kind && a.kind != ValueKind.Null && a.kind != ValueKind.Undefined
-            && b.kind != ValueKind.Null && b.kind != ValueKind.Undefined;
-    }
-    pass true;
-};
-
 func:saved_targets = int64(List<Frame>->:frames) never fails {
     pass is (frames.count == 0i64) : 0i64 : (<-frames)[frames.count - 1i64].targets;
 };
@@ -463,7 +451,8 @@ func:capture_stack = NIL(Dispatch->:code, int64:code_index, List<Frame>->:frames
         Frame:caller = (<-frames)[depth];
         code_index = caller.code_index;
         pc = caller.resume - 1i64;
-        if (caller.setter) { pc = raw write_site(raw view_code(code, code_index), pc); }
+        CodeView:parent = raw view_code(code, code_index);
+        if (caller.setter || parent.chunk.instructions[pc].op == Op.Store) { pc = raw write_site(parent, pc); }
     }
     trace.truncated = true;
     pass NIL;
@@ -634,6 +623,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
     }
     List<Target>:targets = raw list_init::<Target>(4i64);
     List<Frame>:frames = raw list_init::<Frame>(4i64);
+    List<Coercion>:conversions = raw list_init::<Coercion>(0i64);
     int64:base = 0i64;
     int64:next_gc = h.byte_limit / 2i64;
     int64:pc = 0i64;
@@ -706,6 +696,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             int64:from = pc - 1i64;
             pc = raw route_abrupt(h, code, @active, @vm, @frames, @targets, @pending, @base, from, flow, d);
             if (pc < 0i64) { pass EMPTY_COMPLETION; }
+            if (flow.kind == CompletionKind.Throw) { drop discard_conversions(@conversions, frames.count); }
             if (flow.kind == CompletionKind.Transfer) {
                 if (pc <= from) { drop note_backedge(@h.work); }
                 drop trace_jump(trace, pc, vm.operands.count - base,
@@ -715,6 +706,10 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         CodeView:view = raw view_code(code, active);
         Chunk->:c = view.chunk;
         d.source = c.plan.owner;
+        // Calls made by the conversion return to the paid instruction.
+        // A nested call at a greater depth continues normal dispatch.
+        bool:resuming = conversions.count > 0i64 && conversions[conversions.count - 1i64].depth == frames.count;
+        if (resuming) { pc -= 1i64; }
         if (pc >= c.instructions.count) { break; }
         Completion:incoming = flow;
         flow = NORMAL;
@@ -723,11 +718,11 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             drop diagnose(d, LIMIT_ERROR, ins.lo, "stack limit exceeded");
             pass EMPTY_COMPLETION;
         }
-        if (!(raw begin_instruction(@h.work))) {
+        if (!(is (resuming) : raw charge_work(@h.work, 1i64) : raw begin_instruction(@h.work))) {
             drop diagnose(d, LIMIT_ERROR, ins.lo, "work limit exceeded");
             pass EMPTY_COMPLETION;
         }
-        if (trace.full || trace.max_steps > 0i64) {
+        if (!resuming && (trace.full || trace.max_steps > 0i64)) {
             drop trace_instruction(trace, code, c.plan.owner, pc, ins, frames.count, incoming, @pending);
         }
         Op:op = ins.op;
@@ -908,7 +903,28 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         bool:invoke = op == Op.Call || op == Op.CallMethod || op == Op.Construct;
         int64:before = h.gc.cycles;
         int64:requests = h.alloc.requests;
-        if (compound != NIL) {
+        // A store can call a conversion method for its computed key.
+        // Attribute that call to the bracket, just like a setter.
+        Instruction:site = ins;
+        if (op == Op.Store) { site.lo = c.instructions[raw write_site(view, at)].lo; }
+        if (resuming && !(raw resume_operand(h, c, @vm, @conversions, d, site.lo))) {
+            access = Access.Conversion;
+        } else {
+            int64:operand = raw conversion_slot(@vm, @targets, ins);
+            if (operand >= 0i64) {
+                if (builtins.object_prototype.kind == ValueKind.Undefined
+                    && (raw object_header(h, vm.operands[operand])) != NIL) {
+                    ValueStatus:s = raw ensure_realm(h, c, @vm, builtins);
+                    if (s != ValueStatus.Ok) { drop failure(h, d, site, s); continue; }
+                }
+                drop begin_operand(h, c, @vm, @conversions, frames.count, operand, site, d);
+                access = Access.Conversion;
+            }
+        }
+        if (d.code != OK) { continue; }
+        if (access == Access.Conversion) {
+            ins.lo = site.lo;
+        } else if (compound != NIL) {
             access = raw read_member(h, c, @vm, compound ??! Unreachable, op, d);
             if (d.code != OK) { continue; }
         } else if (op == Op.DeleteName) {
@@ -1083,10 +1099,6 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             Value:previous = vm.operands[top];
             Value:v = previous;
             if (op != Op.Store) {
-                if (v.kind == ValueKind.Object) {
-                    drop diagnose(d, UNSUPPORTED, ins.lo, "unsupported object conversion");
-                    pass EMPTY_COMPLETION;
-                }
                 RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                     operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
                 ValueResult:r = raw update_number(h, views, op, @previous);
@@ -1145,10 +1157,6 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             Value:a = UNDEFINED;
             bool:pair = (raw operator_arity(op)) == 2i64;
             if (pair) { a = raw list_pop(@vm.operands); }
-            if (raw needs_conversion(op, a, b)) {
-                drop diagnose(d, UNSUPPORTED, ins.lo, "unsupported object conversion");
-                pass EMPTY_COMPLETION;
-            }
             ValueResult:r;
             {
                 RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
@@ -1162,7 +1170,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             }
             drop list_push(@vm.operands, r.value);
         }
-        // Accessor calls consume the member instruction's charge and
+        // Implicit calls share the originating instruction's charge and
         // keep its PC for trace and handler lookup. Only the local
         // argument count changes. Never rewrite the verified chunk.
         if (invoke || access != Access.None) {
@@ -1202,6 +1210,21 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     goal = Compilation{ kind: SourceKind.Dynamic, strict: false };
                 } else if (op == Op.Construct) {
                     drop uncaught(d, GuestError.Type, ins.lo, "value is not a constructor");
+                    continue;
+                } else if (native == Builtin.ObjectValueOf || native == Builtin.ObjectToString) {
+                    Value:owner = is (frame.destination < slot) : vm.operands[frame.destination] : UNDEFINED;
+                    ValueResult:r;
+                    {
+                        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                        r = raw object_method(h, views, native, owner);
+                    }
+                    if (r.status == ValueStatus.TypeError) {
+                        drop uncaught(d, GuestError.Type, ins.lo, "cannot convert null or undefined to object");
+                        continue;
+                    }
+                    if (r.status != ValueStatus.Ok) { drop failure(h, d, ins, r.status); continue; }
+                    drop publish_result(@vm, frame, r.value);
                     continue;
                 } else if (native == Builtin.ConsoleLog) {
                     // Sessions have no output sink. The check belongs to

@@ -96,6 +96,15 @@ def check_traces(check, binary, work):
     assert sum(s["op"] == "Return" for s in steps) == 1 and all(s["op"] != "Jump" for s in steps)
 
     # A native console call follows the same reference path as a guest method.
+    # Both operands need two calls. The suspended operator appears
+    # once, and each implicit call enters at the next frame depth.
+    source = "let a=Object();a.valueOf=()=>a;a.toString=()=>21;a+a"
+    code, out, error, steps, _, stats = observe(binary, work, source, flags=("--gc-stress",))
+    assert (code, out, error) == (0, b"42\n", None)
+    assert [s["depth"] for s in steps if s["op"] == "Add"] == [0]
+    assert [s["depth"] for s in steps if s["op"] == "Return"] == [1] * 4
+    assert (stats["instructions"], stats["work"]) == (31, 350)
+
     code, out, error, steps, _, _ = observe(binary, work, "console.log(42)")
     assert (code, out, error) == (0, b"42\nundefined\n", None)
     assert [s["op"] for s in steps] == ["Load", "Const", "GetMethod", "Const", "CallMethod", "End"]

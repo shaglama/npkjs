@@ -14,7 +14,7 @@ def check_limits(check):
     check(["--heap-bytes", maximum, "--work-limit", maximum, "-p", "1+2"], b"3\n")
     check(["--work-limit", "000007", "-p", "1+2", "--work-limit", "0", "--stats"], b"3\n")
     check(["-p", "'--heap-bytes 0'"], b"--heap-bytes 0\n")
-    check(["--work-limit", "196", "-"], b"3\n", data=b"console.log(1+2)")
+    check(["--work-limit", "272", "-"], b"3\n", data=b"console.log(1+2)")
     for flag in ("--work-limit", "--heap-bytes"):
         message = f"npkjs: {flag} expects an integer from 0 to {maximum}\n".encode()
         check([flag], code=2, error=message)
@@ -65,8 +65,8 @@ def check_limits(check):
         ("-e", "3n**45n", 20, 12, 3, b""),
         ("-p", "1+2", 6, 6, 4, b""),
         ("-p", "2n ** 64n", 78, 58, 10, b""),
-        ("-e", 'console.log("a","second",3n)', 216, 215, 12, b""),
-        ("-e", "console.log(1);console.log(2)", 204, 204, 27, b"1\n"),
+        ("-e", 'console.log("a","second",3n)', 292, 291, 12, b""),
+        ("-e", "console.log(1);console.log(2)", 280, 280, 27, b"1\n"),
         ("-e", "console.log(1);'abcdef'", 6, 4, 16, b""),
     ]:
         check(["--stats", "--work-limit", str(budget), mode, source], output, 6,
@@ -101,17 +101,17 @@ def check_limits(check):
 
 
 def check_demo(check, path, output):
-    counters = {"work": 721, "instructions": 62, "requests": 57, "retries": 0}
+    counters = {"work": 797, "instructions": 62, "requests": 67, "retries": 0}
     check(["--stats", path], output, stats={**counters, "collections": 0})
     stress = ["--gc-stress", "--stats"]
-    exact = check([*stress, path], output, stats={**counters, "collections": 57})
+    exact = check([*stress, path], output, stats={**counters, "collections": 67})
     peak = exact["peakBytes"]
     for extra in (0, 1):
-        check([*stress, "--heap-bytes", str(peak + extra), "--work-limit", str(721 + extra), path],
+        check([*stress, "--heap-bytes", str(peak + extra), "--work-limit", str(797 + extra), path],
               output, stats=exact)
     check([*stress, "--heap-bytes", str(peak - 1), path], b"9007199254740992\n9007199254740993n\ntrue\n", 6,
           f"{path}:7:32: LimitError: heap byte limit exceeded\n".encode(), stats={"instructions": 34})
     for flags in (["--stats"], stress):
-        check([*flags, "--work-limit", "720", path], output, 6,
-              f"{path}:11:1: LimitError: work limit exceeded\n".encode(), stats={"work": 720, "instructions": 61})
+        check([*flags, "--work-limit", "796", path], output, 6,
+              f"{path}:11:1: LimitError: work limit exceeded\n".encode(), stats={"work": 796, "instructions": 61})
     check(["-p", "6*7"], b"42\n")
