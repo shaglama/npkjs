@@ -102,6 +102,7 @@ func:check_function = bool(Heap->:h, Value:fn, Builtin:target, string:name, Valu
     int64:count = is (target == Builtin.Eval || target == Builtin.ArrayIsArray || target == Builtin.HasInstance || method) : 2i64 : 3i64;
     if (target == Builtin.FunctionCall || target == Builtin.FunctionBind) { count = 2i64; }
     if (target == Builtin.FunctionApply || target == Builtin.ObjectIs || target == Builtin.ObjectHasOwn
+        || target == Builtin.ObjectGetOwnPropertyDescriptor || target == Builtin.ReflectGetOwnPropertyDescriptor
         || target == Builtin.ObjectCreate || target == Builtin.ObjectSetPrototypeOf
         || target == Builtin.ReflectSetPrototypeOf) {
         count = 2i64;
@@ -780,10 +781,52 @@ func:prototype_changes = int32(bool:stress) never fails {
     pass 0i32;
 };
 
+// Check order without relying on guest enumeration. All four fields
+// are ordinary data properties, even on an accessor descriptor.
+func:snapshot_shape = bool(Heap->:h, Value:v, bool:data) never fails {
+    if ((raw own_count(h, v)) != 4i64) { pass false; }
+    for (int64:i in 0i64...4i64) {
+        string:name = "enumerable";
+        if (i == 0i64) { name = is (data) : "value" : "get"; }
+        if (i == 1i64) { name = is (data) : "writable" : "set"; }
+        if (i == 3i64) { name = "configurable"; }
+        Value:k = raw key(h, name);
+        OwnResult:entry = raw get_own(h, NO_ROOTS, v, k);
+        if (entry.status != ValueStatus.Ok || entry.property == NIL || entry.at != i
+            || !(raw same(h, (raw own_key(h, NO_ROOTS, v, i)).value, k))) { pass false; }
+        Descriptor:d = raw describe_property(entry.property ??! Unreachable);
+        if (!(d.writable ?? false) || !(d.enumerable ?? false) || !(d.configurable ?? false)) { pass false; }
+    }
+    pass true;
+};
+
+func:own_descriptors = int32(bool:stress) never fails {
+    Session:s = (raw new_session(131072i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute_script(@s, "data",
+        "let data=Object.getOwnPropertyDescriptor({x:{n:40}},'x');data", @d);
+    if (d.code != OK || !(raw snapshot_shape(@s.program.heap, v, true))) { pass 80i32; }
+    v = raw execute_script(@s, "pair",
+        "let pair=Reflect.getOwnPropertyDescriptor({get x(){return this.n+2}},'x');pair", @d);
+    Intrinsics:b = s.program.builtins;
+    if (d.code != OK || !(raw collect_heap(@s.program.heap, NO_ROOTS)) || !(raw verify_heap(@s.program.heap))
+        || !(raw snapshot_shape(@s.program.heap, v, false))
+        || !(raw method_at(@s.program.heap, b, b.object_constructor, 3i64, "getOwnPropertyDescriptor", Builtin.ObjectGetOwnPropertyDescriptor))
+        || !(raw method_at(@s.program.heap, b, b.reflect, 1i64, "getOwnPropertyDescriptor", Builtin.ReflectGetOwnPropertyDescriptor))) {
+        pass 81i32;
+    }
+    v = raw execute_script(@s, "read", "pair.set===undefined?pair.get.call(data.value):0", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64 || !(raw finish(@s))) { pass 82i32; }
+    pass 0i32;
+};
+
 pub func:check_realms = int32() never fails {
     for (int64:i in 0i64...2i64) {
         bool:stress = i == 1i64;
-        int32:r = raw prototype_changes(stress);
+        int32:r = raw own_descriptors(stress);
+        if (r != 0i32) { pass r; }
+        r = raw prototype_changes(stress);
         if (r != 0i32) { pass r; }
         r = raw prototype_reads(stress);
         if (r != 0i32) { pass r; }

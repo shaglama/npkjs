@@ -178,7 +178,7 @@ The [median example](../examples/median.js) uses indexed reads and writes. Array
 
 [Array properties](engine.md#array-properties) include ordinary strings and Symbols. Numeric `-0` selects index 0. The strings `"-0"`, `"01"` and `"4294967295"` are ordinary names. Creating them leaves the length unchanged. Changing the length preserves them. A hole can expose a property on the [current prototype chain](#prototype-changes). The default chain visits `Array.prototype`, then `Object.prototype`. Methods and inherited accessors receive the array. The shell recognizes pending `Array.prototype` members for `in`. Reading one without an override along that chain reports `Unsupported` until the built-in methods are installed.
 
-[Array descriptors](engine.md#array-descriptors) are available through native calls. A read-only length blocks growth and direct length writes. An extensible array can still fill a hole below that length. A non-extensible array can still update an existing writable element. Strict assignment throws `TypeError` on a refused write. The [native fixture](../tests/unit/array_descriptors.npk) prepares these states until the shell supplies the Object and Reflect methods.
+Read [array descriptors](engine.md#array-descriptors) with [`Object.getOwnPropertyDescriptor`](#own-property-descriptors). A read-only length blocks growth and direct length writes. An extensible array can still fill a hole below that length. A non-extensible array can still update an existing writable element. Strict assignment throws `TypeError` on a refused write. The [native fixture](../tests/unit/array_descriptors.npk) prepares these states until the shell supplies property definition and integrity methods.
 
 An array with writable length converts an ordinary object assigned to `length` [twice](engine.md#array-length-conversion). Each conversion tries `valueOf` before `toString`. The first result becomes an unsigned 32-bit integer and the second becomes a Number. They must compare equal, counting both signs of zero as equal. A mismatch throws `RangeError`. A BigInt result throws `TypeError`. On failure, any effects of the conversion methods remain visible. A successful assignment expression returns the original object.
 
@@ -190,7 +190,7 @@ An [arguments iterator](engine.md#arguments-iterator) starts with the original `
 
 A non-strict function with a simple signature shares the binding of each supplied parameter with its corresponding entry. For a repeated name only its last declaration can share. In `function f(x,x){x=9;return arguments[0]} f(1)` the result is 1. With two actuals the write updates `arguments[1]`. Shared entries stay linked through closures after the call returns. Strict functions and functions with defaults or rest have independent entries. Their values are copied before the first default runs. Writing `arguments[1]` during the first default leaves the next parameter's incoming value unchanged.
 
-The [internal descriptor operations](engine.md#arguments-descriptors) preserve the link on writable data changes. Making an entry read-only, replacing it with an accessor or deleting it breaks the link permanently. A rejected change leaves the link intact. The [native tests](../tests/unit/argument_descriptors.npk) cover these operations ahead of the JavaScript reflection methods in [05.06](steps/05-objects.md).
+The [internal descriptor operations](engine.md#arguments-descriptors) preserve the link on writable data changes. Making an entry read-only, replacing it with an accessor or deleting it breaks the link permanently. A rejected change leaves the link intact. The [native tests](../tests/unit/argument_descriptors.npk) cover these operations ahead of the JavaScript property definition methods in [05.06](steps/05-objects.md).
 
 Functions are truthy. `typeof` reports `"function"` and equality between two functions compares identity. Display uses `[Function]`. A function can supply custom conversion methods. Falling back to the built-in `Function.prototype.toString` reports `Unsupported`. Calls share heap and work budgets. Attempting a 257th active call or exceeding 1,048,576 live operand and reference slots reports `LimitError` and exits 6. These bounds apply to active frames after tail call replacement.
 
@@ -230,7 +230,7 @@ A bound function starts without an own `prototype` property. Construction requir
 
 `Object.prototype.isPrototypeOf.call(parent,item)` returns false for a primitive item before examining the parent. For an object it searches the chain starting at the immediate prototype. The parent must be coercible to an object. The search ignores `Symbol.hasInstance`.
 
-Both static methods have length 2 and each prototype method has length 1. All five are writable, configurable, non-enumerable and reject construction. [Prototype changes and descriptor APIs](steps/05-objects.md) remain in 05.06.
+Both static methods have length 2 and each prototype method has length 1. All five are writable, configurable, non-enumerable and reject construction.
 
 ### Prototype reads and creation
 
@@ -238,7 +238,7 @@ Both static methods have length 2 and each prototype method has length 1. All fi
 
 `Object.create(parent)` makes an ordinary object, including when the parent is an array or a function. The parent must be an object or `null`. This method has length 2. Omit the second argument or supply `undefined`. Other descriptor arguments currently produce `Unsupported`. All three methods are writable, configurable, non-enumerable and reject construction.
 
-`Reflect` currently exposes `getPrototypeOf`, `setPrototypeOf` and the configurable, read-only `Symbol.toStringTag` value `"Reflect"`. Its global property is writable, non-enumerable and configurable. Deletion and assignment through the identifier or the global object update the same property. A lexical binding can shadow it. Saving the namespace or method preserves its identity after replacement. The other Reflect methods remain in [05.06](steps/05-objects.md).
+`Reflect` currently exposes `getPrototypeOf`, `setPrototypeOf`, `getOwnPropertyDescriptor` and the configurable, read-only `Symbol.toStringTag` value `"Reflect"`. Its global property is writable, non-enumerable and configurable. Deletion and assignment through the identifier or the global object update the same property. A lexical binding can shadow it. Saving the namespace or method preserves its identity after replacement. The other Reflect methods remain in [05.06](steps/05-objects.md).
 
 ### Prototype changes
 
@@ -247,6 +247,14 @@ Both static methods have length 2 and each prototype method has length 1. All fi
 Setting the existing parent again succeeds. Creating a cycle or changing the parent of `Object.prototype` fails without modifying the target. An explicit `null` ends lookup. Changes affect inherited reads, writes, `in`, `instanceof`, `isPrototypeOf` and conversion. Own properties and the underlying object kind survive. For example, an array can lose access to the default iterator while `Array.isArray` still returns `true`. A bound function keeps the parent selected when it was created.
 
 An inherited accessor receives the original object. If it changes the chain, subsequent lookups use the new links. This also applies to a deleted global `Reflect` property supplied by the global object's new parent. A guest `__proto__` property does not intercept either method. Using a caught engine error as the target or new parent currently reports `Unsupported`. These errors still lack ordinary property storage. See [05.12](steps/05-objects.md).
+
+### Own property descriptors
+
+[`Object.getOwnPropertyDescriptor(value, key)`](engine.md#own-property-descriptors) boxes a primitive value except `null` or `undefined`. `Reflect.getOwnPropertyDescriptor(value, key)` requires an object. Both throw `TypeError` on an invalid target before converting the key. A key can be a Symbol or convert to a string or Symbol. If that conversion changes the target, inspection sees the changed property.
+
+A missing own property returns `undefined`, including a hole with an inherited value. Each successful read produces a fresh ordinary object. Data properties have `value` and `writable` fields. Accessors have `get` and `set` fields, with `undefined` for an absent endpoint. Both forms include `enumerable` and `configurable`. All four fields are writable, enumerable and configurable. Reading a descriptor leaves getters idle. It copies a reference for an object value, so the snapshot and the source can still refer to the same object.
+
+Both methods have length 2. They are writable, configurable, non-enumerable and reject construction. Inspection works on String indices, array length, mapped arguments and function metadata. It reports `Unsupported` for caught engine errors and guarded intrinsics such as `Array.prototype.map`. The global object exposes only the properties currently installed on it. Most global bindings still lack matching properties. Bulk inspection and property definition remain in [05.06](steps/05-objects.md).
 
 ### Eval calls
 
