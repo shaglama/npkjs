@@ -233,9 +233,12 @@ func:check_verifier = int32() never fails {
     h.cells[0i64].text[0i64] = 98u8;
     if (raw verify_heap(@h)) { pass 254i32; }
     h.cells[0i64].text[0i64] = 97u8;
-    h.cells[0i64].next_atom = v.handle.slot;
+    Atom:info = raw atom_info(h.cells[0i64].fields);
+    info.next = v.handle.slot;
+    h.cells[0i64].fields = Fields.Atom(info);
     if (raw verify_heap(@h)) { pass 254i32; }
-    h.cells[0i64].next_atom = NO_HANDLE.slot;
+    info.next = NO_HANDLE.slot;
+    h.cells[0i64].fields = Fields.Atom(info);
     if (!(raw end_roots(@h, scope)) || !(raw release_slot(@h, v.handle))) { pass 255i32; }
     h.cells[0i64].next_free = v.handle.slot;
     if (raw verify_heap(@h)) { pass 255i32; }

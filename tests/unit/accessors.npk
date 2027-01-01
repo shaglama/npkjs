@@ -225,6 +225,24 @@ func:length_conversion = int32(bool:stress) never fails {
     pass 0i32;
 };
 
+// Numeric constructors and radix methods installed as setters have a
+// single pending argument. Preserve the original RHS through reentry.
+func:numeric_setter = int32(bool:stress) never fails {
+    Session:s = (raw new_session(262144i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    if (!(raw install_endpoint(@s, "size", "Object(0).constructor", false))
+        || !(raw number(@s, "let k=Object(),a=Object(1),n=0;k.valueOf=()=>eval('++n');(a.size=k)===k?n:0", 1.0f64))
+        || !(raw install_endpoint(@s, "size", "Object(1).toString", false))
+        || !(raw number(@s, "(a.size=k)===k?n:0", 2.0f64))
+        || !(raw number(@s, "k.valueOf=()=>undefined;try{a.size=k}catch{42}", 42.0f64))
+        || !(raw number(@s, "k.toString=()=>'size';a[k]=undefined;42", 42.0f64))
+        || !(raw install_endpoint(@s, "size", "Object(0n).constructor", false))
+        || !(raw number(@s, "k.valueOf=()=>{throw k};try{a.size=k}catch(e){e===k?42:0}", 42.0f64))
+        || !(raw number(@s, "k.valueOf=()=>1.5;try{a.size=k}catch{42}", 42.0f64))
+        || !(raw clean(@s))) { pass 84i32; }
+    pass 0i32;
+};
+
 // The session grant is checked before any conversion getter runs.
 // The getter can then delete itself and compile a method in a new chunk.
 // An earlier converted parameter must stay live through both calls.
@@ -353,6 +371,8 @@ pub func:check_accessors = int32() never fails {
         r = raw abrupt(stress);
         if (r != 0i32) { pass r; }
         r = raw conversion(stress);
+        if (r != 0i32) { pass r; }
+        r = raw numeric_setter(stress);
         if (r != 0i32) { pass r; }
         r = raw length_conversion(stress);
         if (r != 0i32) { pass r; }

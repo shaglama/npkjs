@@ -94,9 +94,86 @@ func:install_method = ValueStatus(Heap->:h, RootViews:views, Value:owner, Value:
     Value:fn = UNDEFINED;
     ValueStatus:s = raw protect(h, views, raw allocate_builtin(h, views, kind), @fn);
     if (s != ValueStatus.Ok) { pass s; }
-    s = raw install_function(h, views, fn, parent, name, 0.0f64);
+    // Only Number.prototype.toString counts its optional radix in length.
+    flt64:length = is (kind == Builtin.NumberToString) : 1.0f64 : 0.0f64;
+    s = raw install_function(h, views, fn, parent, name, length);
     if (s != ValueStatus.Ok) { pass s; }
     pass raw define(h, views, owner, name, fn, true, enumerable, true);
+};
+
+// Build each pair only when first used. Publish both identities after
+// the methods and circular links succeed. A refusal leaves no cache entry.
+func:wrapper_pair = ValueStatus(Heap->:h, RootViews:views, Value:object, Value:function,
+    WrapperIntrinsics->:cache, Builtin:kind) never fails {
+    if (cache.prototype.kind == ValueKind.Object) { pass ValueStatus.Ok; }
+    if (object.kind != ValueKind.Object || !(raw scope_active(h))) { pass ValueStatus.Invalid; }
+    RootScope:scope = raw begin_roots(h);
+    bool:published = false;
+    defer { if (!published && !(raw end_roots(h, scope))) { !!! Unreachable; } }
+    string:name;
+    Builtin:value;
+    Builtin:text;
+    ValueResult:r;
+    // The Boolean and Number prototypes themselves carry data. The
+    // BigInt prototype is an ordinary object without [[BigIntData]].
+    pick (kind) {
+        (Builtin.Boolean) {
+            name = "Boolean"; value = Builtin.BooleanValueOf; text = Builtin.BooleanToString;
+            r = raw wrapper_object(h, views, object, raw boolean_value(false));
+        },
+        (Builtin.Number) {
+            name = "Number"; value = Builtin.NumberValueOf; text = Builtin.NumberToString;
+            r = raw wrapper_object(h, views, object, raw number_value(0.0f64));
+        },
+        (Builtin.BigInt) {
+            name = "BigInt"; value = Builtin.BigIntValueOf; text = Builtin.BigIntToString;
+            r = raw ordinary_object(h, views, object);
+        },
+        (*) { pass ValueStatus.Invalid; }
+    }
+    Value:proto = UNDEFINED;
+    Value:ctor = UNDEFINED;
+    ValueStatus:s = raw protect(h, views, r, @proto);
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw protect(h, views, raw allocate_builtin(h, views, kind), @ctor);
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw install_function(h, views, ctor, function, name, 1.0f64);
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw pair(h, views, ctor, proto);
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw install_method(h, views, proto, function, text, "toString", false);
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw install_method(h, views, proto, function, value, "valueOf", false);
+    if (s != ValueStatus.Ok) { pass s; }
+    if (!(raw commit_roots(h, scope))) { !!! Unreachable; }
+    published = true;
+    <-cache = WrapperIntrinsics{ constructor: ctor, prototype: proto };
+    pass ValueStatus.Ok;
+};
+
+// The VM keeps the argument rooted across lazy prototype construction.
+pub func:box_primitive = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b, Value:v) never fails {
+    Value:object = b.object_prototype;
+    Value:function = b.function_prototype;
+    ValueStatus:s;
+    Value:proto;
+    pick (v.kind) {
+        (ValueKind.Number) {
+            s = raw wrapper_pair(h, views, object, function, @b.numbers, Builtin.Number);
+            proto = b.numbers.prototype;
+        },
+        (ValueKind.Boolean) {
+            s = raw wrapper_pair(h, views, object, function, @b.booleans, Builtin.Boolean);
+            proto = b.booleans.prototype;
+        },
+        (ValueKind.BigInt) {
+            s = raw wrapper_pair(h, views, object, function, @b.bigints, Builtin.BigInt);
+            proto = b.bigints.prototype;
+        },
+        (*) { pass INVALID_VALUE; }
+    }
+    if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: UNDEFINED }; }
+    pass raw wrapper_object(h, views, proto, v);
 };
 
 // Construct the host object on demand. Only the object itself stays
@@ -150,7 +227,8 @@ func:pristine = bool(Heap->:h, Value:v, Builtin:kind) never fails {
     if (i < 0i64) { pass false; }
     pick (h.cells[i].fields) {
         (Fields.EmptyObject(header)) {
-            pass header.extensible && !header.immutable_prototype && raw absent_handle(header.prototype);
+            pass header.extensible && !header.immutable_prototype && raw absent_handle(header.prototype)
+                && (raw boxed_value(h, v)).kind == ValueKind.Missing;
         },
         (*) { pass false; }
     }

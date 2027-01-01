@@ -1,0 +1,111 @@
+mod:wrappers;
+
+use "../code/chunk.npk".*;
+use "../code/program.npk".*;
+use "../contracts.npk".*;
+use "../heap/allocate.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/utf16.npk".*;
+use "../object/ordinary.npk".*;
+use "../value/big_text.npk".*;
+use "../value/coerce.npk".*;
+use "../value/number_bigint.npk".*;
+use "../value/print_number.npk".*;
+use "../value/value.npk".*;
+use "./realm.npk".*;
+use "./roots.npk".*;
+
+pub func:wrapper_constructor = bool(Builtin:fn) never fails {
+    pass fn == Builtin.Number || fn == Builtin.Boolean || fn == Builtin.BigInt;
+};
+
+pub func:wrapper_brand = ValueKind(Builtin:fn) never fails {
+    if (fn == Builtin.NumberToString || fn == Builtin.NumberValueOf) { pass ValueKind.Number; }
+    if (fn == Builtin.BooleanToString || fn == Builtin.BooleanValueOf) { pass ValueKind.Boolean; }
+    if (fn == Builtin.BigIntToString || fn == Builtin.BigIntValueOf) { pass ValueKind.BigInt; }
+    pass ValueKind.Missing;
+};
+
+func:receiver_data = Value(Heap->:h, Value:owner) never fails {
+    if (owner.kind == ValueKind.Object) { pass raw boxed_value(h, owner); }
+    pass owner;
+};
+
+// The full argument list has run. Check the receiver before converting
+// a radix. Boolean and a non-constructable target never coerce arguments.
+pub func:wrapper_operand = int64(Heap->:h, VmRoots->:vm, Instruction:ins) never fails {
+    if (ins.operand == 0i64) { pass -1i64; }
+    int64:first = vm.operands.count - ins.operand;
+    if (vm.operands[first].kind != ValueKind.Object) { pass -1i64; }
+    Builtin:fn = raw builtin_of(h, vm.operands[first - 1i64]);
+    if (fn == Builtin.Number || (fn == Builtin.BigInt && ins.op != Op.Construct)) { pass first; }
+    if (ins.op == Op.CallMethod && (fn == Builtin.NumberToString || fn == Builtin.BigIntToString)
+        && (raw receiver_data(h, vm.operands[first - 2i64])).kind == (raw wrapper_brand(fn))) { pass first; }
+    pass -1i64;
+};
+
+func:construct_wrapper = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b, Builtin:fn,
+    Instruction:ins, Value:first) never fails {
+    ValueResult:r;
+    if (fn == Builtin.Boolean) { r = raw convert_primitive(h, views, Conversion.Boolean, first); }
+    else if (fn == Builtin.Number) {
+        if (ins.operand == 0i64) { r = raw value_ok(raw number_value(0.0f64)); }
+        else if (first.kind == ValueKind.BigInt) { r = raw big_to_number(h, first); }
+        else { r = raw convert_primitive(h, views, Conversion.Number, first); }
+    } else {
+        if (first.kind == ValueKind.Number) { pass raw number_to_big(h, views, first.number); }
+        pass raw convert_primitive(h, views, Conversion.BigInt, first);
+    }
+    if (ins.op != Op.Construct || r.status != ValueStatus.Ok) { pass r; }
+    pass raw box_primitive(h, views, b, r.value);
+};
+
+func:wrapper_method = ValueResult(Heap->:h, RootViews:views, Builtin:fn, Value:v, Value:arg,
+    bool:converted) never fails {
+    if (fn == Builtin.NumberValueOf || fn == Builtin.BooleanValueOf || fn == Builtin.BigIntValueOf) {
+        pass raw value_ok(v);
+    }
+    // An undefined argument selects base ten. An object that returned
+    // undefined during ToIntegerOrInfinity still has to convert to zero.
+    if (fn == Builtin.BooleanToString || (!converted && arg.kind == ValueKind.Undefined)) {
+        pass raw convert_primitive(h, views, Conversion.String, v);
+    }
+    ValueResult:radix = raw convert_primitive(h, views, Conversion.IntegerOrInfinity, arg);
+    if (radix.status != ValueStatus.Ok) { pass radix; }
+    flt64:n = radix.value.number;
+    if (!(n >= 2.0f64 && n <= 36.0f64)) { pass RANGE_ERROR; }
+    if (fn == Builtin.BigIntToString) { pass raw big_to_string(h, views, v, n =>! int64); }
+    HeapHandle?:ref = raw intern_utf8(h, views, raw number_text(v.number, n =>! int64));
+    if (ref == NIL) { pass raw allocation_refusal(h); }
+    pass raw value_ok((raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable);
+};
+
+pub func:call_wrapper = Value(Heap->:h, RootViews:views, Intrinsics->:b, Instruction:ins,
+    Builtin:fn, Value:owner, Value:first, bool:converted, Diagnostic->:d) never fails {
+    if (ins.op == Op.Construct && fn != Builtin.Number && fn != Builtin.Boolean) {
+        drop uncaught(d, GuestError.Type, ins.lo, "value is not a constructor");
+        pass EMPTY_COMPLETION;
+    }
+    ValueResult:r;
+    if (raw wrapper_constructor(fn)) { r = raw construct_wrapper(h, views, b, fn, ins, first); }
+    else {
+        Value:v = raw receiver_data(h, owner);
+        if (v.kind != (raw wrapper_brand(fn))) {
+            drop uncaught(d, GuestError.Type, ins.lo, "incompatible primitive receiver");
+            pass EMPTY_COMPLETION;
+        }
+        r = raw wrapper_method(h, views, fn, v, first, converted);
+    }
+    if (r.status == ValueStatus.Ok) { pass r.value; }
+    if (r.status == ValueStatus.TypeError) {
+        string:why = is (fn == Builtin.BigInt) : "cannot convert value to BigInt" : "cannot convert value to Number";
+        drop uncaught(d, GuestError.Type, ins.lo, why);
+    } else if (r.status == ValueStatus.RangeError) {
+        string:why = is (fn == Builtin.BigInt) : "BigInt requires an integer" : "radix must be between 2 and 36";
+        drop uncaught(d, GuestError.Range, ins.lo, why);
+    } else if (r.status == ValueStatus.SyntaxError) { drop uncaught(d, GuestError.Syntax, ins.lo, "invalid BigInt string"); }
+    else if (r.status == ValueStatus.Limit) { drop diagnose_limit(h, d, ins.lo, "wrapper operation exceeds budget"); }
+    else { drop diagnose(d, INTERNAL, ins.lo, "invalid wrapper operation"); }
+    pass EMPTY_COMPLETION;
+};

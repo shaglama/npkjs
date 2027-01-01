@@ -563,6 +563,50 @@ for first in ("return this.n", "return this", "return 'x'", "return 2n", "throw 
             conversion_cases.append(setup + operator)
 compare_effects("ordinary conversion", conversion_cases)
 
+# Mix the three brands, including ordinary overrides and detached calls.
+# Return primitives only so host object inspection is outside the comparison.
+boxing_cases = []
+for value in ("false", "true", "0", "-0", "42", "NaN", "Infinity", "0n", "-42n", "2n**100n"):
+    setup = f"let x=Object({value}),p=x.constructor.prototype,k=Object();"
+    for expression in ("x.valueOf()", "x.toString()", "x+1", "x+1n", "x==0", "x<1", "!!x",
+                       "x===Object(x)", "p.valueOf()", "p.toString()", "k[x]=42;k[x]",
+                       "let f=x.valueOf;f()", "x.tag=Object.prototype.toString;x.tag()",
+                       "x.valueOf=()=>x;''+x", "delete p.valueOf;+x", "x.constructor(x)",
+                       "new x.constructor(x).valueOf()", "x.constructor.name", "x.toString.length"):
+        boxing_cases.append(setup + expression)
+    for other in ("42", "false", "-1n"):
+        for method in ("valueOf", "toString"):
+            for result in ("return 16", "throw 1", "return this", "return undefined"):
+                boxing_cases.append(setup + f"x.f=Object({other}).{method};"
+                                    "k.valueOf=function(){console.log(1);" + result + "};"
+                                    "x.f(k,console.log(2))")
+    for radix in ("undefined", "1.9", "2", "8", "'10'", "16.9", "36", "37", "Infinity", "2n", "Object(2)"):
+        boxing_cases.append(setup + f"x.toString({radix})")
+for value in ("false", "0", "0n"):
+    for source in ("return true", "return 1.5", "return '42'", "return 42n", "throw 1", "return this",
+                   "return eval('42')", "return Function('return 1')"):
+        for call in ("f(k)", "o.f(k)", "new f(k).valueOf()", "o.f(k,console.log(2))"):
+            boxing_cases.append(f"let f=Object({value}).constructor,k=Object(),o=Object();o.f=f;"
+                                "k.valueOf=function(){console.log(1);" + source + "};"
+                                "k.toString=()=>{console.log(3);return 'x'};" + call)
+compare_effects("primitive boxing", boxing_cases)
+
+# Explicit Number and BigInt conversions at both sides of a rounding
+# midpoint. Cover carries, limb boundaries and the overflow threshold.
+numeric_cases = []
+numeric_rng = random.Random(0x0503)
+for shift in (1, 2, 29, 30, 31, 60, 61, 121, 512, 970, 971):
+    for high in (2**52, 2**52+1, 2**53-1, numeric_rng.randrange(2**52, 2**53)):
+        midpoint = (high << shift) + (1 << (shift - 1))
+        for delta in (-1, 0, 1):
+            n = midpoint + delta
+            for sign in ("", "-"):
+                numeric_cases.append(f"Object(0).constructor({sign}{n}n)")
+        integer = float(high << shift)
+        for sign in ("", "-"):
+            numeric_cases.append(f"Object(0n).constructor({sign}{integer!r})")
+compare_effects("numeric wrappers", numeric_cases)
+
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
     for expr in ("x++", "--x", "++(x)", "(x)--", "x+=x++", "x*=(x=3)", "x+=(x=5n)", "x=(x++,x)"):

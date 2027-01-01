@@ -12,6 +12,7 @@ use "../../src/object/descriptor.npk".*;
 use "../../src/object/property.npk".*;
 use "../../src/value/value.npk".*;
 use "../../src/value/compare.npk".*;
+use "../../src/value/number_bigint.npk".*;
 use "../../src/vm/realm.npk".*;
 use "../../src/vm/run.npk".*;
 use "../../src/vm/session.npk".*;
@@ -153,7 +154,10 @@ func:native_calls = int32(bool:stress) never fails {
     if (d.code != OK || !(raw parent(@p.heap, v, b.object_prototype))) { pass 15i32; }
     v = raw invoke(@p, b.object_constructor, "var f; f(f)===f && f()!==f()", @d);
     if (d.code != OK || v.kind != ValueKind.Boolean || !v.boolean) { pass 16i32; }
-    discard(raw invoke(@p, b.object_constructor, "var f; f(1)", @d));
+    v = raw invoke(@p, b.object_constructor, "var f; f(1)", @d);
+    if (d.code != OK || !(raw same(@p.heap, raw boxed_value(@p.heap, v), raw number_value(1.0f64)))
+        || !(raw parent(@p.heap, v, p.builtins.numbers.prototype))) { pass 18i32; }
+    discard(raw invoke(@p, b.object_constructor, "var f; f('text')", @d));
     if (d.code != UNSUPPORTED || !(raw graph(@p)) || !(raw clean(@p))
         || (raw prepare_realm(@p)) != ValueStatus.Invalid) { pass 17i32; }
     pass 0i32;
@@ -163,6 +167,38 @@ func:finish = bool(Session->:s) never fails {
     pass raw close_session(s) && raw collect_heap(@s.program.heap, NO_ROOTS)
         && s.program.heap.roots.count == 0i64 && s.program.heap.live == 0i64
         && s.program.heap.aux_bytes == 0i64 && raw verify_heap(@s.program.heap);
+};
+
+// The wrapper is the only owner of the integer. Follow its edge from
+// both header shapes, then deliberately leave a stale generation.
+func:wrapper_edges = int32(bool:stress) never fails {
+    Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
+    h.alloc.stress = stress;
+    RootScope:scope = raw begin_roots(@h);
+    Value:big = (raw number_to_big(@h, NO_ROOTS, -42.0f64)).value;
+    Value:obj = (raw wrapper_object(@h, NO_ROOTS, JS_NULL, big)).value;
+    if (!(raw try_root(@h, obj)) || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 2i64
+        || !(raw same(@h, raw boxed_value(@h, obj), big)) || !(raw verify_heap(@h))) { pass 61i32; }
+    Value:k = raw key(@h, "x");
+    if (!(raw accepted(raw write_own_data(@h, NO_ROOTS, obj, k, obj)))
+        || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 3i64
+        || !(raw same(@h, raw boxed_value(@h, obj), big))) { pass 62i32; }
+    h.alloc.fail_at = h.alloc.requests + 1i64;
+    if ((raw write_own_data(@h, NO_ROOTS, obj, k, JS_NULL)).status != ValueStatus.Limit) { pass 63i32; }
+    OwnResult:prior = raw get_own(@h, obj, k);
+    if (prior.property == NIL || !(raw same(@h, (raw describe_property(prior.property ??! Unreachable)).value, obj))) {
+        pass 63i32;
+    }
+    h.alloc.fail_at = 0i64;
+    if (!(raw accepted(raw write_own_data(@h, NO_ROOTS, obj, k, JS_NULL)))
+        || !(raw accepted(raw delete_own(@h, NO_ROOTS, obj, k)))
+        || !(raw accepted(raw prevent_extensions(@h, NO_ROOTS, obj)))
+        || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 2i64 || !(raw verify_heap(@h))
+        || !(raw same(@h, raw boxed_value(@h, obj), big))) { pass 64i32; }
+    if (!(raw release_slot(@h, big.handle)) || raw verify_heap(@h) || raw collect_heap(@h, NO_ROOTS)
+        || !(raw end_roots(@h, scope)) || !(raw collect_heap(@h, NO_ROOTS))
+        || h.live != 0i64 || h.aux_bytes != 0i64 || !(raw verify_heap(@h))) { pass 65i32; }
+    pass 0i32;
 };
 
 // Handle numbers are heap-relative. Mutate one realm, run guest code in
@@ -180,6 +216,15 @@ func:independent = int32(bool:stress) never fails {
     if (d.code != OK || !(raw graph(@a.program)) || !(raw graph(@b.program))
         || !(raw same(@a.program.heap, x, original.evaluator))
         || !(raw same(@b.program.heap, y, b.program.builtins.evaluator))) { pass 21i32; }
+    string:edit_proto = "let box=Object(2);box.constructor.prototype.valueOf=()=>40;0";
+    discard(raw execute_script(@a, "edit", edit_proto, @d));
+    if (d.code != OK || !(raw collect_heap(@a.program.heap, NO_ROOTS))) { pass 27i32; }
+    Value:changed = raw execute_script(@a, "changed", "Object(2)+2", @d);
+    Value:unchanged = raw execute_script(@b, "unchanged", "Object(2)+2", @d);
+    if (d.code != OK || changed.number != 42.0f64 || unchanged.number != 4.0f64
+        || !(raw parent(@a.program.heap, a.program.builtins.numbers.prototype, original.object_prototype))
+        || !(raw function_shape(@b.program.heap, b.program.builtins.numbers.constructor,
+            Builtin.Number, "Number", b.program.builtins.function_prototype))) { pass 28i32; }
     Value:k = raw key(@a.program.heap, "constructor");
     if (!(raw accepted(raw delete_own(@a.program.heap, NO_ROOTS, original.object_prototype, k)))
         || !(raw accepted(raw delete_own(@a.program.heap, NO_ROOTS, original.function_prototype, k)))) { pass 22i32; }
@@ -352,6 +397,8 @@ pub func:check_realms = int32() never fails {
         int32:r = raw call_after_edit(stress);
         if (r != 0i32) { pass r; }
         r = raw native_calls(stress);
+        if (r != 0i32) { pass r; }
+        r = raw wrapper_edges(stress);
         if (r != 0i32) { pass r; }
         r = raw independent(stress);
         if (r != 0i32) { pass r; }

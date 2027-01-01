@@ -13,6 +13,7 @@ use "../heap/collect.npk".*;
 use "../object/ordinary.npk".*;
 use "./operate.npk".*;
 use "./primitive.npk".*;
+use "./wrappers.npk".*;
 use "./elements.npk".*;
 use "../heap/indexed.npk".*;
 use "./environment.npk".*;
@@ -950,10 +951,12 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         int64:before = h.gc.cycles;
         int64:requests = h.alloc.requests;
         Value:length = MISSING;
+        bool:converted_argument = false;
         if (resuming && argument < 0i64) {
-            if (!(raw resume_operand(h, c, @vm, @conversions, d, @length))) {
-                access = Access.Conversion;
-            } else if (source_call) {
+            access = raw resume_operand(h, c, @vm, @conversions, d, @length);
+            if (d.code != OK) { continue; }
+            converted_argument = (invoke && access == Access.None) || access == Access.Setter;
+            if (source_call && access == Access.None) {
                 // Resume string conversion outside this code view.
                 // After tail replacement the current source owns site.
                 Request:job = raw list_pop(@constructors);
@@ -962,15 +965,19 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 continue;
             }
         }
-        if (access == Access.None && length.kind == ValueKind.Missing) {
-            int64:operand = is (source_call) : argument : raw conversion_slot(@vm, @targets, ins);
-            bool:resize = false;
+        if (access == Access.None && !converted_argument && length.kind == ValueKind.Missing) {
+            int64:operand = argument;
+            if (invoke) { operand = raw wrapper_operand(h, @vm, ins); }
+            else if (!source_call) { operand = raw conversion_slot(@vm, @targets, ins); }
+            OperandAction:action = OperandAction.Replace;
+            Hint:hint = is (source_call) : Hint.String : raw preferred(op);
             if (op == Op.Store) {
                 // Convert a key at the bracket before deciding whether
                 // this store also needs to convert the assigned value.
                 if (operand >= 0i64) { call_site = raw write_site(view, at); }
                 else if (raw array_length_target(h, @vm, targets[targets.count - 1i64])) {
-                    resize = true;
+                    action = OperandAction.Uint32;
+                    hint = Hint.Number;
                     operand = vm.operands.count - 1i64;
                 }
             }
@@ -980,7 +987,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     ValueStatus:s = raw ensure_realm(h, c, @vm, builtins);
                     if (s != ValueStatus.Ok) { drop failure(h, d, c.instructions[call_site], s); continue; }
                 }
-                drop begin_operand(h, c, @vm, @conversions, frames.count, operand, call_site, op, resize, d);
+                drop begin_operand(h, c, @vm, @conversions, frames.count, operand, call_site, hint, action, d);
                 access = Access.Conversion;
             }
         }
@@ -988,6 +995,12 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         if (access == Access.Conversion) {
             call_site = conversions[conversions.count - 1i64].site;
             ins.lo = c.instructions[call_site].lo;
+            // A constructor or method awaiting its argument must retain
+            // its target. Only the outer invocation can replace a frame.
+            if (invoke) { invoke = false; op = Op.Call; ins.op = Op.Call; }
+        } else if (access == Access.Setter) {
+            // The store already consumed its target and saved the result.
+            ins.lo = c.instructions[raw write_site(view, at)].lo;
         } else if (compound != NIL) {
             access = raw read_member(h, c, @vm, compound ??! Unreachable, op, d);
             if (d.code != OK) { continue; }
@@ -1234,6 +1247,22 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             }
             drop list_push(@vm.operands, r.value);
         }
+        if (access == Access.Setter) {
+            // A numeric native setter may call guest conversion methods.
+            // Convert only its argument, leaving the assignment result intact.
+            call_site = raw write_site(view, at);
+            Instruction:method = ins;
+            method.op = Op.CallMethod;
+            method.operand = 1i64;
+            int64:operand = is (converted_argument) : -1i64 : raw wrapper_operand(h, @vm, method);
+            if (operand >= 0i64) {
+                drop begin_operand(h, c, @vm, @conversions, frames.count, operand, call_site,
+                    Hint.Number, OperandAction.Setter, d);
+                if (d.code != OK) { continue; }
+                access = Access.Conversion;
+                ins.lo = c.instructions[call_site].lo;
+            }
+        }
         // Implicit calls share the originating instruction's charge and
         // keep its PC for trace and handler lookup. Only the local
         // argument count changes. Never rewrite the verified chunk.
@@ -1246,7 +1275,6 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 }
             }
             int64:slot = vm.operands.count - ins.operand - 1i64;
-            if (access == Access.Setter) { call_site = raw write_site(view, at); }
             Frame:frame = raw call_frame(active, pc, slot, base, @targets, h.records.count, op, access, call_site);
             Value:callee = vm.operands[slot];
             Closure?:fn = raw closure_of(h, callee);
@@ -1263,10 +1291,28 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                         if (r.status != ValueStatus.Ok) { drop failure(h, d, ins, r.status); continue; }
                         first = r.value;
                     } else if (first.kind != ValueKind.Object) {
-                        drop diagnose(d, UNSUPPORTED, ins.lo, "unsupported primitive boxing");
-                        continue;
+                        if (first.kind == ValueKind.String || first.kind == ValueKind.Symbol) {
+                            drop diagnose(d, UNSUPPORTED, ins.lo, "unsupported primitive boxing");
+                            continue;
+                        }
+                        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                        ValueResult:r = raw box_primitive(h, views, builtins, first);
+                        if (r.status != ValueStatus.Ok) { drop failure(h, d, ins, r.status); continue; }
+                        first = r.value;
                     }
                     drop publish_result(@vm, frame, first);
+                    continue;
+                } else if (raw wrapper_constructor(native) || (raw wrapper_brand(native)) != ValueKind.Missing) {
+                    Value:owner = is (frame.destination < slot) : vm.operands[frame.destination] : UNDEFINED;
+                    Value:r;
+                    {
+                        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                        r = raw call_wrapper(h, views, builtins, ins, native, owner, first, converted_argument, d);
+                    }
+                    if (d.code != OK) { continue; }
+                    drop publish_result(@vm, frame, r);
                     continue;
                 } else if (native == Builtin.Function) {
                     if (!(raw allows_compilation(code))) {
@@ -1283,7 +1329,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     {
                         RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                             operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-                        r = raw object_method(h, views, native, owner);
+                        r = raw object_method(h, views, native, owner, builtins.bigints.prototype);
                     }
                     if (r.status == ValueStatus.TypeError) {
                         drop uncaught(d, GuestError.Type, ins.lo, "cannot convert null or undefined to object");

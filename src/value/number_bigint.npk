@@ -1,0 +1,73 @@
+mod:number_bigint;
+
+use "./value.npk".*;
+use "./number.npk".*;
+use "./integer.npk".*;
+use "./bigint.npk".*;
+use "./limbs.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/allocate.npk".*;
+use "../heap/collect.npk".*;
+
+// Only explicit Number and BigInt calls cross this boundary. Ordinary
+// ToNumber and ToBigInt continue to reject the other numeric type.
+pub func:number_to_big = ValueResult(Heap->:h, RootViews:views, flt64:x) never fails {
+    NumberClass:c = raw number_class(x);
+    if (c == NumberClass.PositiveInfinity || c == NumberClass.NegativeInfinity
+        || (raw integer_or_infinity(x)) != x) { pass RANGE_ERROR; }
+    flt64:n = is (x < 0.0f64) : -x : x;
+    flt64:base = BASE =>! flt64;
+    // Every finite binary64 integer fits in 35 base-2^30 words.
+    int64:count = 1i64;
+    flt64:high = n;
+    while (high >= base) decreases 35i64 - count {
+        high /= base;
+        count += 1i64;
+    }
+    HeapHandle:ref = raw reserve_integer(h, views, count, 0i64);
+    if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
+    Integer:a = raw workspace(count);
+    a.negative = x < 0.0f64;
+    if (n != 0.0f64) { a.used = count; }
+    for (int64:i in 0i64...count) {
+        a.words[i] = (n % base) =>! int64;
+        n = raw integer_or_infinity(n / base);
+    }
+    pass raw finish_integer(h, ref, move(a));
+};
+
+func:bit = int64(Integer:a, int64:pos) never fails {
+    pass (a.words[pos / 30i64] >> (pos % 30i64)) & 1i64;
+};
+
+// Keep 53 significant bits and round once. At an exact midpoint the
+// low retained bit decides. Any nonzero lower tail breaks the tie.
+func:rounded = flt64(Integer:a) never fails {
+    int64:bits = raw magnitude_bits(a);
+    if (bits > 1024i64) { pass 1.0f64 / 0.0f64; }
+    int64:keep = is (bits > 53i64) : 53i64 : bits;
+    int64:m = 0i64;
+    for (int64:i in 0i64...keep) { m = 2i64 * m + (raw bit(a, bits - 1i64 - i)); }
+    int64:discarded = bits - keep;
+    if (discarded > 0i64 && (raw bit(a, discarded - 1i64)) != 0i64) {
+        int64:low = discarded - 1i64;
+        bool:up = m % 2i64 != 0i64;
+        for (int64:j in 0i64...(low / 30i64)) {
+            if (a.words[j] != 0i64) { up = true; break; }
+        }
+        if (up || a.words[low / 30i64] % (1i64 << (low % 30i64)) != 0i64) { m += 1i64; }
+    }
+    pass raw scale_binary(m =>! flt64, discarded);
+};
+
+pub func:big_to_number = ValueResult(Heap->:h, Value:v) never fails {
+    int64:i = raw slot_index(h, v.handle, ValueKind.BigInt);
+    if (i < 0i64) { pass INVALID_VALUE; }
+    pick (h.cells[i].fields) {
+        (Fields.BigInt(a)) {
+            flt64:n = raw rounded(a);
+            pass raw value_ok(raw number_value(is (a.negative) : -n : n));
+        },
+        (*) { pass INVALID_VALUE; }
+    }
+};

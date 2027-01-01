@@ -35,10 +35,11 @@ func:check_buckets = bool(Heap->:h, int64:expected) never fails {
         HeapSlot:prev = HeapSlot{ index: 0u32 };
         while (slot.index != 0u32) decreases left {
             int64:i = (slot.index => int64) - 1i64;
-            if (left == 0i64 || i >= h.cells.count || h.cells[i].prev_atom.index != prev.index
-                || h.cells[i].atom_hash < 0i64 || h.cells[i].atom_hash % h.buckets.count != b) { pass false; }
+            if (left == 0i64 || i >= h.cells.count) { pass false; }
+            Atom:info = raw atom_info(h.cells[i].fields);
+            if (info.prev.index != prev.index || info.hash < 0i64 || info.hash % h.buckets.count != b) { pass false; }
             prev = slot;
-            slot = h.cells[i].next_atom;
+            slot = info.next;
             left -= 1i64;
         }
     }
@@ -93,6 +94,13 @@ func:check_prototypes = bool(Heap->:h, List<int64>->:marks) never fails {
     pass true;
 };
 
+func:check_header = bool(Heap->:h, int64:i, ObjectHeader:header) never fails {
+    if (h.cells[i].kind != ValueKind.Object) { pass false; }
+    Value:v = raw primitive_value(header.data);
+    if (v.kind == ValueKind.Missing) { pass true; }
+    pass h.cells[i].native == Builtin.None && !header.immutable_prototype && raw valid_value(h, v);
+};
+
 func:check_payload = bool(Heap->:h, int64:i) never fails {
     if (h.cells[i].native != Builtin.None) {
         pick (h.cells[i].fields) {
@@ -101,15 +109,9 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
             (*) { pass false; }
         }
     }
-    if (h.cells[i].atom_hash == -1i64) {
-        if (h.cells[i].prev_atom.index != 0u32 || h.cells[i].next_atom.index != 0u32) { pass false; }
-    } else if (h.cells[i].atom_hash < 0i64 || !h.cells[i].has_text) { pass false; }
     if (h.cells[i].has_text) {
         if (h.cells[i].kind != ValueKind.String || h.cells[i].text.len != h.cells[i].aux_bytes
             || h.cells[i].text.len % 2i64 != 0i64 || h.cells[i].text.cap != h.cells[i].text.len) { pass false; }
-        if (h.cells[i].atom_hash >= 0i64 && (raw text_hash(h.cells[i].text)) != h.cells[i].atom_hash) {
-            pass false;
-        }
     } else if (h.cells[i].kind == ValueKind.String) { pass false; }
     else if (h.cells[i].text.cap != 0i64 || h.cells[i].text.len != 0i64) {
         pick (h.cells[i].fields) {
@@ -118,11 +120,14 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
         }
     }
     pick (h.cells[i].fields) {
+        (Fields.Atom(info)) {
+            pass h.cells[i].has_text && info.hash >= 0i64 && (raw text_hash(h.cells[i].text)) == info.hash;
+        },
         (Fields.EmptyObject(header)) {
-            pass h.cells[i].kind == ValueKind.Object && h.cells[i].aux_bytes == 0i64;
+            pass raw check_header(h, i, header) && h.cells[i].aux_bytes == 0i64;
         },
         (Fields.Ordinary(table)) {
-            pass h.cells[i].kind == ValueKind.Object && raw check_table(h, table, h.cells[i].aux_bytes);
+            pass raw check_header(h, i, table.header) && raw check_table(h, table, h.cells[i].aux_bytes);
         },
         (Fields.None) {
             pass h.cells[i].kind != ValueKind.Symbol && h.cells[i].kind != ValueKind.PrivateName
@@ -296,7 +301,7 @@ pub func:verify_heap = bool(Heap->:h) never fails {
             if (!(raw is_reference_kind(h.cells[i].kind)) || h.cells[i].next_free.index != 0u32) { pass false; }
             live += 1i64;
             bytes += h.cells[i].aux_bytes;
-            if (h.cells[i].atom_hash >= 0i64) { atoms += 1i64; }
+            if ((raw atom_info(h.cells[i].fields)).hash >= 0i64) { atoms += 1i64; }
             if (h.cells[i].kind == ValueKind.Symbol) {
                 NameRole:role = (raw identity_of(h.cells[i].fields)).role;
                 if (role == NameRole.Registered) { registered += 1i64; }
