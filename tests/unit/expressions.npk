@@ -74,7 +74,8 @@ pub func:check_expressions = int32() never fails {
         || calls.nodes[spread.left].left != -1i64 || inner.kind != Expr.Call) { pass 129i32; }
     Node:arr = calls.nodes[calls.nodes[inner.right].right];
     Node:nested = calls.nodes[calls.roots[1i64]];
-    if (arr.kind != Expr.Array || calls.nodes[arr.right].kind != Expr.Item
+    if (arr.kind != Expr.Array || calls.nodes[arr.left].kind != Expr.ArrayStart
+        || calls.nodes[arr.right].kind != Expr.Item
         || calls.nodes[calls.nodes[arr.right].left].kind != Expr.Hole
         || nested.kind != Expr.New || calls.nodes[nested.left].kind != Expr.Construct) { pass 130i32; }
 

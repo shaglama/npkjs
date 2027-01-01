@@ -228,9 +228,10 @@ func:primary = int64(Script->:p, SourceView->:s, int64:depth, Goal:after) never 
     if (t.kind == Kind.LParen) { pass raw parenthesized(p, s, depth, after); }
     if (t.kind == Kind.LBrace) { pass raw object_literal(p, s, depth, after); }
     if (t.kind == Kind.LBracket) {
+        int64:begin = raw node(p, Expr.ArrayStart, t, -1i64, -1i64);
         int64:last = raw items(p, s, depth, after, true);
         if (p.diag.code != OK) { pass -1i64; }
-        pass raw node(p, Expr.Array, t, -1i64, last);
+        pass raw node(p, Expr.Array, t, begin, last);
     }
     if (t.kind == Kind.Name) {
         if (raw is_word(s, t, "function")) {

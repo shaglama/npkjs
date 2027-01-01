@@ -11,6 +11,7 @@ use "../heap/utf16.npk".*;
 #[derive(Copy)]
 pub enum:Op = {
     Const; Undefined; This; Pop; End;
+    NewArray; ArrayItem; EndArray;
     NewObject; LiteralKey; DefineData; DefineMethod; DefineGetter; DefineSetter; SetPrototype; SpreadObject; EndObject;
     Body; Argument; IfDefined; StartBody; Closure; Call; Construct; Return; NextIteration;
     Try; Catch; Throw; Finally; Resume;
@@ -37,6 +38,9 @@ pub func:opcode_name = string(Op:op) never fails {
         (Op.This) { pass "This"; },
         (Op.Pop) { pass "Pop"; },
         (Op.End) { pass "End"; },
+        (Op.NewArray) { pass "NewArray"; },
+        (Op.ArrayItem) { pass "ArrayItem"; },
+        (Op.EndArray) { pass "EndArray"; },
         (Op.NewObject) { pass "NewObject"; },
         (Op.LiteralKey) { pass "LiteralKey"; },
         (Op.DefineData) { pass "DefineData"; },
@@ -779,6 +783,8 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
                 || (dest == Op.TypeOf && arg > 0i64 && c.instructions[arg - 1i64].op == Op.LoadType)) {
                 pass false;
             }
+        } else if (op == Op.NewArray || op == Op.ArrayItem || op == Op.EndArray) {
+            if (arg < 0i64 || arg > source_len || (op == Op.NewArray && arg > count - pc - 1i64)) { pass false; }
         } else if (arg != 0i64) { pass false; }
         if (op == Op.Read && (pc == 0i64 || (c.instructions[pc - 1i64].op != Op.Target
             && c.instructions[pc - 1i64].op != Op.ElementTarget))) { pass false; }
@@ -866,6 +872,9 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
     // A control-flow script keeps its current result in operand zero.
     // Expressions and declaration initializers cannot consume that slot.
     bool:script_control = c.instructions[0i64].op == Op.Begin;
+    // No item in emitted code is closed twice. Bound even malformed
+    // chunks that share a long chain between many closing instructions.
+    int64:remaining_items = c.instructions.count;
     for (int64:i in 0i64...c.instructions.count) {
         if (i >= queue.count) { break; }
         int64:pc = queue[i];
@@ -889,7 +898,9 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
         // partially built literals or consume a key as an assignment.
         bool:literal = target >= 0i64 && c.instructions[target].op == Op.NewObject;
         bool:key = target >= 0i64 && c.instructions[target].op == Op.LiteralKey;
-        if (literal) { base += 1i64; }
+        bool:array_marker = target >= 0i64 && (c.instructions[target].op == Op.NewArray
+            || c.instructions[target].op == Op.ArrayItem);
+        if (literal || (array_marker && c.instructions[target].op == Op.NewArray)) { base += 1i64; }
         bool:read = target >= 0i64 && c.instructions[target].op == Op.Read;
         // The Read map points at its corresponding Target.
         int64:origin = is (read) : (<-maps)[target].target : target;
@@ -954,9 +965,30 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
         } else if (op == Op.Const || op == Op.Undefined || op == Op.This || op == Op.Load
             || op == Op.LoadType || op == Op.DeleteName || op == Op.Closure) {
             height += 1i64;
-        } else if (op == Op.NewObject) {
+        } else if (op == Op.NewObject || op == Op.NewArray) {
             target = pc;
             height += 1i64;
+        } else if (op == Op.ArrayItem || op == Op.EndArray) {
+            // Protect each completed value through the next initializer.
+            // Its entry map links to the preceding item or the opening.
+            if (!array_marker || target >= pc) { pass 0i64; }
+            if (c.instructions[target].op == Op.ArrayItem && ins.operand <= c.instructions[target].operand) {
+                pass 0i64;
+            }
+            if (op == Op.ArrayItem) {
+                if (height != base + 1i64) { pass 0i64; }
+                target = pc;
+            } else {
+                if (height != base) { pass 0i64; }
+                while (c.instructions[target].op == Op.ArrayItem) decreases target {
+                    if (remaining_items == 0i64) { pass 0i64; }
+                    remaining_items -= 1i64;
+                    target = (<-maps)[target].target;
+                    height -= 1i64;
+                }
+                if (base - height != c.instructions[target].operand) { pass 0i64; }
+                target = (<-maps)[target].target;
+            }
         } else if (op == Op.LiteralKey) {
             if (!literal || height != base + 1i64) { pass 0i64; }
             target = pc;
@@ -991,7 +1023,7 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
             target = pc;
             height += 1i64;
         } else if (op == Op.Store || raw is_update(op)) {
-            if (target < 0i64 || method || literal || key || height != base + 1i64 || (op != Op.Store && !read)) { pass 0i64; }
+            if (target < 0i64 || method || literal || key || array_marker || height != base + 1i64 || (op != Op.Store && !read)) { pass 0i64; }
             height -= width;
             target = (<-maps)[origin].target;
         } else if (op == Op.Enter || op == Op.Leave || op == Op.NextIteration || op == Op.StartBody) {

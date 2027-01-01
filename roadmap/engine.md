@@ -298,7 +298,7 @@ Each case test has its own expression root in `Clause.a`. Emit all case tests be
 
 A single execution has one global receiver. [`global_receiver`](../src/vm/run.npk) reuses the [prepared](#realm-initialization) object or allocates a slot on demand. Entry zero in `vm.realms` holds it during execution. Script entry initializes any `GlobalThis` binding and any hidden script receiver before guest code. Otherwise the first direct read or capture of the global receiver requests the object. A top-level `var globalThis` reuses the writable binding. A function declaration can replace it, and lexical declarations can shadow it. The realm table keeps the original object alive independently of the binding.
 
-An ordinary method call uses the receiver immediately below the callee. This applies to ordinary objects, rest arrays and arguments objects in both strict and sloppy code. A plain call reads `undefined` when the callee's body layout is strict and the global receiver otherwise. The body layout also identifies the function during parameter evaluation. A strict script still uses the global object at top level. For [primitive receivers](#primitive-receivers), the callee's strictness controls boxing.
+An ordinary method call uses the receiver immediately below the callee. This applies to ordinary objects, arrays and arguments objects in both strict and sloppy code. A plain call reads `undefined` when the callee's body layout is strict and the global receiver otherwise. The body layout also identifies the function during parameter evaluation. A strict script still uses the global object at top level. For [primitive receivers](#primitive-receivers), the callee's strictness controls boxing.
 
 ### Eval identity and references
 
@@ -488,7 +488,7 @@ Each execution has a [work counter](../src/work.npk) on its heap. Check a charge
 | Eval declaration storage | Charge the extra captured cell at record entry. Charge one per entry copied or inserted into a local table. |
 | Object environment lookup | One per captured context visited while searching for a visible property. Saving a target pays for the search once. |
 | Ordinary objects | One per own lookup, per table entry visited or written, and per prototype examined during a cycle check. Comparing distinct equal-length strings of the same key rank adds one per UTF-16 unit. Index recognition examines at most ten units. |
-| Rest arrays and arguments | One per entry when building or replacing the vector, including `length` for arguments. Creating a mapped object also charges one per binding in the function record. Writing through an existing alias only updates its cell. |
+| Arrays and arguments | One per entry when building or replacing the vector, including `length` for arguments. Creating a mapped object also charges one per binding in the function record. Writing through an existing alias only updates its cell. |
 | Tail call | One per operand moved, including the callee and any method receiver, before dropping the current frame. |
 | Iteration copy | One plus the number of captured cells in the header, or zero for an uncaptured header. |
 | Verified bytecode | One before each executed instruction, including jumps, `Pop`, logging and `End`. Literal conversion is charged even for skipped code. Stop at its span before performing effects if this charge fails. Resuming a conversion after a getter or method costs one additional work unit without increasing the instruction count. |
@@ -538,7 +538,7 @@ At [program close](../src/code/program.npk), release the last realm and root sco
 
 The [VM](../src/vm/run.npk) lends the [collector](../src/heap/collect.npk) a `RootViews` record at a safe point. These cover the entire active constant pool, the live portion of the operand stack and the realm table. The shell roots the [global receiver](#script-and-function-receivers) in the realm table once allocated. Calls share the rooted operand stack. The collector also reads all active environment slots, the scoped roots, Symbol registry and well-known Symbol cache. A Nitpick local holding a handle confers no liveness. Publish values before collecting, including the result of a string addition. Keep the pool visible even when the next literal has yet to execute.
 
-[Rest arrays](../src/heap/indexed.npk) store only present elements, ordered by numeric index. Their logical length can exceed the number of entries. A dense prefix permits direct lookup. Use binary search after a gap. `MISSING` distinguishes holes from present `undefined` until the read. The collector traces every present value, including a reference to the array itself.
+[Arrays](../src/heap/indexed.npk) store only present elements, ordered by numeric index. Their logical length can exceed the number of entries. A dense prefix permits direct lookup. Use binary search after a gap. `MISSING` distinguishes holes from present `undefined` until the read. The collector traces every present value, including a reference to the array itself.
 
 [Arguments objects](../src/heap/indexed.npk) use the same sorted storage. The original actual count bounds which entries can refer to cells. Their guest-visible `length` starts at internal key −1, can hold any guest value and can be deleted. After deletion a `with` lookup of `length` continues in the enclosing scope. The [collector](../src/heap/slots.npk) traces this entry and the indexed values, including any captured cells. Mapped reads and writes follow the cell directly. A write to an unrelated index preserves the handles. Escaping an arguments object alone keeps its mapped cells reachable without retaining the entire activation.
 
@@ -583,6 +583,20 @@ Both variants carry the prototype handle, extensibility flag and immutable-proto
 [Define](https://262.ecma-international.org/17.0/#sec-ordinarydefineownproperty) validates before reserving storage. [Delete](https://262.ecma-international.org/17.0/#sec-ordinarydelete) succeeds for a missing key and refuses a non-configurable entry. Publishing a nonempty table copies the vector, including for header changes. This costs linear time and requires room for both vectors. The allocator protects the owner, incoming prototype, key, value or both accessor functions. The collector traces the same edges after publication. Failure leaves the old table and header intact. Removing the last entry releases the entire vector.
 
 [Prototype changes](https://262.ecma-international.org/17.0/#sec-ordinarysetprototypeof) accept an unchanged link before checking extensibility or immutability. The prototype of [Object.prototype](https://262.ecma-international.org/17.0/#sec-properties-of-the-object-prototype-object) stays null even while it accepts new properties. Refuse a chain that reaches the owner. Bound walks by the number of live cells. The [verifier](../src/heap/verify.npk) checks keys, descriptors and charges, then reuses the pin counters to detect prototype cycles in linear time. Cycles through data values are legal.
+
+### Array literals
+
+[Array initializers](https://262.ecma-international.org/17.0/#sec-array-initializer) evaluate left to right. The [parser](../src/syntax/expression.npk) emits `ArrayStart` before any expressions, a linked list of entries and the closing `Array`. A comma at the start of an entry contributes one `Hole`. A comma following an expression is its separator. The [lowerer](../src/code/lower.npk) marks only this array's own `Item` nodes, leaving call arguments and shorthand properties alone. Each open array has an independent length counter. A hole advances it without emitting code. Iterator spread still needs 05.07.
+
+| Instruction | Operand | Effect |
+| --- | --- | --- |
+| `NewArray` | Number of present entries | Reserve the fresh object and its sparse storage before the first initializer. |
+| `ArrayItem` | Logical index | Protect one more completed value. The instruction records the index for the closing step. |
+| `EndArray` | Logical length | Publish the sparse vector and release all but the array result. |
+
+The [verifier](../src/code/chunk.npk) links each item to the previous marker using the existing target chain. Each initializer must leave exactly one value above the protected prefix. Joins must agree on both height and marker. Indices increase strictly and stay below the closing length. The count must match the opening reservation. Bound the combined backward walks by the instruction count, including for malformed chunks.
+
+No initializer can see the unfinished array. Its [reservation](../src/heap/indexed.npk) charges the entire table to the guest heap, with a one-entry minimum for an empty vector. Keep the slot and all completed values on the operand stack across nested expressions, guest calls, collection and code growth. If an element throws, ordinary unwinding drops that prefix. At [EndArray](../src/vm/elements.npk) charge one work unit per present entry and build a single sorted vector from the values and their verified indices. Publication needs no further guest allocation. Storage and closing work depend on the number of entries even when the literal has many holes.
 
 ### Object literals
 
@@ -643,7 +657,7 @@ For a setter, put the assignment result below the receiver. A postfix update kee
 
 ### Presence and deletion
 
-[Lowering](../src/code/lower.npk) emits `Has` after both operands of `in`. The [VM](../src/vm/run.npk) puts the receiver below the key for [member lookup](../src/vm/elements.npk). It checks the right operand's type before key conversion. For ordinary objects `ordinary_has` walks prototypes. For rest arrays and arguments objects `indexed_has` checks the slot directly. Neither operation invokes a getter.
+[Lowering](../src/code/lower.npk) emits `Has` after both operands of `in`. The [VM](../src/vm/run.npk) puts the receiver below the key for [member lookup](../src/vm/elements.npk). It checks the right operand's type before key conversion. For ordinary objects `ordinary_has` walks prototypes. For arrays and arguments objects `indexed_has` checks the slot directly. Neither operation invokes a getter.
 
 Parentheses preserve the reference in `delete (a.x)`. Emit `DeleteElement` at the member span instead of loading its value. For an ordinary object only the receiver's own descriptor can block deletion. For indexed storage array length is permanent and argument length is configurable. A missing entry succeeds without reserving a new table. For a value such as `delete (0, a.x)`, evaluate the expression including any getter, discard the result and push true on normal completion. Strict deletion of a name is an early error.
 

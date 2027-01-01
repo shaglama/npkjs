@@ -49,6 +49,15 @@ def check_traces(check, binary, work):
         "Const", "DefineData", "EndObject", "Const", "GetElement", "End"]
     assert [(s["height"], s["targets"]) for s in steps if "next" in s] == [(1, 0), (2, 0)]
 
+    # The opening count, present indices and logical length are
+    # independent. A branch in the next element keeps prior values.
+    source = "[,40,true?2:0,,][2]"
+    code, out, error, steps, _, _ = observe(binary, work, source, flags=["--gc-stress"])
+    assert (code, out, error) == (0, b"2\n", None)
+    assert [(s["op"], s["operand"]) for s in steps if "Array" in s["op"]] == [
+        ("NewArray", 2), ("ArrayItem", 1), ("ArrayItem", 2), ("EndArray", 4)]
+    assert [(s["height"], s["targets"]) for s in steps if "next" in s] == [(2, 0), (3, 0)]
+
     # Creating the three closures must not enter their bodies.
     source = "({get x(){throw 1},set x(v){throw 2},m(){throw 3}})"
     code, out, error, steps, _, _ = observe(binary, work, source)

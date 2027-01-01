@@ -9,6 +9,7 @@ use "../object/descriptor.npk".*;
 use "../object/property_read.npk".*;
 use "../object/property_write.npk".*;
 use "../contracts.npk".*;
+use "../work.npk".*;
 use "../value/value.npk".*;
 use "../value/coerce.npk".*;
 use "../value/numeric_text.npk".*;
@@ -17,6 +18,31 @@ use "../heap/allocate.npk".*;
 use "../heap/collect.npk".*;
 use "../heap/indexed.npk".*;
 use "../heap/utf16.npk".*;
+
+// An ArrayItem is a verifier marker. Its index is static even when
+// evaluating the value branches, calls a function or enters eval. Walk
+// only this literal's markers, skipping nested code and any elisions.
+pub func:finish_array = ValueStatus(Heap->:h, CodeView:view, VmRoots->:vm, int64:pc) never fails {
+    int64:last = (<-view.maps)[pc].target;
+    int64:opening = last;
+    while (view.chunk.instructions[opening].op == Op.ArrayItem) decreases opening {
+        opening = (<-view.maps)[opening].target;
+    }
+    int64:count = view.chunk.instructions[opening].operand;
+    if (!(raw charge_work(@h.work, count))) { pass ValueStatus.Limit; }
+    int64:slot = vm.operands.count - count - 1i64;
+    List<Element>:items = raw list_init::<Element>(count);
+    for (int64:j in 0i64...count) {
+        drop list_push(@items, Element{ index: 0i64, value: vm.operands[slot + 1i64 + j] });
+    }
+    for (int64:j in 0i64...count) {
+        items[count - j - 1i64].index = view.chunk.instructions[last].operand;
+        last = (<-view.maps)[last].target;
+    }
+    drop publish_array(h, vm.operands[slot], view.chunk.instructions[pc].operand, move(items));
+    drop list_truncate(@vm.operands, slot + 1i64);
+    pass ValueStatus.Ok;
+};
 
 // The object, converted key and initializer stay on the operand stack
 // until publication. Define an own property even when a prototype has
@@ -27,7 +53,9 @@ pub func:literal_step = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, Value:proto, Inst
     {
         RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
             operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-        if (ins.op == Op.NewObject) {
+        if (ins.op == Op.NewArray) {
+            r = raw reserve_array(h, views, ins.operand);
+        } else if (ins.op == Op.NewObject) {
             r = raw ordinary_object(h, views, proto);
         } else if (ins.op == Op.LiteralKey) {
             // Dispatch has already run any guest ToPrimitive hook.
@@ -55,7 +83,7 @@ pub func:literal_step = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, Value:proto, Inst
         }
     }
     if (r.status != ValueStatus.Ok) { pass raw property_error(h, d, ins.lo, r.status); }
-    if (ins.op == Op.NewObject) { drop list_push(@vm.operands, r.value); }
+    if (ins.op == Op.NewObject || ins.op == Op.NewArray) { drop list_push(@vm.operands, r.value); }
     else if (ins.op == Op.LiteralKey) { vm.operands[top - 1i64] = r.value; }
     else {
         if (!r.value.boolean) { pass raw diagnose(d, INTERNAL, ins.lo, "literal definition refused"); }
