@@ -146,13 +146,14 @@ func:install_method = ValueStatus(Heap->:h, RootViews:views, Value:owner, Value:
         || kind == Builtin.PropertyIsEnumerable || kind == Builtin.IsPrototypeOf;
     flt64:length = is (unary) : 1.0f64 : 0.0f64;
     if (kind == Builtin.ObjectGetPrototypeOf || kind == Builtin.ReflectGetPrototypeOf) { length = 1.0f64; }
-    if (kind == Builtin.FunctionApply || kind == Builtin.ObjectIs || kind == Builtin.ObjectHasOwn
+    if (kind == Builtin.FunctionApply || kind == Builtin.ReflectConstruct || kind == Builtin.ObjectIs || kind == Builtin.ObjectHasOwn
         || kind == Builtin.DefineGetter || kind == Builtin.DefineSetter
         || kind == Builtin.ObjectGetOwnPropertyDescriptor || kind == Builtin.ReflectGetOwnPropertyDescriptor
         || kind == Builtin.ObjectSetPrototypeOf || kind == Builtin.ReflectSetPrototypeOf
         || kind == Builtin.ReflectGet || kind == Builtin.ReflectHas || kind == Builtin.ReflectDeleteProperty
         || kind == Builtin.ObjectDefineProperties || kind == Builtin.ObjectCreate || kind == Builtin.ObjectAssign) { length = 2.0f64; }
-    if (kind == Builtin.ObjectDefineProperty || kind == Builtin.ReflectDefineProperty || kind == Builtin.ReflectSet) { length = 3.0f64; }
+    if (kind == Builtin.ObjectDefineProperty || kind == Builtin.ReflectDefineProperty
+        || kind == Builtin.ReflectSet || kind == Builtin.ReflectApply) { length = 3.0f64; }
     s = raw install_function(h, views, fn, parent, name, length);
     if (s != ValueStatus.Ok) { pass s; }
     pass raw define(h, views, owner, name, fn, true, enumerable, true);
@@ -491,7 +492,7 @@ pub func:ensure_function_method = ValueStatus(Heap->:h, RootViews:views, Intrins
 // creation order. Builtin.None means this entry needs no lazy method.
 // The index selects a bit in both object_methods and removed_initial_keys.
 pub struct:InitialName = { string:name; Builtin:method; };
-pub fixed InitialName[57]:INITIAL_NAMES = [
+pub fixed InitialName[59]:INITIAL_NAMES = [
     InitialName{ name: "length", method: Builtin.None },
     InitialName{ name: "name", method: Builtin.None },
     InitialName{ name: "prototype", method: Builtin.None },
@@ -530,6 +531,8 @@ pub fixed InitialName[57]:INITIAL_NAMES = [
     InitialName{ name: "__proto__", method: Builtin.ProtoGetter },
     InitialName{ name: "toLocaleString", method: Builtin.ObjectToLocaleString },
 
+    InitialName{ name: "apply", method: Builtin.ReflectApply },
+    InitialName{ name: "construct", method: Builtin.ReflectConstruct },
     InitialName{ name: "defineProperty", method: Builtin.ReflectDefineProperty },
     InitialName{ name: "deleteProperty", method: Builtin.ReflectDeleteProperty },
     InitialName{ name: "get", method: Builtin.ReflectGet },
@@ -565,9 +568,9 @@ pub func:initial_range = InitialRange(Intrinsics->:b, Value:owner) never fails {
     uint32:id = owner.handle.slot.index;
     if (id == b.object_constructor.handle.slot.index) { pass InitialRange{ first: 0i64, stop: 24i64 }; }
     if (id == b.object_prototype.handle.slot.index) { pass InitialRange{ first: 24i64, stop: 36i64 }; }
-    if (id == b.reflect.handle.slot.index) { pass InitialRange{ first: 36i64, stop: 47i64 }; }
-    if (id == b.global_object.handle.slot.index) { pass InitialRange{ first: 47i64, stop: 48i64 }; }
-    if (id == b.function_prototype.handle.slot.index) { pass InitialRange{ first: 48i64, stop: 57i64 }; }
+    if (id == b.reflect.handle.slot.index) { pass InitialRange{ first: 36i64, stop: 49i64 }; }
+    if (id == b.global_object.handle.slot.index) { pass InitialRange{ first: 49i64, stop: 50i64 }; }
+    if (id == b.function_prototype.handle.slot.index) { pass InitialRange{ first: 50i64, stop: 59i64 }; }
     pass InitialRange{ first: 0i64, stop: 0i64 };
 };
 

@@ -220,7 +220,7 @@ The method has name `"apply"` and length 2. The property is writable, configurab
 
 The method has name `"bind"` and length 1. Its property is writable, configurable and non-enumerable. A non-callable target and `new Function.prototype.bind` throw `TypeError`. The returned function has configurable, read-only, non-enumerable `length` and `name` properties. For example, binding one argument of `function add(a,b){}` gives length 1 and name `"bound add"`.
 
-A bound function starts without an own `prototype` property. Construction requires a constructible target and uses its current prototype. The target sees the new receiver and itself as `new.target`, even after repeated binding. An explicit object result still replaces that receiver. Default `instanceof` delegates to the target, including a custom `Symbol.hasInstance` hook. Assigning `prototype` to the bound function leaves these rules unchanged.
+A bound function starts without an own `prototype` property. Construction with `new` requires a constructible target and uses its current prototype. The target sees the new receiver and itself as `new.target`, even after repeated binding. [`Reflect.construct`](#reflect-calls-and-construction) can supply a separate new target. An explicit object result still replaces that receiver. Default `instanceof` delegates to the target, including a custom `Symbol.hasInstance` hook. Assigning `prototype` to the bound function leaves ordinary `new` and default `instanceof` unchanged.
 
 ### Object queries
 
@@ -238,7 +238,7 @@ Both static methods have length 2 and each prototype method has length 1. All fi
 
 `Object.create(parent)` makes an ordinary object, including when the parent is an array or a function. The parent must be an object or `null`. This method has length 2. Omit the second argument, supply `undefined` or provide a [descriptor collection](#defining-multiple-properties). All three methods are writable, configurable, non-enumerable and reject construction.
 
-`Reflect` currently exposes [`ownKeys`](#enumeration-and-assignment), [`get`, `set`, `has` and `deleteProperty`](#reflect-property-access), `getPrototypeOf`, `setPrototypeOf`, `getOwnPropertyDescriptor`, `defineProperty` and the configurable, read-only `Symbol.toStringTag` value `"Reflect"`. Its global property is writable, non-enumerable and configurable. Deletion and assignment through the identifier or the global object update the same property. A lexical binding can shadow it. Saving the namespace or method preserves its identity after replacement. The other Reflect methods remain in [05.06](steps/05-objects.md).
+`Reflect` exposes [`apply` and `construct`](#reflect-calls-and-construction), [`isExtensible` and `preventExtensions`](#object-integrity), [`ownKeys`](#enumeration-and-assignment), [`get`, `set`, `has` and `deleteProperty`](#reflect-property-access), `getPrototypeOf`, `setPrototypeOf`, `getOwnPropertyDescriptor`, `defineProperty` and the configurable, read-only `Symbol.toStringTag` value `"Reflect"`. Its global property is writable, non-enumerable and configurable. Deletion and assignment through the identifier or the global object update the same property. A lexical binding can shadow it. Saving the namespace or method preserves its identity after replacement.
 
 ### Prototype changes
 
@@ -347,6 +347,18 @@ A sealed array can grow its writable `length`, but it cannot fill a hole. Shrink
 
 `Array.prototype` and `Function.prototype` still have incomplete descriptors. Their extensibility can be queried and disabled. Sealing, freezing and testing their integrity once non-extensible report `Unsupported`. The same diagnostic applies to integrity operations on caught engine errors. Global object operations cover the currently exposed properties. Full synchronization with global bindings remains in [05.06](steps/05-objects.md).
 
+### Reflect calls and construction
+
+[`Reflect.apply(target, receiver, list)`](engine.md#reflect-calls-and-construction) checks that `target` is callable, then collects the arguments using the same [array-like reads](#functionprototypeapply) as `Function.prototype.apply`. It ignores its own receiver. A forwarded `eval` call is indirect. A strict target sees the exact receiver, including `null` and primitive values.
+
+`Reflect.construct(target, list, newTarget)` checks that both functions support construction before reading the list. Omitting `newTarget` selects `target`. Passing `undefined` explicitly throws `TypeError`. Both Reflect methods require an object for `list`, even for zero arguments. They read `length` once and each index in ascending order. They never ask for an iterator. A throw stops the operation at that point.
+
+For an ordinary constructor, `target` supplies the body and `newTarget` supplies `new.target` and the receiver's prototype. The engine reads `newTarget.prototype` after the argument getters. A primitive prototype selects the original `Object.prototype`. Constructors such as Array and Function use their corresponding intrinsic fallback. Passing a different new target to Object creates a fresh instance even when the first argument is already an object.
+
+A bound target prepends saved arguments and ignores its saved receiver. Each bound wrapper substitutes its own target only when it matches the current `newTarget`. A bound function supplied solely as `newTarget` can have an inherited or computed `prototype`. `Symbol` and the BigInt constructor can serve as new targets. Invoking either as the actual constructor throws `TypeError` after the list has been read.
+
+The methods have lengths 3 and 2 respectively. Both are writable, configurable and non-enumerable on `Reflect`. Neither method is a constructor. Oversized argument lists and excessive call depth raise [resource errors](#resource-limits).
+
 ### Eval calls
 
 The global `eval` binding is writable. A plain global `var eval` keeps the intrinsic, a function declaration can replace it and a local name can shadow it. `typeof eval` initially returns `"function"`. The [call tests](../tests/cli/eval_calls.py) cover an alias, a shadowing parameter, a saved indexed method and an assignment during argument evaluation.
@@ -383,7 +395,7 @@ Arrays, functions and arguments objects can provide conversion hooks. Default st
 
 The current value of `F.prototype` supplies the parent. Ordinary objects, arrays, wrappers, functions and arguments objects can be parents. A primitive value, including null, selects the realm’s original `Object.prototype`. Using a saved engine exception as a parent still reports Unsupported. A later reassignment of `F.prototype` leaves existing instances linked to their old parent.
 
-The fresh receiver is available to parameter defaults, arrows and direct eval. On normal completion the [VM](engine.md#guest-construction) returns an explicit object result or the original receiver for any other result. A throw escapes normally. A `finally` block can replace either outcome. [`new.target`](engine.md#new-target) is the invoked constructor or `undefined` for a call, including a method call. A nested ordinary function gets its own target. Arrows and direct eval inherit the surrounding target. A script, a top-level arrow and the top level of indirect eval reject `new.target` with a SyntaxError.
+The fresh receiver is available to parameter defaults, arrows and direct eval. On normal completion the [VM](engine.md#guest-construction) returns an explicit object result or the original receiver for any other result. A throw escapes normally. A `finally` block can replace either outcome. [`new.target`](engine.md#new-target) is the effective constructor selected by `new` or [`Reflect.construct`](#reflect-calls-and-construction). Ordinary calls, including method calls, supply `undefined`. A nested ordinary function gets its own target. Arrows and direct eval inherit the surrounding target. A script, a top-level arrow and the top level of indirect eval reject `new.target` with a SyntaxError.
 
 ### Instance checks
 

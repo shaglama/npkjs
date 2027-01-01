@@ -1681,6 +1681,64 @@ for base, receiver, lock, edit, dynamic in product(
                             "console.log(Object.getPrototypeOf(o)===p);console.log(o.x)}o.y")
 compare_effects("integrity receivers", closed_receivers)
 
+# A Reflect list is array-like. Neither method consults an iterator.
+# Include a throwing length, inherited indices and changes during Get.
+reflect_lists = ("[3,4]", "[,5]", "{length:-1}", "null",
+                 "{get length(){console.log(1);throw 7}}",
+                 "{length:{valueOf(){console.log(2);return 2.9}},0:6,__proto__:{1:8}}",
+                 "{length:2,get 0(){console.log(3);this[1]=9;return 2},get [Symbol.iterator](){throw 6}}",
+                 "{length:2,get 0(){console.log(4);throw 9},get 1(){console.log(5)}}")
+reflect_applications = []
+for target, receiver, items, call, dynamic in product(
+        ("f", "f.bind({x:3},7)", "(x,y)=>x+y", "0"),
+        ("null", "4", "{x:5}", "{get x(){console.log(9);return 8}}"), reflect_lists,
+        ("Reflect.apply(t,o,l)", "a.call(null,t,o,l)", "a.bind(null,t,o)(l)", "a(a,null,[t,o,l])"),
+        (False, True)):
+    if dynamic:
+        call = "eval(" + json.dumps(call) + ")"
+    reflect_applications.append("function f(x,y){'use strict';console.log(this===o);console.log(arguments.length);"
+                                "console.log(x);return (this?.x??1)+(y??2)}let a=Reflect.apply,o=" + receiver +
+                                ",t=" + target + ",l=" + items + ";" + call)
+compare_effects("Reflect.apply", reflect_applications)
+
+# Distinguish the final callee, effective new target and prototype.
+# A bound wrapper substitutes only when it is the current new target.
+reflect_constructions = []
+for target, new_target, items, call, dynamic in product(
+        ("F", "b", "d", "()=>0"), ("", ",F", ",G", ",b", ",d", ",p", ",undefined", ",()=>0"),
+        reflect_lists, ("c(t,l@)", "Reflect.construct(t,l@)", "c.bind(null,t)(l@)", "Reflect.apply(c,0,[t,l@])"),
+        (False, True)):
+    call = call.replace("@", new_target)
+    if dynamic:
+        call = "eval(" + json.dumps(call) + ")"
+    reflect_constructions.append("function F(x,y){console.log(arguments.length);console.log(x);console.log(y);"
+                                 "this.tag=()=>new.target}function G(){}let b=F.bind(null,10),d=b.bind(0,11),"
+                                 "p=G.bind(null),c=Reflect.construct,l=" + items + ",t=" + target + ";"
+                                 "Object.defineProperty(p,'prototype',{get(){console.log(this===p);return {x:3}}});"
+                                 "let o=" + call + ",k=o.tag();console.log(k===F);console.log(k===G);"
+                                 "console.log(k===b);console.log(k===d);console.log(o instanceof F);"
+                                 "console.log(o instanceof G);o.x")
+compare_effects("Reflect.construct", reflect_constructions)
+
+# Conversion and parsing precede the prototype lookup for wrappers and
+# Function. Array gets the prototype before accepting a numeric length.
+native_constructions = []
+for target, items, parent, call, dynamic in product(
+        ("Object", "Array", "Function", "(1).constructor", "true.constructor", "('').constructor",
+         "Array.bind(null)", "Symbol"),
+        ("[]", "[42]", "[v]", "['return 42']", "[v,2]", "[{toString(){console.log(7);throw 3}}]",
+         "{get length(){console.log(8);return 1},0:v}", "[1.5]"),
+        ("return {x:4}", "return null", "throw 5", "return eval('({x:2})')"),
+        ("Reflect.construct(t,l,b)", "Reflect.apply(Reflect.construct,0,[t,l,b])"), (False, True)):
+    if dynamic:
+        call = "eval(" + json.dumps(call) + ")"
+    native_constructions.append("let v={toString(){console.log(1);return '42'},valueOf(){console.log(2);return 3}},"
+                                "b=Object.bind(null),t=" + target + ",l=" + items + ";"
+                                "Object.defineProperty(b,'prototype',{get(){console.log(6);" + parent + "}});"
+                                "let o=" + call + ";console.log(typeof o);console.log(Array.isArray(o));"
+                                "console.log(o.length);o.x")
+compare_effects("Reflect native construction", native_constructions)
+
 # Observe the original receiver, including through inherited getters,
 # index holes and a setter that replaces the parent during the write.
 prototype_targets = ("{}", "[]", "[,2]", "(function(){return arguments})()", "Object.create(null)",

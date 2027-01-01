@@ -31,6 +31,7 @@ use "./forward.npk".*;
 use "./object_query.npk".*;
 use "./define_property.npk".*;
 use "./reflect_access.npk".*;
+use "./reflect_calls.npk".*;
 use "./enumerate.npk".*;
 use "../heap/indexed.npk".*;
 use "../heap/array_build.npk".*;
@@ -1332,7 +1333,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             if (d.code != OK || (count < 0i64 && access == Access.None)) { continue; }
             if (count >= 0i64) {
                 invoke = true;
-                op = is (mode == CallMode.Construct) : Op.Construct : Op.CallMethod;
+                op = is (mode == CallMode.Construct || mode == CallMode.PreparedConstruct) : Op.Construct : Op.CallMethod;
                 ins.op = op;
                 ins.operand = count;
             }
@@ -1774,7 +1775,9 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             bool:prepared = forwarding && invoke && mode != CallMode.Original;
             if (prepared && op == Op.CallMethod) { op = Op.Call; }
             Frame:frame = raw call_frame(active, pc, slot, base, @targets, h.records.count, op, access, call_site);
-            if (prepared && mode != CallMode.Construct) {
+            if (prepared && mode == CallMode.PreparedConstruct) {
+                frame.destination = slot - 2i64;
+            } else if (prepared && mode != CallMode.Construct) {
                 frame.destination = slot - 1i64;
                 frame.setter = mode == CallMode.Setter;
             }
@@ -1821,7 +1824,8 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             bool:reflection = raw is_reflect_access(native);
             bool:enumeration = raw is_enumeration(native);
             bool:locale = native == Builtin.ObjectToLocaleString;
-            bool:query_call = op != Op.Construct && (definition || reflection || enumeration || locale || raw is_query(native));
+            bool:list_call = native == Builtin.ReflectApply || native == Builtin.ReflectConstruct;
+            bool:query_call = op != Op.Construct && (definition || reflection || enumeration || locale || list_call || raw is_query(native));
             if (query_call || (op != Op.Construct && (native == Builtin.FunctionBind || native == Builtin.HasInstance))
                 || (raw bound_slot(h, callee)) >= 0i64) {
                 // The original frame has consumed any method marker.
@@ -1837,7 +1841,13 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                         drop diagnose(d, LIMIT_ERROR, ins.lo, "call depth limit exceeded");
                         continue;
                     }
-                    if (locale) { job.step = ForwardStep.LocaleRead; }
+                    if (list_call) {
+                        bool:construct = native == Builtin.ReflectConstruct;
+                        ApplyCall?:list = raw reflect_list(h, code, active, @vm, frame.destination, slot, construct, ins.lo, d);
+                        if (list == NIL) { continue; }
+                        ApplyCall:args = list ??! Unreachable;
+                        job.step = is (construct) : ForwardStep.Construct(raw construction(args)) : ForwardStep.ListRead(args);
+                    } else if (locale) { job.step = ForwardStep.LocaleRead; }
                     else if (enumeration) { job.step = ForwardStep.Enumerate(raw start_enumeration(native)); }
                     else if (reflection) { job.step = ForwardStep.Reflect(raw start_reflect(native)); }
                     else { job.step = is (definition) : ForwardStep.Define(raw start_definition(native)) : ForwardStep.Query(native); }
@@ -2062,11 +2072,17 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     drop uncaught(d, GuestError.Type, ins.lo, "value is not a constructor");
                     continue;
                 }
-                drop prepare_construct(h, c, @vm, builtins, slot, targets.count, ins, d);
-                if (d.code != OK) { continue; }
-                frame.constructed = slot;
-                slot += 1i64;
-                frame.callee = slot;
+                if (mode == CallMode.PreparedConstruct) {
+                    // Reflect already read newTarget.prototype and rooted
+                    // the receiver and new target before the actual callee.
+                    frame.constructed = frame.destination;
+                } else {
+                    drop prepare_construct(h, c, @vm, builtins, slot, targets.count, ins, d);
+                    if (d.code != OK) { continue; }
+                    frame.constructed = slot;
+                    slot += 1i64;
+                    frame.callee = slot;
+                }
             }
             // OrdinaryCallBindThis boxes once per non-strict invocation.
             // Replace only this frame's receiver after tail relocation.
@@ -2104,6 +2120,9 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     // A tail call can owe an earlier constructor its
                     // receiver while entering an ordinary invocation.
                     Value:new_target = is (op == Op.Construct) : callee : UNDEFINED;
+                    if (op == Op.Construct && mode == CallMode.PreparedConstruct) {
+                        new_target = vm.operands[frame.destination + 1i64];
+                    }
                     status = raw write_binding(h, @dest.plan, target_id, new_target, true);
                 }
                 if (status == ValueStatus.Ok && binding >= 0i64) {

@@ -233,10 +233,11 @@ func:instance_stack = int32() never fails {
     pass 35i32;
 };
 
-// Each shard checks both collection modes against the same successful
-// counters. Interleave the more expensive late cutoffs evenly. With no
-// shard selected, run the original exhaustive sequence in one process.
-pub fixed int64:SWEEP_SHARDS = 256i64;
+// Group fixtures by source length, then interleave the cutoffs of
+// each fixture across that group's shards. Only those shards need
+// to measure its successful run. A negative shard still runs it all.
+pub fixed int64:SWEEP_SHARDS = 2048i64;
+fixed int64:SOURCE_GROUPS = 16i64;
 
 func:sweep = int32(int64:shard, string:s) never fails {
     pass raw sweep_requests(shard, s, 0i64);
@@ -246,6 +247,9 @@ func:sweep = int32(int64:shard, string:s) never fails {
 // an unreferenced name before the next descriptor reads it. Only the
 // measured extra reservations differ. Sweep all of them in that mode.
 func:sweep_requests = int32(int64:shard, string:s, int64:extra) never fails {
+    if (shard >= 0i64 && shard % SOURCE_GROUPS != s.len % SOURCE_GROUPS) { pass 0i32; }
+    int64:stride = SWEEP_SHARDS / SOURCE_GROUPS;
+    int64:part = shard / SOURCE_GROUPS;
     Cost:cost = Cost{ work: 0i64, requests: 0i64, bytes: 0i64 };
     for (int64:mode in 0i64...2i64) {
         bool:stress = mode != 0i64;
@@ -256,17 +260,17 @@ func:sweep_requests = int32(int64:shard, string:s, int64:extra) never fails {
         int64:n = cost.requests;
         int64:bytes = cost.bytes;
         for (int64:i in 0i64...(work + 2i64)) {
-            if (shard >= 0i64 && i % SWEEP_SHARDS != shard) { continue; }
+            if (shard >= 0i64 && i % stride != part) { continue; }
             status = raw retry(s, stress, @cost, i, 0i64, DEFAULT_CODE_BYTES);
             if (status != 0i32) { pass status; }
         }
         for (int64:i in 1i64...(n + 1i64)) {
-            if (shard >= 0i64 && i % SWEEP_SHARDS != shard) { continue; }
+            if (shard >= 0i64 && i % stride != part) { continue; }
             status = raw retry(s, stress, @cost, DEFAULT_WORK_LIMIT, i, DEFAULT_CODE_BYTES);
             if (status != 0i32) { pass status; }
         }
         for (int64:i in (bytes - 1i64)...(bytes + 2i64)) {
-            if (shard >= 0i64 && i % SWEEP_SHARDS != shard) { continue; }
+            if (shard >= 0i64 && i % stride != part) { continue; }
             status = raw retry(s, stress, @cost, DEFAULT_WORK_LIMIT, 0i64, i);
             if (status != 0i32) { pass status; }
         }
@@ -296,6 +300,7 @@ pub func:check_eval_source = int32() never fails {
 };
 
 pub func:check_source_sweeps = int32(int64:shard) never fails {
+    if (SWEEP_SHARDS < SOURCE_GROUPS || SWEEP_SHARDS % SOURCE_GROUPS != 0i64) { pass 1i32; }
     int32:status;
     string:s = "function f(...a){return a}let a=f(function(n){return eval('var data=n,read=()=>data;added=read();()=>this[1]+added',0)},40);a[0](2)()";
     status = raw sweep(shard, s);
@@ -528,6 +533,20 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     if (status != 0i32) { pass status; }
     status = raw sweep(shard, "let o={},k=Symbol();o.__defineSetter__(k,function(v){this.n=eval('v.n')});"
         + "o[k]={n:42};o.n");
+    if (status != 0i32) { pass status; }
+    // Reflect can enter a getter during list creation or after every
+    // argument has run. Keep the effective new target rooted throughout.
+    status = raw sweep(shard, "let l={get length(){return {valueOf(){return 1}}},get 0(){return eval('2')}};"
+        + "Reflect.apply(function(x){return this.n+x},{n:40},l)");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "function F(x,y){this.v=new.target===G?x+y:0}function G(){}"
+        + "let o=Reflect.construct(F.bind(null,40),{length:1,get 0(){return eval('2')}},G);o.v");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "function F(){}let b=F.bind(null);"
+        + "Object.defineProperty(b,'prototype',{get(){return {n:eval('42')}}});Reflect.construct(F,[],b).n");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "function G(){}G.prototype={n:40};"
+        + "let f=Reflect.construct(Function,['return 2'],G);f.n+f()");
     if (status != 0i32) { pass status; }
     // Keep Symbol keys, a live mapped parameter and a sparse array
     // reachable across compilation and each integrity transition.
