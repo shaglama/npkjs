@@ -110,6 +110,32 @@ def member_programs():
         yield [setup, f"{callee}({effect})", "calls", "old.m()", "o[key]()", "o===old?1:0", "calls"]
 
 
+def optional_programs():
+    # Record key, getter, argument and call in order. Rebind the name
+    # in the argument, then ask which receiver actually reached the body.
+    getters = ("undefined", "null", "0", "this.m", None)
+    expressions = (
+        "a?.x(arg())", "a.x?.(arg())", "a?.x?.(arg())",
+        "a?.[key()](arg())", "a[key()]?.(arg())", "a?.[key()]?.(arg())",
+        "(a?.x)(arg())", "(a?.[key()])?.(arg())", "(0,a?.x)?.(arg())",
+        "(a?.[key()]??obj.m)(arg())", "delete a?.[key()]?1:0", "delete a?.x?.(arg())?1:0",
+    )
+    for value, base, expr, strict, dynamic in product(
+            getters, ("obj", "null", "undefined"), expressions, ("", "'use strict';"), (False, True)):
+        action = "throw 7" if value is None else "return " + value
+        getter = "(function(){log=log*10+2;" + action + "})"
+        setup = (f"let obj=Object(),a={base},log=0,receiver=0;"
+                 "function key(){log=log*10+1;return 'x'}"
+                 "function arg(){log=log*10+3;a=null;return 42}"
+                 "obj.m=function(v){'use strict';log=log*10+4;"
+                 "receiver=this===obj?1:this===undefined?2:3;return v};0")
+        run = strict + expr
+        if dynamic:
+            run = "eval(" + json.dumps(run) + ")"
+        yield ["--accessor", getter, "undefined", setup, run, "log", "receiver",
+               "a===obj?1:0", "'x' in obj?1:0", "typeof obj.m==='function'?1:0"]
+
+
 def presence_programs():
     # Distinguish an own undefined value from a hole. Deleting a
     # shadow can expose an inherited value or remove the key entirely.
@@ -185,9 +211,9 @@ process.stdout.write(JSON.stringify(results));
 
 def main():
     cases = [*programs(), *dynamic_programs(), *deletion_programs(), *member_programs(),
-             *presence_programs(), *accessor_programs()]
-    if len(cases) != 3952 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 3,952 distinct sessions")
+             *optional_programs(), *presence_programs(), *accessor_programs()]
+    if len(cases) != 4672 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 4,672 distinct sessions")
     oracle = subprocess.run(["node", "-e", REFERENCE], input=json.dumps(cases), text=True,
                             stdout=subprocess.PIPE, check=True, timeout=30)
     expected = json.loads(oracle.stdout)

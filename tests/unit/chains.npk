@@ -1,0 +1,129 @@
+mod:chains;
+
+use "./compile.npk".*;
+use "./accessors.npk".*;
+use "../../src/contracts.npk".*;
+use "../../src/code/chunk.npk".*;
+use "../../src/code/program.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/vm/session.npk".*;
+use "../../src/vm/run.npk".*;
+use "../../src/vm/trace.npk".*;
+use "../../src/work.npk".*;
+
+// Joining (this?.length) must keep the pending assignment. Only
+// the optional method's own pair disappears on the second guard.
+func:check_maps = int32() never fails {
+    string:s = "this.length=(this?.length)?.(null?.x)";
+    Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
+    Chunk:c = raw compile(@h, s);
+    List<StackMap>:maps = raw list_init::<StackMap>(c.instructions.count);
+    if (c.instructions.count != 21i64 || c.instructions[3i64].op != Op.OptionalBase
+        || c.instructions[4i64].op != Op.GetPair || c.instructions[8i64].op != Op.BindMethod
+        || c.instructions[9i64].op != Op.OptionalMethod || (raw verify_maps(@c, @h, s.len, @maps)) != 5i64) {
+        pass 1i32;
+    }
+    if (maps[6i64].height != 1i64 || maps[6i64].target != 1i64
+        || maps[8i64].height != 3i64 || maps[8i64].target != 1i64
+        || maps[9i64].target != 8i64 || maps[18i64].height != 1i64 || maps[18i64].target != 1i64) { pass 2i32; }
+    ExecutionTrace:trace = raw branch_trace(3i64);
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute_traced(@c, @h, s.len, false, @d, @trace);
+    if (d.code != OK || v.kind != ValueKind.Undefined || trace.truncated || trace.steps.count != 3i64
+        || trace.steps[0i64].taken || !trace.steps[2i64].taken || trace.steps[2i64].next != 18i64) { pass 3i32; }
+    for (int64:i in 0i64...3i64) {
+        TraceStep:b = trace.steps[i];
+        if (b.targets != 1i64 || b.height != maps[b.next].height) { pass 4i32; }
+    }
+    // No entry through the second undefined, around the pair join,
+    // backwards, or into a fallback with the wrong enclosing target.
+    int64[5]:bad = [7i64, 8i64, 3i64, 15i64, 21i64];
+    for (int64:i in 0i64...5i64) {
+        c.instructions[3i64].operand = bad[i];
+        if ((raw verify(@c, @h, s.len)) != 0i64) { pass 5i32; }
+    }
+    c.instructions[3i64].operand = 6i64;
+    c.instructions[9i64].op = Op.OptionalBase;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 6i32; }
+    c.instructions[9i64].op = Op.OptionalMethod;
+    c.instructions[4i64].op = Op.GetMethod;
+    h.work = raw new_work(DEFAULT_WORK_LIMIT);
+    discard(raw execute(@c, @h, s.len, false, @d));
+    if (d.code != INTERNAL || h.work.instructions != 0i64) { pass 7i32; }
+    pass 0i32;
+};
+
+func:access = int32(bool:stress) never fails {
+    Session:s = (raw new_session(131072i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    if (!(raw install_endpoint(@s, "m", "(function(){this.reads++;return this.method})", true))) { pass 11i32; }
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute_script(@s, "missing",
+        "let a=Object();a.reads=0;a.n=40;a?.m?.(missing);a.reads", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 1.0f64) { pass 12i32; }
+    // The getter has run when the first argument drops the only name
+    // for the receiver. Nested compilation then grows the registry.
+    v = raw execute_script_with_compilation(@s, "call",
+        "a.method=function(x){return this.n+this.reads};((a?.m))?.(a=null,eval('Object()'))", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64) { pass 13i32; }
+    v = raw execute_script(@s, "skip", "let i=0;a?.[i++].m(missing);i", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 0.0f64) { pass 14i32; }
+    v = raw execute_script(@s, "group", "try{(a?.m)(i++)}catch{i}", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 1.0f64) { pass 15i32; }
+    if (!(raw program_ready(@s.program)) || !(raw verify_heap(@s.program.heap))
+        || !(raw close_session(@s)) || !(raw collect_heap(@s.program.heap, NO_ROOTS))
+        || s.program.heap.live != 0i64 || s.program.heap.aux_bytes != 0i64) { pass 16i32; }
+    pass 0i32;
+};
+
+func:clean = bool(Heap->:h) never fails {
+    pass h.records.count == 0i64 && h.roots.count == 0i64 && !(raw scope_active(h))
+        && raw verify_heap(h) && raw collect_heap(h, NO_ROOTS) && h.live == 0i64 && h.aux_bytes == 0i64;
+};
+
+// Hold the array through the first argument's reassignment, an
+// allocation and a second optional chain inside the argument list.
+func:retry = int32(bool:stress, int64:budget, int64:refusal) never fails {
+    string:s = "function pack(...a){return a}function f(){return this[1]}let a=pack(f,42);(a?.[0])?.(a=null,pack(),a?.[missing])";
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    h.alloc.stress = stress;
+    Chunk:c = raw compile(@h, s);
+    if (h.alloc.requests != 0i64) { pass 21i32; }
+    h.work = raw new_work(budget);
+    h.alloc.fail_at = refusal;
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute(@c, @h, s.len, false, @d);
+    if (budget < 50i64 || refusal != 0i64) {
+        if (v.kind != ValueKind.Empty || d.code != LIMIT_ERROR || !(raw clean(@h))
+            || (is (refusal > 0i64) : h.alloc.requests != refusal : !h.work.denied)) { pass 22i32; }
+        h.work = raw new_work(50i64);
+        h.alloc.fail_at = 0i64;
+        d = raw no_error();
+        v = raw execute(@c, @h, s.len, false, @d);
+    } else if (h.alloc.requests != 12i64) { pass 23i32; }
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64
+        || h.work.used != 50i64 || h.work.instructions != 34i64 || h.work.resolutions != 13i64
+        || !(raw clean(@h))) { pass 24i32; }
+    pass 0i32;
+};
+
+pub func:check_chains = int32() never fails {
+    int32:status = raw check_maps();
+    if (status != 0i32) { pass status; }
+    for (int64:mode in 0i64...2i64) {
+        status = raw access(mode != 0i64);
+        if (status != 0i32) { pass status; }
+        for (int64:i in 0i64...51i64) {
+            status = raw retry(mode != 0i64, i, 0i64);
+            if (status != 0i32) { pass status; }
+        }
+        for (int64:i in 1i64...13i64) {
+            status = raw retry(mode != 0i64, 50i64, i);
+            if (status != 0i32) { pass status; }
+        }
+    }
+    pass 0i32;
+};

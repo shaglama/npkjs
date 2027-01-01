@@ -13,10 +13,10 @@ pub enum:Op = {
     Const; Undefined; This; Log; Pop; End;
     Body; Argument; IfDefined; StartBody; Closure; Call; Construct; Return; NextIteration;
     Try; Catch; Throw; Finally; Resume;
-    Jump; JumpFalse; And; Or; Coalesce; AndAssign; OrAssign; CoalesceAssign;
+    Jump; JumpFalse; OptionalBase; OptionalMethod; And; Or; Coalesce; AndAssign; OrAssign; CoalesceAssign;
     Begin; Clear; Complete; Mark; Clause; Go; Unless; Transfer; Case; NoMatch;
     EnterSwitch; EnterWith; Enter; Leave; Init; Load; LoadType; LoadMethod; DeleteName; Target; Read; Store;
-    GetElement; ElementTarget; GetMethod; CallMethod; DeleteElement; Has;
+    GetElement; ElementTarget; GetMethod; GetPair; BindMethod; CallMethod; DeleteElement; Has;
     PreInc; PreDec; PostInc; PostDec;
     Pos; Neg; Not; BitNot; Void; TypeOf;
     Add; Sub; Mul; Div; Rem; Power;
@@ -49,6 +49,8 @@ pub func:opcode_name = string(Op:op) never fails {
         (Op.Resume) { pass "Resume"; },
         (Op.Jump) { pass "Jump"; },
         (Op.JumpFalse) { pass "JumpFalse"; },
+        (Op.OptionalBase) { pass "OptionalBase"; },
+        (Op.OptionalMethod) { pass "OptionalMethod"; },
         (Op.And) { pass "And"; },
         (Op.Or) { pass "Or"; },
         (Op.Coalesce) { pass "Coalesce"; },
@@ -82,6 +84,8 @@ pub func:opcode_name = string(Op:op) never fails {
         (Op.Has) { pass "Has"; },
         (Op.ElementTarget) { pass "ElementTarget"; },
         (Op.GetMethod) { pass "GetMethod"; },
+        (Op.GetPair) { pass "GetPair"; },
+        (Op.BindMethod) { pass "BindMethod"; },
         (Op.CallMethod) { pass "CallMethod"; },
         (Op.PreInc) { pass "PreInc"; },
         (Op.PreDec) { pass "PreDec"; },
@@ -421,7 +425,8 @@ func:statement_op = bool(Op:op) never fails {
 };
 
 pub func:is_jump = bool(Op:op) never fails {
-    pass op == Op.Jump || op == Op.JumpFalse || op == Op.IfDefined || op == Op.And || op == Op.Or
+    pass op == Op.Jump || op == Op.JumpFalse || op == Op.OptionalBase || op == Op.OptionalMethod
+        || op == Op.IfDefined || op == Op.And || op == Op.Or
         || op == Op.Coalesce || raw logical_store(op) || raw statement_jump(op);
 };
 
@@ -509,6 +514,31 @@ func:valid_handler = bool(Chunk->:c, Handler:r, int64:pc) never fails {
         && c.instructions[r.catch_pc - 1i64].operand == skip;
 };
 
+// A grouped chain feeding a call has two possible pairs. Its last
+// read branches over the two undefined operands of the missing arm.
+// No other jump may supply either half of the pair.
+func:pair_join = bool(Chunk->:c, int64:pc) never fails {
+    pass pc >= 4i64 && pc < c.instructions.count && c.instructions[pc].op == Op.BindMethod
+        && c.instructions[pc - 4i64].op == Op.GetPair && c.instructions[pc - 3i64].op == Op.Jump
+        && c.instructions[pc - 3i64].operand == pc && c.instructions[pc - 2i64].op == Op.Undefined
+        && c.instructions[pc - 1i64].op == Op.Undefined;
+};
+
+func:valid_optional = bool(Chunk->:c, int64:pc, int64:dest) never fails {
+    if (dest <= pc + 1i64 || c.instructions[dest - 1i64].op != Op.Jump) { pass false; }
+    if (c.instructions[pc].op == Op.OptionalMethod) {
+        if (pc == 0i64) { pass false; }
+        Op:prior = c.instructions[pc - 1i64].op;
+        if (prior != Op.LoadMethod && prior != Op.GetMethod && prior != Op.BindMethod) { pass false; }
+    }
+    if (c.instructions[dest - 1i64].operand != dest + 1i64) { pass raw pair_join(c, dest + 2i64); }
+    Instruction:fallback = c.instructions[dest];
+    if (fallback.op == Op.Undefined) { pass true; }
+    if (fallback.op != Op.Const || fallback.operand < 0i64 || fallback.operand >= c.constants.count) { pass false; }
+    Value:v = c.constants[fallback.operand];
+    pass v.kind == ValueKind.Boolean && v.boolean;
+};
+
 // Check domains even in dead code. Enter maps preserve the enclosing
 // initialization state, restored after each lexical block.
 func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never fails {
@@ -585,8 +615,12 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             if (parent < SCRIPT_SCOPE) { pass false; }
             if (c.plan.scopes[parent].kind == RecordKind.FunctionName) { parent = c.plan.scopes[parent].parent; }
             if (scope != parent) { pass false; }
-        } else if (op == Op.GetElement || op == Op.ElementTarget || op == Op.GetMethod || op == Op.DeleteElement) {
+        } else if (op == Op.GetElement || op == Op.ElementTarget || op == Op.GetMethod
+            || op == Op.GetPair || op == Op.DeleteElement) {
             if (arg != 1i64 && arg != 2i64) { pass false; }
+            if (op == Op.GetPair && !(raw pair_join(c, pc + 4i64))) { pass false; }
+        } else if (op == Op.BindMethod) {
+            if (arg != 0i64 || !(raw pair_join(c, pc))) { pass false; }
         } else if (op == Op.Call || op == Op.CallMethod || op == Op.Construct) {
             if (arg < 0i64 || arg >= count) { pass false; }
         } else if (op == Op.NextIteration) {
@@ -697,6 +731,14 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             // References and direct typeof queries have private continuation
             // instructions that require their immediate predecessor.
             Op:dest = c.instructions[arg].op;
+            if (op == Op.OptionalBase || op == Op.OptionalMethod) {
+                if (!(raw valid_optional(c, pc, arg))) { pass false; }
+            } else if (dest == Op.Undefined && arg + 2i64 < count && c.instructions[arg + 2i64].op == Op.BindMethod) {
+                pass false;
+            }
+            if ((dest == Op.BindMethod && pc != arg - 3i64)
+                || (arg > 0i64 && c.instructions[arg - 1i64].op == Op.GetPair)
+                || (arg + 1i64 < count && c.instructions[arg + 1i64].op == Op.BindMethod)) { pass false; }
             if (op == Op.IfDefined && (!params || pc == 0i64 || c.instructions[pc - 1i64].op != Op.Argument
                 || arg <= pc || dest != Op.Init || c.instructions[arg].operand != formal)) { pass false; }
             if (dest == Op.Catch || dest == Op.Resume || (dest == Op.Finally && op != Op.Go)
@@ -802,9 +844,10 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
         int64:base = is (target < 0i64) : floor : (<-maps)[target].height;
         // GetMethod consumes either the receiver or receiver and key,
         // then protects the receiver and callee through all arguments.
+        // BindMethod protects two values already present at the join.
         bool:method = target >= 0i64 && (c.instructions[target].op == Op.GetMethod
-            || c.instructions[target].op == Op.LoadMethod);
-        if (method) {
+            || c.instructions[target].op == Op.LoadMethod || c.instructions[target].op == Op.BindMethod);
+        if (method && c.instructions[target].op != Op.BindMethod) {
             int64:consumed = is (c.instructions[target].op == Op.GetMethod) : c.instructions[target].operand : 0i64;
             base += 2i64 - consumed;
         }
@@ -836,6 +879,17 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
                 if (op != Op.Unless && op != Op.Case) { continue; }
             }
             height = is (op == Op.Case || op == Op.EnterSwitch) : 2i64 : 1i64;
+        } else if (op == Op.OptionalBase || op == Op.OptionalMethod) {
+            // The fallthrough path retains the base. Only the nullish
+            // edge discards it and, for a method, its own receiver.
+            int64:taken = target;
+            int64:landing = height - 1i64;
+            if (op == Op.OptionalMethod) {
+                if (!method || height != base || target != pc - 1i64) { pass 0i64; }
+                taken = (<-maps)[target].target;
+                landing -= 1i64;
+            } else if (height <= base) { pass 0i64; }
+            if (!(raw join_edge(maps, @queue, ins.operand, landing, taken))) { pass 0i64; }
         } else if (raw is_jump(op)) {
             int64:taken = target;
             if (op != Op.Jump && height <= base) { pass 0i64; }
@@ -861,11 +915,15 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
         } else if (op == Op.Const || op == Op.Undefined || op == Op.This || op == Op.Load
             || op == Op.LoadType || op == Op.DeleteName || op == Op.Closure) {
             height += 1i64;
-        } else if (op == Op.GetElement || op == Op.ElementTarget || op == Op.GetMethod || op == Op.DeleteElement) {
+        } else if (op == Op.BindMethod) {
+            if (height - base < 2i64) { pass 0i64; }
+            target = pc;
+        } else if (op == Op.GetElement || op == Op.ElementTarget || op == Op.GetMethod
+            || op == Op.GetPair || op == Op.DeleteElement) {
             if (height - base < ins.operand) { pass 0i64; }
             if (op == Op.ElementTarget) { target = pc; }
-            else if (op == Op.GetMethod) {
-                target = pc;
+            else if (op == Op.GetMethod || op == Op.GetPair) {
+                if (op == Op.GetMethod) { target = pc; }
                 height = height - ins.operand + 2i64;
             } else { height = height - ins.operand + 1i64; }
         } else if (op == Op.LoadMethod) {

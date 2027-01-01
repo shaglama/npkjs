@@ -72,6 +72,8 @@ def check_diagnostics(check, fail, work):
 
     for operation, token, message in (
         ("delete Object.prototype", ".", "cannot delete non-configurable property"),
+        ("delete Object?.prototype", "?.", "cannot delete non-configurable property"),
+        ("Object.length?.()", "?.", "value is not callable"),
         ("delete null[0]", "[", "cannot delete property of null or undefined"),
         ("'x' in null", "in", "right operand of in is not an object"),
     ):

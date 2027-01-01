@@ -271,7 +271,7 @@ func:call_frame = Frame(int64:active, int64:pc, int64:slot, int64:base, List<Tar
     int64:records, Op:op, Access:access) never fails {
     int64:destination = slot;
     if (op == Op.CallMethod) {
-        // GetMethod and LoadMethod leave a verified receiver/callee pair.
+        // Only the marker goes away. The operands root both values.
         discard(raw list_pop(targets));
     }
     if (op == Op.CallMethod || access != Access.None) { destination -= 1i64; }
@@ -698,7 +698,17 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         }
         if (raw is_jump(op)) {
             bool:taken = true;
-            if (op == Op.Case) {
+            if (op == Op.OptionalBase || op == Op.OptionalMethod) {
+                ValueKind:k = vm.operands[vm.operands.count - 1i64].kind;
+                taken = k == ValueKind.Null || k == ValueKind.Undefined;
+                if (taken) {
+                    discard(raw list_pop(@vm.operands));
+                    if (op == Op.OptionalMethod) {
+                        discard(raw list_pop(@vm.operands));
+                        discard(raw list_pop(@targets));
+                    }
+                }
+            } else if (op == Op.Case) {
                 // The discriminant remains rooted while evaluating all
                 // candidate expressions, including ones with side effects.
                 Value:test = raw list_pop(@vm.operands);
@@ -789,6 +799,12 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             }
             continue;
         }
+        if (op == Op.BindMethod) {
+            // Both arms of a grouped chain now have a receiver and
+            // callee on the operand stack. Protect them through the call.
+            drop list_push(@targets, Target.Method);
+            continue;
+        }
         if (op == Op.Target) {
             Target:target = raw name_target(h, code, active, @c.plan, ins, @vm, globals, d);
             if (d.code == OK) { drop list_push(@targets, target); }
@@ -820,11 +836,12 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     receiver = owner;
                     value = raw indexed_get(h, owner, LENGTH_KEY);
                 },
+                (Target.Method) { !!! Unreachable; },
                 (Target.Element(ref)) { compound = ref; }
             }
             if (compound == NIL) {
                 if (op == Op.LoadMethod) {
-                    drop list_push(@targets, target);
+                    drop list_push(@targets, Target.Method);
                     drop list_push(@vm.operands, receiver);
                 }
                 drop list_push(@vm.operands, value);
@@ -862,6 +879,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     r = raw indexed_delete(h, views, owner, LENGTH_KEY);
                 },
                 (Target.Unresolvable) { r = raw value_ok(raw boolean_value(true)); },
+                (Target.Method) { !!! Unreachable; },
                 (Target.Element(_)) { r = INVALID_VALUE; }
             }
             if (r.status != ValueStatus.Ok) {
@@ -896,7 +914,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             }
             drop list_push(@vm.operands, r.value);
         } else if (op == Op.GetElement || op == Op.ElementTarget || op == Op.GetMethod
-            || op == Op.DeleteElement || op == Op.Has) {
+            || op == Op.GetPair || op == Op.DeleteElement || op == Op.Has) {
             int64:width = is (op == Op.Has) : 2i64 : ins.operand;
             int64:slot = vm.operands.count - width;
             if (op == Op.Has) {
@@ -916,7 +934,8 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 strict: body < c.plan.scopes.count && c.plan.scopes[body].strict };
             // Keep each pending member reference on the same stack as
             // assignments, so trace depths agree with the verifier.
-            if (op == Op.ElementTarget || op == Op.GetMethod) { drop list_push(@targets, Target.Element(ref)); }
+            if (op == Op.ElementTarget) { drop list_push(@targets, Target.Element(ref)); }
+            else if (op == Op.GetMethod) { drop list_push(@targets, Target.Method); }
             if (op == Op.DeleteElement || op == Op.Has) {
                 Value:tested;
                 {
@@ -1049,6 +1068,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     drop write_element(h, views, owner, LENGTH_KEY, ins.lo, v, d, ins.lo);
                     if (d.code != OK) { continue; }
                 },
+                (Target.Method) { !!! Unreachable; },
                 (Target.Element(ref)) {
                     access = raw write_member(h, c, @vm, ref, v, d, ins.lo);
                     if (d.code != OK) { continue; }
@@ -1148,7 +1168,10 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     int64:target = (<-view.maps)[at].target;
                     // Both handles are live in the same heap. An outer
                     // pending reference cannot make a plain call direct.
+                    // An optional call is indirect even through a grouped
+                    // eval name. Its guard immediately follows the load.
                     bool:direct = op == Op.CallMethod && c.instructions[target].op == Op.LoadMethod
+                        && c.instructions[target + 1i64].op != Op.OptionalMethod
                         && c.plan.bindings[c.instructions[target].operand].eval_name
                         && callee.handle.slot.index == builtins.evaluator.handle.slot.index;
                     if (!(raw allows_compilation(code))) {

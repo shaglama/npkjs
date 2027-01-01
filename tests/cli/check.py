@@ -19,6 +19,7 @@ from finalizers import check_finalizers
 from functions import check_functions
 from limits import check_demo, check_limits
 from members import check_members
+from optional import check_optional
 from parameters import check_parameters
 from receivers import check_receivers
 from references import check_references
@@ -75,6 +76,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check_arrows(check, fail)
     check_receivers(check, fail)
     check_members(check, fail)
+    check_optional(check, fail)
     check_delete_names(check, fail)
     check_arguments(check, fail)
     check_functions(check, fail)
@@ -312,7 +314,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check(["-p", "1,2"], b"2\n")
     check(["--check", "-"], data=b"1,2")
     check(["--check", "-"], data=b"1?.x")
-    fail("1?.x", 2, "unsupported token", 4, "Unsupported")
+    fail("1?.x", 2, "unsupported property access", 4, "Unsupported")
     for source, expected in (("1&&2", 2), ("1||2", 1), ("1??2", 1), ("1?2:3", 2)):
         check(["--check", "-"], data=source.encode())
         check(["-p", source], f"{expected}\n".encode())
@@ -432,7 +434,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     fail("(1+2", 5, "expected ')'")
     fail("1)", 2, "expected ';' between statements")
     fail("1 + *2", 5, "expected expression")
-    fail("consoleX.log(3)", 1, "unsupported token", 4, "Unsupported")
+    fail("consoleX.log(3)", 1, "name is not defined", 1, "ReferenceError")
     check(["-p", "let x = 1"], b"undefined\n")
     check(["-p", "console.log(7); x=2"], b"7\n2\n")
     check(["-p", "console.log(7)*4"], b'7\nNaN\n')
@@ -520,7 +522,8 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
         fail(prefix + expr + "; console.log(8)", len(prefix) + offset, message,
              6 if category == "LimitError" else 1, category, b"7\n")
     fail("console.log(7); +1n; 0&&1", 17, "cannot convert BigInt to Number", 1, "TypeError", b"7\n")
-    fail("console.log(7); +1n; 0&&f.x()", 25, "unsupported token", 4, "Unsupported")
+    fail("console.log(7); +1n; 0&&f.x()", 17, "cannot convert BigInt to Number", 1, "TypeError", b"7\n")
+    fail("console.log(7); +1n; 0&&/x/", 25, "unsupported token", 4, "Unsupported")
     fail("console.log(7); +1n; 0+", 24, "expected expression")
     check(["-p", "console.log(7); this"], b"7\n[globalThis]\n")
     fail("console.log(7); " + "9" * 73729 + "n", 17, "work limit exceeded", 6, "LimitError")

@@ -144,7 +144,7 @@ def check_functions(check, fail):
     fail("console.log(3); f(...x)", 19, "unsupported token", 4, "Unsupported")
     for op in ("+1", "++", "==1", "<1"):
         fail("function f(){} f" + op, 17, "unsupported object conversion", 4, "Unsupported")
-    fail("console.log(1);function f(){return f?.()}", 36, "unsupported token", 4, "Unsupported")
+    check(["-e", "console.log(1);function f(){return f?.()}"], b"1\n")
     check(["--stats", "-p", "function f(){this}function f(){}f()"], b"undefined\n", stats={})
     depth = "function f(n){if(!n)return 42; return f(n-1)}"
     check(["--stats", "--gc-stress", "-p", depth + "f(255)"], b"42\n", stats={})
