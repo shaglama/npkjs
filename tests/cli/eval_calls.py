@@ -288,11 +288,12 @@ def check_eval(check, fail):
                 assert counts["retries"] > 0
         # The second insertion has to reserve both the old table and
         # the replacement while the first invocation is still reachable.
+        # Only the active call needs its local new.target slot.
         source = ('function make(n){let g=()=>x+y;eval("var x=n,y=2");return g}'
                   'let read=make(40);for(let i=0;i<100;i++){void make(i)}read()')
-        check(["--stats", "--heap-bytes", "10533", *flags, "-p", source], code=6,
+        check(["--stats", "--heap-bytes", "10565", *flags, "-p", source], code=6,
               error=b"<eval:2>:1:1: LimitError: heap byte limit exceeded\n", stats={})
-        counts = check(["--stats", "--heap-bytes", "10534", *flags, "-p", source], b"42\n",
-                       stats={"peakBytes": 10534})
+        counts = check(["--stats", "--heap-bytes", "10566", *flags, "-p", source], b"42\n",
+                       stats={"peakBytes": 10566})
         if flags:
             assert counts["collections"] == counts["requests"]

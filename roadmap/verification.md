@@ -254,9 +254,9 @@ Check `"use strict";try{x=(0,eval)("x=2")+1}catch{}x` independently. [Assignment
 
 Run `scripts/test.sh`. The [CLI checks](../tests/cli/eval_calls.py) cover hoisting, intervening lexicals and `with`, mapped parameters, default expressions, recursion, shadowing and strict isolation. Two different names with hash 599395108 must still select different cells. The [diagnostic test](../tests/cli/diagnostics.py) requires a rejected declaration to point to the generated name and preserve both caller frames. The catch-binding conflict follows the main specification. Optional legacy web changes are outside this profile.
 
-The [native fixture](../tests/unit/eval_source.npk) checks that closures created before eval retain two separate variable tables after their callers return, a failed parse and twenty more compilations. Require 42 with 24 sources and 23 code units. The retry case declares two locals, captures a parameter, writes a new global and returns an arrow that uses a saved receiver. On the pinned build it costs 224 work units and 42 managed allocation requests. Test allowances 0–225, every refusal and retained bytes 12,163–12,165 in both collection modes. Restore each refused work or allocation budget and run again on the same heap.
+The [native fixture](../tests/unit/eval_source.npk) checks that closures created before eval retain two separate variable tables after their callers return, a failed parse and twenty more compilations. Require 42 with 24 sources and 23 code units. The retry case declares two locals, captures a parameter, writes a new global and returns an arrow that uses a saved receiver. On the pinned build it costs 235 work units and 42 managed allocation requests. Test allowances 0–236, every refusal and retained bytes 12,568–12,570 in both collection modes. Restore each refused work or allocation budget and run again on the same heap.
 
-The pressure case retains the first invocation's reader through 100 more calls. At 10,533 bytes the second insertion in `<eval:2>` must report the heap limit. At 10,534 bytes require result 42 and zero survivors. With `--gc-stress` require one collection per allocation request. At replacement the old and new tables both count against the limit.
+The pressure case retains the first invocation's reader through 100 more calls. At 10,565 bytes the second insertion in `<eval:2>` must report the heap limit. At 10,566 bytes require result 42 and zero survivors. With `--gc-stress` require one collection per allocation request. At replacement the old and new tables both count against the limit.
 
 In disposable copies run each fault at `-O0` and `-O2`, then discard the copies.
 
@@ -279,7 +279,7 @@ For [diagnostics](../tests/cli/diagnostics.py), check a parameter error at offse
 
 The 26 units of wrapper text count toward the source limit. A single body of 524,262 spaces fits. One more space must exit 6 at the call. The [native tests](../tests/unit/eval_source.npk) reject an invalid `Construct` stack effect. A failed parameter parse followed by a successful construction and twenty further compilations leaves 23 sources and 22 code units. The retained function returns 42. The next native entry must still refuse the constructor with no new registration. [Host input tests](../tests/unit/eval_tests.npk) distinguish an explicit `var Function` from an implicit read.
 
-Exercise each work allowance through the successful cost plus one, every allocation refusal and both sides of the retained code threshold. Run normally and with collection before each allocation. On the pinned toolchain the constructor with a default and escaping arrow costs 92 work units, 24 requests and 9,188 retained bytes. Converting a BigInt body costs 61 units, 15 requests and 7,885 retained bytes. Require a clean retry on the same heap after work or allocation refusal.
+Exercise each work allowance through the successful cost plus one, every allocation refusal and both sides of the retained code threshold. Run normally and with collection before each allocation. On the pinned toolchain the constructor with a default and escaping arrow costs 92 work units, 24 requests and 9,437 retained bytes. Converting a BigInt body costs 61 units, 15 requests and 8,102 retained bytes. Require a clean retry on the same heap after work or allocation refusal.
 
 Run `python3 -B tests/cli/differential.py`. For each build, 1,536 programs cross two strictness modes, eight call forms, six parameter lists and sixteen bodies. Another 320 cross two call forms, twenty parameter strings and eight bodies. Require the same output order, completion and exception class as a fresh Node.js context under forced npkjs collection.
 
@@ -324,7 +324,7 @@ for mode in O0 O2; do
 done
 ```
 
-The [retry fixture](../tests/unit/eval_source.npk) discards a saved throw, calls `Function`, then replaces a plain call with an indexed method whose default runs a closure. Check every work allowance from 0 through 134, all 29 allocation refusals and either side of 14,299 retained bytes in both collection modes. Successful execution costs 133 units and returns 42. Check the [diagnostic matrix](#diagnostic-stacks) separately. Run `python3 -B tests/cli/differential.py` to compare 16 expression and handler contexts, four call forms, eight outcomes and three shallow depths with Node.js. The deep cases have independent expected results. To check overlapping moves, pass the integers 0 through 16,383 as separate arguments. Compare the first and last arguments and length for a plain call, an indexed method and a default followed by rest. Both builds matched Node.js under forced collection.
+The [retry fixture](../tests/unit/eval_source.npk) discards a saved throw, calls `Function`, then replaces a plain call with an indexed method whose default runs a closure. Check every work allowance from 0 through 134, all 29 allocation refusals and either side of 14,674 retained bytes in both collection modes. Successful execution costs 133 units and returns 42. Check the [diagnostic matrix](#diagnostic-stacks) separately. Run `python3 -B tests/cli/differential.py` to compare 16 expression and handler contexts, four call forms, eight outcomes and three shallow depths with Node.js. The deep cases have independent expected results. To check overlapping moves, pass the integers 0 through 16,383 as separate arguments. Compare the first and last arguments and length for a plain call, an indexed method and a default followed by rest. Both builds matched Node.js under forced collection.
 
 In a disposable copy, remove the `m.handler >= 0` guard from `mark_tail_calls` and rebuild. Both builds must fail the cleanup test. In `"use strict";let c=0;function f(){try{return g()}finally{c++}}function g(){return 41}f()+c` the missing increment changes 42 to 41. The adjacent catch test sends the throw to the outer catch and changes 42 to 0. Discard both faulty binaries.
 
@@ -440,7 +440,7 @@ To exercise the same lookup under memory pressure, run this source with `--gc-st
 let x=42;function f(){let g=()=>x;eval('var x=Object()');return delete x?g():0}f()
 ```
 
-Check each `--work-limit` from 0 through 282. Separately, run `--heap-bytes` from 0 in steps of 37 below 11,312, then 11,311 and 11,312. Both exact limits give 42 with 28 instructions and 58 collections. All smaller allowances tested give exit 6, a limit diagnostic and empty stdout. Require zero live cells after the final collection in every case.
+Check each `--work-limit` from 0 through 348. Separately, run `--heap-bytes` from 0 in steps of 37 below 12,142, then 12,141 and 12,142. Both exact limits give 42 with 28 instructions and 69 collections. All smaller allowances tested give exit 6, a limit diagnostic and empty stdout. Require zero live cells after the final collection in every case.
 
 Check the following two cases independently of the matrix. These test [assignment evaluation](https://tc39.es/ecma262/multipage/ecmascript-language-expressions.html#sec-assignment-operators-runtime-semantics-evaluation) when the right side changes which binding a fresh lookup would select.
 
@@ -539,9 +539,9 @@ Run each program below separately with `--gc-stress --stats -p` at O0 and O2. Ex
 | Program | Work | Peak bytes | Reservations |
 | --- | ---: | ---: | ---: |
 | Two calls | 314 | 7,370 | 57 |
-| Compile on the second call | 368 | 12,036 | 71 |
+| Compile on the second call | 370 | 12,100 | 72 |
 | Preserve an edit across RangeError | 358 | 7,794 | 65 |
-| Tail-call a constructor and fall back twice | 580 | 12,362 | 88 |
+| Tail-call a constructor and fall back twice | 582 | 12,426 | 89 |
 
 ```js
 function f(...a){let k=Object();k.valueOf=()=>1;a.length=k;return a[0]}f(42,7)
@@ -755,7 +755,7 @@ Run each program below with `--gc-stress --stats -p` on both builds. At the exac
 | Program | Work | Peak bytes | Reservations |
 | --- | ---: | ---: | ---: |
 | Receiver and argument | 277 | 6,994 | 49 |
-| Eval in an inherited setter | 362 | 11,968 | 72 |
+| Eval in an inherited setter | 364 | 12,000 | 72 |
 | Setter before getter at a Symbol key | 1,383 | 25,332 | 148 |
 
 ```js
@@ -766,7 +766,7 @@ let p={get x(){return this.n},set x(v){this.n=eval('v')}},o={__proto__:p,n:40};o
 let k=Symbol();let a={set [k] (v){this.n=v},get [k] (){return this.n}};a[k]=42;a[k]
 ```
 
-Hold one limit at its boundary and try every smaller work limit or each smaller heap limit starting at zero in steps of 17 plus the peak minus one. Require exit 6, a LimitError, no stdout and zero live cells on all 4,632 refusals per build.
+Hold one limit at its boundary and try every smaller work limit or each smaller heap limit starting at zero in steps of 17 plus the peak minus one. Require exit 6, a LimitError, no stdout and zero live cells on all 4,636 refusals per build.
 
 Run `python3 -B tests/cli/differential.py` for 768 [method signatures and 2,688 evaluation cases](../tests/cli/differential.py). The null prototype isolates deletion of an own `__proto__` from Node.js's inherited legacy accessor. Node.js v22.22.1 accepts `set x(v,){}`. [PropertySetParameterList](https://262.ecma-international.org/17.0/#sec-method-definitions) permits a single formal parameter. Keep the trailing comma rejection in the independent [CLI checks](../tests/cli/literals.py). Run `python3 -B tests/cli/session_matrix.py` for 384 [seven-script sequences](../tests/cli/session_matrix.py) with both endpoint orders, direct or evaluated definitions, own and inherited properties, string, numeric and Symbol keys.
 
@@ -786,7 +786,7 @@ Run each script with `--gc-stress --stats -p` at O0 and O2. Expect `42`, one col
 
 | Program | Work | Peak bytes | Reservations |
 | --- | ---: | ---: | ---: |
-| Deleted key and direct eval | 358 | 12,080 | 68 |
+| Deleted key and direct eval | 360 | 12,112 | 68 |
 | Virtual String indices | 602 | 13,988 | 95 |
 | Getter at a Symbol key | 1,351 | 25,330 | 145 |
 | Sparse rest array | 308 | 7,058 | 52 |
@@ -801,7 +801,7 @@ let s=Symbol(),a={get [s](){return 40}};({...a})[s]+2
 function f(...r){delete r[0];r[4294967294]=42;return {...r}[4294967294]}f(0)
 ```
 
-Hold one limit at its boundary. Try every smaller work allowance, then each smaller heap allowance from zero in steps of 17 plus one byte below peak. All 6,063 refusals per build must exit 6 with LimitError, no stdout and zero final live cells.
+Hold one limit at its boundary. Try every smaller work allowance, then each smaller heap allowance from zero in steps of 17 plus one byte below peak. All 6,067 refusals per build must exit 6 with LimitError, no stdout and zero final live cells.
 
 Run `python3 -B tests/cli/differential.py` for 1,792 [spread programs](../tests/cli/differential.py) including mutations, integer boundaries, Symbols, repeated spreads and abrupt exits. Run `python3 -B tests/cli/session_matrix.py` for 384 [cross-script copies](../tests/cli/session_matrix.py) with direct and evaluated definitions. After changing the source again, check both the saved target and the getter count.
 
@@ -953,13 +953,13 @@ The [CLI checks](../tests/cli/iterators.py) exercise holes, live edits, detached
 
 The [differential matrix](../tests/cli/differential.py) adds 768 live mutation cases and 192 borrowed calls comparing length and index getter effects. For ordinary objects stop the comparison at exhaustion. In `let n=0,i={get length(){n++;return 0},v:[].values}.v();i.next();i.next();n`, Node.js v22.22.1 reports `2`. [Steps 5 and 10 of next](https://262.ecma-international.org/17.0/#sec-%arrayiteratorprototype%.next) require `1`. Both builds check this independently. A second CLI control throws on any extra length read.
 
-Repeat the [work and heap checks](#array-constructor-and-prototype) for these four programs. Both builds returned `42` at the measured limits and gave 8,176 clean refusals below them.
+Repeat the [work and heap checks](#array-constructor-and-prototype) for these four programs. Both builds returned `42` at the measured limits and gave 8,178 clean refusals below them.
 
 | Source | Work | Peak bytes | Requests |
 | --- | ---: | ---: | ---: |
 | `let a=[40],it=a.values();let x=it.next().value;a[1]=2;x+it.next().value` | 673 | 14,566 | 106 |
 | `let a=[40],it=a[Symbol.iterator]();let x=it.next().value;a.length=0;let done=it.next().done;a[0]=1;done&&it.next().done?x+2:0` | 1,785 | 27,760 | 197 |
-| `let i={length:{valueOf(){return 1}},get 0(){return eval('42')},v:[].entries}.v();i.next().value[1]` | 724 | 15,054 | 122 |
+| `let i={length:{valueOf(){return 1}},get 0(){return eval('42')},v:[].entries}.v();i.next().value[1]` | 726 | 15,054 | 122 |
 | `let i={length:2,get 0(){throw 40},1:2,v:[].values}.v();try{i.next()}catch(e){e+i.next().value}` | 727 | 15,068 | 112 |
 
 To exercise a sustained run, pass `--gc-stress --stats --work-limit 100000 -p 'let i={length:Infinity,v:[].values}.v();while(!i.next().done){}'`. Both builds stopped at the work limit with exit 6, empty stdout, 11,477 collections, a peak of 14,744 bytes and zero live bytes at teardown.
@@ -974,13 +974,13 @@ Run `scripts/test.sh`. The [literal fixtures](../tests/unit/literals.npk) reject
 
 The [CLI checks](../tests/cli/arrays.py) cover overridden methods, changing length, getters at every step, reentry, nested literals, thrown values and exhaustion. Check that a returning or throwing iterator step never reads `return`. The [trace check](../tests/cli/tracing.py) counts one `SpreadArray` for multiple yields, then checks the next branch height. The [session matrix](../tests/cli/session_matrix.py) adds 512 sequences across eight sets of array descriptors, four sources, eight mutations and direct or evaluated spreads. Drop the original binding before observing the copy. The [differential matrix](../tests/cli/differential.py) adds 512 array cases and 512 custom iterator cases. Compare the complete effect log, both receivers and any thrown error.
 
-Repeat the [resource checks](#array-constructor-and-prototype) with these sources. Each must give `42` at its measured limits. Both builds gave 9,177 clean refusals each below the limits.
+Repeat the [resource checks](#array-constructor-and-prototype) with these sources. Each must give `42` at its measured limits. Both builds gave 9,179 clean refusals each below the limits.
 
 | Source | Work | Peak bytes | Requests |
 | --- | ---: | ---: | ---: |
 | `let a=[,42];let b=[...a];0 in b?b[1]:0` | 697 | 14,222 | 110 |
 | `let a=[...[],...[1,2],,...[40],,];a.length===5&&!(2 in a)&&!(4 in a)?a[1]+a[3]:0` | 852 | 14,270 | 133 |
-| `let a=[{x:40},...{[Symbol.iterator](){return {n:0,next(){return {done:this.n++>0,get value(){return eval('2')}}}}}},0];a[0].x+a[1]` | 1,549 | 25,554 | 176 |
+| `let a=[{x:40},...{[Symbol.iterator](){return {n:0,next(){return {done:this.n++>0,get value(){return eval('2')}}}}}},0];a[0].x+a[1]` | 1,551 | 25,554 | 176 |
 | `let i={next(){throw 42},[Symbol.iterator](){return this}},a=[0];try{a=[{x:1},...i,a[0]++]}catch(e){e+a[0]}` | 1,416 | 25,116 | 148 |
 
 Run `[...[1,2,3]]` with `--stats --gc-stress -p`. Add 16,384 commas before the spread or after the last item separator. All three cases consumed 733 work units, 12 instructions, 14,254 peak bytes and 115 reservations. The [fixed literal checks](#array-literals) still require just one reservation.
@@ -1001,10 +1001,10 @@ Repeat the [work and heap checks](#array-constructor-and-prototype) for these so
 | --- | ---: | ---: | ---: |
 | `let i='🌍x'[Symbol.iterator]();i.next().value==='🌍'&&i.next().value==='x'&&i.next().done?42:0` | 1,756 | 27,124 | 185 |
 | `let a=[...'A🌍\ud800x\udc00'];a.length===5&&a[2]==='\ud800'&&a[4]==='\udc00'?42:0` | 819 | 13,998 | 125 |
-| `let x={[Symbol.iterator]:''[Symbol.iterator],toString(){return eval("'🌍42'")}};let i=x[Symbol.iterator](),r=i.next(),a=[...i];r.done||r.value.length!==2?0:+(a[0]+a[1])` | 1,959 | 27,984 | 207 |
+| `let x={[Symbol.iterator]:''[Symbol.iterator],toString(){return eval("'🌍42'")}};let i=x[Symbol.iterator](),r=i.next(),a=[...i];r.done||r.value.length!==2?0:+(a[0]+a[1])` | 1,961 | 27,984 | 207 |
 | `let k=Symbol.iterator,o={[k]:''[k],get [Symbol.toPrimitive](){throw 42}};try{[...o]}catch(e){e}` | 1,706 | 26,954 | 174 |
 
-Each program returns `42` at the listed limits. Below them, expect 11,897 clean refusals per build. The first use of the String prototype now installs iterator methods. Repeat the [wrapper](#string-exotic-objects), [receiver](#primitive-receivers) and [object spread](#object-spread) checks for another 5,780, 4,887 and 6,063 refusals respectively.
+Each program returns `42` at the listed limits. Below them, expect 11,899 clean refusals per build. The first use of the String prototype now installs iterator methods. Repeat the [wrapper](#string-exotic-objects), [receiver](#primitive-receivers) and [object spread](#object-spread) checks for another 5,780, 4,887 and 6,067 refusals respectively.
 
 For a negative control, run `let a=[...'🌍'];a.length===1&&a[0]==='🌍'?42:0` under forced collection. In a disposable copy of [string_next](../src/vm/iteration.npk) force a width of two to one before slicing. Both builds changed from `42` to `0`. Also repeat the [partial shrink fault](#array-descriptors) to close 05.04.
 
@@ -1112,12 +1112,12 @@ Run `scripts/test.sh`. The [constructor cases](../tests/cli/constructors.py) exe
 
 The [realm fixture](../tests/unit/realms.npk) keeps a constructor with a captured default across scripts and collects between calls. Replace the parent with null. Check the first receiver’s old parent by identity and the second receiver’s intrinsic Object prototype. Run the [session comparison](../tests/cli/session_matrix.py) for 512 sequences that construct before and after a direct or evaluated property edit. Drop the constructor and compare both results. The [differential checks](../tests/cli/differential.py) add 1,024 programs combining eight bodies, four parent choices, four arguments, four helper outcomes and both strictness modes. Record the getter, constructor and helper effects, the original receiver and the result. Include the [stack trace comparison](../tests/cli/trace_matrix.py) after any frame layout change.
 
-Repeat the [work and heap checks](#array-constructor-and-prototype). Both builds returned `42` at the listed limits with a collection per request. Each build produced 3,558 clean refusals at lower limits. The [native tests](../tests/unit/eval_source.npk) also sweep the first two programs across allocation, work and code limits. Retry after each work or allocation refusal on the same heap.
+Repeat the [work and heap checks](#array-constructor-and-prototype). Both builds returned `42` at the listed limits with a collection per request. Each build produced 3,564 clean refusals at lower limits. The [native tests](../tests/unit/eval_source.npk) also sweep the first two programs across allocation, work and code limits. Retry after each work or allocation refusal on the same heap.
 
 | Source | Work | Peak bytes | Requests |
 | --- | ---: | ---: | ---: |
-| `function F(x=eval('40'),...a){this.x=x+a[0]}new F(undefined,2).x` | 337 | 12,178 | 64 |
-| `'use strict';function F(){this.x=42;return g()}function g(){return eval('0')}new F().x` | 327 | 11,756 | 63 |
+| `function F(x=eval('40'),...a){this.x=x+a[0]}new F(undefined,2).x` | 338 | 12,210 | 64 |
+| `'use strict';function F(){this.x=42;return g()}function g(){return eval('0')}new F().x` | 328 | 11,788 | 63 |
 | `function F(){return {x:42}}new F().x` | 285 | 7,310 | 54 |
 | `function F(x){this.x=x;return 0}F.prototype={n:2};let a=new F(40);a.x+a.n` | 328 | 7,440 | 55 |
 
@@ -1133,6 +1133,36 @@ For wide calls, pipe `function F(x){this.x=x}console.log(new F(42`, enough copie
 For a negative control, run `'use strict';function g(){return 1}function F(){this.x=42;return g()}let a=new F;typeof a==='object'?a.x:0` with `--gc-stress -p`. In a disposable copy of [publish_result](../src/vm/run.npk), overwrite the constructed receiver with every return value, including primitives. Both builds changed from `42` to `0`.
 
 Extend the [unscored Test262 selection](#constructor-prototypes) with the 18 direct children of `test/language/expressions/new/` whose filenames do not start with `spread-`. All 36 syntax variants parsed on both builds. The unmodified harness stopped at `instanceof` in `sta.js` at index 1 for all 406 variants across 207 files on both builds. Keep the scored selections unchanged.
+
+### New target
+
+Run `scripts/test.sh`. The [CLI cases](../tests/cli/constructors.py) check both parse-only and executable source, including escaped words, dead branches, invalid assignments, default expressions, member and call suffixes, tail replacement, nested eval and `Function`. Keep a returned arrow after clearing the original binding and collecting. The [verifier tests](../tests/unit/arrows.npk) inspect the full source span, substitute a more distant binding, remove the owning slot, attach it to an arrow, change a load to a deletion and mark an ordinary script as function eval.
+
+Run the [syntax and effects comparisons](../tests/cli/differential.py) and [session matrix](../tests/cli/session_matrix.py). Of 1,536 syntax cases, 336 parsed and 1,200 were early errors in both builds and Node.js v22.22.1. The 1,024 execution cases combine eight reader expressions, four defaults, four call forms, four edits and both strictness modes. The 512 sessions retain readers from two distinct calls. Collect between scripts and call each reader again after replacing the public bindings.
+
+Repeat the [work and heap checks](#array-constructor-and-prototype). Both builds returned `42` at the listed limits. Each produced 3,582 clean refusals at lower limits.
+
+| Source | Work | Peak bytes | Requests |
+| --- | ---: | ---: | ---: |
+| `function F(){return eval('()=>new.target')}let read=new F;read()===F?42:0` | 337 | 12,032 | 67 |
+| `function F(x=()=>eval('new.target')){return x}let read=new F;read()===F?42:0` | 335 | 12,024 | 71 |
+| `function F(x=new.target){this.n=x===F?42:0}new F().n` | 307 | 7,534 | 54 |
+| `function F(){return ()=>new.target}let read=new F;F=null;read().name==='F'?42:0` | 304 | 7,388 | 58 |
+
+The [native sweeps](../tests/unit/eval_source.npk) start after registration of the entry script. For the first two sources, require 318 and 320 work units, 66 and 70 requests and 9,063 and 9,971 retained code bytes respectively. Refuse each reservation, every smaller work allowance and the last byte of retained code. Check retries after work and allocation failures. A function containing a potential direct eval now reserves a target slot. The [eval declaration pressure test](#eval-declarations) needs 32 extra bytes while its second invocation is active.
+
+Run each line with `--gc-stress --stats --heap-bytes 16384 -p`, then replace 10000 with 100. Both builds returned `42` with zero survivors. Peak guest bytes stayed at 7,714 through tail replacement and 11,836 through repeated calls and construction, even with the first arrow still reachable.
+
+```js
+'use strict';function F(n){this.n=42;return walk(n,()=>new.target)}function walk(n,get){return n?walk(n-1,get):get()===F?0:{n:0}}new F(10000).n
+function F(){return ()=>new.target}let a=new F,n=0;while(n<10000){if(F()()!==undefined||new F()()!==F)throw n;n++}F=null;a().name==='F'?42:0
+```
+
+In a disposable copy of [dispatch](../src/vm/run.npk), initialize the target to `undefined` even for `Construct`. The first and third programs both changed from `42` to `0` under forced collection at both optimization levels.
+
+For unscored Test262 syntax checks, select the files under `test/language/` with feature `new.target`, excluding classes, modules, dynamic import, `super` expressions and `value-via-super-*.js`. Add `expressions/new.target/escaped-new.js` and `escaped-target.js`, which lack the feature tag. Apply [variant_source](../tests/test262/runner.py) and run `--check -`. Both builds accepted 30 variants and rejected all 28 parse negatives as SyntaxError. The two `unary-expr.js` variants reached an unsupported async function.
+
+For execution, add the 16 positive files to the [guest construction selection](#guest-construction). The unmodified [adapter](../tests/test262/execute_adapter.py) declined the two async variants before loading the harness. All 436 other variants across the combined 223 files stopped at `instanceof` in `sta.js` at harness index 1 on both builds. Keep this separate from the scored baselines.
 
 ## Values and heap checkpoint
 

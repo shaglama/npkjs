@@ -72,7 +72,7 @@ func:collect_expression = NIL(Script->:p, List<Declared>->:names, int64:root, in
     int64:i = p.nodes[root].start;
     while (i <= root) decreases p.nodes.count - i {
         Node:n = p.nodes[i];
-        if (n.kind == Expr.Reference || n.kind == Expr.Keyword) { p.nodes[i].left = owner; }
+        if (n.kind == Expr.Reference || n.kind == Expr.Keyword || n.kind == Expr.NewTarget) { p.nodes[i].left = owner; }
         if (n.kind == Expr.Function) { drop collect_function(p, names, n.left, owner, true); }
         i = raw next_node(n, i);
     }
@@ -281,14 +281,30 @@ func:prepare_eval = NIL(Script->:p, SourceView->:s) never fails {
     pass NIL;
 };
 
-func:receiver_cell = int64(Plan->:q, int64:owner, Token:t) never fails {
-    int64:id = q.scopes[owner].receiver;
-    if (id >= 0i64) { pass id; }
-    id = raw append_binding(q, Binding{ with_key: WithKey.Absent, kind: BindingKind.Receiver, token: t, owner: owner,
+func:hidden_binding = int64(Plan->:q, int64:owner, Token:t, BindingKind:kind) never fails {
+    pass raw append_binding(q, Binding{ with_key: WithKey.Absent, kind: kind, token: t, owner: owner,
         slot: -1i64, next: -1i64, eval_name: false, declared: false, function: -1i64, argument: -1i64,
         copy_from: -1i64, cell: -1i64 });
-    q.scopes[owner].receiver = id;
+};
+
+func:receiver_cell = int64(Plan->:q, int64:owner, Token:t) never fails {
+    int64:id = q.scopes[owner].receiver => int64;
+    if (id >= 0i64) { pass id; }
+    id = raw hidden_binding(q, owner, t, BindingKind.Receiver);
+    q.scopes[owner].receiver = id =>! int32;
     drop share_binding(q, id);
+    pass id;
+};
+
+// A local read uses the activation slot. An arrow can outlive that
+// activation and an eval script can run above older global records.
+func:target_binding = int64(Plan->:q, int64:owner, Node:n) never fails {
+    int64:id = q.scopes[owner].new_target => int64;
+    if (id < 0i64) {
+        id = raw hidden_binding(q, owner, n.token, BindingKind.NewTarget);
+        q.scopes[owner].new_target = id =>! int32;
+    }
+    if (owner == GLOBAL_OBJECT || (raw activation(q, n.left)) != owner) { drop share_binding(q, id); }
     pass id;
 };
 
@@ -304,17 +320,27 @@ func:capture_receivers = NIL(Script->:p, SourceView->:s, bool:can_eval) never fa
             Node:base = site ??! Unreachable;
             int64:owner = raw receiver_owner(@p.plan, base.left);
             if (owner != GLOBAL_OBJECT) { discard(raw receiver_cell(@p.plan, owner, base.token)); }
+            if (owner != GLOBAL_OBJECT || p.plan.eval_function) {
+                discard(raw target_binding(@p.plan, owner, base));
+            }
             // Even if only a nested function calls eval, preserve the
             // environment in which that function's source was compiled.
             if (p.plan.eval_code) { discard(raw receiver_cell(@p.plan, GLOBAL_OBJECT, base.token)); }
             continue;
         }
-        if (n.kind != Expr.Keyword || !(raw is_word(s, n.token, "this"))) { continue; }
+        if (n.kind != Expr.NewTarget && (n.kind != Expr.Keyword || !(raw is_word(s, n.token, "this")))) { continue; }
         if (n.left < SCRIPT_SCOPE) {
             pass raw diagnose(@p.diag, INTERNAL, n.token.lo, "missing receiver scope");
         }
         int64:fn = raw activation(@p.plan, n.left);
         int64:owner = raw receiver_owner(@p.plan, n.left);
+        if (n.kind == Expr.NewTarget) {
+            if (owner == GLOBAL_OBJECT && !p.plan.eval_function) {
+                pass raw diagnose(@p.diag, SYNTAX, n.token.lo, "new.target outside function");
+            }
+            p.nodes[i].right = raw target_binding(@p.plan, owner, n);
+            continue;
+        }
         if (!p.plan.scopes[fn].arrow && !(p.plan.eval_code && owner == GLOBAL_OBJECT)) { continue; }
         int64:id = raw receiver_cell(@p.plan, owner, n.token);
         if (p.plan.scopes[fn].arrow) { p.nodes[i].right = id; }
@@ -414,6 +440,7 @@ pub func:check_declarations = NIL(Script->:p, SourceView->:s) never fails {
         }
     }
     drop capture_receivers(p, s, can_eval);
+    if (p.diag.code != OK) { pass NIL; }
     drop link_captures(@p.plan);
     drop function_names(p, s);
     pass NIL;

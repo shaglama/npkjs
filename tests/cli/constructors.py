@@ -4,6 +4,7 @@ from pathlib import Path
 
 
 def check_constructors(check, fail):
+    check_new_target(check, fail)
     # Resolve the target only once. Evaluate arguments before reading
     # its prototype and before rejecting a non-constructor.
     for source, result in (
@@ -219,3 +220,75 @@ def check_constructors(check, fail):
     demo = Path("examples/differences.js").resolve()
     check(["--stats", "--gc-stress", demo],
           b"0  1  8  27  64  125\n1  7  19  37  61\n6  12  18  24\n6  6  6\n", stats={})
+
+
+def check_new_target(check, fail):
+    # Validate against the enclosing function even for dead code. Only
+    # the exact unescaped spelling of the meta-property is permitted.
+    outside = "new.target outside function"
+    wrong_name = "expected 'target' after new."
+    for source, mark, message in (
+        ("new.target", "new", outside),
+        ("if(false){new.target}", "new", outside),
+        ("(()=>()=>new.target)", "new", outside),
+        ("(x=new.target)=>x", "new", outside),
+        ("function F(){new.other}", "other", wrong_name),
+        ("function F(){new.}", "}", wrong_name),
+        (r"function F(){new.t\u0061rget}", "t\\", wrong_name),
+        (r"function F(){n\u0065w.target}", "n\\", "escaped reserved word"),
+        ("function F(){new.target=1}", "=", "invalid assignment target"),
+        ("function F(){++new.target}", "++", "invalid assignment target"),
+        ("function F(){(new.target)--}", "--", "invalid assignment target"),
+    ):
+        col = source.index(mark) + 1
+        fail(source, col, message)
+        check(["--check", "-"], data=source.encode(), code=1,
+              error=f"<stdin>:1:{col}: SyntaxError: {message}\n".encode())
+    for source in ("eval('new.target')", "(()=>eval('new.target'))()",
+                   "function F(){return (0,eval)('new.target')}new F",
+                   "function F(){return eval?.('new.target')}new F"):
+        check(["--check", "-"], data=source.encode())
+        check(["-p", source], code=1, error=f"<eval:1>:1:1: SyntaxError: {outside}\n".encode())
+
+    for source, result in (
+        ("function F(){return new.target}F()", "undefined"),
+        ("function F(){return new.target}new F===F", "true"),
+        ("function F(x=new.target){this.n=x===F?42:0}new F().n", "42"),
+        ("function F(x=()=>this,y=new.target){x().n=y===F?42:0}new F().n", "42"),
+        ("function F(x=new.target,y=()=>this){y().n=x===F?42:0}new F().n", "42"),
+        ("function F(){return new /*a*/ .\n target}new F===F", "true"),
+        ("function F(){return typeof new.target}F()", "undefined"),
+        ("function F(){return delete new.target}F()", "true"),
+        ("function F(){return new.target/2}F()", "NaN"),
+        ("function F(){return new.target?.name}F()", "undefined"),
+        ("function F(){this.n=new.target['name']==='F'?42:0}new F().n", "42"),
+        ("function F(){return new.target?new.target():{n:42}}new F().n", "42"),
+        ("function F(n){if(n)return new new.target();this.n=42}new F(1).n", "42"),
+        ("function F(){new.target.n=42}new F;F.n", "42"),
+        ("let F=function Original(){return new.target},G=F;new F(F=null)===G", "true"),
+        ("let o={m(){return new.target},get n(){return new.target}};o.m()===o.n&&o.n===undefined", "true"),
+        ("function F(){with([42])return new.target}new F===F", "true"),
+        ("function F(){return ()=>()=>new.target}let read=new F;read()()===F&&F()()()===undefined", "true"),
+        ("function F(){return function G(){return new.target}}let G=new F;G()===undefined&&new G===G", "true"),
+        ("'use strict';function g(){return new.target}function F(){this.n=42;return g()}new F().n", "42"),
+        ("'use strict';function F(){return (()=>new.target)()}new F()===F", "true"),
+        ("function F(){return eval('new.target')}F()", "undefined"),
+        ("function F(x=eval('new.target')){return x}new F()===F", "true"),
+        ("function F(){return ()=>new.target}let read=new F;F=null;read().name==='F'?42:0", "42"),
+        ("function F(){return eval('()=>new.target')}let read=new F;F=null;eval('0');read().name", "F"),
+        ("function F(){return eval('()=>eval(\"new.target\")')}F()()", "undefined"),
+        ("function F(){return eval('()=>new.target')}let f=F();function G(){this.n=f()===undefined?42:0}new G().n", "42"),
+        ("function F(){return eval('()=>new.target')}let read=new F;read()===F?42:0", "42"),
+        ("function F(x=()=>eval('new.target')){return x}let read=new F;read()===F?42:0", "42"),
+        ("function F(){return eval(\"eval('new.target')\")}new F()===F", "true"),
+        ("function F(){return eval(\"()=>eval('new.target')\")}let read=new F;read()===F", "true"),
+        ("function F(){return eval('()=>this.constructor===new.target')}new F()()", "true"),
+        ("function F(){return eval('(function(){return new.target})()')}F()", "undefined"),
+        ("function F(){try{return (0,eval)('new.target')}catch{return {n:42}}}new F().n", "42"),
+        ("let F=Function('return new.target');new F()===F?42:0", "42"),
+        ("let F=Function('x=new.target','return ()=>x');new F()()===F&&F()()===undefined", "true"),
+        ("function F(){return Function('return new.target')()}new F()!==F", "true"),
+    ):
+        check(["--check", "-"], data=source.encode())
+        for flags in (["--stats"], ["--stats", "--gc-stress"]):
+            check([*flags, "-p", source], (result + "\n").encode(), stats={})

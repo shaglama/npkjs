@@ -132,6 +132,16 @@ The new layout matches an ordinary method call. The [parameter environment](../s
 
 A strict constructor body can tail-call another function. Keep the original receiver in place and move each replacement call just above it, regardless of the next receiver width. A deferred `Symbol.toStringTag` getter must finish before the constructor selects its result. Save the construction index with the pending tag and clear it on the getter frame. See [verification](verification.md#guest-construction) for the stack, heap and retry checks.
 
+### New target
+
+[Parse](../src/syntax/expression.npk) `new.target` as one value with the span of both words and the dot. Only an unescaped `target` matches. Continue parsing calls and members on the value. The value itself cannot be assigned to, updated or used as a receiver for a bare call.
+
+[Resolve](../src/syntax/declarations.npk) the nearest non-arrow activation, including in parameter initializers. Allocate a hidden binding only for a read or a potential direct eval in a function environment. Keep it out of the name index and skip `with` and eval extensions on reads. Direct reads use an activation slot. An arrow that can read the target, even through eval, needs a shared cell. The source size limit lets the two hidden binding IDs share the previous receiver field’s eight bytes. The [verifier](../src/code/chunk.npk) checks ownership, placement after the named slots, capture across functions and read-only access via `Load`.
+
+[Dispatch](../src/vm/run.npk) initializes the binding before the first default. `Construct` supplies the evaluated callee. A call supplies `undefined`, including a strict tail call that still owes a previous constructor its original receiver. Never recover the target from `Frame.constructed`, `this.constructor` or the public binding of the function.
+
+[Direct eval compilation](../src/code/program.npk) carries a separate flag for the enclosing function environment. A legal `undefined` target must remain distinguishable from an early error. If requested, copy the target from the caller into a cell in the eval root while the caller still roots it. A second direct eval or a returned arrow can then read it after the first evaluation. Indirect eval starts at script scope. `Function` compiles a fresh ordinary function with its own target. See the [checks](verification.md#new-target) for both boundaries.
+
 ### Calling across scripts
 
 A native [Program](../src/code/program.npk) owns a heap, a table of verified chunks with their stack maps, and a separate source list. `add_script` for external UTF-8 and `add_guest_script` for [guest source](#guest-source) share the compiler and publication path. The host can add code between executions, including after a closure escapes. Frames and saved completions identify code by stable table indices. A [CodeView](../src/code/program.npk) borrows the selected chunk and maps for one operation. The shell keeps its existing single-chunk entry and allocation costs.
@@ -362,7 +372,7 @@ The [CLI](../src/npkjs.npk) uses `needs_compiler` after lowering. Scripts with a
 
 The [VM](../src/vm/run.npk) suspends the call after argument effects. It records a compilation goal, the instruction and the surviving caller's frame. The next iteration calls the [guest compiler](#compilation-during-execution) after the caller's code view expires. A strict direct call starts the parser in strict mode, including the final check of literals and identifiers. The string can also supply a strict directive. Indirect calls start with no inherited strictness. See [PerformEval](https://262.ecma-international.org/17.0/#sec-performeval).
 
-The [resolver](../src/syntax/declarations.npk) reserves a receiver cell for a possible direct eval inside a function, even when `this` appears only inside a string. A surrounding arrow uses its nearest ordinary owner. Generated code that uses the script receiver gets its own hidden cell. On a direct call, read the defining receiver after compilation and before pushing the new records. The caller keeps it rooted. Empty selects the global receiver, while a strict function's actual `undefined` remains `undefined`. An escaping arrow can keep the generated cell alive after both calls return.
+The [resolver](../src/syntax/declarations.npk) reserves a receiver cell and [new target](#new-target) binding for a possible direct eval inside a function, even when `this` and `new.target` appear only inside strings. A surrounding arrow uses its nearest ordinary owner. Generated code that uses the script receiver gets its own hidden cell. On a direct call, read the defining receiver after compilation and before pushing the new records. The caller keeps it rooted. Empty selects the global receiver, while a strict function's actual `undefined` remains `undefined`. An escaping arrow can keep the generated cell alive after both calls return.
 
 The ordinary global declaration restrictions in [lowering](../src/code/lower.npk) do not apply to eval-local bindings. Non-strict `var` and function declarations use the [enclosing variable record](#eval-declarations). Generated functions use the same verified maps, owner IDs and pinned literal pools as ordinary code. [Verification](verification.md#eval-source) covers strictness, receiver capture, limits and stack traces.
 
@@ -408,7 +418,7 @@ The wrapper uses the same global environment as indirect eval. Its only result i
 
 For `this` in an arrow, [declaration analysis](../src/syntax/declarations.npk) finds the nearest ordinary activation or script, skipping all intervening arrows. Give that owner one hidden `Receiver` binding, outside the spelling index, and share it through the existing captured context. `Layout.receiver` remains −1 in layouts that need no such cell. A script's receiver cell is independent of the writable `globalThis` binding.
 
-[Call entry](../src/vm/run.npk) selects the same value as a direct `This` read. The method operand or realm table roots it while the VM enters the closure. Initialize the cell before running any default. A split parameter list excludes both implicit arguments and the trailing receiver from its `Argument` and `Init` sequence. Inside an arrow emit `Load` for the receiver. The [verifier](../src/code/chunk.npk) rejects direct `This` reads there, writes to the hidden cell and loads from a more distant receiver. An indexed call to an arrow still protects and consumes the method pair.
+[Call entry](../src/vm/run.npk) selects the same value as a direct `This` read. The method operand or realm table roots it while the VM enters the closure. Initialize the cell before running any default. A split parameter list excludes implicit arguments and both hidden bindings from its `Argument` and `Init` sequence. Inside an arrow emit `Load` for the receiver. The [verifier](../src/code/chunk.npk) rejects direct `This` reads there, writes to the hidden cell and loads from a more distant receiver. An indexed call to an arrow still protects and consumes the method pair.
 
 ### Frames and completions
 
@@ -456,7 +466,7 @@ A pending explicit throw keeps its trace across a normal `finally`. Entering cat
 
 ### Future frame extensions
 
-Extend frames with realm, function identity, new target and handler depth as the corresponding features land. A VM loop advances explicit frames, including when getters, proxies, coercions and built-ins re-enter. Carry continuation state across nested calls. Preserve the distinction between empty completion and undefined as new statement forms land. Suspending a generator or async function saves its stack segment, handlers and resume mode. Primitive operations report language errors as throw completions. An out-of-budget result goes directly to the host. Do not convert Nitpick traps into catchable JavaScript errors.
+Extend frames with realm, function identity and handler depth as the corresponding features land. A VM loop advances explicit frames, including when getters, proxies, coercions and built-ins re-enter. Carry continuation state across nested calls. Preserve the distinction between empty completion and undefined as new statement forms land. Suspending a generator or async function saves its stack segment, handlers and resume mode. Primitive operations report language errors as throw completions. An out-of-budget result goes directly to the host. Do not convert Nitpick traps into catchable JavaScript errors.
 
 ## Values, references and the heap
 

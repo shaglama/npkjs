@@ -283,15 +283,22 @@ func:left_hand = int64(Script->:p, SourceView->:s, int64:depth, Goal:after, bool
         Token:t = p.look;
         drop advance(p, s, Goal.RegExp);
         if (p.look.kind == Kind.Dot) {
-            drop diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token");
-            pass -1i64;
+            drop advance(p, s, Goal.Div);
+            if (!(raw is_word(s, p.look, "target"))) {
+                drop diagnose(@p.diag, SYNTAX, p.look.lo, "expected 'target' after new.");
+                pass -1i64;
+            }
+            t.hi = p.look.hi;
+            drop advance(p, s, after);
+            left = raw node(p, Expr.NewTarget, t, -1i64, -1i64);
+        } else {
+            int64:callee = raw left_hand(p, s, depth + 1i64, after, true);
+            if (p.diag.code != OK) { pass -1i64; }
+            if (p.look.kind != Kind.LParen) { pass raw node(p, Expr.New, t, callee, -1i64); }
+            int64:last = raw items(p, s, depth, after, false);
+            if (p.diag.code != OK) { pass -1i64; }
+            left = raw node(p, Expr.Construct, t, callee, last);
         }
-        int64:callee = raw left_hand(p, s, depth + 1i64, after, true);
-        if (p.diag.code != OK) { pass -1i64; }
-        if (p.look.kind != Kind.LParen) { pass raw node(p, Expr.New, t, callee, -1i64); }
-        int64:last = raw items(p, s, depth, after, false);
-        if (p.diag.code != OK) { pass -1i64; }
-        left = raw node(p, Expr.Construct, t, callee, last);
     } else { left = raw primary(p, s, depth, after); }
 
     // Each suffix consumes a tag, argument list or property access.

@@ -327,7 +327,8 @@ func:intervening = Target?(Heap->:h, Dispatch->:code, Chunk->:c, VmRoots->:vm, I
     int64:scope = h.records[h.records.count - 1i64].layout;
     Binding:b = q.bindings[id];
     Layout:site = q.scopes[scope];
-    if (b.kind == BindingKind.Receiver || (!site.under_eval && !(raw crosses_with(q, scope, id)))) { pass NIL; }
+    if (b.kind == BindingKind.Receiver || b.kind == BindingKind.NewTarget
+        || (!site.under_eval && !(raw crosses_with(q, scope, id)))) { pass NIL; }
     Value:ctx = raw current_context(h, q);
     int64:layout = raw context_layout(h, ctx);
     string:w = "";
