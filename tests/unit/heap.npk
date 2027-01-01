@@ -100,7 +100,7 @@ func:push_twice = int32(Heap->:h, Value:v) {
     defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
     if (!(raw try_root(h, v))) { pass 1i32; }
     if (!(raw try_root(h, v))) { fail RootRefusal; }
-    if (h.roots.count != 2i64 || h.cells[0i64].root_count != 2i64) { pass 2i32; }
+    if (h.roots.count != 2i64 || h.cells[0i64].root_count != 2u32) { pass 2i32; }
     pass 0i32;
 };
 
@@ -113,13 +113,13 @@ func:check_roots = int32() never fails {
     Result<int32>:failed = push_twice(@h, v);
     if (!failed.is_error) { pass 197i32; }
     if (failed.err != RootRefusal || h.roots.count != 0i64 || h.roots.cap != 1i64
-        || h.cells[0i64].root_count != 0i64 || h.peak_bytes != (raw minimum_heap_bytes()) + 1i64
+        || h.cells[0i64].root_count != 0u32 || h.peak_bytes != (raw minimum_heap_bytes()) + 1i64
         || raw try_root(@h, v)) { pass 197i32; }
     if (!(raw try_resize_aux(@h, ref, 0i64))) { pass 198i32; }
     Result<int32>:ok = push_twice(@h, v);
     if (ok.is_error) { pass 199i32; }
     if (ok.value != 0i32 || h.roots.count != 0i64 || h.roots.cap != 2i64
-        || h.cells[0i64].root_count != 0i64 || (raw heap_bytes(@h)) != budget) { pass 199i32; }
+        || h.cells[0i64].root_count != 0u32 || (raw heap_bytes(@h)) != budget) { pass 199i32; }
 
     RootScope:outer = raw begin_roots(@h);
     RootScope:empty = raw begin_roots(@h);
@@ -128,13 +128,13 @@ func:check_roots = int32() never fails {
         || h.roots.count != 0i64 || !(raw try_root(@h, v))) { pass 200i32; }
     RootScope:inner = raw begin_roots(@h);
     if (raw end_roots(@h, empty) || !(raw try_root(@h, v)) || raw release_slot(@h, ref)
-        || raw end_roots(@h, outer) || h.roots.count != 2i64 || h.cells[0i64].root_count != 2i64
-        || !(raw end_roots(@h, inner)) || h.cells[0i64].root_count != 1i64
+        || raw end_roots(@h, outer) || h.roots.count != 2i64 || h.cells[0i64].root_count != 2u32
+        || !(raw end_roots(@h, inner)) || h.cells[0i64].root_count != 1u32
         || h.roots.count != 1i64 || raw release_slot(@h, ref)) { pass 201i32; }
     RootScope:pending = raw begin_roots(@h);
     if (!(raw try_root(@h, v)) || raw commit_roots(@h, inner) || raw commit_roots(@h, outer)
         || !(raw commit_roots(@h, pending)) || raw end_roots(@h, pending) || raw commit_roots(@h, pending)
-        || raw commit_roots(@h, outer) || h.roots.count != 2i64 || h.cells[0i64].root_count != 2i64
+        || raw commit_roots(@h, outer) || h.roots.count != 2i64 || h.cells[0i64].root_count != 2u32
         || !(raw end_roots(@h, outer)) || h.roots.count != 0i64 || !(raw release_slot(@h, ref))) { pass 202i32; }
 
     RootScope:fresh = raw begin_roots(@h);
@@ -145,7 +145,7 @@ func:check_roots = int32() never fails {
     if (raw end_roots(@h, outer) || raw try_root(@h, forged)) { pass 203i32; }
     forged.kind = ValueKind.Number;
     if (raw try_root(@h, forged) || raw try_root(@h, v)
-        || h.roots.count != 0i64 || h.cells[0i64].root_count != 0i64
+        || h.roots.count != 0i64 || h.cells[0i64].root_count != 0u32
         || !(raw end_roots(@h, fresh)) || !(raw release_slot(@h, other))) { pass 203i32; }
     pass 0i32;
 };
@@ -179,7 +179,7 @@ func:check_growth = int32() never fails {
     for (int64:i in 0i64...n) {
         HeapHandle:ref = handles[i];
         if ((raw slot_index(@h, ref, kinds[i % kinds.len])) != i || h.cells[i].aux_bytes != i % 16i64
-            || h.roots[i].slot.index != ref.slot.index || h.cells[i].root_count != 1i64
+            || h.roots[i].slot.index != ref.slot.index || h.cells[i].root_count != 1u32
             || raw release_slot(@h, ref)) { pass 206i32; }
     }
     if (!(raw end_roots(@h, scope))) { pass 207i32; }

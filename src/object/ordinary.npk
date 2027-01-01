@@ -12,8 +12,8 @@ use "../heap/collect.npk".*;
 use "../heap/allocate.npk".*;
 use "../heap/utf16.npk".*;
 
-// Built-ins use ordinary storage. A closure, indexed object or
-// saved exception needs its own dispatch, even when its property is absent.
+// Both guest and built-in functions use ordinary property storage.
+// Indexed objects and saved exceptions still have separate dispatch.
 pub func:object_header = ObjectHeader?(Heap->:h, Value:owner) never fails {
     if (owner.kind != ValueKind.Object) { pass NIL; }
     int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
@@ -330,9 +330,10 @@ pub func:array_entry = OwnResult(Heap->:h, Value:owner, Value:key) never fails {
     }
 };
 
-// The explicit links end at null or at an array. On an array miss the
-// VM can continue with the realm's implicit Array and Object prototypes.
-pub func:find_explicit = PropertyLookup(Heap->:h, Value:owner, Value:key, Value->:tail) never fails {
+// A realm lookup also needs to know when the chain reaches a guest
+// function or Function.prototype. Ordinary native lookup follows only
+// the explicit links, including a caller-supplied function prototype.
+pub func:find_explicit = PropertyLookup(Heap->:h, Value:owner, Value:key, bool:realm, Value->:tail) never fails {
     <-tail = MISSING;
     int64:left = h.live;
     while (left > 0i64) decreases left {
@@ -348,7 +349,17 @@ pub func:find_explicit = PropertyLookup(Heap->:h, Value:owner, Value:key, Value-
                 if (entry.status != ValueStatus.Ok || entry.property != NIL) { pass r; }
             }
         }
-        owner = raw prototype_value((raw object_header(h, owner)) ??! Unreachable);
+        ObjectHeader:header = (raw object_header(h, owner)) ??! Unreachable;
+        if (realm) {
+            if ((raw builtin_of(h, owner)) == Builtin.FunctionPrototype) { <-tail = owner; pass r; }
+            pick (header.data) {
+                (ObjectData.Closure(_)) {
+                    if (raw absent_handle(header.prototype)) { <-tail = owner; pass r; }
+                },
+                (*) {}
+            }
+        }
+        owner = raw prototype_value(header);
         if (owner.kind == ValueKind.Null) { pass r; }
         left -= 1i64;
     }
@@ -357,7 +368,7 @@ pub func:find_explicit = PropertyLookup(Heap->:h, Value:owner, Value:key, Value-
 
 pub func:find_property = PropertyLookup(Heap->:h, Value:owner, Value:key) never fails {
     Value:tail = MISSING;
-    pass raw find_explicit(h, owner, key, @tail);
+    pass raw find_explicit(h, owner, key, false, @tail);
 };
 
 pub func:ordinary_has = ValueResult(Heap->:h, Value:owner, Value:key) never fails {

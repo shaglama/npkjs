@@ -82,7 +82,8 @@ def check_exceptions(check, fail):
     fail("try{throw 1}catch(e){function e(){}}", 31, "duplicate binding")
     fail("try{throw 5}catch({x}){}", 19, "unsupported binding pattern", 4, "Unsupported")
     fail("console.log(7);try{throw 2}finally{}", 20, "2", 1, "Uncaught", b"7\n")
-    fail("try{(x=>x)[2]}catch(e){1}", 11, "unsupported property access", 4, "Unsupported")
+    check(["-p", "try{(x=>x)[2]}catch(e){1}"], b"undefined\n")
+    fail("try{missing}catch(e){e.x}", 23, "unsupported property access", 4, "Unsupported")
     fail("function f(){return f()}try{f()}catch(e){1}", 22, "call depth limit exceeded", 6, "LimitError")
     check(["--work-limit", "298", "-p", "try{for(;;){}}catch{console.log(3)}"], code=6,
           error=b"<eval>:1:12: LimitError: work limit exceeded\n")

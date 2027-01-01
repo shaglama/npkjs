@@ -128,7 +128,7 @@ func:lookup = ReadStep(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, Coerci
     int64:attempt = job.attempt;
     // A conversion method can publish the first Array prototype or
     // change its properties. Use the live realm on every attempt.
-    bool:pending = false;
+    PendingMember:pending = PendingMember.None;
     RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
         operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
     if (attempt == 0i64) {
@@ -148,8 +148,8 @@ func:lookup = ReadStep(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, Coerci
     if (ref == NIL) { pass ReadStep.Done(raw allocation_refusal(h)); }
     Value:k = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
     PropertyLookup:found = raw realm_lookup(h, views, b, request.receiver, k, false, @pending);
-    if (pending) {
-        // The default Array.prototype.toString still requires join.
+    if (pending != PendingMember.None) {
+        // The default toString needs array join or function source text.
         drop diagnose(d, UNSUPPORTED, at, "unsupported object conversion");
         pass ReadStep.Done(INVALID_VALUE);
     }
@@ -175,11 +175,6 @@ func:advance = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, List<Coercion>->:jobs,
     Intrinsics->:b, Coercion:job, Value:method, Diagnostic->:d) never fails {
     int64:at = c.instructions[job.site].lo;
     for (int64:i in job.attempt...3i64) {
-        // Native functions can define a hook. Ordinary fallback still
-        // requires Function.prototype.toString and function source text.
-        if (i == 1i64 && raw callable(h, job.request.receiver)) {
-            pass raw diagnose(d, UNSUPPORTED, at, "unsupported object conversion");
-        }
         job.attempt = i;
         if (!job.getter) {
             ReadStep:step = raw lookup(h, c, vm, b, job, d, at);

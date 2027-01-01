@@ -324,6 +324,10 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     status = raw sweep(shard, "let i={length:{valueOf(){return 1}},get 0(){return eval('42')},v:[].entries}.v();"
         + "i.next().value[1]");
     if (status != 0i32) { pass status; }
+    // Retain the original capture across eval, then keep the new
+    // closure alive through the property alone until its last call.
+    status = raw sweep(shard, "let f=(x=>()=>x)(40);f.g=eval('(x=>()=>x)(2)');let n=f.g();delete f.g;f()+n");
+    if (status != 0i32) { pass status; }
     // Suspend String iteration during receiver conversion. Refuse
     // its shared prototype, iterator, code point slice and result.
     // Read done and value explicitly to keep both keys in the pool.

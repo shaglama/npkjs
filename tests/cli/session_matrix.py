@@ -428,6 +428,20 @@ def string_iterator_programs():
         yield [setup, "read()", action + ";0", "[...s].length", "s=0;read()", "read()", "read()"]
 
 
+def function_property_programs():
+    # Only f retains the second closure until the spread. Keep the
+    # original private counter live through deletion and replacement.
+    for expr, key, change, dynamic in product(
+            ("function self(){return ++n}", "()=>++n", "({m(){return ++n}}).m", "eval('()=>++n')"),
+            ("'x'", "0", "1n", "'4294967294'", "'constructor'", "Symbol()", "Symbol.iterator", "'extra'"),
+            ("delete f[k]", "f[k]=()=>2", "f[k]=missing", "f[k]=f", "p[k]=()=>0",
+             "f[k]=eval('()=>9')", "f[k]=0", "f[k]=()=>{throw 7}"), (False, True)):
+        setup = f"let p=Function.prototype,k={key},f=(n=>({expr}))(40);f[k]=(x=>()=>x)(2);0"
+        action = "eval(" + json.dumps(change) + ")" if dynamic else change
+        yield [setup, "f[k]()", "let saved={...f};f()", action + ";0",
+               "f[k]===Function?-1:f[k]()", "saved[k]()", "f()"]
+
+
 def array_child_programs():
     # Publish a shared property after saving a child. Check the parent,
     # the child's own copy and the result after removing any override.
@@ -550,9 +564,9 @@ def main():
              *tag_programs(), *literal_programs(), *method_programs(), *spread_programs(), *array_programs(),
              *array_property_programs(), *array_descriptor_programs(), *array_prototype_programs(),
              *array_child_programs(), *array_child_descriptor_programs(), *array_iterator_programs(),
-             *array_spread_programs(), *string_iterator_programs()]
-    if len(cases) != 12644 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 12,644 distinct sessions")
+             *array_spread_programs(), *string_iterator_programs(), *function_property_programs()]
+    if len(cases) != 13156 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 13,156 distinct sessions")
     oracle = subprocess.run(["node", "-e", REFERENCE], input=json.dumps(cases), text=True,
                             stdout=subprocess.PIPE, check=True, timeout=30)
     expected = json.loads(oracle.stdout)

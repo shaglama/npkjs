@@ -54,13 +54,13 @@ func:read_step = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, strin
             key = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
         }
     }
-    // Until 05.05, guest closures, saved errors and arguments have
+    // Until 05.05, saved errors and arguments have
     // no own next, done or value entries. Preserve the receiver when
     // an inherited getter supplies one of these or @@iterator.
     Value:owner = vm.operands[slot];
     if (owner.kind == ValueKind.Object && (raw indexed_kind(h, owner)) != IndexedKind.Array
         && (raw object_header(h, owner)) == NIL) {
-        Value:proto = is (raw callable(h, owner)) : b.function_prototype : b.object_prototype;
+        Value:proto = b.object_prototype;
         ReadStep:step;
         {
             RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],

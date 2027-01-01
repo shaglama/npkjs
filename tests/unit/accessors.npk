@@ -482,10 +482,31 @@ func:retry = int32(bool:stress, Cost->:cost, int64:refusal, int64:budget) never 
     pass 0i32;
 };
 
+// Both accessor calls must see the closure as receiver. Publish them
+// after the closure exists, then cross a script boundary and collect.
+func:function_members = int32(bool:stress) never fails {
+    Session:s = (raw new_session(262144i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    if (!(raw number(@s, "let f=(n=>()=>++n)(38);f.extra=(n=>()=>n)(2);f()", 39.0f64))) { pass 81i32; }
+    Diagnostic:d = raw no_error();
+    Value:p = s.program.builtins.function_prototype;
+    Value:get = raw execute_script(@s, "get", "(function(){return this()+this.extra()})", @d);
+    if (d.code != OK || !(raw install(@s.program.heap, p, "x", get, true))) { pass 82i32; }
+    Value:set = raw execute_script(@s, "set", "(function(v){this.y=v})", @d);
+    if (d.code != OK || !(raw install(@s.program.heap, p, "x", set, false))
+        || !(raw ready(@s.program)) || !(raw number(@s, "f.x+=1;f.y", 43.0f64))) { pass 83i32; }
+    if (!(raw number(@s, "let o={__proto__:f,extra:()=>1};o.x=41;o.y", 41.0f64))
+        || !(raw number(@s, "delete f.y;delete f.extra;f()", 41.0f64))
+        || !(raw clean(@s))) { pass 84i32; }
+    pass 0i32;
+};
+
 pub func:check_accessors = int32() never fails {
     for (int64:i in 0i64...2i64) {
         bool:stress = i == 1i64;
-        int32:r = raw inherited(stress);
+        int32:r = raw function_members(stress);
+        if (r != 0i32) { pass r; }
+        r = raw inherited(stress);
         if (r != 0i32) { pass r; }
         r = raw methods(stress);
         if (r != 0i32) { pass r; }

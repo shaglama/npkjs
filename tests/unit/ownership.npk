@@ -7,6 +7,8 @@ use "../../src/work.npk".*;
 use "../../src/contracts.npk".*;
 use "../../src/code/chunk.npk".*;
 use "../../src/heap/slots.npk".*;
+use "../../src/object/property.npk".*;
+use "../../src/object/ordinary.npk".*;
 use "../../src/heap/allocate.npk".*;
 use "../../src/heap/collect.npk".*;
 use "../../src/heap/verify.npk".*;
@@ -143,9 +145,15 @@ func:registration = int32(bool:stress) never fails {
     // Emulate a corrupt host export. The missing owner must fail before
     // any attempt to index a body or enter a callee in another script.
     int64:slot = raw slot_index(@p.heap, f.handle, ValueKind.Object);
-    Closure:fn = (raw closure_of(@p.heap, f)) ??! Unreachable;
-    fn.owner = 2i32;
-    p.heap.cells[slot].fields = Fields.Closure(fn);
+    ObjectHeader:header = (raw object_header(@p.heap, f)) ??! Unreachable;
+    ClosureInfo:info;
+    pick (header.data) {
+        (ObjectData.Closure(fn)) { info = fn; },
+        (*) { pass 69i32; }
+    }
+    info.owner = 2i32;
+    header.data = ObjectData.Closure(info);
+    p.heap.cells[slot].fields = Fields.EmptyObject(header);
     p.exported = f;
     discard(raw execute_program(@p, b, "imported", @d));
     if (d.code != INTERNAL || !string_equals(d.message, "missing closure code") || !(raw clean(@p))) { pass 69i32; }

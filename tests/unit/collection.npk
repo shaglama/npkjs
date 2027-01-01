@@ -224,9 +224,9 @@ func:check_verifier = int32() never fails {
     Value:v = raw atom(@h, "a");
     RootScope:scope = raw begin_roots(@h);
     if (!(raw try_root(@h, v)) || !(raw verify_heap(@h))) { pass 253i32; }
-    h.cells[0i64].root_count = 2i64;
+    h.cells[0i64].root_count = 2u32;
     if (raw verify_heap(@h)) { pass 253i32; }
-    h.cells[0i64].root_count = 1i64;
+    h.cells[0i64].root_count = 1u32;
     h.cells[0i64].aux_bytes = 0i64;
     if (raw verify_heap(@h)) { pass 253i32; }
     h.cells[0i64].aux_bytes = 2i64;

@@ -541,6 +541,42 @@ func:check_depth = int32() never fails {
     pass 0i32;
 };
 
+// The closure is also the property owner. Preserve its call target on
+// refusal and across both transitions between empty and populated tables.
+func:check_function = int32() never fails {
+    Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
+    int32:id = raw issue_code(@h);
+    Value:f = (raw allocate_closure(@h, NO_ROOTS, id, 7i64, UNDEFINED)).value;
+    Value:k = raw key(@h, "self");
+    int64:slot = raw slot_index(@h, f.handle, ValueKind.Object);
+    int64:bytes = raw heap_bytes(@h);
+    h.alloc.stress = true;
+    h.alloc.fail_at = h.alloc.requests + 1i64;
+    if ((raw write_own_data(@h, NO_ROOTS, f, k, f)).status != ValueStatus.Limit
+        || (raw heap_bytes(@h)) != bytes || (raw own_count(@h, f)) != 0i64
+        || !(raw callable(@h, f)) || !(raw verify_heap(@h))) { pass 121i32; }
+    h.alloc.fail_at = 0i64;
+    if (!(raw answer(raw write_own_data(@h, NO_ROOTS, f, k, f), true))
+        || (raw own_count(@h, f)) != 1i64 || !(raw verify_heap(@h))
+        || (raw boxed_value(@h, f)).kind != ValueKind.Missing) { pass 122i32; }
+    Closure:fn = (raw closure_of(@h, f)) ??! Unreachable;
+    if (fn.owner != id || fn.body != 7i32 || fn.outer.kind != ValueKind.Undefined
+        || !(raw answer(raw delete_own(@h, NO_ROOTS, f, k), true))
+        || (raw heap_bytes(@h)) != bytes || !(raw callable(@h, f))) { pass 123i32; }
+    ObjectHeader:header = (raw object_header(@h, f)) ??! Unreachable;
+    // The code owner must be issued and the context cannot be a
+    // reference to the function itself, even with a live generation.
+    header.data = ObjectData.Closure(ClosureInfo{ owner: 0i32, body: 7i32,
+        outer: ObjectRef{ slot: NO_HANDLE.slot, generation: NO_HANDLE.generation } });
+    h.cells[slot].fields = Fields.EmptyObject(header);
+    if (raw verify_heap(@h)) { pass 124i32; }
+    header.data = ObjectData.Closure(ClosureInfo{ owner: id, body: 7i32,
+        outer: ObjectRef{ slot: f.handle.slot, generation: f.handle.generation } });
+    h.cells[slot].fields = Fields.EmptyObject(header);
+    if (raw verify_heap(@h)) { pass 125i32; }
+    pass 0i32;
+};
+
 pub func:check_ordinary = int32() never fails {
     int32:status = raw check_frozen();
     if (status != 0i32) { pass status; }
@@ -563,6 +599,8 @@ pub func:check_ordinary = int32() never fails {
     status = raw check_integrity();
     if (status != 0i32) { pass status; }
     status = raw check_cursor();
+    if (status != 0i32) { pass status; }
+    status = raw check_function();
     if (status != 0i32) { pass status; }
     pass raw check_depth();
 };

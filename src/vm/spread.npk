@@ -109,12 +109,10 @@ func:begin_spread = ValueResult(Heap->:h, RootViews:views, Value:target, Value:s
         if (table.kind == ValueKind.Missing) { pass raw value_ok(UNDEFINED); }
         pass raw snapshot_keys(h, views, table, @job.prefix, @job.count);
     }
-    // Guest closures and saved errors currently have no enumerable
-    // properties. Built-in functions already have ordinary tables.
+    // Saved errors currently have no enumerable properties.
     int64:i = raw slot_index(h, source.handle, ValueKind.Object);
     if (i < 0i64) { pass INVALID_VALUE; }
     pick (h.cells[i].fields) {
-        (Fields.Closure(_)) { pass raw value_ok(UNDEFINED); },
         (Fields.Exception(_)) { pass raw value_ok(UNDEFINED); },
         (*) {}
     }
