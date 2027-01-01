@@ -220,10 +220,8 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
                 if (!(raw check_indexed_names(h, a.names, args))) { pass false; }
                 if (a.items.count > 0i64 && a.items[0i64].ordinal == 0u32) { pass false; }
             }
-            if (a.enumerable_length && (!args || a.items.count == 0i64 || a.items[0i64].ordinal != 0u32)) { pass false; }
-            // Arguments indices and their length property are deletable.
-            // The original count still bounds the surviving parameter map.
-            if (args && (a.fixed_length || a.closed || a.custom)) { pass false; }
+            // Only arrays have a virtual length with a separate lock.
+            if (args && a.fixed_length) { pass false; }
             bool:custom = false;
             int64:previous = is (args) : -2i64 : -1i64;
             for (int64:j in 0i64...a.items.count) {
@@ -231,15 +229,21 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
                 int64:index = raw element_index(item);
                 if (index <= previous || !(raw valid_value(h, item.value))) { pass false; }
                 if (!args && index >= a.length) { pass false; }
+                if (item.value.kind == ValueKind.Captured) {
+                    if (a.kind != IndexedKind.MappedArguments || index < 0i64 || index >= a.length
+                        || !item.writable || item.accessor) { pass false; }
+                    int64:cell = raw slot_index(h, item.value.handle, ValueKind.Captured);
+                    pick (h.cells[cell].fields) {
+                        (Fields.Captured(v)) { item.value = v; },
+                        (*) { pass false; }
+                    }
+                }
+                if (!(raw is_guest(item.value))) { pass false; }
                 if (raw custom_element(item)) {
                     custom = true;
                     Property?:p = raw element_property(h, item);
                     if (p == NIL || !(raw valid_property(h, p ??! Unreachable))) { pass false; }
                 }
-                if (item.value.kind == ValueKind.Captured) {
-                    if (a.kind != IndexedKind.MappedArguments || index < 0i64
-                        || index >= a.length) { pass false; }
-                } else if (!(raw is_guest(item.value))) { pass false; }
                 previous = index;
             }
             pass a.custom == custom;

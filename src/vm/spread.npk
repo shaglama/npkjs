@@ -40,23 +40,9 @@ func:copy_indexed = ValueStatus(Heap->:h, RootViews:views, Value:target, Value:s
     int64:count = raw element_count(h, source);
     if (!(raw charge_work(@h.work, count))) { pass ValueStatus.Limit; }
     for (int64:j in 0i64...count) {
-        int64:index;
-        pick (h.cells[i].fields) {
-            (Fields.Indexed(a)) {
-                // The optional length entry is physically first, but
-                // string keys follow the indices in enumeration order.
-                int64:at = j;
-                if (a.items[0i64].ordinal == 0u32) {
-                    at = j + 1i64;
-                    if (at == count) {
-                        if (!a.enumerable_length) { pass ValueStatus.Ok; }
-                        at = 0i64;
-                    }
-                }
-                index = raw element_index(a.items[at]);
-            },
-            (*) { pass ValueStatus.Invalid; }
-        }
+        Element:item = raw enumerated_element(h.cells[i].fields, j);
+        if (!item.enumerable) { continue; }
+        int64:index = raw element_index(item);
         string:name = is (index == LENGTH_KEY) : "length" : int_to_string(index);
         HeapHandle?:ref = raw intern_utf8(h, views, name);
         if (ref == NIL) { pass (raw allocation_refusal(h)).status; }
@@ -70,10 +56,12 @@ func:copy_indexed = ValueStatus(Heap->:h, RootViews:views, Value:target, Value:s
 // An indexed getter can change both the sparse vector and the named
 // table. Capture both before the first read. Keep indices as Numbers
 // until needed so building the snapshot requires only one allocation.
-// The permanent, non-enumerable length can never participate.
-func:snapshot_array = ValueResult(Heap->:h, RootViews:views, Value:source, Spread->:job) never fails {
+// Omit only the permanent Array length. A getter can recreate an
+// arguments length as enumerable or move it into a new name table.
+func:snapshot_indexed = ValueResult(Heap->:h, RootViews:views, Value:source, Spread->:job) never fails {
     int64:n = raw element_count(h, source);
-    int64:count = (raw array_own_count(h, source)) - 1i64;
+    int64:count = raw indexed_own_count(h, source);
+    if ((raw indexed_kind(h, source)) == IndexedKind.Array) { count -= 1i64; }
     if (n <= 0i64 || count < n) { pass INVALID_VALUE; }
     if (count > MAX_LENGTH || !(raw charge_work(@h.work, count))) { pass VALUE_LIMIT; }
     HeapHandle?:ref = raw allocate_slot(h, views, ValueKind.Object, count * #size_of<Value>());
@@ -81,7 +69,7 @@ func:snapshot_array = ValueResult(Heap->:h, RootViews:views, Value:source, Sprea
     int64:i = raw slot_index(h, source.handle, ValueKind.Object);
     List<Value>:keys = raw list_init::<Value>(count);
     for (int64:j in 0i64...n) {
-        int64:index = raw element_index(raw element_at(h.cells[i].fields, j));
+        int64:index = raw element_index(raw enumerated_element(h.cells[i].fields, j));
         drop list_push(@keys, raw number_value(index =>! flt64));
     }
     Value:table = raw indexed_names(h, source);
@@ -100,7 +88,7 @@ func:snapshot_array = ValueResult(Heap->:h, RootViews:views, Value:source, Sprea
 
 func:begin_spread = ValueResult(Heap->:h, RootViews:views, Value:target, Value:source, Spread->:job) never fails {
     if ((raw indexed_kind(h, source)) != IndexedKind.None) {
-        if ((raw indexed_state(h, source)).custom) { pass raw snapshot_array(h, views, source, job); }
+        if ((raw indexed_state(h, source)).custom) { pass raw snapshot_indexed(h, views, source, job); }
         ValueStatus:status = raw copy_indexed(h, views, target, source);
         if (status != ValueStatus.Ok) { pass ValueResult{ status: status, value: UNDEFINED }; }
         // Numeric entries are data-only, so nothing can mutate the key
@@ -176,7 +164,9 @@ pub func:spread_object = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:
             if (key.kind == ValueKind.Number) {
                 RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                     operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-                HeapHandle?:ref = raw intern_utf8(h, views, int_to_string(key.number =>! int64));
+                int64:index = key.number =>! int64;
+                string:name = is (index == LENGTH_KEY) : "length" : int_to_string(index);
+                HeapHandle?:ref = raw intern_utf8(h, views, name);
                 if (ref == NIL) {
                     drop property_error(h, d, at, (raw allocation_refusal(h)).status);
                     pass Access.None;

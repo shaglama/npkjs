@@ -698,6 +698,16 @@ The first new string or Symbol outside the vector goes through [the indexed writ
 
 [Member resolution](../src/vm/elements.npk) checks the object’s own entries before `Object.prototype`. Skip `Array.prototype` even for a hole. Preserve the original receiver through an inherited getter, setter or method. A saved `with` reference to `length` can cross table creation during its right side. Recheck storage at the write. The [collector](../src/heap/slots.npk) follows the table after the sparse entries. The [verifier](../src/heap/verify.npk) rejects duplicate length storage and array indices in that table. Direct use of `callee` and `Symbol.iterator` is pending.
 
+### Arguments descriptors
+
+Follow [arguments `[[DefineOwnProperty]]`](https://262.ecma-international.org/17.0/#sec-arguments-exotic-objects-defineownproperty-p-desc). [`indexed_define_own`](../src/object/array_own.npk) routes converted keys to a sparse entry or the ordered table. Only arrays have a virtual length. Changing an arguments index never grows `length`, and changing `length` never truncates the arguments or changes which parameters can be mapped.
+
+[`indexed_define`](../src/heap/indexed.npk) reads a mapped data property through its cell before validating a change. Merge omitted fields with that live descriptor. For a writable result, keep the cell in the replacement vector. For a read-only result, store the supplied value or the current parameter value in the entry itself. In either case an explicit value must reach the parameter. Keep the old vector and the incoming value rooted separately through the final reservation. Once the replacement is ready, `edit_elements` can write the cell and publish the vector without another allocation or work charge.
+
+An accessor replacement or successful deletion drops the link without writing the cell. Recreating the index or restoring writability never reconnects it. Rejection and resource refusal leave the old link and descriptor intact. [Heap verification](../src/heap/verify.npk) permits a cell only on a writable mapped data entry below the original count. Preventing extensions covers both storage locations and still permits compatible updates.
+
+[`enumerated_element`](../src/heap/indexed.npk) visits the numeric keys in order before the optional sparse `length`. Once `length` moves, the table supplies its position. During [object spread](../src/vm/spread.npk) snapshot even a hidden arguments `length` before invoking any indexed getter. The getter can delete it and recreate it as enumerable in the table. Resolve the current descriptor by key when the copy reaches it. Omit the permanent hidden Array length.
+
 ### Array properties
 
 [Member lookup](../src/vm/elements.npk) handles `length` and [array indices](https://tc39.es/ecma262/multipage/ecmascript-data-types-and-values.html#array-index) directly. The fast path treats Number −0 as index 0. After conversion a BigInt can also yield an index. Keep any other string or Symbol as an ordinary key. The largest index is 4,294,967,294. The next integer names a property that survives truncation.
@@ -750,7 +760,7 @@ An [element](../src/heap/slots.npk) stores the index plus one as a uint32. Zero 
 
 An assignment can only update a writable data value, create a plain property or call a setter. Defining the identical value of a frozen property can succeed even when assigning it fails. Creating an index at or above length requires writable length and raises it to the index plus one. Filling a hole below length still requires extensibility. An accessor call receives the original array and can replace its own descriptor.
 
-For [ArraySetLength](https://tc39.es/ecma262/multipage/ordinary-and-exotic-objects-behaviours.html#sec-arraysetlength) pass the [converted length](#array-length-conversion) to `array_define`. Reject incompatible attributes before changing storage. Locate the new end by binary search. When exceptional entries exist, scan the affected entries backwards to find the highest non-configurable index. Publish the surviving prefix and length together. A blocked shrink sets length to that index plus one, applies any requested `writable: false` and returns false. A work or allocation refusal leaves the original vector, length and attributes intact.
+For [ArraySetLength](https://tc39.es/ecma262/multipage/ordinary-and-exotic-objects-behaviours.html#sec-arraysetlength) pass the [converted length](#array-length-conversion) to `indexed_define`. Reject incompatible attributes before changing storage. Locate the new end by binary search. When exceptional entries exist, scan the affected entries backwards to find the highest non-configurable index. Publish the surviving prefix and length together. A blocked shrink sets length to that index plus one, applies any requested `writable: false` and returns false. A work or allocation refusal leaves the original vector, length and attributes intact.
 
 ### Object literals
 

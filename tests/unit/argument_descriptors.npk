@@ -1,0 +1,247 @@
+mod:argument_descriptors;
+
+use "../../src/contracts.npk".*;
+use "../../src/work.npk".*;
+use "../../src/code/program.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/indexed.npk".*;
+use "../../src/heap/utf16.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/object/array_own.npk".*;
+use "../../src/object/descriptor.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/object/ordinary.npk".*;
+use "../../src/value/numeric_text.npk".*;
+use "../../src/vm/session.npk".*;
+use "../../src/vm/run.npk".*;
+
+func:answer = bool(ValueResult:r, bool:expected) never fails {
+    pass r.status == ValueStatus.Ok && r.value.kind == ValueKind.Boolean && r.value.boolean == expected;
+};
+
+func:live = bool(Heap->:h) never fails {
+    pass !(h.alloc.invalid) && raw verify_heap(h) && raw collect_heap(h, NO_ROOTS) && raw verify_heap(h);
+};
+
+func:number = bool(Session->:s, string:source, flt64:expected) never fails {
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute_script_with_compilation(s, "arguments", source, @d);
+    pass d.code == OK && v.kind == ValueKind.Number && v.number == expected
+        && raw program_ready(@s.program) && raw live(@s.program.heap);
+};
+
+// Defining a value keeps the alias live. A rejected change to
+// configurability must leave the descriptor and the shared cell alone.
+func:aliases = int32(Session->:s) never fails {
+    Diagnostic:d = raw no_error();
+    Value:a = raw execute_script(s, "create",
+        "let read,write;function f(x){read=()=>x;write=v=>x=v;return arguments}let a=f(1);a", @d);
+    Descriptor:desc = EMPTY_DESCRIPTOR;
+    desc.value = raw number_value(40.0f64);
+    desc.configurable = false;
+    if (d.code != OK || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, a, 0i64, desc), true))
+        || !(raw number(s, "read()+2", 42.0f64))) { pass 1i32; }
+    desc.value = raw number_value(0.0f64);
+    desc.configurable = true;
+    if (!(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, a, 0i64, desc), false))
+        || !(raw number(s, "delete a[0]?0:read()+2", 42.0f64))
+        || !(raw number(s, "write(42);a[0]", 42.0f64))) { pass 2i32; }
+    // No value was provided. Snapshot the current parameter, even
+    // when it has changed since the last definition.
+    desc = EMPTY_DESCRIPTOR;
+    desc.writable = false;
+    if (!(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, a, 0i64, desc), true))
+        || !(raw number(s, "write(1);a[0]", 42.0f64))
+        || !(raw number(s, "'use strict';try{a[0]=3;0}catch{read()}", 1.0f64))) { pass 3i32; }
+
+    // Supplying a final value must write the old cell exactly once.
+    Value:b = raw execute_script(s, "final", "let b=f(0);b", @d);
+    desc.value = raw number_value(42.0f64);
+    if (d.code != OK || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, b, 0i64, desc), true))
+        || !(raw number(s, "read()", 42.0f64)) || !(raw number(s, "write(1);b[0]", 42.0f64))) { pass 4i32; }
+    desc = EMPTY_DESCRIPTOR;
+    desc.writable = true;
+    if (!(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, b, 0i64, desc), true))
+        || !(raw number(s, "b[0]=41;b[0]+read()", 42.0f64))) { pass 5i32; }
+
+    Value:c = raw execute_script(s, "duplicate",
+        "function duplicate(x,x){read=()=>x;write=v=>x=v;return arguments}let c=duplicate(0,1);c", @d);
+    desc = raw literal_data(raw number_value(40.0f64));
+    desc.enumerable = false;
+    if (d.code != OK || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, c, 0i64, desc), true))
+        || !(raw number(s, "read()", 1.0f64))
+        || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, c, 1i64, desc), true))
+        || !(raw number(s, "let child={__proto__:c};write(read()+2);child[1]", 42.0f64))
+        || !(raw number(s, "let copy={...c};0 in copy||1 in copy?0:read()", 42.0f64))
+        || !(raw number(s, "delete c[1];c[1]=0;read()", 42.0f64))) { pass 6i32; }
+
+    Value:u = raw execute_script(s, "strict",
+        "function strict(x){'use strict';read=()=>x;return arguments}let u=strict(2);u", @d);
+    if (d.code != OK || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, u, 0i64, desc), true))
+        || !(raw number(s, "u[0]+read()", 42.0f64))) { pass 7i32; }
+    pass 0i32;
+};
+
+// A refusal must preserve both the cell contents and the edge. Keep
+// the incoming object alive even when only its descriptor references it.
+func:retry = int32(Session->:s) never fails {
+    Diagnostic:d = raw no_error();
+    Value:a = raw execute_script(s, "retry", "let r=f(40);r", @d);
+    Descriptor:desc = EMPTY_DESCRIPTOR;
+    desc.value = raw number_value(0.0f64);
+    desc.writable = false;
+    desc.configurable = false;
+    if (d.code != OK) { pass 10i32; }
+    for (int64:attempt in 0i64...3i64) {
+        int64:start = s.program.heap.alloc.requests;
+        if (attempt < 2i64) { s.program.heap.work = raw new_work(attempt); }
+        else { s.program.heap.alloc.fail_at = start + 1i64; }
+        ValueResult:r = raw indexed_define(@s.program.heap, NO_ROOTS, a, 0i64, desc);
+        s.program.heap.alloc.fail_at = 0i64;
+        s.program.heap.work = raw new_work(DEFAULT_WORK_LIMIT);
+        if (r.status != ValueStatus.Limit || s.program.heap.alloc.requests != start + (is (attempt < 2i64) : 0i64 : 1i64)
+            || !(raw live(@s.program.heap)) || (raw indexed_state(@s.program.heap, a)).custom
+            || !(raw number(s, "read()===40&&write(42)===r[0]?(r[0]=40,read()+2):0", 42.0f64))) { pass 11i32; }
+    }
+    desc = EMPTY_DESCRIPTOR;
+    desc.enumerable = false;
+    desc.value = raw execute_script(s, "object", "({n:42})", @d);
+    if (d.code != OK || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, a, 0i64, desc), true))
+        || !(raw live(@s.program.heap)) || !(raw number(s, "r[0]===read()?read().n:0", 42.0f64))) { pass 12i32; }
+    // Fail the private pair, then the sparse replacement. Only the
+    // successful third attempt may disconnect the parameter.
+    for (int64:attempt in 1i64...4i64) {
+        desc = EMPTY_DESCRIPTOR;
+        desc.getter = raw execute_script(s, "getter", "(function(){return this.n})", @d);
+        if (d.code != OK) { pass 13i32; }
+        if (attempt < 3i64) { s.program.heap.alloc.fail_at = s.program.heap.alloc.requests + attempt; }
+        ValueResult:r = raw indexed_define(@s.program.heap, NO_ROOTS, a, 0i64, desc);
+        s.program.heap.alloc.fail_at = 0i64;
+        if (!(raw live(@s.program.heap))) { pass 14i32; }
+        if (attempt < 3i64) {
+            if (r.status != ValueStatus.Limit || !(raw number(s, "write({n:42});r[0].n", 42.0f64))) { pass 15i32; }
+        } else if (!(raw answer(r, true))) { pass 16i32; }
+    }
+    desc = EMPTY_DESCRIPTOR;
+    desc.setter = raw execute_script(s, "setter", "(function(v){this.n=v})", @d);
+    if (d.code != OK || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, a, 0i64, desc), true))
+        || !(raw number(s, "write(1);r[0]=41;r[0]+read()", 42.0f64))
+        || !(raw number(s, "let leaf={__proto__:r};leaf[0]=42;r.n===41?leaf[0]:0", 42.0f64))) { pass 17i32; }
+    pass 0i32;
+};
+
+func:key_at = bool(Heap->:h, Value:a, int64:index, string:name) never fails {
+    ValueResult:r = raw indexed_own_key(h, NO_ROOTS, a, index);
+    if (r.status != ValueStatus.Ok || r.value.kind != ValueKind.String
+        || (raw indexed_get_own(h, a, r.value)).property == NIL) { pass false; }
+    pass raw ascii_matches(h, r.value.handle, 0i64, raw unit_count(h, r.value.handle), name);
+};
+
+// Start with no attached table. A getter can move or recreate a key
+// from the snapshot, delete a later entry and add a previously absent one.
+func:copies = int32(Session->:s) never fails {
+    Diagnostic:d = raw no_error();
+    Value:a = raw execute_script(s, "source", "let src=f(1,2);src", @d);
+    Descriptor:desc = EMPTY_DESCRIPTOR;
+    desc.getter = raw execute_script(s, "get", "(function(){delete this[1];this[2]=0;"
+        + "delete this.length;this.first=1;this.length=2;return eval('this===src?40:0')})", @d);
+    if (d.code != OK || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, a, 0i64, desc), true))
+        || !(raw key_at(@s.program.heap, a, 0i64, "0")) || !(raw key_at(@s.program.heap, a, 2i64, "length"))
+        || !(raw number(s, "let out={...src};1 in out||2 in out||'first' in out?0:out[0]+out.length", 42.0f64))
+        || (raw indexed_own_count(@s.program.heap, a)) != 4i64
+        || !(raw key_at(@s.program.heap, a, 2i64, "first"))
+        || !(raw key_at(@s.program.heap, a, 3i64, "length"))) { pass 20i32; }
+
+    // Accessors on length itself must work before and after the move.
+    Value:b = raw execute_script(s, "length", "let box=f(40),calls=0;box", @d);
+    desc.enumerable = true;
+    desc.getter = raw execute_script(s, "length-get", "(function(){calls++;return this[0]+2})", @d);
+    if (d.code != OK || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, b, LENGTH_KEY, desc), true))
+        || !(raw number(s, "box.length", 42.0f64))
+        || !(raw number(s, "let before={...box};calls===2?before.length:0", 42.0f64))) { pass 21i32; }
+    desc = EMPTY_DESCRIPTOR;
+    desc.setter = raw execute_script(s, "length-set", "(function(v){this[0]=v-2})", @d);
+    if (d.code != OK || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, b, LENGTH_KEY, desc), true))
+        || !(raw number(s, "box.length=41;read()+3", 42.0f64))
+        || !(raw number(s, "box.n=0;box.length=42;let after={...box};calls===3?after.length:0", 42.0f64))
+        || !(raw number(s, "let o={__proto__:box};o.length=4;read()===40?o.length+38:0", 42.0f64))) {
+        pass 22i32;
+    }
+
+    // A custom index can erase an existing table entry or add a new one.
+    Value:c = raw execute_script(s, "throw", "let k=Symbol(),t=f(1);t[k]=2;t.n=1;t", @d);
+    desc = EMPTY_DESCRIPTOR;
+    desc.getter = raw execute_script(s, "mutate", "(function(){delete this[k];this.extra=0;this.n=2;return 40})", @d);
+    if (d.code != OK || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, c, 0i64, desc), true))
+        || !(raw number(s, "let snap={...t};k in snap||'extra' in snap?0:snap[0]+snap.n", 42.0f64))) { pass 23i32; }
+    desc.getter = raw execute_script(s, "thrower", "(function(){throw 42})", @d);
+    desc.enumerable = true;
+    if (d.code != OK || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, c, MAX_LENGTH-1i64, desc), true))
+        || !(raw number(s, "let seen=0;try{({...t,x:seen++})}catch(e){t.length===1?e+seen:0}", 42.0f64))) {
+        pass 24i32;
+    }
+    pass 0i32;
+};
+
+func:closed = int32(Session->:s) never fails {
+    Diagnostic:d = raw no_error();
+    Value:a = raw execute_script(s, "seal", "let sealed=f(1);sealed", @d);
+    Descriptor:desc = EMPTY_DESCRIPTOR;
+    desc.writable = false;
+    desc.value = raw number_value(-2.0f64);
+    if (d.code != OK || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, a, LENGTH_KEY, desc), true))
+        || !(raw answer(raw indexed_prevent_extensions(@s.program.heap, NO_ROOTS, a), true))
+        || !(raw number(s, "with(sealed){length=0}sealed.length", -2.0f64))
+        || !(raw number(s, "with(sealed){try{(function(){'use strict';length=1})();0}catch{42}}", 42.0f64))
+        || !(raw number(s, "sealed[0]=42;sealed[5]=0;sealed.n=0;5 in sealed||'n' in sealed?0:read()", 42.0f64))
+        || !(raw number(s, "delete sealed.length;sealed.length=2;'length' in sealed?0:42", 42.0f64))) { pass 30i32; }
+    desc = EMPTY_DESCRIPTOR;
+    desc.value = raw number_value(40.0f64);
+    if (!(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, a, 0i64, desc), true))
+        || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, a, 1i64, desc), false))
+        || !(raw number(s, "delete sealed[0];sealed[0]=0;0 in sealed?0:read()+2", 42.0f64))) { pass 31i32; }
+    pass 0i32;
+};
+
+// Native definitions can create a name table before a script's
+// first property access. A later length definition must use that table.
+func:promoted = int32(Session->:s) never fails {
+    Diagnostic:d = raw no_error();
+    Value:a = raw execute_script(s, "bare", "let bare=(function(){'use strict';return arguments})(1);bare", @d);
+    HeapHandle:ref = (raw intern_utf8(@s.program.heap, NO_ROOTS, "n")) ??! Unreachable;
+    Value:key = (raw reference_value(ValueKind.String, ref)) ??! Unreachable;
+    Descriptor:desc = raw literal_data(raw number_value(40.0f64));
+    if (d.code != OK || !(raw answer(raw indexed_define_own(@s.program.heap, NO_ROOTS, a, JS_NULL, key, desc), true))
+        || !(raw answer(raw indexed_prevent_extensions(@s.program.heap, NO_ROOTS, a), true))) { pass 32i32; }
+    ValueResult:length = raw length_key(@s.program.heap, NO_ROOTS);
+    desc = EMPTY_DESCRIPTOR;
+    desc.value = raw number_value(2.0f64);
+    if (length.status != ValueStatus.Ok
+        || !(raw answer(raw indexed_define_own(@s.program.heap, NO_ROOTS, a, JS_NULL, length.value, desc), true))
+        || !(raw live(@s.program.heap)) || !(raw number(s, "bare.length+bare.n", 42.0f64))) { pass 33i32; }
+    if (!(raw number(s, "delete bare.length;bare.length=0;bare.x=1;'length' in bare||'x' in bare?0:42", 42.0f64))) {
+        pass 34i32;
+    }
+    pass 0i32;
+};
+
+pub func:check_argument_descriptors = int32() never fails {
+    for (int64:mode in 0i64...2i64) {
+        Session:s = (raw new_session(262144i64)) ??! Unreachable;
+        s.program.heap.alloc.stress = mode != 0i64;
+        int32:status = raw promoted(@s);
+        if (status != 0i32) { pass status; }
+        status = raw aliases(@s);
+        if (status != 0i32) { pass status; }
+        status = raw retry(@s);
+        if (status != 0i32) { pass status; }
+        status = raw copies(@s);
+        if (status != 0i32) { pass status; }
+        status = raw closed(@s);
+        if (status != 0i32) { pass status; }
+        if (!(raw close_session(@s)) || !(raw live(@s.program.heap)) || s.program.heap.live != 0i64
+            || s.program.heap.aux_bytes != 0i64) { pass 99i32; }
+    }
+    pass 0i32;
+};

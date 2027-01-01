@@ -12,27 +12,34 @@ use "../value/value.npk".*;
 use "../value/numeric_text.npk".*;
 use "../value/symbol.npk".*;
 
-pub func:array_own_count = int64(Heap->:h, Value:owner) never fails {
-    if ((raw indexed_kind(h, owner)) != IndexedKind.Array) { pass -1i64; }
-    int64:n = (raw element_count(h, owner)) + 1i64;
+pub func:indexed_own_count = int64(Heap->:h, Value:owner) never fails {
+    IndexedKind:kind = raw indexed_kind(h, owner);
+    if (kind == IndexedKind.None) { pass -1i64; }
+    int64:n = raw element_count(h, owner);
+    if (kind == IndexedKind.Array) { n += 1i64; }
     Value:table = raw indexed_names(h, owner);
     if (table.kind == ValueKind.Object) { n += raw own_count(h, table); }
     pass n;
 };
 
-// Indices are sparse. The permanent length precedes all user strings
-// and Symbols, whose relative order belongs to the ordinary table.
-pub func:array_own_key = ValueResult(Heap->:h, RootViews:views, Value:owner, int64:at) never fails {
-    if ((raw indexed_kind(h, owner)) != IndexedKind.Array) { pass INVALID_VALUE; }
-    if (at < 0i64 || at >= (raw array_own_count(h, owner))) { pass raw value_ok(MISSING); }
+// Only arrays have a permanent virtual length. An arguments length
+// can be absent, in the sparse vector or in the ordered name table.
+pub func:indexed_own_key = ValueResult(Heap->:h, RootViews:views, Value:owner, int64:at) never fails {
+    int64:count = raw indexed_own_count(h, owner);
+    if (count < 0i64) { pass INVALID_VALUE; }
+    if (at < 0i64 || at >= count) { pass raw value_ok(MISSING); }
     int64:n = raw element_count(h, owner);
-    if (at > n) { pass raw own_key(h, views, raw indexed_names(h, owner), at - n - 1i64); }
-    string:name = "length";
-    if (at < n) {
-        int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
-        name = int_to_string(raw element_index(raw element_at(h.cells[i].fields, at)));
+    if (at >= n) {
+        if ((raw indexed_kind(h, owner)) == IndexedKind.Array) {
+            if (at == n) { pass raw length_key(h, views); }
+            at -= 1i64;
+        }
+        pass raw own_key(h, views, raw indexed_names(h, owner), at - n);
     }
-    HeapHandle?:ref = raw intern_utf8(h, views, name);
+    int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
+    int64:index = raw element_index(raw enumerated_element(h.cells[i].fields, at));
+    if (index == LENGTH_KEY) { pass raw length_key(h, views); }
+    HeapHandle?:ref = raw intern_utf8(h, views, int_to_string(index));
     if (ref == NIL) { pass raw allocation_refusal(h); }
     pass raw value_ok((raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable);
 };
@@ -52,7 +59,7 @@ func:apply_indexed = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:p
     int64?:index = raw array_slot_key(h, key);
     if (index != NIL && !((index ??! Unreachable) == LENGTH_KEY && raw table_length(h, owner))) {
         if (assignment) { pass raw indexed_set(h, views, owner, index ??! Unreachable, d.value); }
-        pass raw array_define(h, views, owner, index ??! Unreachable, d);
+        pass raw indexed_define(h, views, owner, index ??! Unreachable, d);
     }
     Value:table = raw indexed_names(h, owner);
     if (!(raw indexed_state(h, owner)).extensible) {
@@ -96,7 +103,7 @@ func:apply_indexed = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:p
     pass r;
 };
 
-pub func:array_define_own = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:proto, Value:key,
+pub func:indexed_define_own = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:proto, Value:key,
     Descriptor:d) never fails {
     pass raw apply_indexed(h, views, owner, proto, key, d, false);
 };

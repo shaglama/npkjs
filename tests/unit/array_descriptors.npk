@@ -41,7 +41,7 @@ func:name = Value(Heap->:h, string:w) never fails {
 func:shrink = int32(Heap->:h, Value:a) never fails {
     Descriptor:protect = EMPTY_DESCRIPTOR;
     protect.configurable = false;
-    if (!(raw answer(raw array_define(h, NO_ROOTS, a, 1i64, protect), true))
+    if (!(raw answer(raw indexed_define(h, NO_ROOTS, a, 1i64, protect), true))
         || !(raw answer(raw indexed_delete(h, NO_ROOTS, a, 1i64), false))) { pass 1i32; }
     Descriptor:cut = EMPTY_DESCRIPTOR;
     cut.value = raw number_value(0.0f64);
@@ -53,7 +53,7 @@ func:shrink = int32(Heap->:h, Value:a) never fails {
     for (int64:budget in 0i64...6i64) {
         h.work = raw new_work(budget);
         if (budget == 5i64) { h.alloc.fail_at = h.alloc.requests + 1i64; }
-        ValueResult:r = raw array_define(h, NO_ROOTS, a, LENGTH_KEY, cut);
+        ValueResult:r = raw indexed_define(h, NO_ROOTS, a, LENGTH_KEY, cut);
         h.alloc.fail_at = 0i64;
         if (r.status != ValueStatus.Limit) { pass 30i32 + (budget =>! int32); }
         if ((raw array_length(h, a)) != 4i64 || !(raw indexed_state(h, a)).writable
@@ -61,21 +61,21 @@ func:shrink = int32(Heap->:h, Value:a) never fails {
         if (!(raw live(h))) { pass 26i32; }
     }
     h.work = raw new_work(DEFAULT_WORK_LIMIT);
-    if (!(raw answer(raw array_define(h, NO_ROOTS, a, LENGTH_KEY, cut), false))
+    if (!(raw answer(raw indexed_define(h, NO_ROOTS, a, LENGTH_KEY, cut), false))
         || (raw array_length(h, a)) != 2i64 || (raw element_count(h, a)) != 2i64
         || (raw indexed_get(h, a, 1i64)).number != 1.0f64 || (raw indexed_state(h, a)).writable
         || !(raw answer(raw indexed_set(h, NO_ROOTS, a, 2i64, a), false))
         || !(raw live(h))) { pass 3i32; }
     cut.value = raw number_value(2.0f64);
-    if (!(raw answer(raw array_define(h, NO_ROOTS, a, LENGTH_KEY, cut), true))
+    if (!(raw answer(raw indexed_define(h, NO_ROOTS, a, LENGTH_KEY, cut), true))
         || !(raw answer(raw indexed_set(h, NO_ROOTS, a, LENGTH_KEY, cut.value), false))) { pass 4i32; }
     cut.value = raw number_value(0.5f64);
-    if ((raw array_define(h, NO_ROOTS, a, LENGTH_KEY, cut)).status != ValueStatus.RangeError) { pass 5i32; }
+    if ((raw indexed_define(h, NO_ROOTS, a, LENGTH_KEY, cut)).status != ValueStatus.RangeError) { pass 5i32; }
     pass 0i32;
 };
 
 func:attributes = int32(Heap->:h, Value:a, Value:proto) never fails {
-    if ((raw indexed_property(h, a, 1i64)) != NIL || (raw array_own_count(h, a)) != 2i64) { pass 6i32; }
+    if ((raw indexed_property(h, a, 1i64)) != NIL || (raw indexed_own_count(h, a)) != 2i64) { pass 6i32; }
     Descriptor:first = raw describe_property((raw indexed_property(h, a, 0i64)) ??! Unreachable);
     Descriptor:length = raw describe_property((raw indexed_property(h, a, LENGTH_KEY)) ??! Unreachable);
     if (!(first.enumerable ?? false) || !(first.configurable ?? false) || !(first.writable ?? false)
@@ -83,32 +83,32 @@ func:attributes = int32(Heap->:h, Value:a, Value:proto) never fails {
         || length.value.number != 2.0f64) { pass 7i32; }
     Descriptor:d = EMPTY_DESCRIPTOR;
     d.enumerable = true;
-    if (!(raw answer(raw array_define(h, NO_ROOTS, a, LENGTH_KEY, d), false))) { pass 8i32; }
+    if (!(raw answer(raw indexed_define(h, NO_ROOTS, a, LENGTH_KEY, d), false))) { pass 8i32; }
     d = EMPTY_DESCRIPTOR;
     d.writable = false;
-    if (!(raw answer(raw array_define_own(h, NO_ROOTS, a, proto, raw name(h, "length"), d), true))
+    if (!(raw answer(raw indexed_define_own(h, NO_ROOTS, a, proto, raw name(h, "length"), d), true))
         || !(raw answer(raw indexed_set(h, NO_ROOTS, a, 1i64, raw number_value(2.0f64)), true))
-        || !(raw answer(raw array_define(h, NO_ROOTS, a, 2i64, d), false))) { pass 9i32; }
+        || !(raw answer(raw indexed_define(h, NO_ROOTS, a, 2i64, d), false))) { pass 9i32; }
     d.enumerable = false;
     d.configurable = false;
-    if (!(raw answer(raw array_define(h, NO_ROOTS, a, 1i64, d), true))) { pass 10i32; }
+    if (!(raw answer(raw indexed_define(h, NO_ROOTS, a, 1i64, d), true))) { pass 10i32; }
     d.value = raw number_value(2.0f64);
     int64:n = h.alloc.requests;
-    if (!(raw answer(raw array_define(h, NO_ROOTS, a, 1i64, d), true))
+    if (!(raw answer(raw indexed_define(h, NO_ROOTS, a, 1i64, d), true))
         || !(raw answer(raw indexed_set(h, NO_ROOTS, a, 1i64, d.value), false))
         || h.alloc.requests != n) { pass 11i32; }
     d.value = raw number_value(3.0f64);
-    if (!(raw answer(raw array_define(h, NO_ROOTS, a, 1i64, d), false))) { pass 12i32; }
+    if (!(raw answer(raw indexed_define(h, NO_ROOTS, a, 1i64, d), false))) { pass 12i32; }
     d = raw literal_data(raw number_value(42.0f64));
-    if (!(raw answer(raw array_define_own(h, NO_ROOTS, a, proto, raw name(h, "4294967295"), d), true))
+    if (!(raw answer(raw indexed_define_own(h, NO_ROOTS, a, proto, raw name(h, "4294967295"), d), true))
         || (raw array_length(h, a)) != 2i64) { pass 13i32; }
     ValueResult:symbol = raw well_known_symbol(h, NO_ROOTS, WellKnown.Iterator);
-    if (symbol.status != ValueStatus.Ok || !(raw answer(raw array_define_own(h, NO_ROOTS, a, proto, symbol.value, d), true))
-        || !(raw answer(raw array_define_own(h, NO_ROOTS, a, proto, raw name(h, "01"), d), true))) { pass 14i32; }
+    if (symbol.status != ValueStatus.Ok || !(raw answer(raw indexed_define_own(h, NO_ROOTS, a, proto, symbol.value, d), true))
+        || !(raw answer(raw indexed_define_own(h, NO_ROOTS, a, proto, raw name(h, "01"), d), true))) { pass 14i32; }
     string[5]:keys = ["0", "1", "length", "4294967295", "01"];
-    if ((raw array_own_count(h, a)) != 6i64) { pass 15i32; }
+    if ((raw indexed_own_count(h, a)) != 6i64) { pass 15i32; }
     for (int64:j in 0i64...6i64) {
-        ValueResult:k = raw array_own_key(h, NO_ROOTS, a, j);
+        ValueResult:k = raw indexed_own_key(h, NO_ROOTS, a, j);
         if (k.status != ValueStatus.Ok || (raw indexed_get_own(h, a, k.value)).property == NIL) { pass 16i32; }
         if (j < keys.len) {
             if (!(raw ascii_matches(h, k.value.handle, 0i64, raw unit_count(h, k.value.handle), keys[j]))) { pass 17i32; }
@@ -126,9 +126,9 @@ func:native_owner = bool(Heap->:h, Value:proto) never fails {
     ValueResult:a = raw rest_array(h, NO_ROOTS, items[0i64...0i64]);
     if (a.status != ValueStatus.Ok) { pass false; }
     Descriptor:d = raw literal_data(raw number_value(40.0f64));
-    if (!(raw answer(raw array_define_own(h, NO_ROOTS, a.value, proto, key.value, d), true))) { pass false; }
+    if (!(raw answer(raw indexed_define_own(h, NO_ROOTS, a.value, proto, key.value, d), true))) { pass false; }
     d.value = raw number_value(42.0f64);
-    if (!(raw answer(raw array_define_own(h, NO_ROOTS, a.value, proto, key.value, d), true))) { pass false; }
+    if (!(raw answer(raw indexed_define_own(h, NO_ROOTS, a.value, proto, key.value, d), true))) { pass false; }
     Definition:r = raw indexed_get_own(h, a.value, key.value);
     pass r.status == ValueStatus.Ok && r.property != NIL
         && (raw describe_property(r.property ??! Unreachable)).value.number == 42.0f64 && raw live(h);
@@ -147,7 +147,7 @@ func:basic = int32(Session->:s) never fails {
     Value:cut = raw execute_script(s, "partial", "let cut=[40,1,2,3];cut", @d);
     Descriptor:lock = EMPTY_DESCRIPTOR;
     lock.configurable = false;
-    if (d.code != OK || !(raw answer(raw array_define(@s.program.heap, NO_ROOTS, cut, 1i64, lock), true))
+    if (d.code != OK || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, cut, 1i64, lock), true))
         || !(raw number(s, "cut.length=0;2 in cut||3 in cut?0:cut.length+cut[0]", 42.0f64))
         || !(raw number(s, "'use strict';cut[3]=1;try{cut.length=0;0}catch{3 in cut?0:cut[0]+cut.length}", 42.0f64))
         || !(raw number(s, "let hits=0;cut.length={valueOf(){hits++;cut[2]=1;return 0}};"
@@ -162,11 +162,11 @@ func:basic = int32(Session->:s) never fails {
         || !(raw number(s, "'use strict';try{b[1]++;0}catch{42}", 42.0f64))
         || !(raw number(s, "let copy={...b};1 in copy||'length' in copy?0:copy[Symbol.iterator]", 42.0f64))) { pass 22i32; }
     Value:c = raw execute_script(s, "closed", "let c=[40];c", @d);
-    if (d.code != OK || !(raw answer(raw array_prevent_extensions(@s.program.heap, NO_ROOTS, c), true))
+    if (d.code != OK || !(raw answer(raw indexed_prevent_extensions(@s.program.heap, NO_ROOTS, c), true))
         || !(raw number(s, "c[0]=42;c[1]=2;c.x=1;1 in c||'x' in c?0:c[0]", 42.0f64))
         || !(raw number(s, "c.length=3;c[2]=1;2 in c?0:c.length", 3.0f64))
         || !(raw number(s, "'use strict';try{c.y=1;0}catch{42}", 42.0f64))
-        || !(raw answer(raw array_prevent_extensions(@s.program.heap, NO_ROOTS, b), true))
+        || !(raw answer(raw indexed_prevent_extensions(@s.program.heap, NO_ROOTS, b), true))
         || !(raw number(s, "b['01']=40;delete b[4294967295];b[4294967295]=1;b.z=2;"
             + "4294967295 in b||'z' in b?0:b['01']+b[1]", 42.0f64))) { pass 23i32; }
     pass 0i32;
@@ -184,7 +184,7 @@ func:accessors = int32(Session->:s) never fails {
         Descriptor:desc = EMPTY_DESCRIPTOR;
         desc.getter = getter;
         if (attempt < 3i64) { s.program.heap.alloc.fail_at = s.program.heap.alloc.requests + attempt; }
-        ValueResult:r = raw array_define(@s.program.heap, NO_ROOTS, a, 1i64, desc);
+        ValueResult:r = raw indexed_define(@s.program.heap, NO_ROOTS, a, 1i64, desc);
         s.program.heap.alloc.fail_at = 0i64;
         if (attempt < 3i64) {
             if (r.status != ValueStatus.Limit || (raw indexed_get(@s.program.heap, a, 1i64)).number != 7.0f64
@@ -197,15 +197,15 @@ func:accessors = int32(Session->:s) never fails {
         || !(raw number(s, "let pc={...pair};pc[1]", 42.0f64))) { pass 45i32; }
     Descriptor:change = EMPTY_DESCRIPTOR;
     change.setter = raw execute_script(s, "setter", "(function(v){this[0]=v})", @d);
-    if (d.code != OK || !(raw answer(raw array_define(@s.program.heap, NO_ROOTS, a, 1i64, change), true))
+    if (d.code != OK || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, a, 1i64, change), true))
         || !(raw live(@s.program.heap)) || !(raw number(s, "pair[1]+=1;pair[0]", 43.0f64))
         || !(raw number(s, "pair[1]++", 45.0f64)) || !(raw number(s, "pair[0]", 46.0f64))) { pass 46i32; }
     change = EMPTY_DESCRIPTOR;
     change.getter = raw execute_script(s, "method", "(function(){return function(){return this[0]-4}})", @d);
-    if (d.code != OK || !(raw answer(raw array_define(@s.program.heap, NO_ROOTS, a, 1i64, change), true))
+    if (d.code != OK || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, a, 1i64, change), true))
         || !(raw number(s, "pair[1]()", 42.0f64))) { pass 53i32; }
     change = raw literal_data(raw number_value(42.0f64));
-    if (!(raw answer(raw array_define(@s.program.heap, NO_ROOTS, a, 1i64, change), true))
+    if (!(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, a, 1i64, change), true))
         || (raw indexed_state(@s.program.heap, a)).custom || !(raw number(s, "pair[1]", 42.0f64))) { pass 47i32; }
 
     Value:hole = raw execute_script(s, "hole", "let hole=[40];hole", @d);
@@ -213,11 +213,11 @@ func:accessors = int32(Session->:s) never fails {
     change = EMPTY_DESCRIPTOR;
     change.getter = raw execute_script(s, "read", "(function(){return this[0]})", @d);
     change.enumerable = true;
-    if (d.code != OK || !(raw answer(raw array_define(@s.program.heap, NO_ROOTS, hole, 1i64, change), true))
-        || !(raw answer(raw array_define(@s.program.heap, NO_ROOTS, hole, 1i64, change), true))
+    if (d.code != OK || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, hole, 1i64, change), true))
+        || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, hole, 1i64, change), true))
         || !(raw number(s, "let clone={...hole};clone[1]+hole.length", 42.0f64))) { pass 51i32; }
     change.getter = UNDEFINED;
-    if (!(raw answer(raw array_define(@s.program.heap, NO_ROOTS, hole, 1i64, change), false))) { pass 52i32; }
+    if (!(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, hole, 1i64, change), false))) { pass 52i32; }
 
     // A getter can erase its last reference, delete later keys, change a
     // surviving value and add new keys while its snapshot remains live.
@@ -228,11 +228,11 @@ func:accessors = int32(Session->:s) never fails {
     change.enumerable = true;
     change.getter = raw execute_script(s, "erase", "(function(){delete this[1];delete this[2];delete this.x;"
         + "this.y=2;delete this[k];this[3]=0;this.newKey=1;return eval('this[0]')})", @d);
-    if (d.code != OK || !(raw answer(raw array_define(@s.program.heap, NO_ROOTS, source, 1i64, change), true))
+    if (d.code != OK || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, source, 1i64, change), true))
         || !(raw live(@s.program.heap)) || !(raw number(s, "let snap={...src};2 in snap||3 in snap||'x' in snap"
             + "||k in snap||'newKey' in snap||1 in src?0:snap[1]+snap.y", 42.0f64))) { pass 48i32; }
     change.getter = raw execute_script(s, "throw", "(function(){throw this[0]+2})", @d);
-    if (d.code != OK || !(raw answer(raw array_define(@s.program.heap, NO_ROOTS, source, MAX_LENGTH-1i64, change), true))
+    if (d.code != OK || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, source, MAX_LENGTH-1i64, change), true))
         || !(raw number(s, "let seen=0;try{({...src,z:seen++})}catch(e){e+seen}", 42.0f64))
         || !(raw number(s, "delete src[4294967294];src.length", 4294967295.0f64))) { pass 49i32; }
     pass 0i32;
@@ -248,22 +248,22 @@ func:inherited = int32(Session->:s) never fails {
     if (d.code != OK) { pass 61i32; }
     Descriptor:desc = EMPTY_DESCRIPTOR;
     desc.writable = false;
-    if (!(raw answer(raw array_define(@s.program.heap, NO_ROOTS, child, LENGTH_KEY, desc), true))
-        || !(raw answer(raw array_prevent_extensions(@s.program.heap, NO_ROOTS, child), true))) { pass 62i32; }
+    if (!(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, child, LENGTH_KEY, desc), true))
+        || !(raw answer(raw indexed_prevent_extensions(@s.program.heap, NO_ROOTS, child), true))) { pass 62i32; }
     desc = EMPTY_DESCRIPTOR;
     desc.configurable = true;
     desc.getter = raw execute_script(s, "get", "(function(){return this.x+this[0]})", @d);
-    if (d.code != OK || !(raw answer(raw array_define(@s.program.heap, NO_ROOTS, proto, 9i64, desc), true))
+    if (d.code != OK || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, proto, 9i64, desc), true))
         || !(raw number(s, "9 in child?child[9]:0", 42.0f64))
         || !(raw number(s, "'use strict';try{child[9]=7;0}catch{42}", 42.0f64))) { pass 63i32; }
     desc = EMPTY_DESCRIPTOR;
     desc.setter = raw execute_script(s, "set", "(function(v){delete parent[9];this.x=eval('v')})", @d);
-    if (d.code != OK || !(raw answer(raw array_define(@s.program.heap, NO_ROOTS, proto, 9i64, desc), true))
+    if (d.code != OK || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, proto, 9i64, desc), true))
         || !(raw live(@s.program.heap))
         || !(raw number(s, "'use strict';child[9]+=1;9 in child?0:child.x-child.length", 42.0f64))) { pass 64i32; }
     desc = EMPTY_DESCRIPTOR;
     desc.value = raw number_value(42.0f64);
-    if (!(raw answer(raw array_define(@s.program.heap, NO_ROOTS, proto, 8i64, desc), true))
+    if (!(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, proto, 8i64, desc), true))
         || !(raw number(s, "let fresh=[];fresh[8]=0;fresh.length+fresh[8]", 42.0f64))
         || !(raw number(s, "'use strict';try{fresh[8]=0;0}catch{42}", 42.0f64))) { pass 65i32; }
     // Installing a named getter uses the same receiver and can reenter
@@ -272,7 +272,7 @@ func:inherited = int32(Session->:s) never fails {
     if (key.status != ValueStatus.Ok) { pass 66i32; }
     desc = EMPTY_DESCRIPTOR;
     desc.getter = raw execute_script(s, "tag", "(function(){return this.x===43?'Child':'Parent'})", @d);
-    if (d.code != OK || !(raw answer(raw array_define_own(@s.program.heap, NO_ROOTS, proto,
+    if (d.code != OK || !(raw answer(raw indexed_define_own(@s.program.heap, NO_ROOTS, proto,
             s.program.builtins.object_prototype, key.value, desc), true))
         || !(raw number(s, "parent.tag=Object.prototype.toString;child.tag()==='[object Child]'?42:0", 42.0f64))) {
         pass 67i32;
@@ -289,16 +289,16 @@ func:ordinary_child = int32(Session->:s) never fails {
     Descriptor:desc = EMPTY_DESCRIPTOR;
     desc.configurable = true;
     desc.getter = raw execute_script(s, "getter", "(function(){return eval('this[0]+this.x')})", @d);
-    if (d.code != OK || !(raw answer(raw array_define(@s.program.heap, NO_ROOTS, p, 2i64, desc), true))
+    if (d.code != OK || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, p, 2i64, desc), true))
         || !(raw number(s, "2 in leaf?leaf[2]:0", 42.0f64))) { pass 71i32; }
     desc = EMPTY_DESCRIPTOR;
     desc.setter = raw execute_script(s, "setter", "(function(v){delete base[2];this.x=eval('v')})", @d);
-    if (d.code != OK || !(raw answer(raw array_define(@s.program.heap, NO_ROOTS, p, 2i64, desc), true))
+    if (d.code != OK || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, p, 2i64, desc), true))
         || !(raw number(s, "leaf[2]+=1;2 in leaf||'x' in base?0:leaf.x-1", 42.0f64))) { pass 72i32; }
     desc = EMPTY_DESCRIPTOR;
     desc.writable = false;
-    if (!(raw answer(raw array_define(@s.program.heap, NO_ROOTS, p, 0i64, desc), true))
-        || !(raw answer(raw array_define(@s.program.heap, NO_ROOTS, p, LENGTH_KEY, desc), true))
+    if (!(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, p, 0i64, desc), true))
+        || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, p, LENGTH_KEY, desc), true))
         || !(raw number(s, "leaf[0]=9;leaf.length=0;leaf[0]+leaf.length-1", 42.0f64))
         || !(raw number(s, "'use strict';try{leaf[0]=42;0}catch{42}", 42.0f64))
         || !(raw number(s, "'use strict';try{leaf.length=1;0}catch{42}", 42.0f64))) { pass 73i32; }
@@ -306,7 +306,7 @@ func:ordinary_child = int32(Session->:s) never fails {
     desc.getter = raw execute_script(s, "tag", "(function(){throw this.x})", @d);
     if (d.code != OK) { pass 74i32; }
     ValueResult:key = raw well_known_symbol(@s.program.heap, NO_ROOTS, WellKnown.ToStringTag);
-    if (key.status != ValueStatus.Ok || !(raw answer(raw array_define_own(@s.program.heap, NO_ROOTS, p,
+    if (key.status != ValueStatus.Ok || !(raw answer(raw indexed_define_own(@s.program.heap, NO_ROOTS, p,
             s.program.builtins.object_prototype, key.value, desc), true))
         || !(raw number(s, "Array.isArray(base)&&!Array.isArray(leaf)?42:0", 42.0f64))
         || !(raw number(s, "leaf.t=Object.prototype.toString;try{leaf.t()}catch(e){e-1}", 42.0f64))) { pass 75i32; }
@@ -325,7 +325,7 @@ func:iterator_edges = int32(Session->:s) never fails {
     Descriptor:desc = EMPTY_DESCRIPTOR;
     desc.configurable = true;
     desc.getter = raw execute_script(s, "getter", "(function(){this.length=2;return eval('this[0]+2')})", @d);
-    if (d.code != OK || !(raw answer(raw array_define(@s.program.heap, NO_ROOTS, proto, 1i64, desc), true))
+    if (d.code != OK || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, proto, 1i64, desc), true))
         || !(raw number(s, "delete it.note;it.next().value", 42.0f64))
         || (raw array_length(@s.program.heap, a)) != 2i64) { pass 77i32; }
     if (!(raw answer(raw indexed_delete(@s.program.heap, NO_ROOTS, proto, 1i64), true))

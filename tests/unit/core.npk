@@ -52,6 +52,7 @@ use "./deletions.npk".*;
 use "./chains.npk".*;
 use "./literals.npk".*;
 use "./array_descriptors.npk".*;
+use "./argument_descriptors.npk".*;
 use "../limits/budgets.npk".*;
 use "../../src/syntax/tokens.npk".*;
 use "../../src/syntax/scan.npk".*;
@@ -76,6 +77,8 @@ func:check_objects = int32() never fails {
     if (presence_status != 0i32) { pass raw report(presence_status, "property presence fixture failed"); }
     int32:deletion_status = raw check_deletions();
     if (deletion_status != 0i32) { pass raw report(deletion_status, "name deletion fixture failed"); }
+    int32:args_status = raw check_argument_descriptors();
+    if (args_status != 0i32) { pass raw report(args_status, "arguments descriptor fixture failed"); }
     int32:array_status = raw check_array_descriptors();
     if (array_status != 0i32) { pass raw report(array_status, "array descriptor fixture failed"); }
     int32:literal_status = raw check_literals();

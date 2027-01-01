@@ -30,7 +30,7 @@ pub func:publish_array = NIL(Heap->:h, Value:owner, int64:length, move List<Elem
     int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
     if (i < 0i64 || h.cells[i].aux_bytes != items.cap * #size_of<Element>()) { !!! Unreachable; }
     h.cells[i].fields = Fields.Indexed(Elements{ kind: IndexedKind.Array,
-        enumerable_length: false, fixed_length: false, closed: false, custom: false, length: length, names: NO_HANDLE, items: move(items) });
+        fixed_length: false, closed: false, custom: false, length: length, names: NO_HANDLE, items: move(items) });
     pass NIL;
 };
 
@@ -52,12 +52,14 @@ pub func:initial_elements = Elements(fixed Value[]:values, IndexedKind:kind) nev
     int64:count = values.len + (is (kind == IndexedKind.Array) : 0i64 : 1i64);
     List<Element>:items = raw list_init::<Element>(count);
     if (kind != IndexedKind.Array) {
-        drop list_push(@items, raw plain_element(LENGTH_KEY, raw number_value(values.len =>! flt64)));
+        Element:length = raw plain_element(LENGTH_KEY, raw number_value(values.len =>! flt64));
+        length.enumerable = false;
+        drop list_push(@items, length);
     }
     for (int64:j in 0i64...values.len) {
         drop list_push(@items, raw plain_element(j, values[j]));
     }
-    pass Elements{ kind: kind, enumerable_length: false, fixed_length: false, closed: false, custom: false, length: values.len, names: NO_HANDLE, items: move(items) };
+    pass Elements{ kind: kind, fixed_length: false, closed: false, custom: false, length: values.len, names: NO_HANDLE, items: move(items) };
 };
 
 pub func:rest_array = ValueResult(Heap->:h, RootViews:views, fixed Value[]:values) never fails {
@@ -179,6 +181,21 @@ pub func:element_at = Element(Fields:f, int64:at) never fails {
     }
 };
 
+// Integer keys precede strings. An arguments length stored in the
+// vector occupies slot zero but is visited after all numeric entries.
+pub func:enumerated_element = Element(Fields:f, int64:at) never fails {
+    pick (f) {
+        (Fields.Indexed(a)) {
+            if (a.items[0i64].ordinal == 0u32) {
+                at += 1i64;
+                if (at == a.items.count) { at = 0i64; }
+            }
+            pass a.items[at];
+        },
+        (*) { !!! Unreachable; }
+    }
+};
+
 // Keep ordinary data inline. An accessor owns one private, traced pair.
 // Never expose that storage as a guest value.
 pub func:element_property = Property?(Heap->:h, Element:item) never fails {
@@ -210,7 +227,6 @@ pub func:indexed_property = Property?(Heap->:h, Value:owner, int64:key) never fa
             if (j == a.items.count || (raw element_index(a.items[j])) != key) { pass NIL; }
             Element:item = a.items[j];
             if (item.value.kind == ValueKind.Captured) { item.value = raw indexed_get(h, owner, key); }
-            if (key == LENGTH_KEY) { item.enumerable = a.enumerable_length; }
             pass raw element_property(h, item);
         },
         (*) { pass NIL; }
@@ -243,11 +259,12 @@ func:edit_result = ValueResult(ValueStatus:s, bool:ok) never fails {
     pass raw value_ok(raw boolean_value(ok));
 };
 
-pub func:array_prevent_extensions = ValueResult(Heap->:h, RootViews:views, Value:owner) never fails {
-    int64:length = raw array_length(h, owner);
+pub func:indexed_prevent_extensions = ValueResult(Heap->:h, RootViews:views, Value:owner) never fails {
+    IndexedKind:kind = raw indexed_kind(h, owner);
+    int64:length = raw stored_length(h, owner);
     if (length < 0i64) { pass INVALID_VALUE; }
     if (!(raw indexed_state(h, owner)).extensible) { pass raw value_ok(raw boolean_value(true)); }
-    pass raw edit_result(raw edit_elements(h, views, owner, IndexedKind.Array, length,
+    pass raw edit_result(raw edit_elements(h, views, owner, kind, length,
         raw element_count(h, owner), -1i64, 0i64, NIL, MISSING, EditMode.Close), true);
 };
 
@@ -310,14 +327,19 @@ func:accessor_pair = ValueResult(Heap->:h, RootViews:views, Value:owner, Accesso
     pass raw value_ok((raw reference_value(ValueKind.Object, handle)) ??! Unreachable);
 };
 
-// Array [[DefineOwnProperty]] for a canonical index or length. The
-// definition of an existing property never requires extensibility.
-pub func:array_define = ValueResult(Heap->:h, RootViews:views, Value:owner, int64:key, Descriptor:d) never fails {
-    int64:length = raw array_length(h, owner);
+// Define a sparse index or length. Only arrays grow on insertion.
+// For mapped data, indexed_property supplies the live parameter so a
+// writable:false proposal without a value snapshots it before detaching.
+pub func:indexed_define = ValueResult(Heap->:h, RootViews:views, Value:owner, int64:key, Descriptor:d) never fails {
+    IndexedKind:kind = raw indexed_kind(h, owner);
+    int64:length = raw stored_length(h, owner);
     if (length < 0i64 || key < LENGTH_KEY || key >= MAX_LENGTH) { pass INVALID_VALUE; }
-    if (key == LENGTH_KEY) { pass raw define_length(h, views, owner, d); }
+    if (key == LENGTH_KEY) {
+        if (kind == IndexedKind.Array) { pass raw define_length(h, views, owner, d); }
+        if (raw table_length(h, owner)) { pass INVALID_VALUE; }
+    }
     IndexedState:state = raw indexed_state(h, owner);
-    if (key >= length && !state.writable) { pass raw value_ok(raw boolean_value(false)); }
+    if (kind == IndexedKind.Array && key >= length && !state.writable) { pass raw value_ok(raw boolean_value(false)); }
     Property?:prior = raw indexed_property(h, owner, key);
     Definition:r = raw validate_descriptor(h, prior, state.extensible, d);
     if (r.property == NIL) { pass raw edit_result(r.status, false); }
@@ -337,7 +359,7 @@ pub func:array_define = ValueResult(Heap->:h, RootViews:views, Value:owner, int6
     }
     int64:removed = is (prior == NIL) : 0i64 : 1i64;
     int64:count = (raw element_count(h, owner)) + 1i64 - removed;
-    if (key >= length) { length = key + 1i64; }
+    if (kind == IndexedKind.Array && key >= length) { length = key + 1i64; }
     Property:p = r.property ??! Unreachable;
     Element:item = raw plain_element(key, UNDEFINED);
     item.enumerable = p.enumerable;
@@ -352,7 +374,7 @@ pub func:array_define = ValueResult(Heap->:h, RootViews:views, Value:owner, int6
             item.writable = false;
         }
     }
-    pass raw edit_result(raw edit_elements(h, views, owner, IndexedKind.Array, length,
+    pass raw edit_result(raw edit_elements(h, views, owner, kind, length,
         count, at, removed, item, MISSING, EditMode.Preserve), true);
 };
 
@@ -385,9 +407,10 @@ pub func:indexed_set = ValueResult(Heap->:h, RootViews:views, Value:owner, int64
             at = raw position(a, key);
             insert = at == count || (raw element_index(a.items[at])) != key;
             if (insert) {
-                if (kind == IndexedKind.Array) {
-                    if (a.closed || (key >= length && a.fixed_length)) { pass raw value_ok(raw boolean_value(false)); }
-                    if (key >= length) { length = key + 1i64; }
+                if (a.closed) { pass raw value_ok(raw boolean_value(false)); }
+                if (kind == IndexedKind.Array && key >= length) {
+                    if (a.fixed_length) { pass raw value_ok(raw boolean_value(false)); }
+                    length = key + 1i64;
                 }
                 count += 1i64;
             } else {
@@ -477,30 +500,34 @@ func:edit_elements = ValueStatus(Heap->:h, RootViews:views, Value:owner, Indexed
     int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
     List<Element>:items = raw list_init::<Element>(count);
     HeapHandle:names = table.handle;
-    bool:enumerable = false;
+    Value:binding = MISSING;
     bool:locked = mode == EditMode.LockLength;
     bool:closed = mode == EditMode.Close;
     bool:custom = false;
     pick (h.cells[i].fields) {
         (Fields.Indexed(a)) {
             if (table.kind == ValueKind.Missing) { names = a.names; }
-            enumerable = a.enumerable_length;
             locked = locked || a.fixed_length;
             closed = closed || a.closed;
-            if (kind != IndexedKind.Array && at == 0i64) {
-                if (item != NIL && (item ??! Unreachable).ordinal == 0u32) {
-                    if (removed == 0i64) { enumerable = true; }
-                } else if (removed > 0i64 && (raw element_index(a.items[0i64])) == LENGTH_KEY) { enumerable = false; }
-            }
             int64:source = 0i64;
             for (int64:j in 0i64...count) {
                 if (j == at) {
-                    source += removed;
                     if (item != NIL) {
-                        custom = custom || raw custom_element(item ??! Unreachable);
-                        drop list_push(@items, item ??! Unreachable);
+                        Element:next = item ??! Unreachable;
+                        // The old owner roots the cell and incoming roots
+                        // the proposed value through the last reservation.
+                        // An accessor or deletion simply drops the map edge.
+                        if (kind == IndexedKind.MappedArguments && removed == 1i64 && !next.accessor
+                            && a.items[source].value.kind == ValueKind.Captured) {
+                            binding = a.items[source].value;
+                            if (next.writable) { next.value = binding; }
+                        }
+                        source += removed;
+                        custom = custom || raw custom_element(next);
+                        drop list_push(@items, next);
                         continue;
                     }
+                    source += removed;
                 }
                 custom = custom || raw custom_element(a.items[source]);
                 drop list_push(@items, a.items[source]);
@@ -509,7 +536,13 @@ func:edit_elements = ValueStatus(Heap->:h, RootViews:views, Value:owner, Indexed
         },
         (*) { !!! Unreachable; }
     }
-    h.cells[i].fields = Fields.Indexed(Elements{ kind: kind, enumerable_length: enumerable, fixed_length: locked,
+    // No operation below can collect or refuse. A final value supplied
+    // together with writable:false still updates the parameter once.
+    if (binding.kind == ValueKind.Captured) {
+        int64:cell = raw slot_index(h, binding.handle, ValueKind.Captured);
+        h.cells[cell].fields = Fields.Captured(incoming[0i64]);
+    }
+    h.cells[i].fields = Fields.Indexed(Elements{ kind: kind, fixed_length: locked,
         closed: closed, custom: custom, length: length, names: names, items: move(items) });
     if (!(raw try_table_bytes(h, owner.handle, bytes))) { !!! Unreachable; }
     pass ValueStatus.Ok;

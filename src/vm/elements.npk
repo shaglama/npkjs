@@ -308,7 +308,7 @@ func:read_element = ReadStep(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, 
         if (ref.width == 2i64 && k.index != LENGTH_KEY) {
             vm.operands[ref.slot + 1i64] = raw number_value(k.index =>! flt64);
         }
-        if (k.index >= 0i64 && (raw indexed_state(h, k.holder)).custom) {
+        if ((raw indexed_state(h, k.holder)).custom) {
             Property?:p = raw indexed_property(h, k.holder, k.index);
             if (p != NIL) {
                 RootViews:live = RootViews{ constants: c.constants[0i64...c.constants.count],
@@ -370,7 +370,7 @@ func:set_element = WriteStep(Heap->:h, RootViews:views, Intrinsics->:b, Value:ow
     MemberKey:k = raw resolve_member(h, views, b, owner, ref, d);
     if (d.code != OK) { pass WriteStep.Done(INVALID_VALUE); }
     if (k.name.kind == ValueKind.Missing) {
-        if (k.index >= 0i64 && (raw indexed_state(h, k.holder)).custom) {
+        if ((raw indexed_state(h, k.holder)).custom) {
             Property?:p = raw indexed_property(h, k.holder, k.index);
             if (p != NIL) {
                 pick ((p ??! Unreachable).body) {
