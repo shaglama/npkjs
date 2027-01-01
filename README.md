@@ -199,7 +199,18 @@ The [finite differences demo](examples/differences.js) compiles `n ** 3` once an
 6  6  6
 ```
 
-The shell accepts primitive arguments to `Function`. Converting objects to source text and using `new` with user-defined constructors are pending. Only compile trusted input.
+`Function` also accepts ordinary objects for the parameters and body. It [converts the arguments to strings](tests/cli/constructors.py) from left to right after all argument expressions finish. In this example `body.toString()` runs when `twice` is created. Changing `factor` later leaves the compiled expression unchanged, so the example prints `42`.
+
+```js
+let factor = 2
+const body = Object()
+body.toString = () => "return x * " + factor
+const twice = Function("x", body)
+factor = 3
+console.log(twice(21))
+```
+
+Only compile trusted input. Using `new` with user-defined constructors is pending.
 
 A missing argument supplies `undefined`. [Default parameters](tests/cli/parameters.py) run from left to right whenever an argument is missing or explicitly `undefined`. For example, `area(7)` above uses the width for both dimensions, while `area(7, 0)` gives zero. A default can use an earlier parameter. Reading a later one throws `ReferenceError`, even when the caller supplied its value.
 
@@ -410,7 +421,7 @@ The [trace model](tests/cli/trace_model.py) independently evaluates 1,200 genera
 
 With Node.js installed, `python3 -B tests/unit/coercion_model.py` compares 14 [conversion results](tests/unit/coerceprobe.npk) per input for 3,540 UTF-16 strings. These include every midpoint for clamping a byte, strings containing unpaired surrogates and large signed numbers.
 
-After the suite passes, `python3 tests/cli/differential.py` optionally compares both builds with a locally installed Node.js. It checks 512 console cases, 672 ordinary object conversions, 1,101 binding cases, 1,280 expression branches, 1,255 statement cases, 1,020 call cases, 1,000 defaults, 1,000 rest cases, 128 indexed edits, 384 nested assignments, 1,177 `arguments` cases, 2,088 receiver cases, 640 optional chains, 1,920 arrow cases, 1,312 exception cases, 1,920 `finally` cases, 2,000 `with` cases, 1,216 non-string `eval` cases, 1,024 string `eval` cases, 1,288 name lookups, 1,608 declaration cases, 1,856 `Function` constructor cases and 1,536 strict call cases under forced collection for matching results, output order and error classes. Seven results differ from Node.js v22.22.1. The comparison checks [two finalizers](roadmap/verification.md#finalizer-results), [one strict assignment](roadmap/verification.md#eval-name-lookup), [three declaration cases](roadmap/verification.md#eval-declarations) and [one computed key](roadmap/verification.md#ordinary-object-conversion) separately against ECMAScript. The suite covers primitive comparisons, shifts, BigInt operations and special powers, plus 3,000 arithmetic expressions, 94 identifier cases, 322 numeric spellings, 289 string and template cases, 1,017 expression syntax cases, 1,040 function expression syntax cases, 480 default parameter syntax cases, 512 rest signatures, 1,136 arrow syntax cases and 577 statement syntax cases. A [test-only reader](tests/unit/textprobe.npk) compares 1,200 raw and cooked UTF-16 values with Node.js. The script also compares the exact output bytes of 2,416 string expressions.
+After the suite passes, `python3 tests/cli/differential.py` optionally compares both builds with a locally installed Node.js. It checks 512 console cases, 672 ordinary object conversions, 1,101 binding cases, 1,280 expression branches, 1,255 statement cases, 1,020 call cases, 1,000 defaults, 1,000 rest cases, 128 indexed edits, 384 nested assignments, 1,177 `arguments` cases, 2,088 receiver cases, 640 optional chains, 1,920 arrow cases, 1,312 exception cases, 1,920 `finally` cases, 2,000 `with` cases, 1,216 non-string `eval` cases, 1,024 string `eval` cases, 1,288 name lookups, 1,608 declaration cases, 1,856 `Function` constructor cases, 768 object arguments to `Function` and 1,536 strict call cases under forced collection for matching results, output order and error classes. Seven results differ from Node.js v22.22.1. The comparison checks [two finalizers](roadmap/verification.md#finalizer-results), [one strict assignment](roadmap/verification.md#eval-name-lookup), [three declaration cases](roadmap/verification.md#eval-declarations) and [one computed key](roadmap/verification.md#ordinary-object-conversion) separately against ECMAScript. The suite covers primitive comparisons, shifts, BigInt operations and special powers, plus 3,000 arithmetic expressions, 94 identifier cases, 322 numeric spellings, 289 string and template cases, 1,017 expression syntax cases, 1,040 function expression syntax cases, 480 default parameter syntax cases, 512 rest signatures, 1,136 arrow syntax cases and 577 statement syntax cases. A [test-only reader](tests/unit/textprobe.npk) compares 1,200 raw and cooked UTF-16 values with Node.js. The script also compares the exact output bytes of 2,416 string expressions.
 
 The same script checks decimal output on both sides of every positive, representable power of two. A [Number probe](tests/unit/numberprobe.npk) compares arithmetic, equality and decimal round trips on 2,624 pairs of binary64 values, including subnormals, infinities and NaNs. An independent rational model checks nondecimal output. The script also checks agreement between builds on 1,000 byte inputs.
 

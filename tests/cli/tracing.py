@@ -105,6 +105,15 @@ def check_traces(check, binary, work):
     assert [s["depth"] for s in steps if s["op"] == "Return"] == [1] * 4
     assert (stats["instructions"], stats["work"]) == (31, 350)
 
+    # The constructor call is charged and traced once. The conversion
+    # method uses the vacated frame, then the generated source enters.
+    source = "'use strict';let a=Object();a.toString=()=> 'return 42';function make(){return Function(a)}make()()"
+    code, out, error, steps, _, stats = observe(binary, work, source, flags=("--gc-stress",))
+    assert (code, out, error) == (0, b"42\n", None)
+    assert [(s["op"], s["depth"], s.get("tail")) for s in steps if s["offset"] == 87] == [("Call", 1, True)]
+    assert [(s["source"], s["depth"]) for s in steps if s["op"] == "Body"] == [(1, 1), (1, 1), (2, 1)]
+    assert (stats["instructions"], stats["work"]) == (27, 357)
+
     code, out, error, steps, _, _ = observe(binary, work, "console.log(42)")
     assert (code, out, error) == (0, b"42\nundefined\n", None)
     assert [s["op"] for s in steps] == ["Load", "Const", "GetMethod", "Const", "CallMethod", "End"]

@@ -178,11 +178,13 @@ Strings may declare local `let` and `const` bindings. Strict eval also keeps its
 
 The [ordinary function constructor](engine.md#function-constructor) compiles a new function on each call. Both `Function("x","return x+1")(5)` and `new Function("x","return x+1")(5)` yield 6. Calling `Function()` gives a function that returns `undefined`. Replacing the writable global binding leaves saved aliases usable.
 
-Evaluate the callee and arguments, then convert the primitive arguments to strings from left to right. The final argument supplies the body. Join the preceding arguments with commas for the parameters. The two parts must each parse independently. For example, `Function("/*","*/ ) {")` throws `SyntaxError` even though the comment could close in the other string. Combined checks also reject conflicts such as `Function("x","let x")`. The caller can catch these errors before any generated body runs.
+Evaluate the callee and all arguments. In an execution with string compilation enabled, convert each argument to a string from left to right. An ordinary object tries `toString` first and then `valueOf`. Each occurrence is converted separately. A conversion can change a later object's method. A throw stops the remaining conversions and prevents parsing.
+
+The final argument supplies the body. Join the preceding arguments with commas for the parameters. The two parts must each parse independently. For example, `Function("/*","*/ ) {")` throws `SyntaxError` even though the comment could close in the other string. Combined checks also reject conflicts such as `Function("x","let x")`. The caller can catch these errors before any generated body runs.
 
 The function captures the global environment. In `let x=2;function make(x){return Function("return x")}make(9)()` the result is 2. The name `anonymous` appears in stack traces but creates no private binding. A strict caller alone does not make this function strict. A strict directive in the body does. Each numbered source contains the complete function, including the opening `function anonymous(` and separators. With no line breaks in the parameters, the body starts on line 3. Parameter and body offsets count UTF-16 units.
 
-Object arguments to the `Function` constructor and construction through user-defined functions remain unsupported. Using `new` on an arrow or non-constructor throws `TypeError` after evaluating the arguments. The [native entry](../tests/unit/eval_source.npk) keeps string compilation disabled even after a successful shell execution in the same program.
+Functions, arrays and arguments objects as source inputs still need their own conversion behavior. Construction through user-defined functions remains unsupported. Using `new` on an arrow or non-constructor throws `TypeError` after evaluating the arguments. The [native entry](../tests/unit/eval_source.npk) keeps string compilation disabled even after a successful shell execution in the same program. It rejects the constructor after argument evaluation and before invoking any conversion getter.
 
 ### Strict tail calls
 
@@ -190,7 +192,7 @@ In a strict function or arrow, `return f(x)` or `x => f(x)` can pass control dir
 
 A protected call needs its frame for a possible `catch` or `finally`. A return inside a catch with no remaining cleanup can replace that frame. So can a return from the finalizer itself, overriding the saved result or throw. An enclosing handler can still prevent replacement. See the [tests](../tests/cli/tail_calls.py).
 
-The [VM](engine.md#strict-tail-calls) permits 256 active calls. Replaced frames occupy no further depth and disappear from `--diagnostic-json` traces. Errors while evaluating arguments or checking callability still show the caller. In `"use strict";function f(){return f()}f()` the work limit stops the run with exit 6.
+The [VM](engine.md#strict-tail-calls) permits 256 active calls. Replaced frames occupy no further depth and disappear from `--diagnostic-json` traces. A conversion method can tail-call `Function` again at the same depth. The VM independently bounds pending constructors at 256, with the same `LimitError` on overflow. Errors while evaluating arguments or checking callability still show the caller. In `"use strict";function f(){return f()}f()` the work limit stops the run with exit 6.
 
 ### Exceptions and cleanup
 
