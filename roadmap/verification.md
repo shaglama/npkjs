@@ -286,6 +286,29 @@ In disposable copies at both optimization levels, test the following faults and 
 * Apply the [indirect scope fault](#eval-name-lookup) to both `SourceKind.Indirect` and `SourceKind.Dynamic`. For `let x=3;function f(){let x=7;if(false)eval(0);return Function("return x")()}f()` the result must change from 3 to 7. Require the same change for indirect eval.
 * In [parse_dynamic](../src/syntax/parse.npk) extend the parameter view to the whole source, stop the parameter list at `RParen`, require that token in place of EOF and omit the advance from EOF to the closing parenthesis. Now `try{new Function("/*","*/ ) { return 42")()}catch{1}` changes from 1 to 42. The comment crossed from the parameters to the body.
 
+### Function source conversion
+
+Run `scripts/test.sh`. In [the constructor cases](../tests/cli/constructors.py), use the same object for two positions and have it produce a parameter name on its first conversion and a body on its second. A later argument expression must be able to change the first object's method. A parameter method can also replace the body's method. A throw in either phase must prevent parsing. Check that a strict tail call at the 256-frame boundary makes room for the conversion method and that construction at the same depth exits 6.
+
+[The accessor fixture](../tests/unit/accessors.npk) first denies the script permission to compile. The argument expression adds ten to the counter and the getter must leave it at ten. Then allow compilation. The getter deletes itself and compiles a method with `eval`. The returned function must still accept the previously converted parameter after collection. Install `Function` as a setter and check both the assigned object's identity and the member span of a failed conversion. The [native sweeps](../tests/unit/eval_source.npk) refuse each allocation and each shorter work budget, then retry on the same heap.
+
+The [trace](../tests/cli/tracing.py) must show one tail call to the constructor. Both its conversion method and generated script use the vacated depth. The [diagnostic tests](../tests/cli/diagnostics.py) distinguish throws during conversion from syntax errors in the generated source, including a conversion that already published an eval source.
+
+Run each source below with `--gc-stress --stats -p`. Each returns `42`. Supply both exact limits, then raise both by one and require identical counters. Hold one limit fixed and sweep the other. Try every smaller work allowance, heap allowances from zero in steps of 17 and one byte below the peak. Each refusal must exit 6 with empty stdout and no live cells after collection.
+
+| Source | Work | Peak bytes | Collections |
+| --- | ---: | ---: | ---: |
+| `let p=Object(),b=Object();p.toString=()=> 'ar'+'g';b.toString=()=>b;b.valueOf=()=> 'return '+ 'arg+1';new Function(p,b)(41)` | 454 | 11,574 | 71 |
+| `let p=Object(),b=Object();p.toString=()=> 'n'+'ame';b.toString=()=>eval("'return '+'name'");Function(p,b)(42)` | 452 | 11,614 | 70 |
+| `'use strict';let a=Object(),b=Object();a.toString=()=>Function(b);a.valueOf=()=> 'return 42';b.toString=()=> 'return 1';Function(a)()` | 479 | 11,568 | 71 |
+
+In [the optional Node comparison](../tests/cli/differential.py), vary two strictness modes, eight call forms, six parameter methods and eight body methods. Check all 768 programs for call order, completion and error class under forced collection. For a larger list, increase the repeated argument count in the CLI fixture from 512 to 4,096. Expect `4138`, 32,791 instructions, 98,633 work units and 8,249 collections.
+
+In separate disposable copies, apply each fault at O0 and O2. Verify `42` in both unmodified controls.
+
+1. Omit `Op.Call` from the string hints in [conversion lookup](../src/vm/primitive.npk). For `let a=Object();a.valueOf=()=> 'return 1';a.toString=()=> 'return 42';Function(a)()` expect `1`.
+2. Keep the outer `Op.Construct` when [dispatch](../src/vm/run.npk) calls a source method. For `let a=Object();a.toString=()=> 'return 42';try{new Function(a)()}catch{7}` expect `7` because the arrow is not a constructor.
+
 ### Strict tail calls
 
 Run `scripts/test.sh`. The [map tests](../tests/unit/calls.npk) check nested forward jumps, a method pair, an argument call and a protected range. Corrupting the pair or redirecting a jump into a different stack state must fail verification. The [shell tests](../tests/cli/tail_calls.py) distinguish tail positions from pending operations, compare the 256-frame boundary with direct and indirect eval, and keep older references, defaults and receivers live under forced collection. The [circle demo](../examples/circle.js) counts 78,539,847 squares. Check that count independently with `sum((math.isqrt(20000**2 - i*i) + 1)//2 for i in range(1, 20000, 2))`. Node.js v22.22.1 hit its default stack limit at the full radius. With radii 1, 2, 7, 128 and 900 both npkjs builds matched its output under forced collection.

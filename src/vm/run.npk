@@ -315,8 +315,16 @@ func:call_frame = Frame(int64:active, int64:pc, int64:slot, int64:base, List<Tar
 };
 
 // Save the caller before allowing a compilation to move the registry.
+// A Function argument can itself compile code. Keep the goal and first
+// unfinished argument with the call across those nested requests.
 #[derive(Copy)]
-struct:Request = { Instruction:call; Frame:caller; };
+struct:Request = {
+    Instruction:call;
+    Frame:caller;
+    Compilation:goal;
+    int64:depth;
+    int64:next;
+};
 
 // A verified tail site has only its completion and this call's operands
 // above the suspended caller. A return from inside a running finally
@@ -371,27 +379,29 @@ func:eval_receiver = Value(Heap->:h, Plan->:parent, Instruction:call, Diagnostic
     pass EMPTY_COMPLETION;
 };
 
-// All arguments have run. Replace each primitive with its string in
-// order so the stack protects earlier conversions across collections.
-func:function_arguments = NIL(Heap->:h, VmRoots->:vm, int64:first, int64:at, Diagnostic->:d) never fails {
+// Convert a run of primitives in place. Stop at the first object so
+// its methods can change later arguments before their turn. On return
+// from guest code, start at that same slot to stringify its result.
+func:function_arguments = int64(Heap->:h, VmRoots->:vm, int64:first, int64:at, Diagnostic->:d) never fails {
     for (int64:i in first...vm.operands.count) {
         Value:v = vm.operands[i];
         if (v.kind == ValueKind.String) { continue; }
-        if (v.kind == ValueKind.Object) {
-            pass raw diagnose(d, UNSUPPORTED, at, "unsupported object conversion");
-        }
+        if (v.kind == ValueKind.Object) { pass i; }
         ValueResult:r;
         {
             RootViews:live = RootViews{ constants: NIL, operands: vm.operands[0i64...vm.operands.count],
                 realms: vm.realms[0i64...vm.realms.count] };
             r = raw convert_primitive(h, live, Conversion.String, v);
         }
-        if (r.status == ValueStatus.Limit) { pass raw diagnose_limit(h, d, at, "function arguments exceed budget"); }
-        if (r.status == ValueStatus.TypeError) { pass raw uncaught(d, GuestError.Type, at, "cannot convert Symbol to string"); }
-        if (r.status != ValueStatus.Ok) { pass raw diagnose(d, INTERNAL, at, "invalid function argument"); }
+        if (r.status != ValueStatus.Ok) {
+            if (r.status == ValueStatus.Limit) { drop diagnose_limit(h, d, at, "function arguments exceed budget"); }
+            else if (r.status == ValueStatus.TypeError) { drop uncaught(d, GuestError.Type, at, "cannot convert Symbol to string"); }
+            else { drop diagnose(d, INTERNAL, at, "invalid function argument"); }
+            pass -1i64;
+        }
         vm.operands[i] = r.value;
     }
-    pass NIL;
+    pass -1i64;
 };
 
 // At this boundary the instruction is a copy and no CodeView is live.
@@ -399,10 +409,6 @@ func:function_arguments = NIL(Heap->:h, VmRoots->:vm, int64:first, int64:at, Dia
 // pending completions. Every previously registered pool is pinned.
 func:generated_script = int64(Dispatch->:code, Heap->:h, VmRoots->:vm, Instruction:ins,
     int64:slot, Compilation:goal, Diagnostic->:d) never fails {
-    if (goal.kind == SourceKind.Dynamic) {
-        drop function_arguments(h, vm, slot + 1i64, ins.lo, d);
-        if (d.code != OK) { pass -1i64; }
-    }
     RootViews:live = RootViews{ constants: NIL, operands: vm.operands[0i64...vm.operands.count],
         realms: vm.realms[0i64...vm.realms.count] };
     int32:caller = d.source;
@@ -630,8 +636,11 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
     List<SavedCompletion>:pending = raw list_init::<SavedCompletion>(1i64);
     Completion:flow = NORMAL;
     Request?:request = NIL;
-    Compilation:goal = RUNNER_INPUT;
+    List<Request>:constructors = raw list_init::<Request>(0i64);
     while (true) decreases h.work.budget - h.work.used {
+        // A nonnegative index starts a fresh argument conversion.
+        // Otherwise any suspended conversion is waiting for a result.
+        int64:argument = -1i64;
         // Handle a paid call after the previous instruction's code view
         // expires. On failure route the diagnostic at that same call.
         if (request != NIL) {
@@ -639,7 +648,24 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             request = NIL;
             Instruction:call = job.call;
             int64:slot = job.caller.callee;
-            int64:index = raw generated_script(code, h, @vm, call, slot, goal, d);
+            Compilation:goal = job.goal;
+            if (goal.kind == SourceKind.Dynamic) {
+                argument = raw function_arguments(h, @vm, job.next, call.lo, d);
+                if (argument >= 0i64) {
+                    // A strict conversion method can tail-call another
+                    // constructor without increasing the guest depth.
+                    if (constructors.count >= MAX_CALLS) {
+                        drop diagnose(d, LIMIT_ERROR, call.lo, "call depth limit exceeded");
+                        pass EMPTY_COMPLETION;
+                    }
+                    job.next = argument;
+                    drop list_push(@constructors, job);
+                }
+            }
+            int64:index = -1i64;
+            if (argument < 0i64 && d.code == OK) {
+                index = raw generated_script(code, h, @vm, call, slot, goal, d);
+            }
             if (index >= 0i64) {
                 Entry:child = PLAIN_ENTRY;
                 Chunk->:script = (raw view_code(code, index)).chunk;
@@ -696,7 +722,13 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             int64:from = pc - 1i64;
             pc = raw route_abrupt(h, code, @active, @vm, @frames, @targets, @pending, @base, from, flow, d);
             if (pc < 0i64) { pass EMPTY_COMPLETION; }
-            if (flow.kind == CompletionKind.Throw) { drop discard_conversions(@conversions, frames.count); }
+            if (flow.kind == CompletionKind.Throw) {
+                drop discard_conversions(@conversions, frames.count);
+                while (constructors.count > 0i64 && constructors[constructors.count - 1i64].depth >= frames.count)
+                    decreases constructors.count {
+                    discard(raw list_pop(@constructors));
+                }
+            }
             if (flow.kind == CompletionKind.Transfer) {
                 if (pc <= from) { drop note_backedge(@h.work); }
                 drop trace_jump(trace, pc, vm.operands.count - base,
@@ -708,12 +740,20 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         d.source = c.plan.owner;
         // Calls made by the conversion return to the paid instruction.
         // A nested call at a greater depth continues normal dispatch.
-        bool:resuming = conversions.count > 0i64 && conversions[conversions.count - 1i64].depth == frames.count;
+        bool:source_call = constructors.count > 0i64 && constructors[constructors.count - 1i64].depth == frames.count;
+        bool:resuming = source_call || (conversions.count > 0i64 && conversions[conversions.count - 1i64].depth == frames.count);
         if (resuming) { pc -= 1i64; }
         if (pc >= c.instructions.count) { break; }
         Completion:incoming = flow;
         flow = NORMAL;
         Instruction:ins = c.instructions[pc];
+        if (source_call) {
+            // The original call already consumed its method target
+            // and performed any tail replacement. Only borrow the
+            // surviving instruction's location for this implicit call.
+            if (ins.op == Op.Store) { ins = c.instructions[raw write_site(view, pc)]; }
+            ins.op = Op.Call;
+        }
         if (vm.operands.count + targets.count > MAX_STACK_SLOTS) {
             drop diagnose(d, LIMIT_ERROR, ins.lo, "stack limit exceeded");
             pass EMPTY_COMPLETION;
@@ -900,17 +940,27 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             continue;
         }
         Access:access = Access.None;
-        bool:invoke = op == Op.Call || op == Op.CallMethod || op == Op.Construct;
+        bool:invoke = !source_call && (op == Op.Call || op == Op.CallMethod || op == Op.Construct);
         int64:before = h.gc.cycles;
         int64:requests = h.alloc.requests;
         // A store can call a conversion method for its computed key.
         // Attribute that call to the bracket, just like a setter.
         Instruction:site = ins;
         if (op == Op.Store) { site.lo = c.instructions[raw write_site(view, at)].lo; }
-        if (resuming && !(raw resume_operand(h, c, @vm, @conversions, d, site.lo))) {
-            access = Access.Conversion;
-        } else {
-            int64:operand = raw conversion_slot(@vm, @targets, ins);
+        if (resuming && argument < 0i64) {
+            if (!(raw resume_operand(h, c, @vm, @conversions, d, site.lo))) {
+                access = Access.Conversion;
+            } else if (source_call) {
+                // Resume string conversion outside this code view.
+                // After tail replacement the current source owns site.
+                Request:job = raw list_pop(@constructors);
+                job.call = site;
+                request = job;
+                continue;
+            }
+        }
+        if (access == Access.None) {
+            int64:operand = is (source_call) : argument : raw conversion_slot(@vm, @targets, ins);
             if (operand >= 0i64) {
                 if (builtins.object_prototype.kind == ValueKind.Undefined
                     && (raw object_header(h, vm.operands[operand])) != NIL) {
@@ -1186,6 +1236,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             Value:callee = vm.operands[slot];
             Closure?:fn = raw closure_of(h, callee);
             bool:tail = invoke && (<-view.maps)[at].tail;
+            Compilation:goal = RUNNER_INPUT;
             if (fn == NIL) {
                 Builtin:native = raw builtin_of(h, callee);
                 Value:first = is (ins.operand == 0i64) : UNDEFINED : vm.operands[slot + 1i64];
@@ -1276,7 +1327,6 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                         drop uncaught(d, GuestError.Type, ins.lo, "script runner requires one string");
                         continue;
                     }
-                    goal = RUNNER_INPUT;
                 } else {
                     ValueStatus:why = is (raw ready_value(h, callee)) : ValueStatus.TypeError : ValueStatus.Invalid;
                     drop failure(h, d, ins, why);
@@ -1307,7 +1357,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 active = frame.code_index;
                 pc = frame.resume;
                 base = frame.base;
-                request = Request{ call: ins, caller: frame };
+                request = Request{ call: ins, caller: frame, goal: goal, depth: frames.count, next: slot + 1i64 };
                 continue;
             }
             Closure:target = fn ??! Unreachable;

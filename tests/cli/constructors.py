@@ -61,10 +61,76 @@ def check_constructors(check, fail):
     ):
         check(["--stats", "--gc-stress", "-p", source], (result + "\n").encode(), stats={})
 
+    for source, want in (
+        ("let a=Object();a.toString=()=> 'return 42';Function(a)()", "42"),
+        ("let p=Object(),b=Object(),s='';p.toString=()=>{throw 1};b.toString=()=>s+='b';"
+         "try{Function(p,(s+='r',b))}catch{}s", "r"),
+        ("let a=Object();a.text='return 42';a.toString=function(){'use strict';"
+         "return arguments.length?missing:this.text};new Function(a)()", "42"),
+        ("let b=Object(),F=Function;b.toString=()=> 'return 42';Function=0;F(b)()", "42"),
+        ("let b=Object();b.toString=()=> 'return 42';let a=Object();a.make=Function;"
+         "a.run=function(f){return f()};a.run(a.make(b))", "42"),
+        ("let b=Object();b.toString=()=> 'return 42';let a=Object();a.f=Function;new a.f(b)()", "42"),
+        ("let b=Object();b.toString=()=> 'return 42';Function?.(b)()", "42"),
+        ("let a=Object();a.toString=()=>missing;Function(a,(a.toString=()=> 'x','return x'))(42)", "42"),
+        ("let p=Object(),b=Object(),s='';p.toString=()=>{s+='p';return 'x'};"
+         "b.toString=()=>{s+='b';return 'return x+1'};Function(p,b)(41)+s", "42pb"),
+        ("let p=Object(),b=Object();p.toString=()=>{b.toString=()=> 'return x';return 'x'};"
+         "b.toString=()=>missing;Function(p,b)(42)", "42"),
+        ("let p=Object(),s='';p.toString=()=>{s+='p';return 'x'};"
+         "try{new Function(p,missing)}catch{}s", ""),
+        ("let a=Object();a.toString=()=>a;a.valueOf=()=> 'return 42';new Function(a)()", "42"),
+        ("let a=Object();a.toString=0;a.valueOf=()=> 'return 42';Function(a)()", "42"),
+        ("let a=Object();a.valueOf=()=>missing;a.toString=()=>42n;Function(a)()", "undefined"),
+        ("let a=Object();a.toString=()=> 'x';Function(a,undefined,'return x')(42)", "42"),
+        ("let a=Object(),n=0;a.toString=()=>++n===1?'x':'return x+1';Function(a,a)(41)", "42"),
+        ("let a=Object();a.toString=()=> 'return 42';"
+         "let b=Object();b.toString=()=>Function('return 1')()===1?a.toString():'';Function(b)()", "42"),
+        ("let p=Object(),b=Object();p.toString=()=> 'n'+'ame';"
+         "b.toString=()=>eval(\"'return '+'name'\");Function(p,b)(42)", "42"),
+        ("let a=Object();a.toString=()=> 'return 42';let x=0;function make(){let x=7;"
+         "a.toString=()=> 'return x';return Function(a)}let f=make();x=42;f()", "42"),
+        ("let b=Object();b.toString=()=> 'return 42';let a=Object();a.x=1;a.x+=Function(b)()-1;a.x", "42"),
+        ("let a=Object();a.toString=()=>{throw a};let n=0;"
+         "try{try{new Function(a)}finally{n++}}catch(e){if(e===a)n+=41}n", "42"),
+        ("let a=Object();a.toString=()=>{throw 42};try{Function(')',a)}catch(e){e}", "42"),
+        ("let p=Object(),b=Object(),n=0;p.toString=()=>{n+=40;return 'x'};"
+         "b.toString=()=>{n+=2;return 'return }'};try{new Function(p,b)}catch{n}", "42"),
+        ("let a=Object(),b=Object();a.toString=()=>{try{Function(b)}catch{return 'return 42'}};"
+         "b.toString=()=>{throw 9};Function(a)()", "42"),
+        ("'use strict';let a=Object(),b=Object();a.toString=()=>Function(b);"
+         "a.valueOf=()=> 'return 42';b.toString=()=> 'return 1';Function(a)()", "42"),
+        ("'use strict';let a=Object(),b=Object();a.valueOf=()=>Function(b);"
+         "a.toString=()=>42;b.toString=()=> 'return 1';+a", "42"),
+        ("'use strict';let a=Object(),b=Object();a.toString=()=>Function(b);"
+         "b.toString=()=>{throw 41};try{Function(a)}catch(e){b.toString=()=> 'return 1';e+Function(b)()}", "42"),
+        ("'use strict';let a=Object();a.toString=()=> 'return 42';"
+         "function make(){try{throw 1}finally{return Function(a)}}make()()", "42"),
+        ("'use strict';let a=Object();a.toString=()=> 'return 42';"
+         "function f(n){return n?(f(n-1),42):Function(a)}f(255)", "42"),
+    ):
+        for flags in (["--stats"], ["--stats", "--gc-stress"]):
+            check([*flags, "-p", source], (want + "\n").encode(), stats={})
+
+    # More arguments than the call depth bound. Reuse one object in
+    # all slots and require one conversion for each occurrence.
+    source = ("let n=0,p=Object();p.toString=()=>{n++;return 'x'};Function("
+              + "p," * 512 + "'return 42')()+n")
+    check(["--gc-stress", "--stats", "-p", source], b"554\n",
+          stats={"work": 12616, "instructions": 4119, "requests": 1081, "collections": 1081})
+
     for primitive in ("42n", "1.5", "true", "null", "undefined"):
         check(["--stats", "--gc-stress", "-p", f"Function({primitive})()"], b"undefined\n", stats={})
-    # All argument expressions run before the first conversion. Until
-    # object conversion is implemented it must stop before parsing.
+    # Construction retains its caller at the depth where the tail call above succeeds.
+    source = ("'use strict';let a=Object();a.toString=()=> 'return 42';"
+              "function f(n){return n?(f(n-1),42):new Function(a)}f(255)")
+    fail(source, source.index("new Function") + 1, "call depth limit exceeded", 6, "LimitError")
+    # Tail calls into Function can suspend multiple conversions at the same frame depth.
+    source = "'use strict';let a=Object();a.toString=()=>Function(a);try{Function(a)}catch{42}"
+    fail(source, source.index("Function(a)") + 9, "call depth limit exceeded", 6, "LimitError")
+    source = "let a=Object();a.toString=()=>a;a.valueOf=()=>a;Function(a)"
+    fail(source, source.index("Function(a)") + 9, "cannot convert object to primitive value", 1, "TypeError")
+    # Function objects still lack their own source representation.
     fail('Function(")",Function,console.log(1))', 9, "unsupported object conversion", 4, "Unsupported", b"1\n")
     fail("function f(){} new f()", 16, "unsupported object construction", 4, "Unsupported")
     for args, message in (

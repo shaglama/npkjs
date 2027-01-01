@@ -79,7 +79,9 @@ pub func:conversion_slot = int64(VmRoots->:vm, List<Target>->:targets, Instructi
 
 func:preferred = Hint(Op:op) never fails {
     if (op == Op.Add || op == Op.Equal || op == Op.NotEqual) { pass Hint.Default; }
-    if (op == Op.Read || op == Op.Store || op == Op.GetElement || op == Op.GetMethod
+    // Function source arguments are the only implicit call operands
+    // that request conversion.
+    if (op == Op.Call || op == Op.Read || op == Op.Store || op == Op.GetElement || op == Op.GetMethod
         || op == Op.GetPair || op == Op.DeleteElement || op == Op.Has) { pass Hint.String; }
     pass Hint.Number;
 };

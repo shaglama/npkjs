@@ -202,6 +202,40 @@ func:conversion = int32(bool:stress) never fails {
     pass 0i32;
 };
 
+// The session grant is checked before any conversion getter runs.
+// The getter can then delete itself and compile a method in a new chunk.
+// An earlier converted parameter must stay live through both calls.
+func:constructor_input = int32(bool:stress) never fails {
+    Session:s = (raw new_session(262144i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    if (!(raw number(@s, "let p=Object(),b=Object(),n=0;p.toString=()=> 'ar'+'g';b.text='return arg+1';0", 0.0f64))) {
+        pass 71i32;
+    }
+    string:get = "(function(){n++;delete Object.prototype.toString;return eval('(function(){return this.text})')})";
+    if (!(raw install_endpoint(@s, "toString", get, true))) { pass 72i32; }
+    Diagnostic:d = raw no_error();
+    discard(raw execute_script(@s, "denied", "Function((n+=10,b))", @d));
+    if (d.code != UNSUPPORTED || !string_equals(d.message, "unsupported Function source")
+        || !(raw ready(@s.program)) || !(raw number(@s, "n", 10.0f64))) { pass 73i32; }
+    if (!(raw number(@s, "let f=new Function(p,b);f(41)", 42.0f64))
+        || !(raw number(@s, "n", 11.0f64))) { pass 74i32; }
+    if (!(raw install_endpoint(@s, "toString", "(function(){throw 12})", true))
+        || !(raw number(@s, "try{Function(b)}catch(e){e}", 12.0f64))
+        || !(raw number(@s, "f(41)", 42.0f64))) { pass 75i32; }
+    // A Function used as a setter keeps the assigned object separate
+    // from the converted argument. Failure points at the member.
+    if (!(raw install_endpoint(@s, "compile", "Function", false))
+        || !(raw number(@s, "delete Object.prototype.toString;b.toString=()=> 'return 0';(p.compile=b)===b?42:0", 42.0f64))) {
+        pass 76i32;
+    }
+    d = raw no_error();
+    discard(raw execute_script_with_compilation(@s, "setter", "b.toString=()=>b;p.compile=b", @d));
+    if (d.code != UNCAUGHT || d.guest != GuestError.Type || d.trace.sites.count != 1i64
+        || d.trace.sites[0i64].lo != 18i64 || d.trace.sites[0i64].hi != 19i32
+        || !(raw ready(@s.program)) || !(raw clean(@s))) { pass 77i32; }
+    pass 0i32;
+};
+
 // Stop at the handoff to call dispatch. Remove the only edge to the
 // holder, then collect using the VM's operands alone. No temporary
 // scope may still own the receiver, callee or setter argument.
@@ -296,6 +330,8 @@ pub func:check_accessors = int32() never fails {
         r = raw abrupt(stress);
         if (r != 0i32) { pass r; }
         r = raw conversion(stress);
+        if (r != 0i32) { pass r; }
+        r = raw constructor_input(stress);
         if (r != 0i32) { pass r; }
         r = raw detach(i == 0i64);
         if (r != 0i32) { pass r; }

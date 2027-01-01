@@ -248,6 +248,12 @@ pub func:check_eval_source = int32() never fails {
     if (status != 0i32) { pass status; }
     status = raw sweep("let x=40;let f=new Function('y=2','return ()=>x+y');f()()");
     if (status != 0i32) { pass status; }
+    // The first string is owned by the operand stack while the body
+    // method falls back to valueOf. Refuse work and allocations in
+    // both conversions and the following compilation.
+    status = raw sweep("let p=Object(),b=Object();p.toString=()=> 'ar'+'g';b.toString=()=>b;"
+        + "b.valueOf=()=> 'return '+ 'arg+1';new Function(p,b)(41)");
+    if (status != 0i32) { pass status; }
     status = raw sweep("Function(42n)()===undefined?42:0");
     if (status != 0i32) { pass status; }
     // Discard a saved throw before compiling. The next replacement

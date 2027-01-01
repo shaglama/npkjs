@@ -131,6 +131,17 @@ def check_diagnostics(check, fail, work):
     uncaught("'use strict';function g(){missing}function f(){try{throw 9}finally{return g()}}f()",
              "ReferenceError", ref, [("g", 26, 33, 1, 27), (script, 80, 81, 1, 81)])
 
+    # Conversion runs after any tail replacement. A thrown value must
+    # report the method and the surviving call site, with no generated frame.
+    uncaught("let a=Object();a.toString=function fmt(){throw 7};function make(){return new Function(a)}make()",
+             "Uncaught", "7", [("fmt", 41, 46, 1, 42), ("make", 73, 76, 1, 74), (script, 93, 94, 1, 94)])
+    uncaught("'use strict';let a=Object();a.toString=function fmt(){throw 7};function make(){return Function(a)}make()",
+             "Uncaught", "7", [("fmt", 54, 59, 1, 55), (script, 102, 103, 1, 103)])
+    source = "let a=Object();a.toString=()=>eval(\"'return }'\");Function(a)"
+    frames = [("<generated>", 31, 31, 3, 8), (script, 57, 58, 1, 58)]
+    check([option, "--gc-stress", "-p", source], code=1,
+          error=record("SyntaxError", "unexpected '}'", frames, label="<Function:2>", sources=["<Function:2>", "<eval>"]))
+
     # Generated positions count UTF-16 units, entry positions count bytes.
     # Each frame gets its own label if any source differs from the entry.
     dynamic = "<Function:1>"

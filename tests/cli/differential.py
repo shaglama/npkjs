@@ -1288,6 +1288,26 @@ for callee in ("Function", "new Function"):
                                      + json.dumps(body) + "))()}finally{console.log(n)}")
 compare_effects("Function constructor", constructor_cases)
 
+# Argument effects precede conversion. The parameter method may
+# replace the body's method, and either method may reenter the compiler.
+source_cases = []
+for mode in ("", "'use strict';"):
+    for callee in ("Function", "F", "new F", "a.f", "a.f?.", "new a.f", "(0,F)", "(a?.f)"):
+        for param in ("return 'x'", "return this", "throw 7", "return ')'", "return eval(\"'x'\")",
+                      "b.toString=()=>{console.log(4);return 'return 42'};return 'x'"):
+            for body in ("return 'return x+1'", "return this", "throw 8", "return 42n",
+                         "return 'return }'", "return this.text", "return eval(\"'return x+1'\")",
+                         "return Function(\"return 'return x+1'\")()"):
+                source_cases.append(mode + "let F=Function,a=Object(),p=Object(),b=Object();"
+                                    "a.f=F;b.text='return typeof local';"
+                                    "p.toString=function(){console.log(1);" + param + "};"
+                                    "p.valueOf=()=>{console.log(3);return 'x'};"
+                                    "b.toString=function(){console.log(2);" + body + "};"
+                                    "b.valueOf=()=>{console.log(5);return 'return 42'};"
+                                    "function make(){let local=9;return " + callee
+                                    + "(p,(console.log(0),b))}make()(41)")
+compare_effects("Function source conversion", source_cases)
+
 # Node supplies the language results at shallow depth. Separate CLI
 # cases check constant stack usage beyond either engine's ordinary limit.
 tail_cases = []
