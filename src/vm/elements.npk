@@ -113,10 +113,10 @@ func:element_key = int64?(Heap->:h, Value:key) never fails {
     pass raw array_index(h, key);
 };
 
-// Untouched arrays need no realm setup for indices or length. Other
+// Untouched arrays and arguments need no realm setup for indices or length. Other
 // keys may resolve through the realm's shared Object.prototype.
-pub func:array_needs_realm = bool(Heap->:h, VmRoots->:vm, int64:slot, int64:width) never fails {
-    pass width == 2i64 && (raw indexed_kind(h, vm.operands[slot])) == IndexedKind.Array
+pub func:indexed_needs_realm = bool(Heap->:h, VmRoots->:vm, int64:slot, int64:width) never fails {
+    pass width == 2i64 && (raw indexed_kind(h, vm.operands[slot])) != IndexedKind.None
         && (raw element_key(h, vm.operands[slot + 1i64])) == NIL;
 };
 
@@ -163,7 +163,7 @@ func:resolve_key = MemberKey(Heap->:h, RootViews:views, Value:owner, ElementRef:
         // A BigInt must be converted to its canonical decimal spelling.
         int64?:index = raw element_key(h, key);
         if (index != NIL) { k.index = index ??! Unreachable; pass k; }
-        if (kind != IndexedKind.Array) {
+        if (kind != IndexedKind.Array && raw pending_arguments_member(h, key)) {
             drop diagnose(d, UNSUPPORTED, ref.at, "unsupported property key");
             pass k;
         }
@@ -185,10 +185,19 @@ func:resolve_member = MemberKey(Heap->:h, RootViews:views, Intrinsics->:b, Value
     ElementRef:ref, Diagnostic->:d) never fails {
     if (!(raw boxable(receiver))) {
         MemberKey:k = raw resolve_key(h, views, receiver, ref, d);
-        if (d.code != OK || (raw indexed_kind(h, receiver)) != IndexedKind.Array) { pass k; }
-        if (k.name.kind == ValueKind.Missing && k.index >= 0i64) {
+        IndexedKind:kind = raw indexed_kind(h, receiver);
+        if (d.code != OK || kind == IndexedKind.None || k.name.kind != ValueKind.Missing) { pass k; }
+        if (k.index == LENGTH_KEY) {
+            // A promoted or deleted arguments length needs ordinary lookup.
+            if (kind == IndexedKind.Array || b.object_prototype.kind != ValueKind.Object
+                || (raw indexed_has(h, receiver, LENGTH_KEY)).value.boolean) { pass k; }
+            ValueResult:r = raw length_key(h, views);
+            if (r.status != ValueStatus.Ok) { drop property_error(h, d, ref.at, r.status); }
+            else { k.name = r.value; }
+        } else {
             Value:proto = b.arrays.prototype;
-            bool:shared = proto.kind == ValueKind.Object && receiver.handle.slot.index != proto.handle.slot.index;
+            bool:shared = kind == IndexedKind.Array && proto.kind == ValueKind.Object
+                && receiver.handle.slot.index != proto.handle.slot.index;
             bool:ordinary = raw has_index_keys(h, b.object_prototype);
             if ((!shared && !ordinary) || (raw indexed_has(h, receiver, k.index)).value.boolean) { pass k; }
             if (shared && (raw indexed_has(h, proto, k.index)).value.boolean) { k.holder = proto; pass k; }
@@ -253,10 +262,10 @@ pub func:property_test = Value(Heap->:h, RootViews:views, Intrinsics->:b, Value:
         }
     } else {
         if (k.name.kind == ValueKind.Missing) { r = raw indexed_delete(h, views, owner, k.index); }
-        else if ((raw indexed_kind(h, owner)) == IndexedKind.Array) {
+        else if ((raw indexed_kind(h, owner)) != IndexedKind.None) {
             // A lookup may have selected an inherited key. Delete can
             // only affect an own entry, never either prototype.
-            Value:table = raw array_names(h, owner);
+            Value:table = raw indexed_names(h, owner);
             if (table.kind == ValueKind.Missing || k.index >= 0i64) { r = raw value_ok(raw boolean_value(true)); }
             else { r = raw delete_own(h, views, table, k.name); }
         } else {
@@ -299,8 +308,8 @@ func:read_element = ReadStep(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, 
         if (ref.width == 2i64 && k.index != LENGTH_KEY) {
             vm.operands[ref.slot + 1i64] = raw number_value(k.index =>! flt64);
         }
-        if (k.index >= 0i64 && (raw array_state(h, k.holder)).custom) {
-            Property?:p = raw array_property(h, k.holder, k.index);
+        if (k.index >= 0i64 && (raw indexed_state(h, k.holder)).custom) {
+            Property?:p = raw indexed_property(h, k.holder, k.index);
             if (p != NIL) {
                 RootViews:live = RootViews{ constants: c.constants[0i64...c.constants.count],
                     operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
@@ -361,8 +370,8 @@ func:set_element = WriteStep(Heap->:h, RootViews:views, Intrinsics->:b, Value:ow
     MemberKey:k = raw resolve_member(h, views, b, owner, ref, d);
     if (d.code != OK) { pass WriteStep.Done(INVALID_VALUE); }
     if (k.name.kind == ValueKind.Missing) {
-        if (k.index >= 0i64 && (raw array_state(h, k.holder)).custom) {
-            Property?:p = raw array_property(h, k.holder, k.index);
+        if (k.index >= 0i64 && (raw indexed_state(h, k.holder)).custom) {
+            Property?:p = raw indexed_property(h, k.holder, k.index);
             if (p != NIL) {
                 pick ((p ??! Unreachable).body) {
                     (PropertyBody.Accessor(pair)) { pass raw request_setter(h, views, pair.setter, owner, v); },
@@ -435,7 +444,7 @@ pub func:length_number = Value(Heap->:h, RootViews:views, Conversion:op, Value:v
 
 pub func:write_element = bool(Heap->:h, RootViews:views, Value:owner, int64:key, int64:site, Value:v,
     Diagnostic->:d, int64:at) never fails {
-    if (key == LENGTH_KEY && (raw array_state(h, owner)).writable && v.kind != ValueKind.Number) {
+    if (key == LENGTH_KEY && (raw indexed_state(h, owner)).writable && v.kind != ValueKind.Number) {
         // Dispatch converts objects before entry. Reject a read-only
         // length without running any conversion, even for primitives.
         v = raw length_number(h, views, Conversion.Number, v, d, at);

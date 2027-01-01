@@ -546,6 +546,20 @@ def instance_programs():
                "new F instanceof F?1:0", "eval('a instanceof F?1:0')"]
 
 
+def argument_member_programs():
+    # The activation has returned before the first named write. A closure
+    # and a child can both observe the surviving parameter cell across GC.
+    for body, key, edit, dynamic in product(
+            ("f(x){", "f(x){'use strict';", "f(x=0){", "f(x,x){"),
+            ("'n'", "'length'", "'01'", "4294967295", "Symbol('n')", "0", "1", "4294967294"),
+            ("a[0]=2", "a[1]=2", "delete a[k];0", "delete a.length;a.length=2", "a[k]+=2",
+             "a[k]=missing", "o[k]=2", "delete a[0];a[0]=2"), (False, True)):
+        setup = "let read;function " + body + "read=()=>x;return arguments}let a=f(4,5),k=" + key + ";0"
+        action = "eval(" + json.dumps(edit) + ")" if dynamic else edit
+        yield [setup, "function F(){}F.prototype=a;let o=new F;a[k]=40", action, "read()", "o[k]",
+               "let c={...a};c[k]", "a[k]=1;read()"]
+
+
 def array_child_programs():
     # Publish a shared property after saving a child. Check the parent,
     # the child's own copy and the result after removing any override.
@@ -670,12 +684,17 @@ def main():
              *array_child_programs(), *array_child_descriptor_programs(), *array_iterator_programs(),
              *array_spread_programs(), *string_iterator_programs(), *function_property_programs(),
              *function_length_programs(), *function_name_programs(), *constructor_prototype_programs(),
-             *guest_construction_programs(), *new_target_programs(), *instance_programs()]
-    if len(cases) != 16228 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 16,228 distinct sessions")
-    oracle = subprocess.run(["node", "-e", REFERENCE], input=json.dumps(cases), text=True,
-                            stdout=subprocess.PIPE, check=True, timeout=30)
-    expected = json.loads(oracle.stdout)
+             *guest_construction_programs(), *new_target_programs(), *instance_programs(), *argument_member_programs()]
+    if len(cases) != 16740 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 16,740 distinct sessions")
+    # Bound the number of VM contexts in a single reference process as
+    # the matrix grows. Each sequence still runs in one shared realm.
+    expected = []
+    for start in range(0, len(cases), 4096):
+        batch = cases[start:start + 4096]
+        oracle = subprocess.run(["node", "-e", REFERENCE], input=json.dumps(batch), text=True,
+                                stdout=subprocess.PIPE, check=True, timeout=30)
+        expected.extend(json.loads(oracle.stdout))
     # ECMA-262 section 20.1.3.6 steps 3 and 15 perform Get on the boxed
     # object. Node v22.22.1 passes the primitive to a strict getter.
     # Check this observation independently while comparing all others.

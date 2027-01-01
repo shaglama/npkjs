@@ -107,9 +107,9 @@ pub func:conversion_slot = int64(VmRoots->:vm, List<Target>->:targets, Instructi
 pub func:array_length_target = bool(Heap->:h, VmRoots->:vm, Target:target) never fails {
     if (vm.operands[vm.operands.count - 1i64].kind != ValueKind.Object) { pass false; }
     pick (target) {
-        (Target.WithLength(owner)) { pass (raw array_state(h, owner)).writable; },
+        (Target.WithLength(owner)) { pass (raw indexed_state(h, owner)).writable; },
         (Target.Element(ref)) {
-            if (!(raw array_state(h, vm.operands[ref.slot])).writable) { pass false; }
+            if (!(raw indexed_state(h, vm.operands[ref.slot])).writable) { pass false; }
             pass ref.width == 1i64 || raw length_name(h, vm.operands[ref.slot + 1i64]);
         },
         (*) { pass false; }
@@ -218,7 +218,7 @@ func:advance = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, List<Coercion>->:jobs,
 pub func:begin_operand = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, List<Coercion>->:jobs,
     Intrinsics->:b, int64:depth, int64:slot, int64:site, Hint:hint, OperandAction:action, Diagnostic->:d) never fails {
     Value:receiver = vm.operands[slot];
-    if ((b.object_prototype.kind != ValueKind.Object || (raw indexed_kind(h, receiver)) != IndexedKind.Array)
+    if ((b.object_prototype.kind != ValueKind.Object || (raw indexed_kind(h, receiver)) == IndexedKind.None)
         && (raw object_header(h, receiver)) == NIL) {
         pass raw diagnose(d, UNSUPPORTED, c.instructions[site].lo, "unsupported object conversion");
     }

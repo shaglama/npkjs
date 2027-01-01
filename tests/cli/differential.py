@@ -1079,6 +1079,21 @@ for item in ("({})", "0", "Symbol()", "new F"):
                     + ";function test(){'use strict';return a instanceof o}test()")
 compare_effects("instanceof", instances)
 
+# Observe an escaped parameter, the public object and a child independently.
+# Names on Array.prototype should never participate in these lookups.
+argument_members = []
+for params, directive in (("x", ""), ("x", "'use strict';"), ("x=0", ""), ("x,x", "")):
+    for key in ("'x'", "'length'", "'01'", "4294967295", "Symbol('x')", "0", "1", "4294967294"):
+        for edit in ("a[k]+=2", "a[k]=(delete a[k],2)", "a[0]=2", "a[1]=2", "delete a[k]",
+                     "o[k]=2", "a[k]=missing", "a[k]=eval('2')"):
+            for setup in ("", "a.n=9;", "delete a.length;", "delete a[0];a.n=9;"):
+                argument_members.append("let read,k=" + key + ";function f(" + params + "){" + directive
+                    + "read=()=>x;return arguments}let a=f(4,5),o={__proto__:a};"
+                    + "Object.prototype[k]=3;Array.prototype[k]=8;" + setup
+                    + "a[k]=40;console.log(read());" + edit + ";let b={...a};console.log(o[k]);"
+                    + "console.log(a[k]);console.log(b[k]);console.log('length' in b);read()")
+compare_effects("arguments properties", argument_members)
+
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
     for expr in ("x++", "--x", "++(x)", "(x)--", "x+=x++", "x*=(x=3)", "x+=(x=5n)", "x=(x++,x)"):
