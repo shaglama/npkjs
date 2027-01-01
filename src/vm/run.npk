@@ -17,6 +17,7 @@ use "./operate.npk".*;
 use "./primitive.npk".*;
 use "./wrappers.npk".*;
 use "./elements.npk".*;
+use "./spread.npk".*;
 use "../heap/indexed.npk".*;
 use "./environment.npk".*;
 use "./lookup.npk".*;
@@ -720,6 +721,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
     List<Frame>:frames = raw list_init::<Frame>(4i64);
     List<Coercion>:conversions = raw list_init::<Coercion>(0i64);
     List<TagCall>:tags = raw list_init::<TagCall>(0i64);
+    List<Spread>:spreads = raw list_init::<Spread>(0i64);
     int64:base = 0i64;
     int64:next_gc = h.byte_limit / 2i64;
     int64:pc = 0i64;
@@ -816,6 +818,9 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             if (pc < 0i64) { pass EMPTY_COMPLETION; }
             if (flow.kind == CompletionKind.Throw) {
                 drop discard_conversions(@conversions, frames.count);
+                while (spreads.count > 0i64 && spreads[spreads.count - 1i64].depth >= frames.count) decreases spreads.count {
+                    discard(raw list_pop(@spreads));
+                }
                 while (tags.count > 0i64 && tags[tags.count - 1i64].depth >= frames.count) decreases tags.count {
                     discard(raw list_pop(@tags));
                 }
@@ -841,7 +846,10 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         // A nested call at a greater depth continues normal dispatch.
         bool:source_call = constructors.count > 0i64 && constructors[constructors.count - 1i64].depth == frames.count;
         bool:resuming = source_call || (conversions.count > 0i64 && conversions[conversions.count - 1i64].depth == frames.count);
-        if (resuming) { pc -= 1i64; }
+        // A getter may tail-call Function. Finish its argument
+        // conversions before giving the result to the suspended copy.
+        bool:copying = !resuming && spreads.count > 0i64 && spreads[spreads.count - 1i64].depth == frames.count;
+        if (resuming || copying) { pc -= 1i64; }
         if (pc >= c.instructions.count) { break; }
         Completion:incoming = flow;
         flow = NORMAL;
@@ -859,11 +867,11 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             drop diagnose(d, LIMIT_ERROR, ins.lo, "stack limit exceeded");
             pass EMPTY_COMPLETION;
         }
-        if (!(is (resuming) : raw charge_work(@h.work, 1i64) : raw begin_instruction(@h.work))) {
+        if (!(is (resuming || copying) : raw charge_work(@h.work, 1i64) : raw begin_instruction(@h.work))) {
             drop diagnose(d, LIMIT_ERROR, ins.lo, "work limit exceeded");
             pass EMPTY_COMPLETION;
         }
-        if (!resuming && (trace.full || trace.max_steps > 0i64)) {
+        if (!resuming && !copying && (trace.full || trace.max_steps > 0i64)) {
             drop trace_instruction(trace, code, c.plan.owner, pc, ins, frames.count, incoming, @pending);
         }
         Op:op = ins.op;
@@ -1147,6 +1155,9 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 continue;
             }
             drop list_push(@vm.operands, r.value);
+        } else if (op == Op.SpreadObject) {
+            access = raw spread_object(h, c, @vm, builtins, @spreads, frames.count, copying, ins.lo, d);
+            if (d.code != OK) { continue; }
         } else if (op == Op.NewObject || op == Op.LiteralKey || op == Op.DefineData
             || raw method_definition(op) || op == Op.SetPrototype) {
             if (op == Op.NewObject) {

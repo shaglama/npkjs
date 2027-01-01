@@ -163,6 +163,24 @@ pub func:own_key = ValueResult(Heap->:h, RootViews:views, Value:owner, int64:at)
     pass raw value_ok(raw stored_key(h, owner, at - prefix));
 };
 
+// The virtual String prefix is immutable. Remember its extent and
+// materialize those keys on demand. Copy just the mutable table keys
+// into one traced vector before a getter can edit the source.
+pub func:snapshot_keys = ValueResult(Heap->:h, RootViews:views, Value:owner, int64->:prefix, int64->:count) never fails {
+    <-prefix = raw prefix_count(h, owner);
+    int64:n = raw stored_count(h, owner);
+    if (n < 0i64 || (<-prefix) < 0i64) { pass INVALID_VALUE; }
+    <-count = (<-prefix) + n;
+    if (!(raw charge_work(@h.work, <-count))) { pass VALUE_LIMIT; }
+    if (n == 0i64) { pass raw value_ok(UNDEFINED); }
+    HeapHandle:ref = (raw allocate_slot(h, views, ValueKind.Object, n * #size_of<Value>())) ?? NO_HANDLE;
+    if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
+    List<Value>:keys = raw list_init::<Value>(n);
+    for (int64:j in 0i64...n) { drop list_push(@keys, raw stored_key(h, owner, j)); }
+    h.cells[raw slot_index(h, ref, ValueKind.Object)].fields = Fields.Strong(move(keys));
+    pass raw value_ok((raw reference_value(ValueKind.Object, ref)) ??! Unreachable);
+};
+
 // Array indices end at 2^32-2. The two remaining ranks group strings
 // and symbols. Insert after all peers so creation order breaks ties.
 pub func:key_rank = int64(Heap->:h, Value:key) never fails {

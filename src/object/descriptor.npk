@@ -22,6 +22,17 @@ pub fixed Descriptor:EMPTY_DESCRIPTOR = Descriptor{
     enumerable: NIL, configurable: NIL
 };
 
+// Both object initializers and spread copies create data properties
+// with all three flags set, even when replacing an accessor.
+pub func:literal_data = Descriptor(Value:v) never fails {
+    Descriptor:d = EMPTY_DESCRIPTOR;
+    d.value = v;
+    d.writable = true;
+    d.enumerable = true;
+    d.configurable = true;
+    pass d;
+};
+
 // Ok with no property is the ordinary false result of [[DefineOwnProperty]].
 // Only the caller can publish a replacement or turn false into a throw.
 pub struct:Definition = { ValueStatus:status; Property?:property; };

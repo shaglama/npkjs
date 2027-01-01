@@ -167,7 +167,7 @@ Each of these changes in a disposable copy failed the [fixture](../tests/unit/se
 * In [dispatch](../src/vm/run.npk) change the test that selects `child.outer` to `goal.kind == SourceKind.Direct || globals != NIL`. Indirect eval and the constructor see the caller's 7 in place of the global 40. The sum changes from 87 to 21 and `compilation` returns 53.
 * In [global_target](../src/vm/lookup.npk) pass `operands: NIL` when pinning a new global. The last call in `generated_scopes` relies on the operand stack to keep its callee alive through 64 new names. The fixture returns 70.
 
-Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Check 53,564 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion, 720 with optional chains, 256 with console changes, 128 with array length conversions, 96 with wrapper prototype edits, 240 with String wrappers, 512 with accessors on primitive receivers, 64 with Symbol registry and binding changes, 224 with conversion getters, 52 with well-known keys, 512 with tag getters, 512 with object data properties and 384 with literal methods and accessors. Compare 53,532 observations directly with Node.js v22.22.1 and check the [32 strict tag receivers](#object-tags) separately. Host errors and unexpected values fail the comparison.
+Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Check 56,252 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion, 720 with optional chains, 256 with console changes, 128 with array length conversions, 96 with wrapper prototype edits, 240 with String wrappers, 512 with accessors on primitive receivers, 64 with Symbol registry and binding changes, 224 with conversion getters, 52 with well-known keys, 512 with tag getters, 512 with object data properties, 384 with literal methods and accessors and 384 with object spread. Compare 56,220 observations directly with Node.js v22.22.1 and check the [32 strict tag receivers](#object-tags) separately. Host errors and unexpected values fail the comparison.
 
 ### Guest source
 
@@ -776,6 +776,41 @@ Check the following controls under forced collection at O0 and O2. Each returns 
 let o={get x(){return this.n},set x(v){this.n=v}};o.x=42;o.x
 
 let o={m(){return this.n},n:42};try{new o.m()}catch{o.m()}
+```
+
+### Object spread
+
+Run `scripts/test.sh`. The [literal checks](../tests/unit/literals.npk) verify that the instruction consumes one source above the unfinished object, reject an ordinary value or a pending key as the destination and check the copied keys and descriptors after collection. A non-enumerable throwing getter and an inherited throwing setter must stay silent. The [trace](../tests/cli/tracing.py) shows one spread across the getter call. An [uncaught getter](../tests/cli/diagnostics.py) points back to the three dots. [Source sweeps](../tests/unit/eval_source.npk) refuse each work allowance and allocation, including a getter that deletes a computed property, clears the key binding and enters eval. The suspended snapshot must keep that key live.
+
+Run each script with `--gc-stress --stats -p` at O0 and O2. Expect `42`, one collection per reservation and zero live cells after teardown. Repeat with `--work-limit` and `--heap-bytes` set to the measured limits, then both raised by one. The counters must match.
+
+| Program | Work | Peak bytes | Reservations |
+| --- | ---: | ---: | ---: |
+| Deleted key and direct eval | 358 | 12,080 | 68 |
+| Virtual String indices | 440 | 12,730 | 73 |
+| Getter at a Symbol key | 1,351 | 25,330 | 145 |
+| Sparse rest array | 308 | 7,058 | 52 |
+
+```js
+let k='y'+'z',a={get x(){delete this[k];k=null;return eval('40')},[k]:1,z:2};let b={...a};b.x+b.z
+
+let a={...eval("'42'")};+(a[0]+a[1])
+
+let s=Symbol(),a={get [s](){return 40}};({...a})[s]+2
+
+function f(...r){delete r[0];r[4294967294]=42;return {...r}[4294967294]}f(0)
+```
+
+Hold one limit at its boundary. Try every smaller work allowance, then each smaller heap allowance from zero in steps of 17 plus one byte below peak. All 5,827 refusals per build must exit 6 with LimitError, no stdout and zero final live cells.
+
+Run `python3 -B tests/cli/differential.py` for 1,792 [spread programs](../tests/cli/differential.py) including mutations, integer boundaries, Symbols, repeated spreads and abrupt exits. Run `python3 -B tests/cli/session_matrix.py` for 384 [cross-script copies](../tests/cli/session_matrix.py) with direct and evaluated definitions. After changing the source again, check both the saved target and the getter count.
+
+Try these faults in separate disposable copies. Each [control](../tests/cli/literals.py) returns `42` under forced collection. In [spread_object](../src/vm/spread.npk), use the live `own_key` path for every key. The first program then returns `40` because the getter added `z`. In [read_enumerable](../src/object/property_read.npk), skip only missing descriptors. The second program then returns `0` because the copy includes the hidden length. Reproduce both changes at O0 and O2.
+
+```js
+let a={get x(){delete this.y;this.z=7;return 40},y:1};let b={...a};b.x+("y" in b||"z" in b?0:2)
+
+let s=Object('4');s.x=2;let a={...s};'length' in a?0:+(a[0]+a.x)
 ```
 
 ## Values and heap checkpoint

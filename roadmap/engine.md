@@ -595,6 +595,7 @@ Both variants carry the prototype handle, extensibility flag and immutable-proto
 | `DefineData` | object, key, value | object | Define a writable, enumerable, configurable own property. Overwriting keeps the original position. |
 | `DefineMethod` | object, key, closure | object | Define the method as writable, enumerable and configurable. |
 | `DefineGetter` / `DefineSetter` | object, key, closure | object | Supply one accessor endpoint, with enumerable and configurable set. |
+| `SpreadObject` | object, source | object | Copy the current values of enumerable own properties. A getter can suspend this instruction. |
 | `SetPrototype` | object, value | object | Use the object or null as the prototype. Ignore other primitives. |
 | `EndObject` | object | result | Release the verifier's restriction on using the object as an operand. |
 
@@ -605,6 +606,16 @@ For a [computed key](../src/vm/primitive.npk), suspend and resume conversion at 
 [Method definitions](https://262.ecma-international.org/17.0/#sec-method-definitions) share the ordinary [function parser](../src/syntax/parse.npk). Reserve the function leaf after its property key. The outer expression skips the body, including its parameter initializers. Keep the property token for diagnostics without introducing a function name binding. Method activations require distinct parameter names even in sloppy code. They have ordinary `this` and `arguments` behavior, including argument mapping for simple sloppy signatures. The [layout](../src/resolve/layout.npk) records the method flag so a detached method still rejects construction.
 
 The [verifier](../src/code/chunk.npk) pairs a method closure with its immediately following definition, rejects incoming jumps to that definition and checks getter and setter arity. The [descriptor update](../src/object/descriptor.npk) preserves the opposite endpoint when it is absent from a proposal. Explicit `undefined` would clear it. A data property in between discards both old endpoints. Only the non-computed colon form of `__proto__` changes the prototype. Home objects for `super` belong to [05.09](steps/05-objects.md).
+
+### Object spread
+
+[CopyDataProperties](https://262.ecma-international.org/17.0/#sec-copydataproperties) starts with an empty exclusion list for object spread. [Lowering](../src/code/lower.npk) recognizes `Expr.Spread` only on the object's own entry chain. The [verifier](../src/code/chunk.npk) requires exactly one source above the protected literal, with no pending key. [Dispatch](../src/vm/spread.npk) skips null and undefined, boxes other primitives and takes a [key snapshot](../src/object/ordinary.npk). Charge work for each key. Keep the mutable table's keys in one heap-accounted strong vector. A string's immutable prefix needs only a count. Materialize those index keys as the copy reaches them.
+
+[Read each current own descriptor](../src/object/property_read.npk) in snapshot order. Skip missing or non-enumerable properties without calling a getter. For ordinary objects this descriptor already supplies the value or getter for Get. Preserve a setter-only property's key with an undefined value. Use the same [data descriptor](../src/object/descriptor.npk) as an explicit data initializer. A deleted key stays alive in the vector until copying finishes, even when it no longer names a property.
+
+Before calling a getter, advance the cursor and leave target, source, snapshot and key on the operand stack. Retain just the slot, counts, depth and cursor across reentry. A getter that tail-calls `Function` can suspend argument conversion at the same depth. Complete that conversion before [resuming the spread](../src/vm/run.npk). Charge work for resumption and count the instruction once. Unwinding past the copy drops the interrupted operands and discards that continuation. A catch inside the getter retains the caller's copy.
+
+The current [indexed storage](../src/heap/indexed.npk) has only data entries. It permits a synchronous walk over present indices, independent of logical length. Read mapped parameters through their cells. The original arguments length is hidden. A new length created after deletion is enumerable and follows the indices. Guest closures and saved errors have no enumerable own properties in the current representation. As each family gains ordinary properties or accessors, route its keys and descriptors through the resumable path.
 
 ### Property lookup and assignment
 

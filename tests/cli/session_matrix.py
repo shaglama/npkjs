@@ -329,6 +329,21 @@ def method_programs():
         yield [setup, strict + action, "p.n", "a.n", "p.hits", "a.hits", "a.read()"]
 
 
+def spread_programs():
+    # Observe an escaped copy after the source changes. An integer key
+    # precedes the getter, while later string and Symbol keys can vanish.
+    for key, effect, before, after, strict, dynamic in product(
+            ("'x'", "'__proto__'", "9", "Symbol()"),
+            ("", "delete this[k];", "this[k]=7;", "this.extra=1;", "delete this.first;", "throw 3;"),
+            ("", "[k]:5,"), ("", ",[k]:8"), ("", "'use strict';"), (False, True)):
+        setup = (f"let k={key},hits=0,a={{__proto__:null,get first(){{hits++;{effect}return 40}},[k]:2}},"
+                 "b={__proto__:null,first:0};0")
+        copy = strict + "b={__proto__:null," + before + "...a" + after + "};b.first"
+        if dynamic:
+            copy = "eval(" + json.dumps(copy) + ")"
+        yield [setup, copy, "hits", "a[k]", "a[k]=9", "b[k]", "'extra' in b?1:b.first"]
+
+
 def accessor_programs():
     # Install the very same functions in each engine. Only the host
     # definition step differs until JS descriptor conversion is ready.
@@ -388,9 +403,9 @@ def main():
     cases = [*programs(), *dynamic_programs(), *deletion_programs(), *member_programs(),
              *console_programs(), *optional_programs(), *presence_programs(), *accessor_programs(),
              *length_programs(), *wrapper_programs(), *string_programs(), *primitive_programs(), *symbol_programs(),
-             *tag_programs(), *literal_programs(), *method_programs()]
-    if len(cases) != 7652 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 7,652 distinct sessions")
+             *tag_programs(), *literal_programs(), *method_programs(), *spread_programs()]
+    if len(cases) != 8036 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 8,036 distinct sessions")
     oracle = subprocess.run(["node", "-e", REFERENCE], input=json.dumps(cases), text=True,
                             stdout=subprocess.PIPE, check=True, timeout=30)
     expected = json.loads(oracle.stdout)

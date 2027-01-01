@@ -40,6 +40,16 @@ pub func:ordinary_get = ReadStep(Heap->:h, RootViews:views, Value:owner, Value:k
     pass raw read_property(h, views, r.property ??! Unreachable, receiver);
 };
 
+// CopyDataProperties rechecks the own descriptor after each call.
+// A missing or hidden property skips the read altogether. A setter
+// without a getter instead supplies a present undefined value.
+pub func:read_enumerable = ReadStep?(Heap->:h, RootViews:views, Value:owner, Value:key) never fails {
+    OwnResult:r = raw get_own(h, views, owner, key);
+    if (r.status != ValueStatus.Ok) { pass ReadStep.Done(ValueResult{ status: r.status, value: EMPTY_COMPLETION }); }
+    if (r.property == NIL || !(r.property ??! Unreachable).enumerable) { pass NIL; }
+    pass raw read_property(h, views, r.property ??! Unreachable, owner);
+};
+
 // After the VM has copied the call operands, it owns their lifetime.
 pub func:release_getter = bool(Heap->:h, GetterCall:pending) never fails {
     pass raw end_roots(h, pending.scope);

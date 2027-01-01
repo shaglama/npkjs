@@ -30,9 +30,9 @@ func:maps = int32() never fails {
         || c.instructions[5i64].op != Op.EndObject || (raw verify_maps(@c, @h, s.len, @m)) != 3i64
         || m[1i64].target != 0i64 || m[3i64].target != 2i64 || m[4i64].height != 3i64
         || m[5i64].target != 0i64 || m[5i64].height != 1i64 || m[6i64].target != -1i64) { pass 1i32; }
-    int64[8]:sites = [0i64, 1i64, 2i64, 2i64, 4i64, 4i64, 5i64, 5i64];
-    Op[8]:bad = [Op.Undefined, Op.Pop, Op.EndObject, Op.Store,
-        Op.Store, Op.SetPrototype, Op.DefineData, Op.Void];
+    int64[9]:sites = [0i64, 1i64, 2i64, 2i64, 4i64, 4i64, 4i64, 5i64, 5i64];
+    Op[9]:bad = [Op.Undefined, Op.Pop, Op.EndObject, Op.Store,
+        Op.Store, Op.SetPrototype, Op.SpreadObject, Op.DefineData, Op.Void];
     for (int64:i in 0i64...sites.len) {
         int64:pc = sites[i];
         Op:saved = c.instructions[pc].op;
@@ -72,6 +72,24 @@ func:method_maps = int32() never fails {
     pass 0i32;
 };
 
+// Spread consumes exactly the source and keeps the literal marker
+// until EndObject. Neither a plain value nor a prepared key can own it.
+func:spread_maps = int32() never fails {
+    string:s = "({...null})";
+    Heap:h = (raw new_heap(65536i64)) ??! Unreachable;
+    Chunk:c = raw compile(@h, s);
+    List<StackMap>:m = raw list_init::<StackMap>(c.instructions.count);
+    if (c.instructions.count != 5i64 || c.instructions[2i64].op != Op.SpreadObject
+        || (raw verify_maps(@c, @h, s.len, @m)) != 2i64 || m[2i64].height != 2i64
+        || m[2i64].target != 0i64 || m[3i64].height != 1i64 || m[3i64].target != 0i64) { pass 27i32; }
+    c.instructions[0i64].op = Op.Undefined;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 28i32; }
+    c.instructions[0i64].op = Op.NewObject;
+    c.instructions[1i64].op = Op.SpreadObject;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 29i32; }
+    pass 0i32;
+};
+
 // Numeric indices sort first. Overwriting a key keeps its position.
 // Defining x must bypass the inherited setter, even in strict mode.
 func:properties = int32(bool:stress) never fails {
@@ -83,6 +101,14 @@ func:properties = int32(bool:stress) never fails {
         "'use strict';let k=Symbol.iterator,x=1,a={x,[k]:5,9:3,b:4,2:2,x:eval('42')};a", @d);
     if (d.code != OK || !(raw program_ready(@s.program))) { pass 5i32; }
     int32:status = raw inspect_properties(@s.program.heap, o);
+    if (status != 0i32) { pass status; }
+    // Object.prototype supplies a non-enumerable throwing getter and
+    // the inherited throwing setter. Neither should run during spread.
+    if (!(raw install_endpoint(@s, "hidden", "(function(){throw 2})", true))) { pass 30i32; }
+    Value:copy = raw execute_script_with_compilation(@s, "spread",
+        "let copy={...Object.prototype,...{9:3,get x(){delete this.t;return eval('42')},t:0,b:4,2:2,[k]:5}};copy", @d);
+    if (d.code != OK || !(raw program_ready(@s.program))) { pass 31i32; }
+    status = raw inspect_properties(@s.program.heap, copy);
     if (status != 0i32) { pass status; }
     Value:b = raw execute_script_with_compilation(@s, "methods",
         "let b={get x(){return this.n},m(){return this.x},set x(v){this.n=v},set y(v){}};b", @d);
@@ -147,6 +173,8 @@ pub func:check_literals = int32() never fails {
     int32:r = raw maps();
     if (r != 0i32) { pass r; }
     r = raw method_maps();
+    if (r != 0i32) { pass r; }
+    r = raw spread_maps();
     if (r != 0i32) { pass r; }
     r = raw properties(false);
     if (r != 0i32) { pass r; }

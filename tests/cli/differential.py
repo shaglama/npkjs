@@ -767,6 +767,29 @@ for name, access in (("x", "'x'"), ("get", "'get'"), ("default", "'default'"), (
                     method_cases.append(setup + fields + before_action + action + after_action)
 compare_effects("object method", method_cases)
 
+# The source has an inherited key and an own getter. An earlier index
+# has already been copied when that getter changes the remaining entries.
+spread_cases = []
+for key in ("'x'", "9", "'4294967294'", "'4294967295'", "'__proto__'", "Symbol()", "Symbol.iterator", "'🌍'"):
+    for effect in ("", "delete this[k];", "this[k]=7;", "this.z=1;", "delete this.f;",
+                   "delete this[k];this[k]=6;", "throw 42;", "eval('this[k]=8');"):
+        for fields in ("...a", "[k]:0,...a", "...a,[k]:1", "...a,...a"):
+            for strict in ("", "'use strict';"):
+                for result in ("b[k]", "'z' in b", "b.f"):
+                    spread_cases.append(strict + f"let k={key},a={{__proto__:{{[k]:99}},"
+                                        "get f(){console.log(1);" + effect + "return 40},[k]:2};"
+                                        "let b={__proto__:null," + fields + "};console.log(a[k]);" + result)
+for source in ("null", "undefined", "true", "42", "42n", "Symbol()", "'42'", "Object('42')",
+               "Object", "function(){}", "(()=>0)", "{get x(){return 42}}"):
+    for initial in ("", "x:1,", "set x(v){throw 0},", "__proto__:{set x(v){throw 0}},"):
+        for result in ("b[0]", "'length' in b", "'name' in b", "b.x"):
+            spread_cases.append("let b={" + initial + "..." + source + "};" + result)
+for signature, source in (("x", "arguments"), ("x=0", "arguments"), ("...r", "r"), ("x,...r", "r")):
+    for change in ("x=3", "delete a[0]", "a[4294967294]=42", "a[1]=undefined"):
+        for result in ("b[0]", "1 in b", "'length' in b", "b[4294967294]"):
+            spread_cases.append(f"function f({signature}){{let a={source};{change};let b={{...a}};return {result}}}f(1,2)")
+compare_effects("object spread", spread_cases)
+
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
     for expr in ("x++", "--x", "++(x)", "(x)--", "x+=x++", "x*=(x=3)", "x+=(x=5n)", "x=(x++,x)"):

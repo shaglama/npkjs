@@ -45,14 +45,12 @@ pub func:literal_step = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, Value:proto, Inst
             // An absent endpoint preserves its counterpart when the key
             // already denotes an accessor. Explicit undefined would clear it.
             Value:value = vm.operands[top - 1i64];
-            if (ins.op == Op.DefineGetter) { desc.getter = value; }
-            else if (ins.op == Op.DefineSetter) { desc.setter = value; }
-            else {
-                desc.value = value;
-                desc.writable = true;
-            }
-            desc.enumerable = true;
-            desc.configurable = true;
+            if (ins.op == Op.DefineGetter || ins.op == Op.DefineSetter) {
+                if (ins.op == Op.DefineGetter) { desc.getter = value; }
+                else { desc.setter = value; }
+                desc.enumerable = true;
+                desc.configurable = true;
+            } else { desc = raw literal_data(value); }
             r = raw define_own(h, views, vm.operands[top - 3i64], vm.operands[top - 2i64], desc);
         }
     }
@@ -133,7 +131,7 @@ func:resolve_key = MemberKey(Heap->:h, RootViews:views, Value:owner, ElementRef:
     pass k;
 };
 
-func:property_error = NIL(Heap->:h, Diagnostic->:d, int64:at, ValueStatus:s) never fails {
+pub func:property_error = NIL(Heap->:h, Diagnostic->:d, int64:at, ValueStatus:s) never fails {
     if (s == ValueStatus.Limit) { pass raw diagnose_limit(h, d, at, "property operation exceeds budget"); }
     pass raw diagnose(d, INTERNAL, at, "invalid property operation");
 };
@@ -235,16 +233,20 @@ pub func:read_member = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
     if (op != Op.Read) {
         drop list_truncate(@vm.operands, ref.slot + (is (op == Op.GetMethod || op == Op.GetPair) : 1i64 : 0i64));
     }
+    pass raw push_read(h, vm, step, ref.at, d);
+};
+
+pub func:push_read = Access(Heap->:h, VmRoots->:vm, ReadStep:step, int64:at, Diagnostic->:d) never fails {
     pick (step) {
         (ReadStep.Done(r)) {
             if (r.status == ValueStatus.Ok) { drop list_push(@vm.operands, r.value); }
-            else { drop property_error(h, d, ref.at, r.status); }
+            else { drop property_error(h, d, at, r.status); }
             pass Access.None;
         },
         (ReadStep.Call(call)) {
             drop list_push(@vm.operands, call.receiver);
             drop list_push(@vm.operands, call.callee);
-            if (!(raw release_getter(h, call))) { drop diagnose(d, INTERNAL, ref.at, "invalid getter roots"); }
+            if (!(raw release_getter(h, call))) { drop diagnose(d, INTERNAL, at, "invalid getter roots"); }
             pass Access.Getter;
         }
     }

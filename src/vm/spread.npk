@@ -1,0 +1,160 @@
+mod:spread;
+
+use "./roots.npk".*;
+use "./elements.npk".*;
+use "./realm.npk".*;
+use "../contracts.npk".*;
+use "../code/chunk.npk".*;
+use "../code/program.npk".*;
+use "../work.npk".*;
+use "../value/value.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/allocate.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/indexed.npk".*;
+use "../heap/utf16.npk".*;
+use "../object/ordinary.npk".*;
+use "../object/property_read.npk".*;
+use "../object/descriptor.npk".*;
+
+// A suspended copy leaves target, source, key snapshot and current key
+// below the getter call. A throw drops those operands at the handler.
+// Save only indices in the continuation, never a view of the source.
+#[derive(Copy)]
+pub struct:Spread = {
+    int64:depth; int64:slot; int64:prefix; int64:count; int64:next;
+};
+
+func:copy_data = ValueStatus(Heap->:h, RootViews:views, Value:target, Value:key, Value:v) never fails {
+    ValueResult:r = raw define_own(h, views, target, key, raw literal_data(v));
+    if (r.status == ValueStatus.Ok && !r.value.boolean) { pass ValueStatus.Invalid; }
+    pass r.status;
+};
+
+// Current rest arrays and arguments have no accessors. Visit only the
+// stored indices, even for a near-uint32 length. Read mapped arguments
+// through their live cells. No guest code can run during this walk.
+func:copy_indexed = ValueStatus(Heap->:h, RootViews:views, Value:target, Value:source) never fails {
+    int64:i = raw slot_index(h, source.handle, ValueKind.Object);
+    int64:count = raw field_count(h.cells[i].fields);
+    if (!(raw charge_work(@h.work, count))) { pass ValueStatus.Limit; }
+    for (int64:j in 0i64...count) {
+        int64:index;
+        pick (h.cells[i].fields) {
+            (Fields.Indexed(a)) {
+                // The optional length entry is physically first, but
+                // string keys follow the indices in enumeration order.
+                int64:at = j;
+                if (a.items[0i64].index == LENGTH_KEY) {
+                    at = j + 1i64;
+                    if (at == count) {
+                        if (!a.enumerable_length) { pass ValueStatus.Ok; }
+                        at = 0i64;
+                    }
+                }
+                index = a.items[at].index;
+            },
+            (*) { pass ValueStatus.Invalid; }
+        }
+        string:name = is (index == LENGTH_KEY) : "length" : int_to_string(index);
+        HeapHandle?:ref = raw intern_utf8(h, views, name);
+        if (ref == NIL) { pass (raw allocation_refusal(h)).status; }
+        Value:key = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
+        ValueStatus:status = raw copy_data(h, views, target, key, raw indexed_get(h, source, index));
+        if (status != ValueStatus.Ok) { pass status; }
+    }
+    pass ValueStatus.Ok;
+};
+
+func:begin_spread = ValueResult(Heap->:h, RootViews:views, Value:target, Value:source, Spread->:job) never fails {
+    if ((raw indexed_kind(h, source)) != IndexedKind.None) {
+        ValueStatus:status = raw copy_indexed(h, views, target, source);
+        pass ValueResult{ status: status, value: UNDEFINED };
+    }
+    // Guest closures and saved errors currently have no enumerable
+    // properties. Built-in functions already have ordinary tables.
+    int64:i = raw slot_index(h, source.handle, ValueKind.Object);
+    if (i < 0i64) { pass INVALID_VALUE; }
+    pick (h.cells[i].fields) {
+        (Fields.Closure(_)) { pass raw value_ok(UNDEFINED); },
+        (Fields.Exception(_)) { pass raw value_ok(UNDEFINED); },
+        (*) {}
+    }
+    pass raw snapshot_keys(h, views, source, @job.prefix, @job.count);
+};
+
+// Finish both a synchronous read and a returning getter in one place.
+func:publish_copy = bool(Heap->:h, Chunk->:c, VmRoots->:vm, int64:slot, int64:at, Diagnostic->:d) never fails {
+    ValueStatus:status;
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        status = raw copy_data(h, views, vm.operands[slot], vm.operands[slot + 3i64], vm.operands[slot + 4i64]);
+    }
+    if (status != ValueStatus.Ok) { drop property_error(h, d, at, status); pass false; }
+    drop list_truncate(@vm.operands, slot + 3i64);
+    pass true;
+};
+
+pub func:spread_object = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
+    List<Spread>->:jobs, int64:depth, bool:resume, int64:at, Diagnostic->:d) never fails {
+    Spread:job = Spread{ depth: depth, slot: vm.operands.count - 2i64, prefix: 0i64, count: 0i64, next: 0i64 };
+    if (resume) {
+        job = raw list_pop(jobs);
+        if (!(raw publish_copy(h, c, vm, job.slot, at, d))) { pass Access.None; }
+    } else {
+        Value:source = vm.operands[job.slot + 1i64];
+        if (source.kind == ValueKind.Null || source.kind == ValueKind.Undefined) {
+            discard(raw list_pop(@vm.operands));
+            pass Access.None;
+        }
+        ValueResult:r;
+        if (raw boxable(source)) {
+            RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+            r = raw box_primitive(h, views, b, source);
+            if (r.status != ValueStatus.Ok) { drop property_error(h, d, at, r.status); pass Access.None; }
+            source = r.value;
+        }
+        vm.operands[job.slot + 1i64] = source;
+        {
+            RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+            r = raw begin_spread(h, views, vm.operands[job.slot], source, @job);
+        }
+        if (r.status != ValueStatus.Ok) { drop property_error(h, d, at, r.status); pass Access.None; }
+        drop list_push(@vm.operands, r.value);
+    }
+    Value:owner = vm.operands[job.slot + 1i64];
+    while (job.next < job.count) decreases job.count - job.next {
+        Value:key;
+        if (job.next < job.prefix) {
+            RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+            ValueResult:r = raw own_key(h, views, owner, job.next);
+            if (r.status != ValueStatus.Ok) { drop property_error(h, d, at, r.status); pass Access.None; }
+            key = r.value;
+        } else {
+            int64:i = raw slot_index(h, vm.operands[job.slot + 2i64].handle, ValueKind.Object);
+            key = raw field_at(h.cells[i].fields, job.next - job.prefix);
+        }
+        job.next += 1i64;
+        drop list_push(@vm.operands, key);
+        ReadStep?:step;
+        {
+            RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+            step = raw read_enumerable(h, views, owner, key);
+        }
+        if (step == NIL) { discard(raw list_pop(@vm.operands)); continue; }
+        Access:access = raw push_read(h, vm, step ??! Unreachable, at, d);
+        if (d.code != OK) { pass Access.None; }
+        if (access == Access.Getter) {
+            drop list_push(jobs, job);
+            pass access;
+        }
+        if (!(raw publish_copy(h, c, vm, job.slot, at, d))) { pass Access.None; }
+    }
+    drop list_truncate(@vm.operands, job.slot + 1i64);
+    pass Access.None;
+};

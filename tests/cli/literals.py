@@ -50,6 +50,57 @@ def check_literals(check, fail):
         ("let p=Object('abc');({__proto__:p,0:42})[0]", "42"),
         ("let p=Object('abc');({__proto__:p})[1]", "b"),
 
+        # CopyDataProperties takes the key list once, then reads live descriptors.
+        ("({x:1,...{x:42}}).x", "42"),
+        ("let a={get x(){delete this.y;this.z=7;return 40},y:1};"
+         "let b={...a};b.x+('y' in b||'z' in b?0:2)", "42"),
+        ("let s=Symbol();let a={get [s](){return 42}};({...a})[s]", "42"),
+        ("let a={['__proto__']:42};({__proto__:null,...a}).__proto__", "42"),
+        ("let x=0;try{({...{get a(){throw 42}},b:++x})}catch(e){e+x}", "42"),
+        ("let a={...null,...undefined,...'42'};+(a[0]+a[1])", "42"),
+        ("let a={get x(){this.y=40;return 2},y:0};let b={...a};b.x+b.y", "42"),
+        ("let a={get x(){delete this.y;this.y=40;return 2},y:0};let b={...a};b.x+b.y", "42"),
+        ("let a={__proto__:{y:0},get x(){delete this.y;return 42},y:1};let b={...a};'y' in b?0:b.x", "42"),
+        ("let n=0;let a={get x(){return ++n}};let b={...a,...a};b.x+n", "4"),
+        ("let n=0;let a={get x(){return ++n}};let b={...a};b.x=41;b.x+n", "42"),
+        ("let a={set x(v){throw v}};let b={...a};'x' in b&&b.x===undefined", "true"),
+        ("let p={set x(v){throw v}};({__proto__:p,...{x:42}}).x", "42"),
+        ("let a={get x(){throw 0},...{x:40},...{y:2}};a.x+a.y", "42"),
+        ("let s=Symbol(),n=0,a={get [s](){return ++n},get z(){return ++n},"
+         "get 9(){return ++n},get 2(){return ++n}};let b={...a};b[2]*1000+b[9]*100+b.z*10+b[s]", "1234"),
+        ("let a={x:42,get m(){return this.x}};let b={...a};a.x=0;b.m", "42"),
+        ("let a={x:40,m(){return this.x}};({...a,x:42}).m()", "42"),
+        ("let s=Symbol(),a={get k(){delete this[s];return 42},[s]:1};let b={...a};s in b?0:b.k", "42"),
+        ("let k=Symbol(),a={get x(){return eval('this[k]')},[k]:42};({...a}).x", "42"),
+        ("let a={get x(){return {...{get y(){return 42}}}.y}};({...a}).x", "42"),
+        ("let a={get x(){try{({...{get y(){throw 42}}})}catch(e){return e}},z:1};({...a}).x", "42"),
+        ("let a={x:42};try{a={...{get x(){throw 0}}}}catch{}a.x", "42"),
+        ("let a={get x(){'use strict';return this.m()},m(){return 42}};({...a}).x", "42"),
+        ("let a={get x(){delete this.x;return eval('({n:42})')}};({...a}).x.n", "42"),
+        ("let a={get x(){'use strict';return Function({toString(){return 'return 42'}})}};({...a}).x()", "42"),
+        ("let a={get x(){'use strict';return Function({toString(){throw 42}})}};try{({...a})}catch(e){e}", "42"),
+        ("let a={get x(){'use strict';return this.toString()},get [Symbol.toStringTag](){return 'X'}};"
+         "({...a}).x", "[object X]"),
+        ("let a={get x(){return 1},get y(){throw 42}};try{({...a})}catch(e){({...{x:e}}).x}", "42"),
+        ("let a={...1,...true,...42n,...Symbol(),...{},x:42};a.x", "42"),
+        ("let s=Object('4');s.x=2;let a={...s};'length' in a?0:+(a[0]+a.x)", "42"),
+        (r"let a={...'🌍'};a[0]==='\ud83c'&&a[1]==='\udf0d'&& !('length' in a)", "true"),
+        ("let p={...Object};'length' in p||'name' in p||'prototype' in p", "false"),
+        ("Object.x=42;({...Object}).x", "42"),
+        ("let a={...function(){},...(()=>0),x:42};a.x", "42"),
+        ("try{missing}catch(e){({x:42,...e}).x}", "42"),
+        ("function f(...r){delete r[0];r[4294967294]=42;let a={...r};"
+         "return 0 in a||'length' in a||!(1 in a)?0:a[4294967294]}f(1,undefined)", "42"),
+        ("function f(x){x=42;return {...arguments}[0]}f(0)", "42"),
+        ("function f(){'use strict';let a={...arguments};return 'length' in a?0:a[0]}f(42)", "42"),
+        ("function f(){arguments.length=42;return 'length' in {...arguments}}f()", "false"),
+        ("function f(){delete arguments.length;arguments.length=42;delete arguments.length;"
+         "return 'length' in {...arguments}}f()", "false"),
+        ("function f(){delete arguments.length;arguments.length=42;return {...arguments}.length}f()", "42"),
+        ("let a={...true?{x:42}:{x:0}};a.x", "42"),
+        ("let a={...null?.x,...{x:42},};a.x", "42"),
+        ("let s=Symbol(),a={...{[s]:42}};delete a[s]&& !(s in a)", "true"),
+
         # Methods and property accessors.
         ("({get x(){return 42}}).x", "42"),
         ("let n=0;let a={set x(v){n=v}};a.x=42;n", "42"),
@@ -120,7 +171,10 @@ def check_literals(check, fail):
     fail("({*m(){}})", 3, "unsupported method", 4, "Unsupported")
     fail("({async m(){}})", 3, "unsupported async method", 4, "Unsupported")
     fail("({m(){return super.x}})", 14, "unsupported token", 4, "Unsupported")
-    fail("({a:1,...o})", 7, "unsupported token", 4, "Unsupported")
+    fail("({a:1,...o})", 10, "name is not defined", 1, "ReferenceError")
+    fail("({...{get x(){throw 42}}})", 15, "42", 1, "Uncaught")
+    fail("({...})", 6, "expected expression")
+    fail("({...f(...x)})", 8, "unsupported token", 4, "Unsupported")
     fail("({__proto__:function(){}})", 12, "unsupported literal prototype", 4, "Unsupported")
 
     demo = Path("examples/expression-tree.js").resolve()
