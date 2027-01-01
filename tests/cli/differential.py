@@ -1462,6 +1462,64 @@ for setup, value, later, call, dynamic in product(
                         + "Object.getOwnPropertyDescriptor(a,'length').writable")
 compare_effects("bulk length conversion", bulk_lengths)
 
+# All argument expressions run first. Only an object target permits
+# key conversion, which can replace a descriptor or the entire chain.
+reflect_keys = []
+for target, method, body, dynamic in product(
+        ("{}", "{x:2}", "Object.create(p)", "[]", "Object('abc')", "1", "undefined", "null"),
+        ("get", "has", "set", "deleteProperty"),
+        ("return 'x'", "return sym", "return 0", "throw 7", "return {}",
+         "delete o.x;return 'x'", "Object.setPrototypeOf(o,p);return 'x'",
+         "Object.defineProperty(o,'x',{value:8});return 'x'"), (False, True)):
+    call = "Reflect." + method + "(o,key,(console.log(1),4),(console.log(2),r))"
+    if dynamic:
+        call = "eval(" + json.dumps(call) + ")"
+    reflect_keys.append("let sym=Symbol(),p={get x(){console.log(3);return this.n},"
+                        "set x(v){console.log(4);this.n=v},[sym]:9},o=" + target
+                        + ",key={[Symbol.toPrimitive](hint){console.log(hint);" + body
+                        + "}},r={n:6};console.log(" + call + ");console.log(r.n);Object.hasOwn(o,'x')")
+compare_effects("Reflect key effects", reflect_keys)
+
+# Accessors use the supplied receiver, even a primitive. Writable
+# data instead requires an own receiver descriptor that accepts a write.
+reflect_receivers = []
+for key, descriptor, receiver, inherited, dynamic in product(
+        ("'x'", "0", "'length'", "Symbol()"),
+        ("{}", "{value:3,writable:true}", "{get(){console.log(1);return this.n}}",
+         "{get(){'use strict';return this===r?7:8}}", "{set(v){console.log(2);this.n=v;return false}}",
+         "{set(v){'use strict';console.log(this===r);throw 7}}",
+         "{set(v){delete p[k];this.n=v},configurable:true}", "{get(){throw 8},set(v){this.n=v}}"),
+        ("o", "{n:1}", "[5]", "Object('hi')", "42", "undefined", "Object.defineProperty({},k,{value:3})",
+         "{set [k](v){console.log(9)}}"), (False, True), (False, True)):
+    call = "set(o,k,2,r)"
+    if dynamic:
+        call = "eval(" + json.dumps(call) + ")"
+    reflect_receivers.append("let k=" + key + ",set=Reflect.set,p=Object.defineProperty({},k," + descriptor
+                             + "),o=" + ("Object.create(p)" if inherited else "p") + ",r=" + receiver
+                             + ";try{console.log(" + call + ")}catch(e){console.log(typeof e)}"
+                             "console.log(r?.n);console.log(r?.[k]);console.log(Object.hasOwn(o,k));"
+                             "Reflect.get(o,k,r)")
+compare_effects("Reflect receivers", reflect_receivers)
+
+# The receiver alone determines whether a write invokes ArraySetLength.
+# Recheck its current descriptor after both observable conversions.
+reflect_lengths = []
+for setup, value, target, receiver, dynamic in product(
+        ("0", "Object.defineProperty(a,1,{configurable:false})", "Object.defineProperty(a,'length',{writable:false})",
+         "Object.defineProperty(p,'length',{value:3})"),
+        ("0", "1.5", "1n", "4", "{valueOf(){console.log(++n);return 1}}", "{valueOf(){return ++n}}",
+         "{valueOf(){Object.defineProperty(a,'length',{writable:false});return 3}}",
+         "{valueOf(){if(++n===2)throw 7;return 0}}"),
+        ("a", "p", "Object.create(a)", "{set length(v){console.log(1)}}"), ("a", "p"), (False, True)):
+    call = "Reflect.set(" + target + ",'length',v," + receiver + ")"
+    if dynamic:
+        call = "eval(" + json.dumps(call) + ")"
+    reflect_lengths.append("let a=[40,1,2],p={},n=0,v=" + value + ";" + setup
+                           + ";try{console.log(" + call + ")}catch(e){console.log(typeof e)}"
+                           "console.log(a.length);console.log(2 in a);console.log(n);console.log(p.length===v);"
+                           "Object.getOwnPropertyDescriptor(a,'length').writable")
+compare_effects("Reflect length conversion", reflect_lengths)
+
 # Observe the original receiver, including through inherited getters,
 # index holes and a setter that replaces the parent during the write.
 prototype_targets = ("{}", "[]", "[,2]", "(function(){return arguments})()", "Object.create(null)",

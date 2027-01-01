@@ -16,6 +16,7 @@ use "./apply.npk".*;
 use "./bound.npk".*;
 use "./object_query.npk".*;
 use "./define_property.npk".*;
+use "./reflect_access.npk".*;
 
 // Original keeps the original apply method marker until dispatch.
 // All other calls have already consumed their reference, if any.
@@ -27,7 +28,7 @@ pub enum:ForwardStep = {
     ListRead(ApplyCall); Ready; Argument;
     BindLength; BindName; FinishBind;
     Instance; Hook; HookResult;
-    Query(Builtin); QueryKey(Builtin); Define(DefineCall);
+    Query(Builtin); QueryKey(Builtin); Define(DefineCall); Reflect(ReflectCall);
 };
 
 // Only stack positions and counters survive guest execution. A getter
@@ -197,6 +198,28 @@ pub func:advance_forward = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics-
             job.count = <-count;
         },
         (ForwardStep.Ready) {},
+        (ForwardStep.Reflect(call)) {
+            ReflectCall:pending = call;
+            Value:out = MISSING;
+            Access:a = raw advance_reflect(h, c, vm, b, @pending, conversions, job.depth, job.site,
+                dest, job.count, targets, @out, d);
+            if (d.code != OK) { pass Access.None; }
+            if (out.kind != ValueKind.Missing) { pass raw finish(vm, jobs, out); }
+            (<-jobs)[last].step = ForwardStep.Reflect(pending);
+            if (a != Access.Setter) { pass a; }
+            // A setter is an ordinary one-argument call here. Let a
+            // native callee finish its conversions before returning true.
+            if (jobs.count >= MAX_CALLS) {
+                drop diagnose(d, LIMIT_ERROR, at, "call depth limit exceeded");
+                pass Access.None;
+            }
+            job.step = ForwardStep.Ready;
+            job.count = 1i64;
+            job.mode = CallMode.Implicit;
+            job.destination = vm.operands.count - 3i64;
+            drop list_push(jobs, job);
+            pass Access.None;
+        },
         (ForwardStep.Define(call)) {
             DefineCall:pending = call;
             Value:out = MISSING;

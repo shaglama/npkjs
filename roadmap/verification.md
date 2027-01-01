@@ -1836,6 +1836,53 @@ Compare the [optional object probe](../tests/test262/README.md#optional-object-a
 | Object.defineProperties | 1,264 | 312 | 310 | 108 | 534 | 0 | 0 |
 | Full object probe | 6,747 | 2,334 | 1,874 | 756 | 1,659 | 2 | 122 |
 
+### Reflect property access
+
+Run `scripts/test.sh`. The [CLI tests](../tests/cli/reflect_access.py) start with the 30 [examples from #114](https://github.com/shaglama/npkjs/blob/02679afb79880f149e78930d4cc12a3386f0213a/roadmap/STATUS.md#next-for-0506). Each of the 88 successful programs returns `42` in a fresh Node.js v22.22.1 Script context and at both optimization levels with and without forced collection. The 47 diagnostics cover invalid targets, construction, failed length conversion, unavailable intrinsics and recursive bound accessors that add no guest frames.
+
+The [realm checks](../tests/unit/realms.npk) verify shape and creation order, detach all four methods, collect the heap and use saved references in another script. The [source sweeps](../tests/unit/eval_source.npk) compile code in a getter, a setter, the second array length conversion and the key conversion for deletion. Retry every work and allocation cutoff and both sides of the code size boundary.
+
+Run each row with `--stats --gc-stress -p`. Set `--work-limit` and `--heap-bytes` to the recorded values and repeat with both raised by one. All counters matched, including one collection per request and zero live cells after teardown. At the exact heap limit, try every smaller work limit. At the exact work limit, start at zero bytes and increase by 17 below the peak, including a separate run one byte below it. Each build returned `LimitError` with exit 6, empty stdout and no live cells on all 9,745 work and 11,607 heap refusals.
+
+| Program | Work | Peak bytes | Requests |
+| --- | ---: | ---: | ---: |
+| `let o={get x(){return this.n}},r={n:42};Reflect.get(o,'x',r)` | 408 | 12,418 | 70 |
+| `let o={},k={[Symbol.toPrimitive]:function(h){o.x=h==='string'?42:0;return 'x'}};Reflect.get(o,k)` | 1,585 | 26,164 | 164 |
+| `let o={x:42},n=0,k={toString(){n++;return 'x'}};Reflect.has(o,k)&&Reflect.get(o,k)===42&&Reflect.deleteProperty(o,k)&&n===3?42:0` | 682 | 13,730 | 85 |
+| `'use strict';let o=Object.defineProperty({},'x',{value:42});!Reflect.deleteProperty(o,'x')&&Reflect.deleteProperty(o,'y')?o.x:0` | 707 | 12,978 | 79 |
+| `function f(x){x=42;let n=Reflect.get(arguments,0);return Reflect.deleteProperty(arguments,0)&&!Reflect.has(arguments,0)?n:0}f(0)` | 622 | 13,652 | 84 |
+| `let k=Symbol(),o=Object.defineProperty({},k,{get(){return eval('this.n')}});Reflect.get(o,k,{n:42})` | 1,754 | 27,412 | 192 |
+| `let p={x:0},o={};Reflect.set(p,'x',42,o)&&p.x===0?o.x:0` | 413 | 12,304 | 66 |
+| `let p={set x(v){this.n=v+2}},o={};Reflect.set(p,'x',40,o)&&!Object.hasOwn(o,'x')?o.n:0` | 511 | 13,262 | 77 |
+| `let a=[40,0,1];Object.defineProperty(a,1,{configurable:false});!Reflect.set(a,'length',0)&&!(2 in a)?a[0]+a.length:0` | 613 | 12,762 | 78 |
+| `let a=[40],n=0,v={valueOf(){n++;return 1}};Reflect.set({},'length',v,a)&&n===2?a[0]+n:0` | 467 | 12,406 | 72 |
+| `let n=0,o=Object.defineProperty({},'x',{set:(0).constructor});Reflect.set(o,'x',{valueOf(){n++;return 1}})&&n===1?42:0` | 762 | 14,136 | 99 |
+| `let a=[42],n=0,v={valueOf(){n++;Object.defineProperty(a,'length',{writable:false});return 1}};Reflect.set(a,'length',v)&&n===2?a[0]:0` | 747 | 13,282 | 91 |
+| `let a=[42],n=0,v={valueOf(){if(++n===2)throw a[0];return 0}};try{Reflect.set(a,'length',v)}catch(e){a.length===1?e:0}` | 474 | 12,502 | 73 |
+
+In a disposable copy of [the Reflect job](../src/vm/reflect_access.npk), always use the target as the receiver. Run lines 2 and 18 of the linked examples. The getter returns `undefined` and the data write test returns `0`. Force a successful boolean after every deletion attempt. Line 12 returns `0`. Both builds detected both changes with forced collection.
+
+Run these loops at 100 and 10,000 iterations using `--heap-bytes 32768 --stats -p` with and without `--gc-stress`. Both builds returned `42`, agreed on the counters and retained no live cells. With forced collection, peak usage stayed at 13,416, 27,192, 12,624 and 12,502 bytes respectively.
+
+```js
+let o={get x(){return this.n},set x(v){this.n=v}},r={};for(let i=0;i<10000;i++){if(!Reflect.set(o,'x',42,r)||Reflect.get(o,'x',r)!==42)throw 0}r.n
+let o={},k=Symbol();for(let i=0;i<10000;i++){if(!Reflect.set(o,k,42)||!Reflect.has(o,k)||!Reflect.deleteProperty(o,k))throw 0}Reflect.has(o,k)?0:42
+let o={set x(v){throw v}},n=0;for(let i=0;i<10000;i++){try{Reflect.set(o,'x',42)}catch(e){n=e}}n
+let a=[42],v={valueOf(){return 1}};for(let i=0;i<10000;i++){if(!Reflect.set({},'length',v,a))throw 1}a[0]
+```
+
+The [effect matrix](../tests/cli/differential.py) adds 512 key conversions and target checks, 1,024 receiver cases and 512 length writes. The [session matrix](../tests/cli/session_matrix.py) adds 1,024 sequences of seven scripts. Vary the key, descriptor, receiver, inherited lookup and direct or evaluated call. Observe the receiver and original property separately after setter throws, successful writes and deletions.
+
+Compare the [unscored object probe](../tests/test262/README.md#optional-object-and-function-probe) by path and variant with [#114](https://github.com/shaglama/npkjs/pull/114). All 6,747 previous records stayed identical. The four new directories yielded 44 passes from zero. Of the new mismatches, 24 variants refer to the missing `TypeError` constructor, four need `Proxy` and two call `Object.freeze` before checking a rejected deletion. Retry `Reflect/deleteProperty/return-boolean.js` with integrity levels. Keep helper failures separate from guest outcomes.
+
+| Selection | Variants | Pass | Runtime mismatch | Unsupported in test | Unsupported in helper | Helper threw | Async skipped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Reflect.get | 22 | 10 | 6 | 0 | 6 | 0 | 0 |
+| Reflect.has | 20 | 6 | 8 | 0 | 6 | 0 | 0 |
+| Reflect.deleteProperty | 22 | 6 | 10 | 0 | 6 | 0 | 0 |
+| Reflect.set | 36 | 22 | 6 | 0 | 8 | 0 | 0 |
+| Full object probe | 6,847 | 2,378 | 1,904 | 756 | 1,685 | 2 | 122 |
+
 ## Values and heap checkpoint
 
 Run `python3 -B tests/limits/replay.py` immediately after `scripts/test.sh` to capture the [milestone 03 results](../research/values.md). The [CLI cases](../tests/cli/limits.py) enforce exact counters, positions, exit codes and output around both boundaries. The [Nitpick checks](../tests/limits/budgets.npk) exercise each intermediate work cutoff, verify constant and result types, force reclamation during evaluation and check that a final collection removes every cell. Refusing one charge must leave the accepted total unchanged. The [allocation checks](../tests/unit/allocation.npk) ensure that a retry never repeats a work charge.

@@ -238,7 +238,7 @@ Both static methods have length 2 and each prototype method has length 1. All fi
 
 `Object.create(parent)` makes an ordinary object, including when the parent is an array or a function. The parent must be an object or `null`. This method has length 2. Omit the second argument, supply `undefined` or provide a [descriptor collection](#defining-multiple-properties). All three methods are writable, configurable, non-enumerable and reject construction.
 
-`Reflect` currently exposes `getPrototypeOf`, `setPrototypeOf`, `getOwnPropertyDescriptor`, `defineProperty` and the configurable, read-only `Symbol.toStringTag` value `"Reflect"`. Its global property is writable, non-enumerable and configurable. Deletion and assignment through the identifier or the global object update the same property. A lexical binding can shadow it. Saving the namespace or method preserves its identity after replacement. The other Reflect methods remain in [05.06](steps/05-objects.md).
+`Reflect` currently exposes [`get`, `set`, `has` and `deleteProperty`](#reflect-property-access), `getPrototypeOf`, `setPrototypeOf`, `getOwnPropertyDescriptor`, `defineProperty` and the configurable, read-only `Symbol.toStringTag` value `"Reflect"`. Its global property is writable, non-enumerable and configurable. Deletion and assignment through the identifier or the global object update the same property. A lexical binding can shadow it. Saving the namespace or method preserves its identity after replacement. The other Reflect methods remain in [05.06](steps/05-objects.md).
 
 ### Prototype changes
 
@@ -279,6 +279,16 @@ The shell reports `Unsupported` for unimplemented intrinsic descriptors or when 
 Both methods snapshot the collection’s own string and Symbol keys, then check each key’s current enumerability. A getter can hide, reveal, remove or replace a later property. A newly added key is ignored. Each value goes through [descriptor conversion](#defining-a-property) as soon as it is read, including inherited fields on that descriptor.
 
 If a read or conversion throws, none of the queued definitions run. Once every descriptor has been collected, the definitions run in key order. A rejected change throws `TypeError` and keeps earlier writes. Converting an array length to a number happens during this second phase. Changes made by guest getters or conversion methods survive either kind of failure.
+
+### Reflect property access
+
+[`Reflect.get(target, key, receiver)` and `Reflect.set(target, key, value, receiver)`](engine.md#reflect-property-access) start lookup on `target`. An omitted receiver defaults to the target. A supplied receiver becomes `this` for an accessor, even when it is a primitive, `null` or `undefined`. Ordinary function receiver conversion still applies to a non-strict accessor.
+
+Reading a data property returns its value. A missing property or getter yields `undefined`. Writing through a setter returns `true` after a normal return, whatever the setter returned. Writing through writable data or a missing property updates or creates data on the receiver. A primitive receiver, an own accessor on that receiver or a read-only property can prevent this data write. A missing setter also rejects the write. These refusals return `false` even for a strict caller.
+
+`Reflect.has(target, key)` includes inherited properties. `Reflect.deleteProperty(target, key)` only attempts deletion on the target itself. It returns `true` for an absent own property and `false` for a non-configurable one. Neither method invokes the property's getter.
+
+All four methods evaluate arguments before rejecting a non-object target with `TypeError`. Then they convert the key once with the string hint. Conversion and accessor exceptions propagate. An invalid array length can throw `RangeError` and a blocked shrink can remove higher indices before returning `false`. The methods are writable, non-enumerable and configurable. None accepts construction. Their lengths are 2 except for `set`, whose length is 3.
 
 ### Eval calls
 

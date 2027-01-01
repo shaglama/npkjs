@@ -797,6 +797,28 @@ def bulk_definition_programs():
                call + "===a?1:0", "p=null;a[1]", "+a.length", "a.x", "a[0]", "hits"]
 
 
+def reflect_access_programs():
+    # Save the methods and separate the property holder, lookup start
+    # and receiver. Observe writes and deletion in later compilations.
+    for key, descriptor, receiver, inherited, dynamic in product(
+            ("'x'", "0", "Symbol()", "'length'"),
+            ("{value:3}", "{value:3,writable:true,configurable:true}", "{get(){return this.n}}",
+             "{get(){++hits;throw 7},configurable:true}", "{set(v){this.n=v;hits++}}",
+             "{get(){return this.n},set(v){this.n=eval('v+1')},configurable:true}",
+             "{set(v){this.n=v;throw 8}}", "{get:undefined,set:undefined}"),
+            ("o", "{n:4}", "[5,6]", "(function(x){return arguments})(7)", "undefined", "1",
+             "Object.defineProperty({n:8},k,{value:9})", "{set [k](v){hits+=10},n:11}"),
+            (False, True), (False, True)):
+        call = "w(o,k,2,r)"
+        if dynamic:
+            call = "eval(" + json.dumps(call) + ")"
+        yield ["let k=" + key + ",hits=0,p=Object.defineProperty({n:3},k," + descriptor
+               + "),o=" + ("Object.create(p)" if inherited else "p") + ",r=" + receiver
+               + ",g=Reflect.get,w=Reflect.set,h=Reflect.has,d=Reflect.deleteProperty;0",
+               "delete Reflect.get;delete Reflect.set;delete Reflect.has;delete Reflect.deleteProperty;"
+               "g(o,k,r)", call + "?1:0", "g(r,k)", "r?.n", "d(o,k)?1:0", "hits*10+(h(o,k)?1:0)"]
+
+
 def prototype_change_programs():
     # Keep the parent alive only through the child. Exercise edits,
     # detachment and restoration even after deleting both public methods.
@@ -1087,9 +1109,10 @@ def main():
              *argument_descriptor_programs(), *callee_programs(), *argument_iterator_programs(), *function_call_programs(),
              *function_apply_programs(), *function_bind_programs(), *forwarding_accessors(), *object_query_programs(),
              *prototype_read_programs(), *prototype_change_programs(), *own_descriptor_programs(),
-             *bulk_descriptor_programs(mapped_checks), *definition_programs(), *bulk_definition_programs()]
-    if len(cases) != 26924 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 26,924 distinct sessions")
+             *bulk_descriptor_programs(mapped_checks), *definition_programs(), *bulk_definition_programs(),
+             *reflect_access_programs()]
+    if len(cases) != 27948 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 27,948 distinct sessions")
     # Bound the number of VM contexts in a single reference process as
     # the matrix grows. Each sequence still runs in one shared realm.
     expected = []
