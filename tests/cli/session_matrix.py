@@ -77,6 +77,25 @@ def member_programs():
         yield [setup, f"{callee}({effect})", "calls", "old.m()", "o[key]()", "o===old?1:0", "calls"]
 
 
+def accessor_programs():
+    # Install the very same functions in each engine. Only the host
+    # definition step differs until JS descriptor conversion is ready.
+    getters = ("undefined", "(function(){this.log=this.log*10+1;return this.n})",
+               "(function(){this.log=this.log*10+1;throw 7})")
+    setters = ("undefined", "(function(v){this.log=this.log*10+3;this.n=v;return false})",
+               "(function(v){this.log=this.log*10+3;throw v})")
+    operations = ("a.x", "a.x=rhs()", "a.x+=rhs()", "a.x&&=rhs()", "a.x||=rhs()", "a.x??=rhs()",
+                  "++a.x", "a.x--", "a[k]*=rhs()", "a[k]=rhs()")
+    for getter, setter, op, initial, strict, dynamic in product(
+            getters, setters, operations, (0, 5), ("", "'use strict';"), (False, True)):
+        setup = (f"let a=Object(),old=a,k='x';a.n={initial};a.log=0;"
+                 "function rhs(){old.log=old.log*10+2;a=Object();k='n';return 2}0")
+        run = strict + op
+        if dynamic:
+            run = "eval(" + json.dumps(run) + ")"
+        yield ["--accessor", getter, setter, setup, run, "old.n", "old.log", "a.n", "a===old?1:0", "k==='x'?1:0"]
+
+
 REFERENCE = """
 const fs = require('node:fs'), vm = require('node:vm');
 if (!vm.constants?.DONT_CONTEXTIFY) throw Error('Node.js with vm.constants.DONT_CONTEXTIFY required');
@@ -84,6 +103,11 @@ const cases = JSON.parse(fs.readFileSync(0, 'utf8'));
 const results = cases.map(inputs => {
     // A contextified global proxy can change property attributes.
     const realm = vm.createContext(vm.constants.DONT_CONTEXTIFY);
+    if (inputs[0] === '--accessor') {
+        const [, get, set] = inputs.splice(0, 3);
+        new vm.Script(`Object.defineProperty(Object.prototype, "x", {configurable:true, get:${get}, set:${set}})`)
+            .runInContext(realm);
+    }
     return inputs.map(source => {
         try {
             const value = new vm.Script(source).runInContext(realm);
@@ -101,9 +125,9 @@ process.stdout.write(JSON.stringify(results));
 
 
 def main():
-    cases = [*programs(), *dynamic_programs(), *member_programs()]
-    if len(cases) != 2112 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 2,112 distinct sessions")
+    cases = [*programs(), *dynamic_programs(), *member_programs(), *accessor_programs()]
+    if len(cases) != 2832 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 2,832 distinct sessions")
     oracle = subprocess.run(["node", "-e", REFERENCE], input=json.dumps(cases), text=True,
                             stdout=subprocess.PIPE, check=True, timeout=30)
     expected = json.loads(oracle.stdout)
@@ -115,7 +139,7 @@ def main():
             proc = subprocess.run([binary, *sources], capture_output=True, text=True, timeout=5)
             if proc.returncode or proc.stderr or proc.stdout.splitlines() != want:
                 raise AssertionError((mode, sources, want, proc.stdout, proc.stderr, proc.returncode))
-        print(f"{mode}: {len(cases)} sessions, {sum(map(len, cases))} script observations matched")
+        print(f"{mode}: {len(cases)} sessions, {sum(map(len, expected))} script observations matched")
 
 
 if __name__ == "__main__":

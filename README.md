@@ -218,7 +218,7 @@ const operation = "add"
 console.log((counter[operation])(2))
 ```
 
-`new Object()` and `Object(null)` also create fresh objects. Passing an existing object returns it unchanged. The shell displays ordinary objects as `[Object]`. Primitive boxing, guest accessors, properties on user-defined functions and object-to-primitive conversion are pending. Global variables and properties on `this` still use separate storage.
+`new Object()` and `Object(null)` also create fresh objects. Passing an existing object returns it unchanged. The shell displays ordinary objects as `[Object]`. The VM can run JavaScript getters and setters installed through native descriptors. Defining accessors from JavaScript, primitive boxing, properties on user-defined functions and object-to-primitive conversion are pending. Global variables and properties on `this` still use separate storage.
 
 An [arrow](tests/cli/arrows.py) keeps `this` and `arguments` from its enclosing scope. Here the outer function returns before the addition runs.
 
@@ -326,7 +326,7 @@ The [heap tests](tests/unit/heap.npk) keep 4,097 references alive while storage 
 
 The [collector tests](tests/unit/collection.npk) check every directed graph and root set on three objects. They also build a chain 32,768 links deep and a group of 8,192 objects with cycles. These tests use internal objects. Object literals and user-defined constructors remain pending.
 
-The global receiver and built-in functions use [ordinary object storage](src/object/ordinary.npk). The [read](tests/unit/ordinary_tests.npk) and [write](tests/unit/property_sets.npk) tests check key order, shadowing and prototype cycles. They simulate inherited accessors that detach their prototypes and trigger collection before returning. The [realm tests](tests/unit/realms.npk) change a built-in’s properties, call it through an alias and check that another live session keeps its original properties. The static `Object` methods and `Reflect` API are pending.
+The global receiver and built-in functions use [ordinary object storage](src/object/ordinary.npk). The [read](tests/unit/ordinary_tests.npk) and [write](tests/unit/property_sets.npk) tests check key order, shadowing and prototype cycles. The [accessor tests](tests/unit/accessors.npk) run inherited getters and setters through JavaScript member expressions. They check which object becomes `this`, which value survives a postfix update and which objects remain live after detaching a prototype. The [realm tests](tests/unit/realms.npk) change a built-in’s properties, call it through an alias and check that another live session keeps its original properties. The static `Object` methods and `Reflect` API are pending.
 
 With Node.js installed, run `python3 -B tests/unit/property_model.py` to compare 6,075 cases per build against `Reflect.has`, `Reflect.get`, `Reflect.set` and `Reflect.deleteProperty`. The [probe](tests/unit/propertyprobe.npk) checks the selected receiver and arguments, then inspects the properties left on each object.
 
@@ -340,7 +340,7 @@ The [allocation tests](tests/unit/allocation.npk) force collection before every 
 
 Run `python3 -B tests/unit/bigint_model.py` for an optional [comparison with Python integers](tests/unit/bigint_model.py). It checks both builds on 15,667 cases, including signed division, shifts, powers, bitwise operations, width truncation and output in bases 2 through 36.
 
-For an optional [session comparison](tests/cli/session_matrix.py) with a local Node.js that supports `vm.constants.DONT_CONTEXTIFY`, run `python3 -B tests/cli/session_matrix.py`. It checks 2,112 sequences of seven scripts on each build. These include 768 property assignments and updates and 128 calls that test which object becomes the receiver. The probe collects between scripts and before guest reservations.
+For an optional [session comparison](tests/cli/session_matrix.py) with a local Node.js that supports `vm.constants.DONT_CONTEXTIFY`, run `python3 -B tests/cli/session_matrix.py`. It checks 2,832 sequences of seven scripts on each build. These include 768 assignments and updates on data properties, 128 method calls and 720 cases that compare accessor results, exceptions and side effects. The probe collects between scripts and before guest reservations.
 
 The [trace model](tests/cli/trace_model.py) independently evaluates 1,200 generated programs in the CLI suite. It checks each result or throw, every branch decision and the order of handler entries and resumptions. To replay a seed, run `python3 -B tests/cli/trace_model.py build/O2/npkjs 411000`. See [trace verification](roadmap/verification.md#execution-traces) for the failure files.
 

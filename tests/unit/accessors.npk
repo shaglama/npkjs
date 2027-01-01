@@ -1,0 +1,285 @@
+mod:accessors;
+
+use "../../src/contracts.npk".*;
+use "../../src/code/program.npk".*;
+use "../../src/code/chunk.npk".*;
+use "../../src/vm/elements.npk".*;
+use "../../src/vm/roots.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/allocate.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/utf16.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/object/descriptor.npk".*;
+use "../../src/object/ordinary.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/vm/realm.npk".*;
+use "../../src/vm/run.npk".*;
+use "../../src/vm/session.npk".*;
+use "../../src/work.npk".*;
+
+// Install one endpoint at a time through the native descriptor API.
+// After publication only the prototype owns the returned closure.
+pub func:install_endpoint = bool(Session->:s, string:name, string:source, bool:read) never fails {
+    Diagnostic:d = raw no_error();
+    Value:fn = raw execute_script(s, name, source, @d);
+    if (d.code != OK || (fn.kind != ValueKind.Undefined && !(raw callable(@s.program.heap, fn)))) { pass false; }
+    pass raw install(@s.program.heap, s.program.builtins.object_prototype, name, fn, read);
+};
+
+func:install = bool(Heap->:h, Value:owner, string:name, Value:fn, bool:read) never fails {
+    RootScope:scope = raw begin_roots(h);
+    defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
+    Value[1]:group = [fn];
+    if (!(raw root_values(h, NO_ROOTS, group[0i64...1i64]))) { pass false; }
+    HeapHandle:key = (raw intern_utf8(h, NO_ROOTS, name)) ??! Unreachable;
+    Value:k = (raw reference_value(ValueKind.String, key)) ??! Unreachable;
+    Descriptor:desc = EMPTY_DESCRIPTOR;
+    desc.configurable = true;
+    if (read) { desc.getter = fn; }
+    else { desc.setter = fn; }
+    ValueResult:r = raw define_own(h, NO_ROOTS, owner, k, desc);
+    pass r.status == ValueStatus.Ok && r.value.boolean;
+};
+
+func:ready = bool(Program->:p) never fails {
+    pass raw program_ready(p) && !p.heap.alloc.invalid && raw verify_heap(@p.heap)
+        && raw collect_heap(@p.heap, NO_ROOTS) && raw verify_heap(@p.heap);
+};
+
+func:number = bool(Session->:s, string:source, flt64:expected) never fails {
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute_script_with_compilation(s, "member", source, @d);
+    pass d.code == OK && v.kind == ValueKind.Number && v.number == expected && raw ready(@s.program);
+};
+
+func:clean = bool(Session->:s) never fails {
+    pass raw close_session(s) && !(raw scope_active(@s.program.heap))
+        && raw collect_heap(@s.program.heap, NO_ROOTS) && s.program.heap.roots.count == 0i64
+        && s.program.heap.live == 0i64 && s.program.heap.aux_bytes == 0i64 && raw verify_heap(@s.program.heap);
+};
+
+func:inherited = int32(bool:stress) never fails {
+    Session:s = (raw new_session(262144i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    if (!(raw install_endpoint(@s, "x", "(function read(){'use strict';this.reads++;return this.n+arguments.length})", true))
+        || !(raw install_endpoint(@s, "x", "(function write(v){'use strict';this.writes+=arguments.length;this.n=v;return false})", false))
+        || !(raw ready(@s.program))) { pass 1i32; }
+    if (!(raw number(@s, "let a=Object();a.n=42;a.reads=0;a.writes=0;a.x", 42.0f64))) { pass 2i32; }
+    if (!(raw number(@s, "'use strict';a.x=40", 40.0f64))
+        || !(raw number(@s, "a.n+a.reads+a.writes", 42.0f64))) { pass 3i32; }
+    if (!(raw number(@s, "let b=a,k='x';b[k]+=(k='n',b=Object(),a.n=0,2)", 42.0f64))
+        || !(raw number(@s, "a.n===42&&a.reads===2&&a.writes===2?1:0", 1.0f64))) { pass 4i32; }
+    if (!(raw number(@s, "a.x++", 42.0f64)) || !(raw number(@s, "--a.x", 42.0f64))
+        || !(raw number(@s, "a.x||=missing", 42.0f64)) || !(raw number(@s, "a.x&&=7", 7.0f64))
+        || !(raw number(@s, "a.reads*10+a.writes", 65.0f64))) { pass 5i32; }
+    if (!(raw install_endpoint(@s, "fail", "(function(){throw this.n})", true))
+        || !(raw install_endpoint(@s, "fail", "(function(v){throw v})", false))
+        || !(raw number(@s, "try{a.fail(missing)}catch(e){e}", 7.0f64))
+        || !(raw number(@s, "try{a.fail=42}catch(e){e}", 42.0f64))
+        || !(raw number(@s, "a.x", 7.0f64))) { pass 6i32; }
+    if (!(raw clean(@s))) { pass 7i32; }
+    pass 0i32;
+};
+
+// GetMethod must keep the base under the returned function. Reads
+// during defaults and calls made by an accessor can themselves suspend.
+func:methods = int32(bool:stress) never fails {
+    Session:s = (raw new_session(262144i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    if (!(raw install_endpoint(@s, "f", "(function(value=this.fn){this.order=1;return value})", true))
+        || !(raw number(@s, "let a=Object(),b=a;a.n=40;a.fn=function(x){return this.n+x};(a.f)((a=Object(),b.fn=0,b.order+1))", 42.0f64))) {
+        pass 11i32;
+    }
+    if (!(raw number(@s, "b.fn=function(){'use strict';return this===undefined?42:0};(0,b.f)()", 42.0f64))
+        || !(raw number(@s, "b.fn=function(){return this.n+2};function strict(){'use strict';return b.f()}strict()", 42.0f64))) {
+        pass 12i32;
+    }
+    if (!(raw install_endpoint(@s, "y", "(function(){return this.n})", true))
+        || !(raw install_endpoint(@s, "y", "(function(v){this.n=v})", false))
+        || !(raw install_endpoint(@s, "z", "(function(){return this.y})", true))
+        || !(raw install_endpoint(@s, "z", "(function(v){this.y=v})", false))
+        || !(raw number(@s, "a.n=1;b.z+=a.z+=1", 42.0f64))
+        || !(raw number(@s, "a.z===2?b.n:0", 42.0f64))) { pass 13i32; }
+    if (!(raw install_endpoint(@s, "7", "(function(){return this.amount})", true))
+        || !(raw install_endpoint(@s, "7", "(function(v){this.amount=v;return 0})", false))
+        || !(raw number(@s, "a.amount=41n;let n=a[1n+6n]++;n===41n&&a.amount===42n?42:0", 42.0f64))
+        || !(raw number(@s, "++a[7]===43n?42:0", 42.0f64))) { pass 14i32; }
+    // A setter may leave its argument unreachable after entry. The
+    // assignment still needs the value after a tail call and collection.
+    if (!(raw install_endpoint(@s, "sink", "(function(v){'use strict';v.n=42;return this.tail(2000)})", false))
+        || !(raw number(@s, "a.tail=function loop(n){'use strict';if(n)return loop(n-1);return Object()};(a.sink=Object()).n", 42.0f64))) {
+        pass 15i32;
+    }
+    if (!(raw clean(@s))) { pass 16i32; }
+    pass 0i32;
+};
+
+// A string compiler can move the registry and publish permanent roots.
+// A later call through the returned closure must still see its literals.
+func:generated = int32(bool:stress) never fails {
+    Session:s = (raw new_session(262144i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    if (!(raw install_endpoint(@s, "build", "(function(){return eval('()=>this.n+2')})", true))
+        || !(raw install_endpoint(@s, "build", "(function(v){'use strict';return (0,eval)(v)})", false))
+        || !(raw number(@s, "let a=Object();a.n=40;let saved=a.build;saved()", 42.0f64))
+        || !(raw number(@s, "let code='a.n=41;0';(a.build=code)===code?a.n:0", 41.0f64))
+        || !(raw number(@s, "saved()", 43.0f64))) { pass 21i32; }
+    if (!(raw install_endpoint(@s, "x", "Object", true)) || !(raw install_endpoint(@s, "x", "Function.prototype", false))
+        || !(raw number(@s, "a.x!==a.x?(a.x=42):0", 42.0f64))) { pass 22i32; }
+    if (!(raw install_endpoint(@s, "run", "eval", false)) || !(raw install_endpoint(@s, "factory", "Function", true))
+        || !(raw number(@s, "function run(){let x=3;return (a.run='a.n=typeof x===typeof 0?0:42')}run();a.n", 42.0f64))
+        || !(raw number(@s, "a.factory()===undefined?42:0", 42.0f64))) { pass 23i32; }
+    Diagnostic:d = raw no_error();
+    discard(raw execute_script(@s, "denied", "a.build", @d));
+    if (d.code != UNSUPPORTED || !(raw ready(@s.program)) || !(raw number(@s, "a.build()", 44.0f64))) { pass 24i32; }
+    d = raw no_error();
+    discard(raw execute_script_with_compilation(@s, "invalid", "a.run='let ='", @d));
+    if (d.code != UNCAUGHT || d.guest != GuestError.Syntax || d.trace.sites.count != 2i64
+        || d.trace.sites[0i64].name.kind != FrameKind.Generated || d.trace.sites[1i64].lo != 1i64 || d.trace.sites[1i64].hi != 2i32
+        || !(raw ready(@s.program))) { pass 25i32; }
+    if (!(raw clean(@s))) { pass 26i32; }
+    pass 0i32;
+};
+
+func:abrupt = int32(bool:stress) never fails {
+    Session:s = (raw new_session(262144i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    if (!(raw install_endpoint(@s, "x", "(function read(){try{return this.n}finally{this.r++}})", true))
+        || !(raw install_endpoint(@s, "x", "(function write(v){try{throw v}finally{this.w++}})", false))
+        || !(raw number(@s, "let a=Object();a.n=41;a.r=0;a.w=0;try{a.x++}catch(v){v}", 42.0f64))
+        || !(raw number(@s, "a.r*10+a.w", 11.0f64))) { pass 31i32; }
+    if (!(raw number(@s, "function f(){try{throw 42}finally{try{a.x=1}catch{}}}try{f()}catch(v){v}", 42.0f64))
+        || !(raw number(@s, "let result=Object();result.f=function(v){return v};result.y=result.f((function(){try{a.x=42}catch(v){return v}})())", 42.0f64))) {
+        pass 32i32;
+    }
+    if (!(raw install_endpoint(@s, "loop", "(function(){return this.loop})", true))) { pass 33i32; }
+    Diagnostic:d = raw no_error();
+    discard(raw execute_script(@s, "limit", "try{a.loop}catch{0}", @d));
+    if (d.code != LIMIT_ERROR || !string_equals(d.message, "call depth limit exceeded")
+        || !(raw ready(@s.program)) || !(raw number(@s, "a.x+1", 42.0f64))) { pass 34i32; }
+    d = raw no_error();
+    discard(raw execute_script(@s, "setter", "a['x']++", @d));
+    if (d.code != UNCAUGHT || d.guest != GuestError.Thrown || !string_equals(d.message, "42")
+        || d.trace.sites.count != 2i64 || d.trace.sites[0i64].name.kind != FrameKind.Named
+        || d.trace.sites[1i64].lo != 1i64 || d.trace.sites[1i64].hi != 2i32
+        || d.trace.sites[1i64].source == d.trace.sites[0i64].source || !(raw ready(@s.program))) { pass 35i32; }
+    // Reporting an exception must not invoke guest accessors.
+    if (!(raw install_endpoint(@s, "toString", "(function(){throw 91})", true))
+        || !(raw number(@s, "try{a.toString}catch(v){v}", 91.0f64))) { pass 36i32; }
+    d = raw no_error();
+    discard(raw execute_script(@s, "display", "throw a", @d));
+    if (d.code != UNCAUGHT || d.guest != GuestError.Thrown || !string_equals(d.message, "[Object]")
+        || d.trace.sites.count != 1i64 || !(raw ready(@s.program))) { pass 37i32; }
+    if (!(raw clean(@s))) { pass 38i32; }
+    pass 0i32;
+};
+
+// Stop at the handoff to call dispatch. Remove the only edge to the
+// holder, then collect using the VM's operands alone. No temporary
+// scope may still own the receiver, callee or setter argument.
+func:detach = int32(bool:read) never fails {
+    Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
+    Chunk:c = raw new_chunk();
+    VmRoots:vm = raw new_vm_roots(1i64);
+    Value:proto = (raw ordinary_object(@h, NO_ROOTS, JS_NULL)).value;
+    Value:fn = (raw allocate_builtin(@h, NO_ROOTS, Builtin.FunctionPrototype)).value;
+    if (!(raw install(@h, proto, "x", fn, read))) { pass 41i32; }
+    Value:owner = (raw ordinary_object(@h, NO_ROOTS, proto)).value;
+    Value:k = raw own_key(@h, proto, 0i64);
+    drop list_push(@vm.operands, owner);
+    drop list_push(@vm.operands, k);
+    ElementRef:ref = ElementRef{ slot: 0i64, width: 2i64, at: 0i64, strict: true };
+    Diagnostic:d = raw no_error();
+    Value:arg = UNDEFINED;
+    if (read) {
+        if ((raw read_member(@h, @c, @vm, ref, Op.GetElement, @d)) != Access.Getter) { pass 42i32; }
+    } else {
+        arg = (raw ordinary_object(@h, NO_ROOTS, JS_NULL)).value;
+        drop list_push(@vm.operands, arg);
+        if ((raw write_member(@h, @c, @vm, ref, arg, @d, 1i64)) != Access.Setter) { pass 43i32; }
+        vm.operands[0i64] = UNDEFINED;
+    }
+    if (d.code != OK || raw scope_active(@h) || h.roots.count != 0i64) { pass 44i32; }
+    {
+        RootViews:views = RootViews{ constants: NIL, operands: vm.operands[0i64...vm.operands.count], realms: NIL };
+        ValueResult:r = raw set_prototype(@h, views, owner, JS_NULL);
+        if (r.status != ValueStatus.Ok || !r.value.boolean || !(raw collect_heap(@h, views))) { pass 45i32; }
+    }
+    if (raw valid_value(@h, proto) || raw valid_value(@h, k) || !(raw valid_value(@h, fn))
+        || !(raw valid_value(@h, owner)) || !(raw valid_value(@h, arg)) || !(raw verify_heap(@h))
+        || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64) { pass 46i32; }
+    pass 0i32;
+};
+
+struct:Cost = { int64:requests; int64:work; };
+
+// Only the tested dispatch uses the injected limit. Both accessors are
+// ordinary closures from other chunks. Retry on the same program after
+// every refused reservation and each shorter prefix of the work meter.
+func:retry = int32(bool:stress, Cost->:cost, int64:refusal, int64:budget) never fails {
+    Program:p = (raw new_program(65536i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    if ((raw prepare_realm(@p)) != ValueStatus.Ok) { pass 51i32; }
+    Diagnostic:d = raw no_error();
+    int64:get = raw add_script(@p, "get", "(function(){return 40n+1n})", @d);
+    int64:set = raw add_script(@p, "set", "(function(v){if(v!==42n)throw 0;return v+1n})", @d);
+    int64:test = raw add_script(@p, "update", "Object().x++===41n?42:0", @d);
+    Value:fn = raw execute_program(@p, get, "", @d);
+    if (d.code != OK || !(raw install(@p.heap, p.builtins.object_prototype, "x", fn, true))) { pass 52i32; }
+    fn = raw execute_program(@p, set, "", @d);
+    if (d.code != OK || !(raw install(@p.heap, p.builtins.object_prototype, "x", fn, false))
+        || !(raw ready(@p))) { pass 53i32; }
+    int64:roots = p.heap.roots.count;
+    int64:start = p.heap.alloc.requests;
+    p.heap.work = raw new_work(budget);
+    if (refusal > 0i64) { p.heap.alloc.fail_at = start + refusal; }
+    Value:v = raw execute_program(@p, test, "", @d);
+    if (cost.requests == 0i64) {
+        cost.requests = p.heap.alloc.requests - start;
+        cost.work = p.heap.work.used;
+        if (cost.requests < 6i64 || cost.work < 6i64) { pass 54i32; }
+    } else {
+        if (d.code != LIMIT_ERROR || v.kind != ValueKind.Empty || p.heap.roots.count != roots
+            || (is (refusal > 0i64) : p.heap.alloc.requests != start + refusal : !p.heap.work.denied)
+            || !(raw ready(@p))) { pass 55i32; }
+        p.heap.work = raw new_work(DEFAULT_WORK_LIMIT);
+        p.heap.alloc.fail_at = 0i64;
+        d = raw no_error();
+        v = raw execute_program(@p, test, "", @d);
+    }
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64 || p.heap.roots.count != roots
+        || !(raw ready(@p)) || !(raw close_program(@p)) || !(raw collect_heap(@p.heap, NO_ROOTS))
+        || p.heap.live != 0i64 || p.heap.aux_bytes != 0i64 || !(raw verify_heap(@p.heap))) { pass 56i32; }
+    pass 0i32;
+};
+
+pub func:check_accessors = int32() never fails {
+    for (int64:i in 0i64...2i64) {
+        bool:stress = i == 1i64;
+        int32:r = raw inherited(stress);
+        if (r != 0i32) { pass r; }
+        r = raw methods(stress);
+        if (r != 0i32) { pass r; }
+        r = raw generated(stress);
+        if (r != 0i32) { pass r; }
+        r = raw abrupt(stress);
+        if (r != 0i32) { pass r; }
+        r = raw detach(i == 0i64);
+        if (r != 0i32) { pass r; }
+        Cost:cost = Cost{ requests: 0i64, work: 0i64 };
+        r = raw retry(stress, @cost, 0i64, DEFAULT_WORK_LIMIT);
+        if (r != 0i32) { pass r; }
+        int64:n = cost.requests;
+        for (int64:j in 1i64...(n + 1i64)) {
+            r = raw retry(stress, @cost, j, DEFAULT_WORK_LIMIT);
+            if (r != 0i32) { pass r; }
+        }
+        int64:used = cost.work;
+        for (int64:j in 0i64...used) {
+            r = raw retry(stress, @cost, 0i64, j);
+            if (r != 0i32) { pass r; }
+        }
+    }
+    pass 0i32;
+};

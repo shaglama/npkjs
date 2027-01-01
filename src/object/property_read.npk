@@ -40,8 +40,13 @@ pub func:ordinary_get = ReadStep(Heap->:h, RootViews:views, Value:owner, Value:k
     pass raw read_property(h, views, r.property ??! Unreachable, receiver);
 };
 
+// After the VM has copied the call operands, it owns their lifetime.
+pub func:release_getter = bool(Heap->:h, GetterCall:pending) never fails {
+    pass raw end_roots(h, pending.scope);
+};
+
 pub func:finish_getter = ValueResult(Heap->:h, GetterCall:pending, ValueResult:returned) never fails {
-    if (!(raw end_roots(h, pending.scope))) { pass INVALID_VALUE; }
+    if (!(raw release_getter(h, pending))) { pass INVALID_VALUE; }
     if (returned.status == ValueStatus.Ok && !(raw ready_value(h, returned.value))) { pass INVALID_VALUE; }
     pass returned;
 };
