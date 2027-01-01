@@ -331,6 +331,16 @@ func:iterator_edges = int32(Session->:s) never fails {
     if (!(raw answer(raw indexed_delete(@s.program.heap, NO_ROOTS, proto, 1i64), true))
         || !(raw number(s, "it.next().done?42:0", 42.0f64)) || raw valid_value(@s.program.heap, a)
         || !(raw number(s, "it.next().done?42:0", 42.0f64))) { pass 78i32; }
+
+    // Concatenate at runtime so the pool contains only the parts.
+    // Keep the exhausted iterator reachable after dropping its source.
+    Value:text = raw execute_script(s, "text", "let str='🌍'+'x',si=str[Symbol.iterator]();str", @d);
+    if (d.code != OK || text.kind != ValueKind.String
+        || !(raw number(s, "str=0;si.note=1;si.next().value.length", 2.0f64))
+        || !(raw valid_value(@s.program.heap, text))) { pass 79i32; }
+    if (!(raw number(s, "delete si.note;si.next().value==='x'?42:0", 42.0f64))
+        || !(raw number(s, "si.next().done?42:0", 42.0f64)) || raw valid_value(@s.program.heap, text)
+        || !(raw number(s, "si.next().done?42:0", 42.0f64))) { pass 80i32; }
     pass 0i32;
 };
 

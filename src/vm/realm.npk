@@ -270,17 +270,26 @@ func:array_methods = ValueStatus(Heap->:h, RootViews:views, Intrinsics->:b, Valu
     if (s != ValueStatus.Ok) { pass s; }
     s = raw iterator_method(h, views, table, parent, Builtin.ArrayValues);
     if (s != ValueStatus.Ok) { pass s; }
+    pass raw iterator_chain(h, views, b, iterator, array_iterator, Builtin.ArrayNext, "Array Iterator");
+};
+
+// Array and String may initialize in either order. The caller publishes
+// both prototypes only when its entire intrinsic graph is ready.
+func:iterator_chain = ValueStatus(Heap->:h, RootViews:views, Intrinsics->:b, Value->:iterator,
+    Value->:proto, Builtin:method, string:tag) never fails {
+    Value:parent = b.function_prototype;
+    ValueStatus:s;
     if ((<-iterator).kind == ValueKind.Undefined) {
         s = raw protect(h, views, raw ordinary_object(h, views, b.object_prototype), iterator);
         if (s != ValueStatus.Ok) { pass s; }
         s = raw iterator_method(h, views, <-iterator, parent, Builtin.IteratorIdentity);
         if (s != ValueStatus.Ok) { pass s; }
     }
-    s = raw protect(h, views, raw ordinary_object(h, views, <-iterator), array_iterator);
+    s = raw protect(h, views, raw ordinary_object(h, views, <-iterator), proto);
     if (s != ValueStatus.Ok) { pass s; }
-    s = raw install_method(h, views, <-array_iterator, parent, Builtin.ArrayNext, "next", false);
+    s = raw install_method(h, views, <-proto, parent, method, "next", false);
     if (s != ValueStatus.Ok) { pass s; }
-    pass raw prototype_tag(h, views, <-array_iterator, "Array Iterator");
+    pass raw prototype_tag(h, views, <-proto, tag);
 };
 
 // CreateIteratorResultObject defines own data even when a prototype
@@ -397,6 +406,33 @@ pub func:array_lookup = OwnResult(Heap->:h, RootViews:views, Intrinsics->:b, Val
     pass raw read_lookup(h, views, raw realm_lookup(h, views, b, owner, key, overrides_only, @pending));
 };
 
+// Keep the wrapper pair private through installation of the iterator
+// method. Its roots commit into this scope and roll back with it.
+pub func:string_constructor = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b) never fails {
+    if (b.strings.constructor.kind == ValueKind.Object) { pass raw value_ok(b.strings.constructor); }
+    if (b.object_prototype.kind != ValueKind.Object || !(raw scope_active(h))) { pass INVALID_VALUE; }
+    RootScope:scope = raw begin_roots(h);
+    bool:published = false;
+    defer { if (!published && !(raw end_roots(h, scope))) { !!! Unreachable; } }
+    WrapperIntrinsics:pair = b.strings;
+    ValueStatus:s = raw wrapper_pair(h, views, b.object_prototype, b.function_prototype, @pair, Builtin.String);
+    if (s == ValueStatus.Ok) {
+        s = raw iterator_method(h, views, pair.prototype, b.function_prototype, Builtin.StringIterator);
+    }
+    Value:iterator = b.iterator_prototype;
+    Value:proto = UNDEFINED;
+    if (s == ValueStatus.Ok) {
+        s = raw iterator_chain(h, views, b, @iterator, @proto, Builtin.StringNext, "String Iterator");
+    }
+    if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
+    if (!(raw commit_roots(h, scope))) { !!! Unreachable; }
+    published = true;
+    b.strings = pair;
+    b.iterator_prototype = iterator;
+    b.string_iterator_prototype = proto;
+    pass raw value_ok(pair.constructor);
+};
+
 pub func:symbol_constructor = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b) never fails {
     ValueStatus:s = raw wrapper_pair(h, views, b.object_prototype, b.function_prototype, @b.symbols, Builtin.Symbol);
     pass ValueResult{ status: s, value: b.symbols.constructor };
@@ -415,7 +451,7 @@ pub func:box_primitive = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b, 
     Value:proto;
     pick (v.kind) {
         (ValueKind.String) {
-            s = raw wrapper_pair(h, views, object, function, @b.strings, Builtin.String);
+            s = (raw string_constructor(h, views, b)).status;
             proto = b.strings.prototype;
         },
         (ValueKind.Number) {

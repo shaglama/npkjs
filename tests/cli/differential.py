@@ -641,6 +641,30 @@ for first in ("return this", "return 'x'", "return 40n", "return eval('42')", "t
                                  "k.valueOf=function(){console.log(2);" + second + "};" + call)
 compare_effects("String wrappers", strings_boxed)
 
+# Compare each yielded String inside the engine to preserve lone
+# surrogates. Include pairs formed only by runtime concatenation.
+string_iterators = []
+units = ("\0", "a", "\ud7ff", "\ud800", "\udbff", "\udc00", "\udfff", "\ue000")
+for left in units:
+    for right in units:
+        for expr in ("s", "Object(s)", "s[k]()", "{[k]:''[k],toString(){return s}}"):
+            for dynamic in (False, True):
+                spread = "[..." + expr + "]"
+                if dynamic:
+                    spread = "eval(" + json.dumps(spread) + ")"
+                string_iterators.append(f"let s={json.dumps(left)}+{json.dumps(right)},k=Symbol.iterator,b={spread};"
+                                        "console.log(b.length);console.log(b[0]===s);console.log(b[0]===s[0]);"
+                                        "b[1]===s[1]")
+for result in ("return '🌍x'", "return 42", "return 42n", "return eval(\"'ab'\")",
+               "return Symbol()", "return this", "return undefined", "throw 7"):
+    for hook in ("toString", "[Symbol.toPrimitive]", "valueOf", "other"):
+        for action in ("[...o].length", "o[k]().next().done", "o[k]().next().value.length", "[...o[k]()].length"):
+            for strict in ("", "'use strict';"):
+                string_iterators.append(strict + "let k=Symbol.iterator,o={[k]:''[k],toString:null,valueOf:null,get "
+                                        + hook + "(){console.log(1);return function(h){console.log(h);console.log(this===o);"
+                                        + result + "}}};try{" + action + "}catch(e){if(e===7)console.log(7);else throw e}")
+compare_effects("String iterator", string_iterators)
+
 # Vary the callee's strictness independently of the caller. A getter
 # returning a method is also exercised across scripts by session_matrix.
 primitive_members = []

@@ -111,14 +111,15 @@ func:new_object = ValueResult(Heap->:h, RootViews:views, ObjectHeader:header) ne
     pass raw value_ok((raw reference_value(ValueKind.Object, ref)) ??! Unreachable);
 };
 
-pub func:array_iterator = ValueResult(Heap->:h, RootViews:views, Value:proto, Value:source, IterationKind:kind) never fails {
-    if (!(raw valid_prototype(h, proto)) || source.kind != ValueKind.Object || !(raw valid_value(h, source))) {
+pub func:iterator_object = ValueResult(Heap->:h, RootViews:views, Value:proto, Value:source, IterationKind:kind) never fails {
+    ValueKind:expected = is (kind == IterationKind.String) : ValueKind.String : ValueKind.Object;
+    if (!(raw valid_prototype(h, proto)) || source.kind != expected || !(raw valid_value(h, source))) {
         pass INVALID_VALUE;
     }
     Value[2]:args = [proto, source];
     HeapHandle:ref = (raw reserve_object_slot(h, views, args[0i64...2i64], 0i64)) ?? NO_HANDLE;
     if (raw absent_handle(ref)) { pass raw allocation_refusal(h); }
-    h.cells[raw slot_index(h, ref, ValueKind.Object)].fields = Fields.Cursor(ArrayCursor{
+    h.cells[raw slot_index(h, ref, ValueKind.Object)].fields = Fields.Cursor(IteratorCursor{
         source: source, next: 0i64, kind: kind });
     ObjectHeader:header = EMPTY_OBJECT;
     header.prototype = proto.handle;

@@ -1,8 +1,50 @@
-"""Array iterator identities, live cursors and resumable reads."""
+"""Array and String iterator identities, live cursors and resumable reads."""
 
 
 def check_iterators(check, fail):
     for source, expected in (
+        ("let i='🌍x'[Symbol.iterator]();i.next().value==='🌍'&&i.next().value==='x'&&i.next().done", "true"),
+        ("let m='x'[Symbol.iterator],a={m,toString(){return '42'}};let i=a.m();+(i.next().value+i.next().value)", "42"),
+        ("let m=''[Symbol.iterator],i='a'[Symbol.iterator]();m.length===0&&m.name==='[Symbol.iterator]'"
+         "&&m.constructor===Function&&i.next.name==='next'&&i.next.length===0&&i.next.constructor===Function", "true"),
+        ("let k=Symbol.iterator,i='a'[k](),j=[].values();i[k]===j[k]&&i[k]()===i&&i.next!==j.next", "true"),
+        ("let j=[].entries(),i='x'[Symbol.iterator]();i[Symbol.iterator]===j[Symbol.iterator]", "true"),
+        ("let a='x'[Symbol.iterator](),b=Object('x')[Symbol.iterator]();a!==b&&a.next===b.next"
+         "&&a.next().value===b.next().value&&a.toString()==='[object String Iterator]'", "true"),
+        ("let i=''[Symbol.iterator](),a=i.next(),b=i.next();a!==b&&a.done&&b.done&&'value' in a&&b.value===undefined", "true"),
+        ("let i='x'[Symbol.iterator](),v=i.next(),d=i.next();let a={...v},b={...d};"
+         "a.value==='x'&&!a.done&&b.done&&'value' in b&&b.value===undefined", "true"),
+        ("let i='ab'[Symbol.iterator]();i.next();let a=[...i];a.length===1&&a[0]==='b'&&i.next().done", "true"),
+        ("let i='42'[Symbol.iterator]();i.x=1;delete i.x;+(i.next().value+i.next().value)", "42"),
+        (r"let s='\ud800\ud800\udc00\udfff',a=[...s];a.length===3&&a[0]===s[0]"
+         r"&&a[1]==='\ud800\udc00'&&a[2]===s[3]", "true"),
+        (r"let a=[...'\udc00\ud800'];a.length===2&&a[0]==='\udc00'&&a[1]==='\ud800'", "true"),
+        (r"let s='\ud800'+'\udc00';[...s].length===1&&[...s][0]===s", "true"),
+        (r"let a=[...'a\u0301\0🌍'];a.length===4&&a[2]==='\0'&&a[3].length===2", "true"),
+        ("let k=Symbol.iterator,p=''.constructor.prototype;p[k]=function(){'use strict';"
+         "return [this==='x'?42:0].values()};[...'x'][0]", "42"),
+        ("let k=Symbol.iterator,m=''[k],p=''.constructor.prototype;delete p[k];"
+         "let o={m,toString(){return '4'}};try{[...'x']}catch{+o.m().next().value+38}", "42"),
+        ("let k=Symbol.iterator;let a=Object('x');a[k]=()=>[42].values();[...a][0]", "42"),
+        ("let k=Symbol.iterator;Array.prototype[k]=0;[...Object('🌍')][0]==='🌍'", "true"),
+        ("let k=Symbol.iterator,o={[k]:''[k],get toString(){return function(){return this.x}},x:'42'};"
+         "let i=o[k]();o.x='00';let a=[...i];+(a[0]+a[1])", "42"),
+        ("let k=Symbol.iterator,n=0,o={[k]:''[k],[Symbol.toPrimitive](h){++n;return h==='string'?42:0}};"
+         "let a=[...o];n===1?+(a[0]+a[1]):0", "42"),
+        ("let x={[Symbol.iterator]:''[Symbol.iterator],toString(){return eval(\"'🌍42'\")}};"
+         "let a=[...x];+(a[1]+a[2])", "42"),
+        ("let k=Symbol.iterator,o={[k]:''[k],toString(){return {}},valueOf(){return [...'42'][0]}};[...o][0]", "4"),
+        ("let k=Symbol.iterator,o={[k]:''[k],get [Symbol.toPrimitive](){throw 42}};try{[...o]}catch(e){e}", "42"),
+        ("let k=Symbol.iterator,o={[k]:''[k],toString(){return Symbol()}};try{[...o]}catch{42}", "42"),
+        ("let k=Symbol.iterator,o={[k]:''[k],toString(){'use strict';return [42].values().next()},valueOf(){return '42'}};"
+         "let a=[...o];+(a[0]+a[1])", "42"),
+        ("let k=Symbol.iterator,o={[k]:''[k],toString(){'use strict';return Function({toString(){return 'return 1'}})},"
+         "valueOf(){return '42'}};let a=[...o];+(a[0]+a[1])", "42"),
+        ("let i='12'[Symbol.iterator]();i.valueOf=i.next;+i;i.next().value", "2"),
+        ("let k=Symbol.iterator,p=(42).constructor.prototype;p[k]=''[k];let a=[...42];+(a[0]+a[1])", "42"),
+        ("let i='x'[Symbol.iterator](),o={__proto__:i};try{o.next()}catch{i.next().value}", "x"),
+        ("let i='x'[Symbol.iterator](),j=[].values();i.next();i.next();j.next();i.f=j.next;j.f=i.next;"
+         "let n=0;try{i.f()}catch{n++}try{j.f()}catch{n++}n", "2"),
         ("[].values===[1][Symbol.iterator]&&[].values===Array.prototype.values", "true"),
         ("let i=[].entries(),j=[].keys();i!==j&&i.next===j.next&&i.next===[].values().next", "true"),
         ("let i=[].values();i[Symbol.iterator]()===i&&i[Symbol.iterator]===([].keys())[Symbol.iterator]", "true"),
@@ -66,9 +108,13 @@ def check_iterators(check, fail):
     ):
         for flags in ([], ["--gc-stress"]):
             check(["--stats", *flags, "-p", source], (expected + "\n").encode(), stats={})
+    fail("let m='x'[Symbol.iterator];m()", 29, "cannot iterate null or undefined", 1, "TypeError")
+    fail("let n=''[Symbol.iterator]().next;n()", 35, "incompatible String Iterator receiver", 1, "TypeError")
+    fail("let i=[].values();i.n=''[Symbol.iterator]().next;i.n()", 53, "incompatible String Iterator receiver", 1, "TypeError")
     fail("let f=[].values;f()", 18, "cannot iterate null or undefined", 1, "TypeError")
     fail("let f=[].values().next;f()", 25, "incompatible Array Iterator receiver", 1, "TypeError")
     fail("({next:[].keys().next}).next()", 29, "incompatible Array Iterator receiver", 1, "TypeError")
     fail("let a={length:1n,v:[].values};a.v().next()", 41, "cannot convert array length to Number", 1, "TypeError")
-    for target in ("Array.prototype.values", "Array.prototype.entries", "([].keys().next)", "([].values()[Symbol.iterator])"):
+    for target in ("Array.prototype.values", "Array.prototype.entries", "([].keys().next)", "([].values()[Symbol.iterator])",
+                   "(''[Symbol.iterator])", "(''[Symbol.iterator]().next)"):
         fail(f"new {target}()", 1, "value is not a constructor", 1, "TypeError")
