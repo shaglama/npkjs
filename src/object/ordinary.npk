@@ -136,6 +136,13 @@ func:stored_key = Value(Heap->:h, Value:owner, int64:at) never fails {
     pass (raw entry_at(h.cells[i].fields, at)).key;
 };
 
+// Integer keys sort first. The array fast path can answer a hole
+// without interning an index when the realm has no inherited indices.
+pub func:has_index_keys = bool(Heap->:h, Value:proto) never fails {
+    if ((raw stored_count(h, proto)) <= 0i64) { pass false; }
+    pass (raw array_index(h, raw stored_key(h, proto, 0i64))) != NIL;
+};
+
 // Virtual indices precede all stored keys. The stored table is already
 // ordered with out-of-range array indices before length and other names.
 func:prefix_count = int64(Heap->:h, Value:owner) never fails {

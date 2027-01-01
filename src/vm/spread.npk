@@ -36,7 +36,7 @@ func:copy_data = ValueStatus(Heap->:h, RootViews:views, Value:target, Value:key,
 // through their live cells. No guest code can run during this walk.
 func:copy_indexed = ValueStatus(Heap->:h, RootViews:views, Value:target, Value:source) never fails {
     int64:i = raw slot_index(h, source.handle, ValueKind.Object);
-    int64:count = raw field_count(h.cells[i].fields);
+    int64:count = raw element_count(h, source);
     if (!(raw charge_work(@h.work, count))) { pass ValueStatus.Limit; }
     for (int64:j in 0i64...count) {
         int64:index;
@@ -69,7 +69,12 @@ func:copy_indexed = ValueStatus(Heap->:h, RootViews:views, Value:target, Value:s
 func:begin_spread = ValueResult(Heap->:h, RootViews:views, Value:target, Value:source, Spread->:job) never fails {
     if ((raw indexed_kind(h, source)) != IndexedKind.None) {
         ValueStatus:status = raw copy_indexed(h, views, target, source);
-        pass ValueResult{ status: status, value: UNDEFINED };
+        if (status != ValueStatus.Ok) { pass ValueResult{ status: status, value: UNDEFINED }; }
+        // Numeric entries are data-only, so nothing can mutate the key
+        // list until this point. Snapshot named keys before any getter.
+        Value:table = raw array_names(h, source);
+        if (table.kind == ValueKind.Missing) { pass raw value_ok(UNDEFINED); }
+        pass raw snapshot_keys(h, views, table, @job.prefix, @job.count);
     }
     // Guest closures and saved errors currently have no enumerable
     // properties. Built-in functions already have ordinary tables.
@@ -144,7 +149,9 @@ pub func:spread_object = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:
         {
             RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                 operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-            step = raw read_enumerable(h, views, owner, key);
+            Value:table = raw array_names(h, owner);
+            Value:holder = is (table.kind == ValueKind.Missing) : owner : table;
+            step = raw read_enumerable(h, views, holder, key, owner);
         }
         if (step == NIL) { discard(raw list_pop(@vm.operands)); continue; }
         Access:access = raw push_read(h, vm, step ??! Unreachable, at, d);

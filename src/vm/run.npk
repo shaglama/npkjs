@@ -2,6 +2,7 @@ mod:run;
 
 use "../work.npk".*;
 use "../source/lines.npk".*;
+use "../source/view.npk".*;
 use "../../.tools/npk/lib/nio.npk".*;
 use "../contracts.npk".*;
 use "../driver/io.npk".*;
@@ -656,6 +657,13 @@ pub func:execute = Value(Chunk->:c, Heap->:h, int64:source_len, bool:print_resul
 
 pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:print_result,
     Diagnostic->:d, ExecutionTrace->:trace) never fails {
+    pass raw execute_single(c, h, source_len, NIL, print_result, d, trace);
+};
+
+// The shell can lend the original source for dynamic binding names
+// without registering a whole program or enabling guest compilation.
+pub func:execute_single = Value(Chunk->:c, Heap->:h, int64:source_len, SourceView->?:source, bool:print_result,
+    Diagnostic->:d, ExecutionTrace->:trace) never fails {
     if (d.code != OK) { pass EMPTY_COMPLETION; }
     List<StackMap>:maps = raw list_init::<StackMap>(c.instructions.count);
     int64:peak = raw verify_maps(c, h, source_len, @maps);
@@ -663,7 +671,7 @@ pub func:execute_traced = Value(Chunk->:c, Heap->:h, int64:source_len, bool:prin
         drop diagnose(d, INTERNAL, 0i64, "invalid bytecode");
         pass EMPTY_COMPLETION;
     }
-    Dispatch:code = Dispatch{ program: NIL, single: CodeView{ chunk: c, maps: @maps } };
+    Dispatch:code = Dispatch{ program: NIL, source: source, single: CodeView{ chunk: c, maps: @maps } };
     Intrinsics:builtins = NO_INTRINSICS;
     RootScope:scope = raw begin_roots(h);
     defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
@@ -997,7 +1005,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             continue;
         }
         if (op == Op.Target) {
-            Target:target = raw name_target(h, code, active, @c.plan, ins, @vm, globals, d);
+            Target:target = raw name_target(h, code, active, c, builtins.object_prototype, ins, @vm, globals, d);
             if (d.code == OK) { drop list_push(@targets, target); }
             continue;
         }
@@ -1005,7 +1013,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         if (op == Op.Load || op == Op.LoadType || op == Op.LoadMethod || op == Op.Read) {
             Target:target;
             if (op == Op.Read) { target = targets[targets.count - 1i64]; }
-            else { target = raw name_target(h, code, active, @c.plan, ins, @vm, globals, d); }
+            else { target = raw name_target(h, code, active, c, builtins.object_prototype, ins, @vm, globals, d); }
             if (d.code != OK) { continue; }
             Value:receiver = UNDEFINED;
             Value:value = UNDEFINED;
@@ -1022,6 +1030,10 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                         continue;
                     }
                     value = r.value;
+                },
+                (Target.Named(property)) {
+                    receiver = property.owner;
+                    value = property.value;
                 },
                 (Target.WithLength(owner)) {
                     receiver = owner;
@@ -1089,7 +1101,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     ValueStatus:s = raw ensure_realm(h, c, @vm, builtins);
                     if (s != ValueStatus.Ok) { drop failure(h, d, c.instructions[call_site], s); continue; }
                 }
-                drop begin_operand(h, c, @vm, @conversions, frames.count, operand, call_site, hint, action, d);
+                drop begin_operand(h, c, @vm, @conversions, builtins.object_prototype, frames.count, operand, call_site, hint, action, d);
                 access = Access.Conversion;
             }
         }
@@ -1107,7 +1119,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             access = raw read_member(h, c, @vm, builtins, compound ??! Unreachable, op, d);
             if (d.code != OK) { continue; }
         } else if (op == Op.DeleteName) {
-            Target:target = raw name_target(h, code, active, @c.plan, ins, @vm, globals, d);
+            Target:target = raw name_target(h, code, active, c, builtins.object_prototype, ins, @vm, globals, d);
             if (d.code != OK) { continue; }
             ValueResult:r;
             pick (target) {
@@ -1119,6 +1131,10 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                         operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
                     r = raw indexed_delete(h, views, owner, LENGTH_KEY);
+                },
+                (Target.Named(property)) {
+                    r = raw edit_with_name(h, code, c, @vm, builtins.object_prototype, property, MISSING, ins.lo, d);
+                    if (d.code != OK) { continue; }
                 },
                 (Target.Unresolvable) { r = raw value_ok(raw boolean_value(true)); },
                 (Target.Method) { !!! Unreachable; },
@@ -1182,6 +1198,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             }
             if (builtins.object_prototype.kind == ValueKind.Undefined
                 && ((raw object_header(h, vm.operands[slot])) != NIL
+                    || raw array_needs_realm(h, @vm, slot, width)
                     || (op != Op.Has && raw boxable(vm.operands[slot])))) {
                 ValueStatus:s = raw ensure_realm(h, c, @vm, builtins);
                 if (s != ValueStatus.Ok) { drop failure(h, d, ins, s); continue; }
@@ -1322,6 +1339,14 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     if (d.code != OK) { continue; }
                 },
                 (Target.Method) { !!! Unreachable; },
+                (Target.Named(property)) {
+                    bool:protect = op != Op.Store && v.kind == ValueKind.BigInt;
+                    if (protect) { drop list_push(@vm.operands, v); }
+                    ValueResult:r = raw edit_with_name(h, code, c, @vm, builtins.object_prototype, property, v, ins.lo, d);
+                    if (protect) { discard(raw list_pop(@vm.operands)); }
+                    if (d.code != OK) { continue; }
+                    if (r.status != ValueStatus.Ok) { drop failure(h, d, ins, r.status); continue; }
+                },
                 (Target.Element(ref)) {
                     // An update can produce a fresh BigInt while the old
                     // value is still needed for a postfix result. Reuse
@@ -1379,7 +1404,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             Hint:hint = Hint.Number;
             int64:operand = is (converted_argument) : -1i64 : raw wrapper_operand(h, @vm, method, @hint);
             if (operand >= 0i64) {
-                drop begin_operand(h, c, @vm, @conversions, frames.count, operand, call_site,
+                drop begin_operand(h, c, @vm, @conversions, builtins.object_prototype, frames.count, operand, call_site,
                     hint, OperandAction.Setter, d);
                 if (d.code != OK) { continue; }
                 access = Access.Conversion;
@@ -1722,7 +1747,7 @@ func:run_registered = Value(CodeTable->:units, List<Source>->:sources, Heap->:h,
     Entry:init, Value->:receiver, Intrinsics->:builtins, bool:allow, bool:print_result,
     Diagnostic->:d, ExecutionTrace->:trace, GlobalTable->?:globals) never fails {
     Registry:table = Registry{ code: units, sources: sources, allow_compilation: allow };
-    Dispatch:code = Dispatch{ program: @table, single: NIL };
+    Dispatch:code = Dispatch{ program: @table, single: NIL, source: NIL };
     if ((<-receiver).kind == ValueKind.Undefined) {
         VmRoots:vm = raw new_vm_roots(1i64);
         ValueResult:r = raw global_receiver(h, (raw view_code(@code, index)).chunk, @vm);

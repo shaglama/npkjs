@@ -811,6 +811,17 @@ for item in ("n", "++n", "void n++", "eval('++n')", "(()=>++n)()", "({get x(){re
                                        "console.log(n);console.log(a.length);console.log(1 in a)}n")
 compare_effects("array literal", array_cases)
 
+array_properties = []
+for literal in ("[]", "[,40]", "[40,,]", "((...xs)=>xs)(40)"):
+    for key in ("'x'", "'01'", "'-0'", "1.5", "4294967295", "4294967295n", "-1n", "Symbol('x')",
+                "'1e0'", "true", "null", "NaN", "Infinity", "undefined", "0n", "-0"):
+        for edit in ("a[k]++", "delete a[k]", "a[k]=undefined", "a.length=0", "a[9]=1",
+                     "delete a[k];a[k]=42", "a[k]+=eval('2')", "a.length=4294967295"):
+            for result in ("a[k]", "k in a", "b[k]", "k in b"):
+                array_properties.append(f"let a={literal},k={key};a[k]=40;{edit};let b={{...a}};"
+                                        f"console.log(a.length);console.log(0 in a);{result}")
+compare_effects("array property", array_properties)
+
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
     for expr in ("x++", "--x", "++(x)", "(x)--", "x+=x++", "x*=(x=3)", "x+=(x=5n)", "x=(x++,x)"):
@@ -1348,8 +1359,14 @@ compare_effects("finally", finalizers)
 # Check these against the specified results independently. Node v22.22.1
 # differs on two finalizers, two assignments whose RHS creates a new
 # binding, global declaration preflight, a default parameter conflict,
-# compound key reuse and two ArraySetLength cases with ToUint32(-1).
+# compound key reuse, two ArraySetLength cases with ToUint32(-1)
+# and three with assignments whose RHS deletes the chosen property.
 for source, expected, observed in (
+    ("let a=[],x=8;a.x=40;with(a){x+=(delete a.x,2)}x===8?a.x:0", "42", "0"),
+    ("let a=[],x=7;a.x=40;with(a){try{(function(){'use strict';x+=(delete a.x,2)})();0}"
+     "catch(e){'x' in a?0:x+35}}", "42", "0"),
+    ("let a=[],x=7;a.x=40;with(a){try{eval(\"'use strict';x+=(delete a.x,2)\");0}"
+     "catch(e){'x' in a?0:x+35}}", "42", "0"),
     ("for(let i=0;i<1;i++)try{4}finally{inner:{break inner}}", "4", "undefined"),
     ("try{try{4}finally{throw 3}}catch{}", "undefined", "4"),
     ('"use strict";try{x=(0,eval)("x=2")+1}catch{}x', "2", "3"),
@@ -1424,6 +1441,16 @@ for _ in range(768):
     with_cases.append(factory + "function test(y,...a){let x=2,length=9,values=10,b=args(1,2),c=array(1);"
                       "with(a){" + action + "}}test(5,6,7,8)")
 compare_effects("with", with_cases)
+
+array_names = []
+for key in ("x", "map", "at", "values", "y", "callee", "λ", "score"):
+    for init in ("40", "undefined", "0", "null"):
+        for name in (key, r"\u%04x" % ord(key[0]) + key[1:]):
+            for op in (f"{name}??=2", f"++{name}", f"delete {name};0"):
+                for block in (op, "eval(" + json.dumps(op) + ")", "(function(){" + op + "})()"):
+                    array_names.append(f"let {key}=8,a=[40];a.{key}={init};with(a){{{block}}}"
+                                       f"console.log({key});console.log('{key}' in a);let copy={{...a}};copy.{key}")
+compare_effects("array with", array_names)
 
 # Preserve the loaded callable while evaluating later arguments, even if
 # they replace the writable binding. Compare object results by identity.

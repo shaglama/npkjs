@@ -80,10 +80,12 @@ pub func:object_tag = ReadStep(Heap->:h, RootViews:views, Value:owner, Intrinsic
     Value:k = (raw reference_value(ValueKind.Symbol, key)) ??! Unreachable;
     Value:start = owner;
     if ((raw object_header(h, owner)) == NIL) {
-        // Indexed objects, errors and guest closures have no own
-        // Symbol storage yet. Start at their nearest available prototype
-        // and still pass the actual object to an inherited getter.
-        start = is ((<-fallback) == ObjectTag.Function) : b.function_prototype : b.object_prototype;
+        // Use array storage when present. The actual receiver is
+        // independent of where the search begins.
+        start = raw array_names(h, owner);
+        if (start.kind == ValueKind.Missing) {
+            start = is ((<-fallback) == ObjectTag.Function) : b.function_prototype : b.object_prototype;
+        }
     }
     ReadStep:step = raw ordinary_get(h, views, start, k, owner);
     pick (step) {

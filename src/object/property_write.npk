@@ -7,6 +7,8 @@ use "../value/coerce.npk".*;
 use "../heap/slots.npk".*;
 use "../heap/collect.npk".*;
 use "../heap/allocate.npk".*;
+use "../heap/indexed.npk".*;
+use "../value/numeric_text.npk".*;
 
 // A setter may delete itself or detach its holder. Keep only the three
 // values needed to call the setter in this scope.
@@ -29,6 +31,30 @@ func:request_setter = WriteStep(Heap->:h, RootViews:views, Value:setter, Value:r
     pass WriteStep.Call(SetterCall{ callee: setter, receiver: receiver, argument: v, scope: scope });
 };
 
+// The holder can be the realm prototype on the first write. Build
+// the ordinary table privately and keep the receiver, key and value
+// alive through its allocation. Publish only after the definition.
+func:write_array_data = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:receiver, Value:key, Value:v) never fails {
+    int64?:index = raw array_index(h, key);
+    if (index != NIL) {
+        ValueStatus:s = raw indexed_set(h, views, receiver, index ??! Unreachable, v);
+        pass ValueResult{ status: s, value: raw boolean_value(s == ValueStatus.Ok) };
+    }
+    Value:table = raw array_names(h, receiver);
+    if (table.kind == ValueKind.Object) { pass raw write_own_data(h, views, table, key, v); }
+    RootScope:scope = raw begin_roots(h);
+    defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
+    Value[4]:inputs = [receiver, owner, key, v];
+    if (!(raw root_values(h, views, inputs[0i64...4i64]))) { pass raw allocation_refusal(h); }
+    ValueResult:r = raw ordinary_object(h, views, owner);
+    if (r.status != ValueStatus.Ok) { pass r; }
+    table = r.value;
+    r = raw write_own_data(h, views, table, key, v);
+    if (r.status != ValueStatus.Ok || !r.value.boolean) { pass r; }
+    ValueStatus:status = raw attach_names(h, views, receiver, table);
+    pass ValueResult{ status: status, value: raw boolean_value(status == ValueStatus.Ok) };
+};
+
 // OrdinarySetWithOwnDescriptor. Lookup starts at owner, which may be
 // unrelated to receiver. A miss behaves like a writable data property.
 // The caller decides whether a false result becomes a strict-mode throw.
@@ -47,6 +73,9 @@ pub func:ordinary_set = WriteStep(Heap->:h, RootViews:views, Value:owner, Value:
         }
     }
     if (receiver.kind != ValueKind.Object) { pass raw refused(); }
+    if ((raw indexed_kind(h, receiver)) == IndexedKind.Array) {
+        pass WriteStep.Done(raw write_array_data(h, views, owner, receiver, key, v));
+    }
     pass WriteStep.Done(raw write_own_data(h, views, receiver, key, v));
 };
 

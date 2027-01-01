@@ -306,6 +306,10 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     // grows the code arena and creates its own nested sparse literal.
     status = raw sweep(shard, "let a=[{x:40},,eval('[,2]')];a[0].x+a[2][1]");
     if (status != 0i32) { pass status; }
+    // Refusal during the first named write must leave the old array
+    // intact. Later replacement vectors retain the ordinary table.
+    status = raw sweep(shard, "let a=[40];a['x'+'y']=eval('2');a[7]=0;a.length=1;a[0]+a.xy");
+    if (status != 0i32) { pass status; }
     // Recompile during the second length conversion, then allocate
     // the truncated vector while the original object is still live.
     status = raw sweep(shard, "function f(...a){let k=Object(),n=0;k.valueOf=()=>++n===1?1:eval('1');"

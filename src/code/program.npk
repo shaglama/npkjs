@@ -341,7 +341,7 @@ func:publish_chunk = int64(CodeTable->:table, List<Source>->:sources, Heap->:h, 
 // enable string compilation, independently of granting a script runner.
 pub struct:Registry = { CodeTable->:code; List<Source>->:sources; bool:allow_compilation; };
 pub struct:CodeView = { Chunk->:chunk; List<StackMap>->:maps; };
-pub struct:Dispatch = { Registry->?:program; CodeView?:single; };
+pub struct:Dispatch = { Registry->?:program; CodeView?:single; SourceView->?:source; };
 
 pub func:view_code = CodeView(Dispatch->:code, int64:index) never fails {
     if (code.single != NIL) { pass code.single ??! Unreachable; }

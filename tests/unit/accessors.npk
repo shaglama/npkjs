@@ -6,6 +6,7 @@ use "../../src/code/chunk.npk".*;
 use "../../src/vm/elements.npk".*;
 use "../../src/vm/roots.npk".*;
 use "../../src/heap/slots.npk".*;
+use "../../src/heap/indexed.npk".*;
 use "../../src/heap/allocate.npk".*;
 use "../../src/heap/collect.npk".*;
 use "../../src/heap/utf16.npk".*;
@@ -79,6 +80,24 @@ func:inherited = int32(bool:stress) never fails {
         || !(raw number(@s, "try{a.fail(missing)}catch(e){e}", 7.0f64))
         || !(raw number(@s, "try{a.fail=42}catch(e){e}", 42.0f64))
         || !(raw number(@s, "a.x", 7.0f64))) { pass 6i32; }
+    // A hole inherits a getter. The setter can create the first
+    // named property, without changing length or filling the hole.
+    if (!(raw install_endpoint(@s, "2", "(function(){return this.n+this[0]})", true))
+        || !(raw install_endpoint(@s, "2", "(function(v){this.n=v})", false))
+        || !(raw number(@s, "let arr=[40,,];arr[2]=2;2 in arr&&arr.length===2?arr[2]:0", 42.0f64))
+        || !(raw number(@s, "delete arr[2];arr[2]", 42.0f64))
+        || !(raw number(@s, "let present=[40,,2];present[2]===2?present[0]+present[2]:0", 42.0f64))
+        || !(raw number(@s, "arr.reads=0;arr.writes=0;arr.x=40;arr.x+arr.reads+arr.writes", 42.0f64))) { pass 90i32; }
+    // Redefine an enumerable name as a getter through the descriptor
+    // API. Copying must use the array receiver, snapshot names before
+    // reentry and test each later property again after the call.
+    Diagnostic:d = raw no_error();
+    Value:source = raw execute_script(@s, "source", "let src=[40];src.first=0;src.next=0;src", @d);
+    Value:fn = raw execute_script(@s, "getter",
+        "(function(){delete this.next;this.extra=0;this[0]=0;return eval('this.length+1')})", @d);
+    if (d.code != OK || !(raw install(@s.program.heap, raw array_names(@s.program.heap, source), "first", fn, true))
+        || !(raw number(@s, "let out={...src};'extra' in out||'next' in out?0:out[0]+out.first", 42.0f64))
+        || !(raw ready(@s.program))) { pass 91i32; }
     if (!(raw clean(@s))) { pass 7i32; }
     pass 0i32;
 };

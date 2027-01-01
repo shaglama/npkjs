@@ -167,7 +167,7 @@ Each of these changes in a disposable copy failed the [fixture](../tests/unit/se
 * In [dispatch](../src/vm/run.npk) change the test that selects `child.outer` to `goal.kind == SourceKind.Direct || globals != NIL`. Indirect eval and the constructor see the caller's 7 in place of the global 40. The sum changes from 87 to 21 and `compilation` returns 53.
 * In [global_target](../src/vm/lookup.npk) pass `operands: NIL` when pinning a new global. The last call in `generated_scopes` relies on the operand stack to keep its callee alive through 64 new names. The fixture returns 70.
 
-Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Check 59,836 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion, 720 with optional chains, 256 with console changes, 128 with array length conversions, 96 with wrapper prototype edits, 240 with String wrappers, 512 with accessors on primitive receivers, 64 with Symbol registry and binding changes, 224 with conversion getters, 52 with well-known keys, 512 with tag getters, 512 with object data properties, 384 with literal methods and accessors, 384 with object spread and 512 with array literals. Compare 59,804 observations directly with Node.js v22.22.1 and check the [32 strict tag receivers](#object-tags) separately. Host errors and unexpected values fail the comparison.
+Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Check 63,420 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion, 720 with optional chains, 256 with console changes, 128 with array length conversions, 96 with wrapper prototype edits, 240 with String wrappers, 512 with accessors on primitive receivers, 64 with Symbol registry and binding changes, 224 with conversion getters, 52 with well-known keys, 512 with tag getters, 512 with object data properties, 384 with literal methods and accessors, 384 with object spread, 512 with array literals and 512 with array properties. Compare 63,388 observations directly with Node.js v22.22.1 and check the [32 strict tag receivers](#object-tags) separately. Host errors and unexpected values fail the comparison.
 
 ### Guest source
 
@@ -845,6 +845,41 @@ Set `--work-limit` and `--heap-bytes` to the measured boundaries, then raise bot
 For negative controls use two separate copies of [lowering](../src/code/lower.npk). First emit `Undefined` for a hole and let it fall through to `ArrayItem`. The first script must change from `42` to `0`. Then set the `EndArray` operand to the opening count. The control `let a=[42,,];a.length===2?a[0]:0` must also change from `42` to `0`. Confirm both at O0 and O2.
 
 Run `python3 -B tests/cli/differential.py` for 2,560 [array comparisons](../tests/cli/differential.py) with Node.js. Check presence, reads, object spread, side effects and errors, including across eval. Run `python3 -B tests/cli/session_matrix.py` for 512 [sequences](../tests/cli/session_matrix.py) retaining or replacing arrays across scripts and collections. Check length and surviving properties even after an abrupt initializer or failed length assignment.
+
+### Array properties
+
+Run `scripts/test.sh`. The [literal tests](../tests/unit/literals.npk) collect an array with a Symbol and two named properties and check the order in an object copy after deletion and recreation. They inject `length` and an index into the named table separately. Each must fail verification until removed. The [accessor tests](../tests/unit/accessors.npk) install a getter and setter on an inherited index. Reading a hole invokes the getter. Writing through the setter can create the array's first name without filling the hole. A separate test replaces an enumerable name with a getter. It changes a previously copied index, removes a later name, adds another and calls eval. Verify the snapshot, receiver and values after collection.
+
+Run each source independently with `--gc-stress --stats -p`. Require `42`, one collection per reservation and no live cells at teardown. Repeat the work and heap sweeps from [array literals](#array-literals). Both builds gave 5,044 clean refusals each. The [source sweeps](../tests/unit/eval_source.npk) also inject a failure at each reservation of the first program, check code limits and retry on the same heap.
+
+| Source | Work | Peak bytes | Reservations |
+| --- | ---: | ---: | ---: |
+| `let a=[40];a['x'+'y']=eval('2');a[7]=0;a.length=1;a[0]+a.xy` | 300 | 7,104 | 56 |
+| `let a=[40],k=Symbol();a[k]=2;let b={...a};b[0]+b[k]` | 1,372 | 25,394 | 147 |
+| `let a=[];a.x=40;with(a){x+=(delete x,eval('2'))}a.x` | 325 | 7,270 | 57 |
+| `let a=[];a[4294967295]=42;a.length===0?a[4294967295]:0` | 302 | 6,802 | 46 |
+
+For sustained pressure, pass this script to `-p` with `--stats --heap-bytes 12288` and then repeat with `--gc-stress`. Expect `42` and zero live cells after teardown. The array retains a self-reference while its index vector and named table change independently. O0 and O2 peaked at 11,732 bytes with 71 retries under pressure. Forced collection peaked at 7,176 bytes with all 10,048 requests collected.
+
+```js
+let a=[40];for(let i=0;i<1000;i++){a.self=a;a['key'+i]=2;delete a['key'+i];a[3]=a;a.length=1}a.self[0]+a.length+1
+```
+
+For a negative control in a disposable copy, change the Number bound in [element_key](../src/vm/elements.npk) from `< 4294967295.0f64` to `<= 4294967295.0f64`. The last probe must fail. O0 and O2 both exited 70 with `invalid indexed write` in the faulty copy. The [CLI checks](../tests/cli/arrays.py) also cover the adjacent index, decimal strings, negative zero and BigInts.
+
+The optional [comparison](../tests/cli/differential.py) runs 2,048 array property cases and 576 `with` cases. The latter include escaped names, the initial exclusions, closures and direct eval. Run the [session matrix](../tests/cli/session_matrix.py) for 512 more sequences of seven scripts. A failed edit must preserve the original data across collection.
+
+#### A saved with binding
+
+Check these three results independently. [Compound assignment](https://tc39.es/ecma262/multipage/ecmascript-language-expressions.html#sec-assignment-operators-runtime-semantics-evaluation) selects the reference before evaluating its right side. [PutValue](https://tc39.es/ecma262/multipage/ecmascript-data-types-and-values.html#sec-putvalue) uses that reference. The object environment's [SetMutableBinding](https://tc39.es/ecma262/multipage/executable-code-and-execution-contexts.html#sec-object-environment-records-setmutablebinding-n-v-s) checks the property again. The sloppy write recreates it on the array. The strict closure and strict eval must throw ReferenceError if the property has vanished. All three leave the outer `x` alone. Both builds return `42` for each program. Node.js v22.22.1 returns `0`.
+
+```js
+let a=[],x=8;a.x=40;with(a){x+=(delete a.x,2)}x===8?a.x:0
+
+let a=[],x=7;a.x=40;with(a){try{(function(){'use strict';x+=(delete a.x,2)})();0}catch(e){'x' in a?0:x+35}}
+
+let a=[],x=7;a.x=40;with(a){try{eval("'use strict';x+=(delete a.x,2)");0}catch(e){'x' in a?0:x+35}}
+```
 
 ## Values and heap checkpoint
 

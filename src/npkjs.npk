@@ -8,6 +8,7 @@ use "./driver/trace_output.npk".*;
 use "./vm/trace.npk".*;
 use "./driver/diagnostics.npk".*;
 use "./source/lines.npk".*;
+use "./source/view.npk".*;
 use "./source/decode.npk".*;
 use "./syntax/identifier.npk".*;
 use "./syntax/tokens.npk".*;
@@ -53,7 +54,8 @@ func:run_input = int32(Input->:input, Stats->:stats, ExecutionTrace->:trace) nev
                         }
                     } else {
                         phase = "runtime";
-                        discard(raw execute_traced(@c, @program.heap, input.body.len, print_result, @p.diag, trace));
+                        SourceView:source = raw byte_view(string_bytes(input.body));
+                        discard(raw execute_single(@c, @program.heap, source.len, @source, print_result, @p.diag, trace));
                     }
                 }
             }

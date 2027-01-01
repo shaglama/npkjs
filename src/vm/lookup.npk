@@ -8,6 +8,13 @@ use "../source/lines.npk".*;
 use "../source/view.npk".*;
 use "../syntax/scan.npk".*;
 use "../heap/slots.npk".*;
+use "../heap/indexed.npk".*;
+use "../heap/utf16.npk".*;
+use "../heap/allocate.npk".*;
+use "../object/ordinary.npk".*;
+use "../object/property.npk".*;
+use "../object/property_write.npk".*;
+use "../value/symbol.npk".*;
 use "../heap/collect.npk".*;
 use "../resolve/layout.npk".*;
 use "../value/value.npk".*;
@@ -22,7 +29,9 @@ use "./session.npk".*;
 pub struct:Located = { int64:code_index; Reference:ref; };
 
 #[derive(Copy)]
-pub enum:Target = { Name(Located); Element(ElementRef); WithLength(Value); Method; Unresolvable; };
+pub struct:WithName = { Value:owner; int64:binding; Value:value; bool:strict; };
+#[derive(Copy)]
+pub enum:Target = { Name(Located); Element(ElementRef); WithLength(Value); Named(WithName); Method; Unresolvable; };
 
 pub func:find_code = int64(Dispatch->:code, int64:active, int32:owner) never fails {
     if ((raw view_code(code, active)).chunk.plan.owner == owner) { pass active; }
@@ -185,9 +194,140 @@ func:active_extension = Located?(Heap->:h, int64:slot, Dispatch->:code, string:w
 };
 
 // Within one plan, walk only scopes above the resolved static binding.
+// A binding can cross a with environment in its own code or through
+// direct eval. Recover its spelling in the referring code in both cases.
+// Never retain an interned key across the RHS, which can delete it.
+func:with_name = Value(Heap->:h, RootViews:views, Dispatch->:code, Plan->:q, int64:id, int64:at, Diagnostic->:d) never fails {
+    string:w;
+    if (code.program != NIL) { w = raw lookup_spelling(code, q.owner, q.bindings[id], @h.work, at, d); }
+    else {
+        Binding:b = q.bindings[id];
+        if (code.source == NIL) {
+            drop diagnose(d, UNSUPPORTED, at, "with lookup requires binding source");
+            pass EMPTY_COMPLETION;
+        }
+        if (!(raw charge_work(@h.work, b.token.hi - b.token.lo))) {
+            drop diagnose(d, LIMIT_ERROR, at, "work limit exceeded");
+            pass EMPTY_COMPLETION;
+        }
+        w = raw binding_name(code.source ??! Unreachable, b);
+    }
+    if (d.code != OK) { pass EMPTY_COMPLETION; }
+    HeapHandle?:key = raw intern_utf8(h, views, w);
+    if (key == NIL) {
+        drop diagnose_limit(h, d, at, "with key exceeds budget");
+        pass EMPTY_COMPLETION;
+    }
+    pass (raw reference_value(ValueKind.String, key ??! Unreachable)) ??! Unreachable;
+};
+
+func:with_target = Target?(Heap->:h, Dispatch->:code, Chunk->:c, VmRoots->:vm, Value:proto,
+    Value:ctx, int64:id, bool:strict, int64:at, Diagnostic->:d) never fails {
+    Value:base = raw with_base(h, ctx);
+    IndexedKind:kind = raw indexed_kind(h, base);
+    WithKey:key = c.plan.bindings[id].with_key;
+    if (kind == IndexedKind.None) {
+        drop diagnose(d, INTERNAL, at, "invalid with environment");
+        pass Target.Unresolvable;
+    }
+    if (kind == IndexedKind.Array && proto.kind == ValueKind.Object) {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        Value:table = raw array_names(h, base);
+        HeapHandle:mask = h.known[(WellKnown.Unscopables =>! int32) => int64];
+        if (table.kind == ValueKind.Object && !(raw absent_handle(mask))) {
+            Value:symbol = (raw reference_value(ValueKind.Symbol, mask)) ??! Unreachable;
+            OwnResult:r = raw get_own(h, views, table, symbol);
+            if (r.status != ValueStatus.Ok) { drop property_error(h, d, at, r.status); pass Target.Unresolvable; }
+            if (r.property != NIL) {
+                drop diagnose(d, UNSUPPORTED, at, "unsupported with unscopables");
+                pass Target.Unresolvable;
+            }
+        }
+        if (key == WithKey.Blocked) { pass NIL; }
+        if (key != WithKey.Length) {
+            Value:name = raw with_name(h, views, code, @c.plan, id, at, d);
+            if (d.code != OK) { pass Target.Unresolvable; }
+            OwnResult:r;
+            if (key == WithKey.ArrayMember || key == WithKey.ObjectMember) {
+                // Only a user override can replace a pending built-in.
+                if (table.kind == ValueKind.Missing) {
+                    drop diagnose(d, UNSUPPORTED, at, "unsupported with property");
+                    pass Target.Unresolvable;
+                }
+                r = raw get_own(h, views, table, name);
+            } else {
+                Value:holder = is (table.kind == ValueKind.Missing) : proto : table;
+                r = raw read_lookup(h, views, raw find_property(h, holder, name));
+            }
+            if (r.status != ValueStatus.Ok) { drop property_error(h, d, at, r.status); pass Target.Unresolvable; }
+            if (r.property != NIL) {
+                pick ((r.property ??! Unreachable).body) {
+                    (PropertyBody.Data(data)) {
+                        // Only the immediate load reads value. The store
+                        // must recheck the current descriptor after the RHS.
+                        pass Target.Named(WithName{ owner: base, binding: id, value: data.value, strict: strict });
+                    },
+                    (PropertyBody.Accessor(_)) {
+                        drop diagnose(d, UNSUPPORTED, at, "unsupported with accessor");
+                        pass Target.Unresolvable;
+                    }
+                }
+            }
+        }
+    }
+    if (!(raw with_member(kind, key))) { pass NIL; }
+    if (key == WithKey.Length) {
+        if ((raw indexed_has(h, base, LENGTH_KEY)).value.boolean) { pass Target.WithLength(base); }
+        pass NIL;
+    }
+    drop diagnose(d, UNSUPPORTED, at, "unsupported with property");
+    pass Target.Unresolvable;
+};
+
+pub func:edit_with_name = ValueResult(Heap->:h, Dispatch->:code, Chunk->:c, VmRoots->:vm, Value:proto,
+    WithName:target, Value:v, int64:at, Diagnostic->:d) never fails {
+    RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+        operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+    Value:key = raw with_name(h, views, code, @c.plan, target.binding, at, d);
+    if (d.code != OK) { pass INVALID_VALUE; }
+    Value:holder = raw array_names(h, target.owner);
+    if (v.kind == ValueKind.Missing) {
+        if (holder.kind == ValueKind.Missing) { pass raw value_ok(raw boolean_value(true)); }
+        pass raw delete_own(h, views, holder, key);
+    }
+    if (holder.kind == ValueKind.Missing) { holder = proto; }
+    // Object Environment Record SetMutableBinding rechecks presence
+    // on the saved object. A strict closure or eval can run inside a
+    // sloppy with. Only a sloppy write may recreate a vanished name.
+    if (target.strict) {
+        ValueResult:present = raw ordinary_has(h, holder, key);
+        if (present.status != ValueStatus.Ok) { pass present; }
+        if (!present.value.boolean) {
+            drop uncaught(d, GuestError.Reference, at, "name is not defined");
+            pass INVALID_VALUE;
+        }
+    }
+    pick (raw ordinary_set(h, views, holder, key, v, target.owner)) {
+        (WriteStep.Done(r)) {
+            if (r.status == ValueStatus.Ok && !r.value.boolean && target.strict) {
+                drop uncaught(d, GuestError.Type, at, "assignment to read-only property");
+            }
+            pass r;
+        },
+        (WriteStep.Call(call)) {
+            if (!(raw release_setter(h, call))) { !!! Unreachable; }
+            drop diagnose(d, UNSUPPORTED, at, "unsupported with accessor");
+            pass INVALID_VALUE;
+        }
+    }
+};
+
 // An extension in a nested invocation can shadow a surrounding with
 // property, and a nearer with can in turn hide that extension.
-func:intervening = Target?(Heap->:h, Dispatch->:code, Plan->:q, int64:id, int64:at, Diagnostic->:d) never fails {
+func:intervening = Target?(Heap->:h, Dispatch->:code, Chunk->:c, VmRoots->:vm, Value:proto,
+    int64:id, int64:at, Diagnostic->:d) never fails {
+    Plan->:q = @c.plan;
     int64:scope = h.records[h.records.count - 1i64].layout;
     Binding:b = q.bindings[id];
     Layout:site = q.scopes[scope];
@@ -204,8 +344,8 @@ func:intervening = Target?(Heap->:h, Dispatch->:code, Plan->:q, int64:id, int64:
             pass NIL;
         }
         if (l.kind == RecordKind.With) {
-            Value:base = raw with_property(h, ctx, b.with_key, d, at);
-            if (base.kind != ValueKind.Undefined) { pass Target.WithLength(base); }
+            Target?:hit = raw with_target(h, code, c, vm, proto, ctx, id, site.strict, at, d);
+            if (hit != NIL) { pass hit; }
         } else if (l.extensible) {
             int64:slot = raw extension_slot(h, ctx, l);
             if (slot < 0i64) { break; }
@@ -232,7 +372,7 @@ func:intervening = Target?(Heap->:h, Dispatch->:code, Plan->:q, int64:id, int64:
 // Start at the free name's captured global slot. Link zero there
 // crosses to an older code unit. Within a unit each hop must follow
 // the verified lexical parent, including after the defining call exits.
-func:outer_target = Target(Heap->:h, Dispatch->:code, Located:local, Binding:b, Diagnostic->:d,
+func:outer_target = Target(Heap->:h, Dispatch->:code, Value:proto, Located:local, Binding:b, Diagnostic->:d,
     Instruction:ins, VmRoots->:vm, GlobalTable->?:globals) never fails {
     int64:at = ins.lo;
     Target:miss = Target.Name(local);
@@ -298,8 +438,9 @@ func:outer_target = Target(Heap->:h, Dispatch->:code, Located:local, Binding:b, 
                 if (hit != NIL) { pass Target.Name(hit ??! Unreachable); }
             }
             if (q.scopes[layout].kind == RecordKind.With) {
-                Value:base = raw with_property(h, ctx, b.with_key, d, at);
-                if (base.kind != ValueKind.Undefined) { pass Target.WithLength(base); }
+                Chunk->:source = (raw view_code(code, local.code_index)).chunk;
+                Target?:hit = raw with_target(h, code, source, vm, proto, ctx, ins.operand, local.ref.strict, at, d);
+                if (hit != NIL) { pass hit ??! Unreachable; }
             }
             if (layout == GLOBAL_OBJECT) {
                 if (!q.eval_code) { global = true; }
@@ -321,9 +462,10 @@ func:outer_target = Target(Heap->:h, Dispatch->:code, Located:local, Binding:b, 
 
 // Like a captured name, a selected with property stays rooted through
 // the active lexical context, including during calls on the RHS.
-pub func:name_target = Target(Heap->:h, Dispatch->:code, int64:active, Plan->:q, Instruction:ins,
+pub func:name_target = Target(Heap->:h, Dispatch->:code, int64:active, Chunk->:c, Value:proto, Instruction:ins,
     VmRoots->:vm, GlobalTable->?:globals, Diagnostic->:d) never fails {
-    Target?:near = raw intervening(h, code, q, ins.operand, ins.lo, d);
+    Plan->:q = @c.plan;
+    Target?:near = raw intervening(h, code, c, vm, proto, ins.operand, ins.lo, d);
     if (near != NIL) {
         if (d.code == OK) { drop note_resolution(@h.work); }
         pass near ??! Unreachable;
@@ -343,7 +485,7 @@ pub func:name_target = Target(Heap->:h, Dispatch->:code, int64:active, Plan->:q,
         local = raw global_location(slot ??! Unreachable, local.ref.strict);
     }
     Target:target = Target.Name(local);
-    if (raw free_eval_name(q, b)) { target = raw outer_target(h, code, local, b, d, ins, vm, globals); }
+    if (raw free_eval_name(q, b)) { target = raw outer_target(h, code, proto, local, b, d, ins, vm, globals); }
     // A nested call on the RHS may create a missing global. A strict
     // assignment must still fail when it puts the value, after the RHS.
     if (d.code == OK && ins.op == Op.Target && local.ref.strict) {

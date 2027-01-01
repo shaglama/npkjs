@@ -164,6 +164,34 @@ func:properties = int32(bool:stress) never fails {
     if (status != 0i32) { pass status; }
     v = raw execute_script_with_compilation(@s, "after", "values[3].x+values[4][1]", @d);
     if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64) { pass 36i32; }
+    // Recreate the first string after x. Integer keys must precede
+    // both strings and the Symbol must still come last in the copy.
+    Value:named = raw execute_script_with_compilation(@s, "named",
+        "delete Object.prototype.x;let names=[];names.b=0;names[k]=5;names.x=42;"
+        + "names[9]=3;names[2]=2;delete names.b;names.b=4;names", @d);
+    if (d.code != OK || !(raw program_ready(@s.program))) { pass 39i32; }
+    {
+        Heap->:h = @s.program.heap;
+        if (!(raw collect_heap(h, NO_ROOTS)) || !(raw verify_heap(h))
+            || (raw array_length(h, named)) != 10i64 || (raw element_count(h, named)) != 2i64
+            || (raw own_count(h, raw array_names(h, named))) != 3i64) { pass 40i32; }
+        // Deliberately violate the storage split through the lower
+        // level API. The verifier must catch either duplicate key.
+        Value:table = raw array_names(h, named);
+        string[2]:invalid = ["length", "2"];
+        for (int64:j in 0i64...invalid.len) {
+            HeapHandle:key = (raw intern_utf8(h, NO_ROOTS, invalid[j])) ??! Unreachable;
+            Value:name = (raw reference_value(ValueKind.String, key)) ??! Unreachable;
+            ValueResult:r = raw write_own_data(h, NO_ROOTS, table, name, UNDEFINED);
+            if (r.status != ValueStatus.Ok || !r.value.boolean || raw verify_heap(h)) { pass 42i32; }
+            r = raw delete_own(h, NO_ROOTS, table, name);
+            if (r.status != ValueStatus.Ok || !r.value.boolean || !(raw verify_heap(h))) { pass 43i32; }
+        }
+    }
+    Value:ordered = raw execute_script_with_compilation(@s, "ordered", "let ordered={...names};ordered", @d);
+    if (d.code != OK || !(raw program_ready(@s.program))) { pass 41i32; }
+    status = raw inspect_properties(@s.program.heap, ordered);
+    if (status != 0i32) { pass status; }
     if (!(raw close_session(@s)) || !(raw collect_heap(@s.program.heap, NO_ROOTS))
         || s.program.heap.live != 0i64 || s.program.heap.aux_bytes != 0i64
         || !(raw verify_heap(@s.program.heap))) { pass 11i32; }
