@@ -10,6 +10,7 @@ use "../../src/heap/collect.npk".*;
 use "../../src/heap/utf16.npk".*;
 use "../../src/heap/verify.npk".*;
 use "../../src/heap/indexed.npk".*;
+use "../../src/heap/array_build.npk".*;
 use "../../src/object/ordinary.npk".*;
 use "../../src/object/descriptor.npk".*;
 use "../../src/value/value.npk".*;
@@ -130,6 +131,70 @@ func:array_maps = int32() never fails {
     pass 0i32;
 };
 
+// Each item releases its input, but joins must still agree on the
+// marker chain. A jump over a whole item has the right height alone.
+func:builder_maps = int32() never fails {
+    string:s = "[,40,,...2,,,]";
+    Heap:h = (raw new_heap(65536i64)) ??! Unreachable;
+    Chunk:c = raw compile(@h, s);
+    List<StackMap>:m = raw list_init::<StackMap>(c.instructions.count);
+    if (c.instructions.count != 7i64 || (raw verify_maps(@c, @h, s.len, @m)) != 2i64
+        || c.instructions[0i64].op != Op.ArrayBuilder || c.instructions[0i64].operand != 2i64
+        || c.instructions[2i64].op != Op.AppendArray || c.instructions[2i64].operand != 1i64
+        || c.instructions[4i64].op != Op.SpreadArray || c.instructions[4i64].operand != 1i64
+        || c.instructions[5i64].op != Op.FinishArray || c.instructions[5i64].operand != 2i64
+        || m[5i64].target != 4i64 || m[4i64].target != 2i64 || m[2i64].target != 0i64
+        || m[3i64].height != 1i64 || m[6i64].target != -1i64 || m[6i64].height != 1i64) { pass 44i32; }
+
+    int64[12]:points = [0i64, 0i64, 1i64, 1i64, 2i64, 3i64, 3i64, 4i64, 4i64, 4i64, 5i64, 5i64];
+    Op[12]:ops = [Op.NewArray, Op.ArrayBuilder, Op.Jump, Op.AppendArray, Op.Store, Op.SpreadArray,
+        Op.Pop, Op.ArrayItem, Op.AppendArray, Op.SpreadArray, Op.EndArray, Op.FinishArray];
+    int64[12]:args = [2i64, 1i64, 3i64, 0i64, 0i64, 0i64, 0i64, 1i64, 1i64, -1i64, 3i64, 100i64];
+    for (int64:j in 0i64...points.len) {
+        int64:pc = points[j];
+        Instruction:saved = c.instructions[pc];
+        c.instructions[pc].op = ops[j];
+        c.instructions[pc].operand = args[j];
+        if ((raw verify(@c, @h, s.len)) != 0i64) { pass 45i32; }
+        c.instructions[pc] = saved;
+    }
+    pass 0i32;
+};
+
+// No operand views here. Only the active builders retain their owners
+// and the first stored array through collection and growth refusal.
+func:builders = int32() never fails {
+    Heap:h = (raw new_heap(65536i64)) ??! Unreachable;
+    h.alloc.stress = true;
+    ValueResult:r = raw open_array(@h, NO_ROOTS, 1i64);
+    if (r.status != ValueStatus.Ok) { pass 46i32; }
+    ValueResult:child = raw open_array(@h, NO_ROOTS, 2i64);
+    if (child.status != ValueStatus.Ok || !(raw verify_heap(@h))
+        || (raw close_array(@h, NO_ROOTS, child.value)) != ValueStatus.Ok
+        || (raw append_array(@h, NO_ROOTS, child.value)) != ValueStatus.Ok) { pass 47i32; }
+    int64:bytes = h.aux_bytes;
+    h.alloc.fail_at = h.alloc.requests + 1i64;
+    if ((raw append_array(@h, NO_ROOTS, UNDEFINED)) != ValueStatus.Limit
+        || h.aux_bytes != bytes || h.builders[0i64].length != 1i64
+        || !(raw collect_heap(@h, NO_ROOTS)) || !(raw verify_heap(@h)) || h.live != 2i64) { pass 48i32; }
+    h.alloc.fail_at = 0i64;
+    if ((raw append_array(@h, NO_ROOTS, UNDEFINED)) != ValueStatus.Ok
+        || (raw append_array(@h, NO_ROOTS, UNDEFINED)) != ValueStatus.Ok
+        || h.builders[0i64].items.cap != 4i64 || !(raw verify_heap(@h))) { pass 49i32; }
+    bytes = h.aux_bytes;
+    h.alloc.fail_at = h.alloc.requests + 1i64;
+    if ((raw close_array(@h, NO_ROOTS, r.value)) != ValueStatus.Limit
+        || h.aux_bytes != bytes || h.builders.count != 1i64 || !(raw verify_heap(@h))) { pass 50i32; }
+    h.alloc.fail_at = 0i64;
+    if ((raw array_gap(@h, MAX_LENGTH - 3i64)) != ValueStatus.Ok
+        || (raw array_gap(@h, 1i64)) != ValueStatus.RangeError
+        || (raw append_array(@h, NO_ROOTS, UNDEFINED)) != ValueStatus.RangeError
+        || (raw close_array(@h, NO_ROOTS, r.value)) != ValueStatus.Ok
+        || (raw array_length(@h, r.value)) != MAX_LENGTH || h.builders.count != 0i64
+        || !(raw verify_heap(@h)) || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64) { pass 51i32; }
+    pass 0i32;
+};
+
 // Numeric indices sort first. Overwriting a key keeps its position.
 // Defining x must bypass the inherited setter, even in strict mode.
 func:properties = int32(bool:stress) never fails {
@@ -164,6 +229,11 @@ func:properties = int32(bool:stress) never fails {
     if (status != 0i32) { pass status; }
     v = raw execute_script_with_compilation(@s, "after", "values[3].x+values[4][1]", @d);
     if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64) { pass 36i32; }
+    if (!(raw install_endpoint(@s, "0", "(function(){throw 1})", false))) { pass 52i32; }
+    v = raw execute_script_with_compilation(@s, "bypass",
+        "let spread=[...[{x:40}],...eval('[2]')];spread[0].x+spread[1]", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64
+        || s.program.heap.builders.count != 0i64 || !(raw program_ready(@s.program))) { pass 53i32; }
     // Recreate the first string after x. Integer keys must precede
     // both strings and the Symbol must still come last in the copy.
     Value:named = raw execute_script_with_compilation(@s, "named",
@@ -263,6 +333,10 @@ pub func:check_literals = int32() never fails {
     r = raw spread_maps();
     if (r != 0i32) { pass r; }
     r = raw array_maps();
+    if (r != 0i32) { pass r; }
+    r = raw builder_maps();
+    if (r != 0i32) { pass r; }
+    r = raw builders();
     if (r != 0i32) { pass r; }
     r = raw properties(false);
     if (r != 0i32) { pass r; }

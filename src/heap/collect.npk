@@ -60,6 +60,14 @@ func:trace = bool(Heap->:h, RootViews:views, Pending?:pending) never fails {
             if (!(raw mark_value(h, @gray, v))) { pass false; }
         }
     }
+    // A builder can be suspended under a guest call or compilation.
+    // Its slot has no published fields until the literal is complete.
+    for (int64:i in 0i64...h.builders.count) {
+        if (!(raw mark(h, @gray, h.builders[i].owner, ValueKind.Object))) { pass false; }
+        for (int64:j in 0i64...h.builders[i].items.count) {
+            if (!(raw mark_value(h, @gray, h.builders[i].items[j].value))) { pass false; }
+        }
+    }
     // Registry membership and well-known identities outlive realms.
     // Their description strings are reached through ordinary field tracing.
     for (int64:i in 0i64...h.registry.count) {
