@@ -4,7 +4,7 @@ The [CI bootstrap](https://github.com/shaglama/npkjs/pull/1) and [plan](https://
 
 ## In progress
 
-**05.05** in [Object model and classes](steps/05-objects.md) is in progress. [Guest function properties](https://github.com/shaglama/npkjs/pull/94) merged. [Function length](https://github.com/shaglama/npkjs/pull/95) merged. [Function names](https://github.com/shaglama/npkjs/pull/96) merged. [Constructor prototypes](https://github.com/shaglama/npkjs/pull/97) merged. [Guest construction](https://github.com/shaglama/npkjs/pull/98) merged. [New target](https://github.com/shaglama/npkjs/pull/99) merged. [Instance checks](https://github.com/shaglama/npkjs/pull/100) merged. [Arguments properties](https://github.com/shaglama/npkjs/pull/101) merged. [Arguments descriptors](https://github.com/shaglama/npkjs/pull/102) merged. [Arguments callee](https://github.com/shaglama/npkjs/pull/103) merged. [Arguments iterator](https://github.com/shaglama/npkjs/pull/104) merged. [Function.prototype.call](engine.md#functionprototypecall) is on `feat/function-call`. Continue with [Function.prototype.apply](#next-for-0505) after CI and merge.
+**05.05** in [Object model and classes](steps/05-objects.md) is in progress. [Guest function properties](https://github.com/shaglama/npkjs/pull/94) merged. [Function length](https://github.com/shaglama/npkjs/pull/95) merged. [Function names](https://github.com/shaglama/npkjs/pull/96) merged. [Constructor prototypes](https://github.com/shaglama/npkjs/pull/97) merged. [Guest construction](https://github.com/shaglama/npkjs/pull/98) merged. [New target](https://github.com/shaglama/npkjs/pull/99) merged. [Instance checks](https://github.com/shaglama/npkjs/pull/100) merged. [Arguments properties](https://github.com/shaglama/npkjs/pull/101) merged. [Arguments descriptors](https://github.com/shaglama/npkjs/pull/102) merged. [Arguments callee](https://github.com/shaglama/npkjs/pull/103) merged. [Arguments iterator](https://github.com/shaglama/npkjs/pull/104) merged. [Function.prototype.call](https://github.com/shaglama/npkjs/pull/105) merged. [Function.prototype.apply](engine.md#functionprototypeapply) is on `feat/function-apply`. Continue with [Function.prototype.bind](#next-for-0505) after CI and merge.
 
 05.04 is complete on main. [Data properties](https://github.com/shaglama/npkjs/pull/83), [methods and accessors](https://github.com/shaglama/npkjs/pull/84) and [object spread](https://github.com/shaglama/npkjs/pull/85) merged. [Sparse array literals](https://github.com/shaglama/npkjs/pull/86) merged. [Named and Symbol properties on arrays](https://github.com/shaglama/npkjs/pull/87) merged. [Array descriptors](https://github.com/shaglama/npkjs/pull/88) merged. The [Array constructor and shared prototype](https://github.com/shaglama/npkjs/pull/89) merged. [Arrays as prototypes and `Array.isArray`](https://github.com/shaglama/npkjs/pull/90) merged. [Array iterators](https://github.com/shaglama/npkjs/pull/91) merged. [Array spread](https://github.com/shaglama/npkjs/pull/92) merged. [String iteration](https://github.com/shaglama/npkjs/pull/93) finished the literal and spread work. The [execution checkpoint](../research/execution.md) records the initial shell behavior.
 
@@ -20,9 +20,9 @@ The [CI bootstrap](https://github.com/shaglama/npkjs/pull/1) and [plan](https://
 
 [Array literals](engine.md#array-literals) now distinguish holes from explicit undefined. The [lowerer](../src/code/lower.npk) counts present entries and logical length separately. The [verifier](../src/code/chunk.npk) protects each completed value through subsequent initializers. The [VM](../src/vm/elements.npk) reserves once and publishes one sorted vector. [The route finder](../examples/routes.js) gives a fare of 5 to Museum and reports Island as unreachable.
 
-`scripts/test.sh` passed with unchanged Test262 baselines, 6,221 CLI cases and 1,200 execution traces per build. `python3 -B tests/limits/replay.py` matched six observations per build and `python3 -B tests/cli/trace_matrix.py` matched 1,260 stack traces. `python3 -B tests/unit/descriptor_model.py` matched 66,402 descriptor transitions per build. `python3 -B tests/unit/property_model.py` matched 6,075 property and receiver cases per build. [Array verification](verification.md#array-literals) records 928 clean refusals per build. Adding 16,384 leading holes left all guest counters unchanged. A dense literal with 4,096 entries made one reservation. Storing undefined at a hole and setting length to the number of entries each changed a separate control from `42` to `0` at both optimization levels.
+`scripts/test.sh` passed with unchanged Test262 baselines, 6,353 CLI cases and 1,200 execution traces per build. `python3 -B tests/limits/replay.py` matched six observations per build and `python3 -B tests/cli/trace_matrix.py` matched 1,680 stack traces. `python3 -B tests/unit/descriptor_model.py` matched 66,402 descriptor transitions per build. `python3 -B tests/unit/property_model.py` matched 6,075 property and receiver cases per build. [Array verification](verification.md#array-literals) records 928 clean refusals per build. Adding 16,384 leading holes left all guest counters unchanged. A dense literal with 4,096 entries made one reservation. Storing undefined at a hole and setting length to the number of entries each changed a separate control from `42` to `0` at both optimization levels.
 
-`python3 -B tests/cli/session_matrix.py` matched 19,844 sessions per build with 138,876 direct comparisons and 32 independent boxed receiver checks. The 544 [explicit receiver sequences](verification.md#functionprototypecall) cover saved methods, changed prototypes and the intrinsic used as an accessor. The 512 [array descriptor sequences](verification.md#array-descriptors) cover eight starting configurations, 16 edits, both strictness modes and direct or evaluated code. Both builds matched all 68,571 programs in the 56 [differential groups](../tests/cli/differential.py) under forced collection in batches of up to 96, including 2,048 `instanceof` cases, 1,024 arguments property cases, 1,152 `callee` cases, 640 arguments iterator cases and 1,664 `Function.prototype.call` cases. All sixteen independent checks passed, including the [three restricted writes](verification.md#arguments-callee), the [three saved binding cases](verification.md#a-saved-with-binding) and the [exhausted iterator length getter](verification.md#array-iterators) where Node.js v22.22.1 differs.
+`python3 -B tests/cli/session_matrix.py` matched 20,388 sessions per build with 142,684 direct comparisons and 32 independent boxed receiver checks. The 544 [call sequences](verification.md#functionprototypecall) and 544 [apply sequences](verification.md#functionprototypeapply) cover saved methods, changed prototypes, failed getters and both intrinsics used as accessors. The 512 [array descriptor sequences](verification.md#array-descriptors) cover eight starting configurations, 16 edits, both strictness modes and direct or evaluated code. Both builds matched all 69,755 programs in the 58 [differential groups](../tests/cli/differential.py) under forced collection in batches of up to 96, including 2,048 `instanceof` cases, 1,024 arguments property cases, 1,152 `callee` cases, 640 arguments iterator cases, 1,664 `Function.prototype.call` cases and 1,184 `Function.prototype.apply` cases. All sixteen independent checks passed, including the [three restricted writes](verification.md#arguments-callee), the [three saved binding cases](verification.md#a-saved-with-binding) and the [exhausted iterator length getter](verification.md#array-iterators) where Node.js v22.22.1 differs.
 
 As an extra parse-only check, use [read_sources](../tests/test262/corpus.py) on the pinned `test/language/expressions/array/` files with flags limited to `generated`, `noStrict`, `onlyStrict` and `raw`. Feed each [variant](../tests/test262/runner.py) to `--check -`. Both builds accepted 100 variants and reported Unsupported for four across 52 files. The 50 direct children of `test/built-ins/Array/` contributed 100 more accepted variants. Keep this separate from the scored selections.
 
@@ -82,11 +82,15 @@ Run the [refusal sweeps](../tests/unit/eval_source.npk) in 256 groups per build 
 
 [Function.prototype.call](engine.md#functionprototypecall) uses the original method reference while converting an argument. Preserve the verified width until the operand resumes. Only then move the actuals and dispatch the target. The method’s lazy installation keeps the resource counters of scripts that never use it unchanged. The [new checks](verification.md#functionprototypecall) cover interrupted setup, callbacks through accessors, 4,709 resource refusals per build and 10,000 tail calls. Replacing the receiver with `undefined` changed the strict `null` control from `42` to `0` in both builds. The [README](../README.md) example printed `42` then `17` in Node.js v22.22.1 and both builds with and without forced collection.
 
+[Function.prototype.apply](engine.md#functionprototypeapply) reads the length once and each index in order, with the source and collected arguments on the traced stack. Preserve the original call’s trace position during nested reads. The [checks](verification.md#functionprototypeapply) cover interrupted setup, callbacks, 4,283 reduced budgets per build, a 65,537-argument list and 10,000 tail calls. Reversing the reads changed the throwing getter control from `42` to `33` in both builds. The new [README](../README.md) example printed `42` in Node.js v22.22.1 and in both builds with and without forced collection.
+
 The [unscored object probe](verification.md#functionprototypecall) includes all 263 files under `language/arguments-object` and all 49 under `built-ins/Function/prototype/call`. The latter add 90 variants. Of these, 55 pass, 27 have runtime mismatches and eight hit unsupported syntax, operations or helpers. On the original 1,009 variants, ten previously unsupported cases pass and six now reach a missing `Object.getPrototypeOf`. Recheck `S15.3.4.4_A9.js` after `Object.prototype.hasOwnProperty` and the three `returns-iterator-from-object.js` files after prototype reflection. Keep those results separate from the scored baselines. Rerun `PYTHONPATH="$PWD" python3 -B tests/test262/object_probe.py` after changes to the object model or harness support.
+
+The [`apply` selection](verification.md#functionprototypeapply) adds all 48 files under `built-ins/Function/prototype/apply`. Of 88 variants, 55 pass, 23 reach a `ReferenceError` and ten stop during parsing or in helpers. The two existing `value-via-fpapply.js` cases now pass. The other 1,097 earlier verdicts matched. Both builds agreed on all 1,187 observations. Recheck the wrapper and error assertions as their global constructors become available.
 
 ### Next for 05.05
 
-The property access in probe 11 works. The full probe still needs `apply`. Each line returns `42` in a fresh Node.js v22.22.1 process. Probes 5 and 11 exit 4 with Unsupported in npkjs. All eleven others return `42` in both builds with and without forced collection.
+Each line returns `42` in a fresh Node.js v22.22.1 process. Probe 5 still exits 4 with Unsupported in npkjs. The other twelve, including the `arguments` list in probe 11, return `42` in both builds with and without forced collection.
 
 ```sh
 build/O2/npkjs -p 'function f(){}f.x=42;f.x'
@@ -136,36 +140,47 @@ function F(){return ()=>new.target}let read=new F;read()===F && F()()===undefine
 function F(){return eval('new.target')===F?{x:42}:{x:0}}new F().x
 ```
 
-Continue with [Function.prototype.apply](https://262.ecma-international.org/17.0/#sec-function.prototype.apply). The first five `call` probes from [the previous handoff](https://github.com/shaglama/npkjs/blob/d9df6090d068d76647db87f2e88d042da1e785b9/roadmap/STATUS.md#next-for-0505) now return `42`. These eleven `apply` cases return `42` in separate Node.js v22.22.1 contexts and exit 4 at property access in both npkjs builds with either collection mode.
+Continue with [Function.prototype.bind](https://262.ecma-international.org/17.0/#sec-function.prototype.bind). The eleven `apply` cases from [the previous handoff](https://github.com/shaglama/npkjs/blob/5793ca6815412c6ea5b993fc712c3fd4d469dadd/roadmap/STATUS.md#next-for-0505) now pass in [the gate](../tests/cli/function_apply.py). Run each of the following independently. Node.js v22.22.1 returns `42`. Both npkjs builds exit 4 on `bind` with or without forced collection.
 
 ```js
-let n=0;function f(x,y){return this.n+x+y}f.apply({n:39},{get length(){n++;return 2},get 0(){return n++},get 1(){return n}})
+function f(x,y){return this.n+x+y}let g=f.bind({n:39},1);g.call({n:0},2)
 
-let n=0;function f(){n=9}try{f.apply(null,{length:2,get 0(){throw 42},get 1(){n=9}})}catch(e){e-n}
+function f(a,b,c){return this.n+a+b+c}let g=f.bind({n:35},1).bind({n:0},2);g.apply(null,[4])
 
-function f(){return arguments.length+42}f.apply(null,null)
+function f(a,b,c=0){}let g=f.bind(null,1),h=g.bind(null,2);g.length===1&&h.length===0&&h.name==='bound bound f'&&!('prototype' in h)?42:0
 
-let n=0,o={get length(){n++;return 1}};try{Function.prototype.apply.call({},null,o)}catch{42-n}
+function f(a){}delete f.name;delete f.length;let g=f.bind(null);g.name==='bound '&&g.length===0?42:0
 
-let a={__proto__:{1:2},length:{valueOf(){return eval('2.9')}},get 0(){this.length=1;return 40}};function f(x,y){return x+y}f.apply(0,a)
+function f(){'use strict';return this===null?42:0}f.bind(null).apply({},[])
 
-let n=0;function f(){n++;return 0}try{f.apply(null,'abc')}catch{42-n}
+function f(){return this}let g=f.bind(42);g()!==g()&&g().valueOf()
 
-function f(){'use strict';return this===null?arguments.length+40:0}Function.prototype.call.apply(f,[null,1,2])
+let f=()=>this,g=f.bind({});g()===globalThis?42:0
 
-let a={length:1,get 0(){return {valueOf(){return eval('42')}}}};(1).constructor.apply(null,a)
+function f(x=eval('this.n')){return x+arguments[1]}let g=f.bind({n:40},undefined);f=0;g(2)
 
-let x=40;function f(){let x=1;return eval.apply(null,['x+2'])}f()
+let x=40;function f(){let x=0;return eval.bind(null,'x+2')()}f()
 
-function f(a,b){return this.n+a+b}let o={length:2,get 0(){delete this[1];return 1},1:4,__proto__:{1:2}};f.apply({n:39},o)
+let n=0;try{Function.prototype.bind.call({},n=42)}catch{n}
 
-function f(x){return this.n+x}let a={length:1,get 0(){return g.apply(null,[2])}};function g(x){return x}f.apply({n:40},a)
+let n=0,f=(()=>0).bind(null);try{new f(n=42)}catch{n}
+
+function F(x,y){this.n=new.target===F?x+y:0}let G=F.bind({},40).bind({},2);new G().n
+
+function F(){return {n:42}}let G=F.bind({});new G().n
+
+function F(){}let G=F.bind(null);G.prototype={n:0};F.prototype={n:42};let x=new G;x instanceof G&&x instanceof F?x.n:0
+
+let a=Array.bind(null,40),x=new a(2);Array.isArray(x)&&x instanceof a?x[0]+x[1]:0
+
+let n=(1).constructor.bind(null,{valueOf(){return eval('42')}});n()
 ```
 
-1. Give `apply` its own lazy descriptor on [Function.prototype](../src/vm/realm.npk). Use length 2, share it across guest and native functions and keep initialization independent of `call`. Cover failed setup and retry, deletion before first read, replacement, inheritance and rejection of `new`.
-2. Check callability after evaluating arguments and before reading `length`. Accept a nullish list as empty. Reject other primitives. For objects use [CreateListFromArrayLike](https://262.ecma-international.org/17.0/#sec-createlistfromarraylike) with a single length conversion and ascending ordinary reads. Test holes, inherited values, mutation, missing entries and abrupt completion. Never consult the iterator.
-3. Use [iterator resumption](../src/vm/iteration.npk) as a reference for a suspended getter or conversion. Keep the target, receiver, list and accumulated values on the operand stack. Resume at the saved site without replaying an effect. Discard pending work on unwind. Respect the work and stack limits before reserving space. Test nested `apply` and `call` in both orders, wrapper conversion, indirect eval, strict tail replacement and delivery to a setter or constructor. Run the [call checks](verification.md#functionprototypecall) again. Retain a failing control for list access after a throw.
-4. Keep receivers and leading arguments rooted across nested `bind` calls. Test bound names and lengths, constructor forwarding, `new.target` substitution and both forms of `instanceof`. In a disposable copy apply the bound receiver during construction. Require the bound constructor control to fail and the clean build to leave the bound receiver untouched. Recheck [05.05](steps/05-objects.md), the parameter tests and the full gate before recording completion.
+1. Add a [bound function](https://262.ecma-international.org/17.0/#sec-boundfunctioncreate) to [heap storage](../src/heap/slots.npk). Keep the target, receiver and leading arguments as traced edges through named property edits. Charge guest storage for the argument vector. Verify collection of an unreachable cycle, live closures across scripts, failed allocations and cleanup. Check `callable`, display, `typeof`, object tags and prototype lookup.
+2. Install `bind` with length 1 alongside [`call` and `apply`](../src/vm/realm.npk). Check the target after argument evaluation. Inherit its internal prototype. Read an own `length` before reading `name`. Handle missing and nonnumeric lengths, both infinities, truncation, the zero floor and a non-string name. Define configurable `length` and `name` with the `"bound "` prefix. Omit the own `prototype`. Use native descriptor fixtures for getters until 05.06.
+3. Extend [dispatch](../src/vm/run.npk) for [bound calls](https://262.ecma-international.org/17.0/#sec-bound-function-exotic-objects-call-thisargument-argumentslist). Preserve nested argument order and the first bound receiver. Test calls through `apply` and `call`, binding either method, implicit getters and setters, wrapper conversion, indirect eval, arrows and strict tail calls. Charge each hop and check the stack before moving arguments. Keep the original trace site through suspension.
+4. Support [construction](https://262.ecma-international.org/17.0/#sec-bound-function-exotic-objects-construct-argumentslist-newtarget) only for constructible targets. Ignore bound receivers. Substitute the target when `new.target` matches each bound function. Preserve explicit object returns. In [OrdinaryHasInstance](../src/vm/instance.npk) delegate to the target’s `instanceof` operation before testing whether the candidate is an object. Cover custom hooks on primitive candidates in a native fixture, changed prototypes and nested bound functions.
+5. Recheck the bound constructor in probe 5. In a disposable copy use the bound receiver during construction and require that control to fail. Replay [04 parameter tests](../tests/cli/check.py), [the `apply` checks](verification.md#functionprototypeapply) and the full gate before marking [05.05](steps/05-objects.md) complete. Record any remaining gaps explicitly.
 
 ### Dynamic code and follow-up work
 

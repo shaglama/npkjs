@@ -14,6 +14,7 @@ from runner import harness, run_variant
 # Keep the paths independent of engine results and helper availability.
 GROUPS = {
     "arguments": ("language/arguments-object/",),
+    "apply": ("built-ins/Function/prototype/apply/",),
     "call": ("built-ins/Function/prototype/call/",),
     "instanceof": (
         "language/expressions/instanceof/", "built-ins/Function/prototype/Symbol.hasInstance/",
@@ -72,7 +73,7 @@ def selection():
         path = entry["path"]
         if entry["kind"] == "test" and group(path):
             cases[path] = entry
-    if Counter(map(group, cases)) != {"objects": 223, "instanceof": 56, "arguments": 263, "call": 49}:
+    if Counter(map(group, cases)) != {"objects": 223, "instanceof": 56, "arguments": 263, "call": 49, "apply": 48}:
         raise ValueError("unexpected object probe selection")
     return cases
 

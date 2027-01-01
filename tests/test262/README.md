@@ -90,7 +90,7 @@ Inspect `build/O0/test262-execute.jsonl` and `build/O2/test262-execute.jsonl` fo
 
 After `scripts/test.sh`, run `PYTHONPATH="$PWD" python3 -B tests/test262/object_probe.py`. The [probe](object_probe.py) uses the pinned inventory, unmodified helpers and the Script adapter. It compares both builds for each variant and writes `build/O0/object-probe.jsonl` and `build/O2/object-probe.jsonl`. Match a harness index to the zero-based `harness` list in the record. A helper that throws is an infrastructure verdict. A failed probe process or a difference between builds stops the comparison.
 
-These [1,099 observations per build](../../roadmap/verification.md#functionprototypecall) include all 263 files under `test/language/arguments-object/` and all 49 under `test/built-ins/Function/prototype/call/`. They are unscored. They do not change the execution selection or its baseline.
+These [1,187 observations per build](../../roadmap/verification.md#functionprototypeapply) include all 263 files under `test/language/arguments-object/`, all 49 under `test/built-ins/Function/prototype/call/` and all 48 under `test/built-ins/Function/prototype/apply/`. They are unscored. They do not change the execution selection or its baseline.
 
 ## Milestone 02 reproduction
 

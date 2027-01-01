@@ -204,7 +204,15 @@ Each ordinary guest function starts with a writable, non-enumerable, non-configu
 
 A strict ordinary function sees the exact receiver. A non-strict function substitutes the realm’s global object for `null` or `undefined` and boxes other primitives once. Arrows keep their lexical receiver. Built-ins perform their own checks, so `Object.prototype.toString.call(null)` returns `"[object Null]"`. Calling `eval` this way is always indirect.
 
-The method has name `"call"` and length 1. It is writable, configurable and non-enumerable. Constructing it, detaching it and calling it as a plain function, or using a non-callable target throws `TypeError`. The built-in `apply` and `bind` methods are pending.
+The method has name `"call"` and length 1. It is writable, configurable and non-enumerable. Constructing it, detaching it and calling it as a plain function, or using a non-callable target throws `TypeError`. The built-in `bind` method is pending.
+
+### Function.prototype.apply
+
+[`fn.apply(receiver, list)`](engine.md#functionprototypeapply) uses the same receiver rules as `call`. The engine evaluates all arguments, including any extras, then checks whether `fn` is callable. A bad target throws `TypeError` before any property access on the list.
+
+Omitting the list or passing `null` or `undefined` supplies zero arguments. Any other primitive throws `TypeError`. For an object, read `length` once and convert it with `ToLength`. For example, `"2.9"` supplies two arguments. Look up each index from zero in order. A hole may find an inherited property. An absent property supplies `undefined`. A getter can change later values, even when it also changes `length`. A throw stops the reads and prevents the call. The iterator is never consulted.
+
+The method has name `"apply"` and length 2. The property is writable, configurable and non-enumerable. Construction throws `TypeError`. Forwarded `eval` runs indirectly. A list too large for the remaining [VM stack](#resource-limits) fails with `LimitError` before the first index lookup.
 
 ### Eval calls
 

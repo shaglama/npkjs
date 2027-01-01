@@ -24,7 +24,7 @@ CLEANUPS = ("", "finally{try{other}catch{}}", "finally{try{throw 2}catch{}}")
 def chain(depth, error, cleanup, period, style):
     """Generate innermost first so each caller occupies the next line."""
     failure, token, category, message = error
-    method, argument = (".call", "null") if style == "call" else ("", "")
+    method, argument = {"call": (".call", "null"), "apply": (".apply", "null,[1]")}.get(style, ("", ""))
     lines = []
     frames = []
     start = 0
@@ -72,7 +72,7 @@ def chain(depth, error, cleanup, period, style):
 def compare():
     count = 0
     variants = [(cleanup, 0) for cleanup in CLEANUPS] + [("", 1), ("", 2)]
-    styles = ("plain", "construct", "call")
+    styles = ("plain", "construct", "call", "apply")
     for depth, error, (cleanup, period), style in product(DEPTHS, ERRORS, variants, styles):
         source, expected = chain(depth, error, cleanup, period, style)
         for mode, flags in product(("O0", "O2"), ([], ["--gc-stress"])):

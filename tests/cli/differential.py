@@ -1153,6 +1153,25 @@ for target, receiver, form, args, dynamic in product(
                           "try{" + expr + "}finally{console.log(n);console.log(c===p.call)}")
 compare_effects("function call", function_calls)
 
+# The target is checked after argument evaluation, but before length
+# conversion. Observe every index and leave the iterator untouched.
+function_apply = []
+for form, length, index, dynamic in product(
+        ("f.apply(o,a)", "f.apply?.(o,a)", "p.apply.call(f,o,a)", "p.apply.apply(f,[o,a])",
+         "p.call.apply(f,a)", "p.apply.call({},o,a)", "(0,p.apply)(o,a)", "f.apply(o,a,missing)"),
+        ("return 0", "return 1", "return '2.9'", "return -1", "return 1n", "throw 7",
+         "return {valueOf(){console.log('n');return 3}}", "return {valueOf(){throw 8}}"),
+        ("return 1", "throw 9", "return eval('1')", "delete this[1];return 1",
+         "this[1]=4;return 1", "f=0;return 1", "delete p.apply;return 1", "return undefined"),
+        (False, True)):
+    expr = "eval(" + json.dumps(form) + ")" if dynamic else form
+    function_apply.append("let o={},p=Function.prototype,a={__proto__:{get 1(){console.log(this===a);return 6}},"
+                          "get length(){console.log('l');" + length + "},get 0(){console.log(0);" + index + "},"
+                          "1:2,get 2(){console.log(2);return 3},get [Symbol.iterator](){throw 10}};"
+                          "function f(x,y){'use strict';console.log(this===o);console.log(arguments.length);"
+                          "console.log(x);return y}try{" + expr + "}finally{console.log(typeof p.apply)}")
+compare_effects("function apply", function_apply)
+
 # Wrapper methods check their brand before converting an argument.
 # Other natives ignore the argument or read properties on the receiver.
 # A conversion hook can delete the very method awaiting its result.
@@ -1177,6 +1196,17 @@ for (target, receiver, suffix), body, form in product(
                         + ",x={[Symbol.toPrimitive](hint){console.log(hint);delete Function.prototype.call;"
                         + body + "}};" + form + receiver + ",x)" + suffix)
 compare_effects("forwarded native", native_calls)
+
+native_apply = []
+for (target, receiver, suffix), body, form in product(
+        native_targets, ("return 2", "return eval('2')", "throw 42", "return 'return 42'"),
+        ("fn.apply({receiver},a)", "fn.call.apply(fn,[{receiver},a[0]])")):
+    native_apply.append("let o={length:1,get 0(){console.log(4);return 42},"
+                        "get [Symbol.toStringTag](){console.log(5);return 'OK'}},fn=" + target
+                        + ",a={length:1,get 0(){console.log(0);return {[Symbol.toPrimitive](hint){"
+                        + "console.log(hint);delete Function.prototype.apply;" + body + "}}}};"
+                        + form.format(receiver=receiver) + suffix)
+compare_effects("applied native", native_apply)
 
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
