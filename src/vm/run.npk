@@ -19,6 +19,7 @@ use "./primitive.npk".*;
 use "./wrappers.npk".*;
 use "./elements.npk".*;
 use "./spread.npk".*;
+use "./array_iteration.npk".*;
 use "../heap/indexed.npk".*;
 use "./environment.npk".*;
 use "./lookup.npk".*;
@@ -707,6 +708,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
     List<Target>:targets = raw list_init::<Target>(4i64);
     List<Frame>:frames = raw list_init::<Frame>(4i64);
     List<Coercion>:conversions = raw list_init::<Coercion>(0i64);
+    List<IteratorCall>:iterators = raw list_init::<IteratorCall>(0i64);
     List<TagCall>:tags = raw list_init::<TagCall>(0i64);
     List<Spread>:spreads = raw list_init::<Spread>(0i64);
     int64:base = 0i64;
@@ -805,6 +807,10 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             if (pc < 0i64) { pass EMPTY_COMPLETION; }
             if (flow.kind == CompletionKind.Throw) {
                 drop discard_conversions(@conversions, frames.count);
+                while (iterators.count > 0i64 && iterators[iterators.count - 1i64].depth >= frames.count)
+                    decreases iterators.count {
+                    discard(raw list_pop(@iterators));
+                }
                 while (spreads.count > 0i64 && spreads[spreads.count - 1i64].depth >= frames.count) decreases spreads.count {
                     discard(raw list_pop(@spreads));
                 }
@@ -831,8 +837,11 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         }
         // Calls made by the conversion return to the paid instruction.
         // A nested call at a greater depth continues normal dispatch.
-        bool:source_call = constructors.count > 0i64 && constructors[constructors.count - 1i64].depth == frames.count;
-        bool:resuming = source_call || (conversions.count > 0i64 && conversions[conversions.count - 1i64].depth == frames.count);
+        bool:iterating = iterators.count > 0i64
+            && raw resume_next(iterators[iterators.count - 1i64], frames.count, conversions.count, constructors.count);
+        bool:source_call = !iterating && constructors.count > 0i64 && constructors[constructors.count - 1i64].depth == frames.count;
+        bool:resuming = iterating || source_call
+            || (conversions.count > 0i64 && conversions[conversions.count - 1i64].depth == frames.count);
         // A getter may tail-call Function. Finish its argument
         // conversions before giving the result to the suspended copy.
         bool:copying = !resuming && spreads.count > 0i64 && spreads[spreads.count - 1i64].depth == frames.count;
@@ -842,7 +851,11 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         flow = NORMAL;
         int64:call_site = pc;
         Instruction:ins = c.instructions[pc];
-        if (source_call) {
+        if (iterating) {
+            call_site = iterators[iterators.count - 1i64].site;
+            ins = c.instructions[call_site];
+            ins.op = Op.Call;
+        } else if (source_call) {
             // The original call already consumed its method target
             // and performed any tail replacement. Only borrow the
             // surviving instruction's location for this implicit call.
@@ -1040,12 +1053,15 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             continue;
         }
         Access:access = Access.None;
-        bool:invoke = !source_call && (op == Op.Call || op == Op.CallMethod || op == Op.Construct);
+        bool:invoke = !iterating && !source_call && (op == Op.Call || op == Op.CallMethod || op == Op.Construct);
         int64:before = h.gc.cycles;
         int64:requests = h.alloc.requests;
         Value:length = MISSING;
         bool:converted_argument = false;
-        if (resuming && argument < 0i64) {
+        if (iterating) {
+            access = raw advance_next(h, c, @vm, builtins, @iterators, @conversions, d);
+            if (d.code != OK || access == Access.None) { continue; }
+        } else if (resuming && argument < 0i64) {
             access = raw resume_operand(h, c, @vm, @conversions, builtins, d, @length);
             if (d.code != OK) { continue; }
             converted_argument = (invoke && access == Access.None) || access == Access.Setter;
@@ -1091,6 +1107,8 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             // A constructor or method awaiting its argument must retain
             // its target. Only the outer invocation can replace a frame.
             if (invoke) { invoke = false; op = Op.Call; ins.op = Op.Call; }
+        } else if (access == Access.Getter) {
+            // An iterator read has already prepared the implicit call.
         } else if (access == Access.Setter) {
             // The store already consumed its target and saved the result.
             ins.lo = c.instructions[raw write_site(view, at)].lo;
@@ -1476,6 +1494,29 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     goal = Compilation{ kind: SourceKind.Dynamic, strict: false };
                 } else if (op == Op.Construct) {
                     drop uncaught(d, GuestError.Type, ins.lo, "value is not a constructor");
+                    continue;
+                } else if (native == Builtin.ArrayValues || native == Builtin.ArrayKeys || native == Builtin.ArrayEntries) {
+                    Value:owner = is (frame.destination < slot) : vm.operands[frame.destination] : UNDEFINED;
+                    if (owner.kind == ValueKind.Undefined || owner.kind == ValueKind.Null) {
+                        drop uncaught(d, GuestError.Type, ins.lo, "cannot iterate null or undefined");
+                        continue;
+                    }
+                    ValueResult:r;
+                    {
+                        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                        r = raw create_iterator(h, views, builtins, owner, native);
+                    }
+                    if (r.status != ValueStatus.Ok) { drop failure(h, d, ins, r.status); continue; }
+                    drop publish_result(@vm, frame, r.value);
+                    continue;
+                } else if (native == Builtin.IteratorIdentity) {
+                    Value:owner = is (frame.destination < slot) : vm.operands[frame.destination] : UNDEFINED;
+                    drop publish_result(@vm, frame, owner);
+                    continue;
+                } else if (native == Builtin.ArrayNext) {
+                    drop begin_next(h, @vm, @iterators, frames.count, frame.site, frame.destination, frame.setter,
+                        conversions.count, constructors.count, d, ins.lo);
                     continue;
                 } else if (native == Builtin.ArrayIsArray) {
                     // IsArray inspects the object itself. Neither the prototype

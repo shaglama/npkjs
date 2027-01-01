@@ -313,6 +313,27 @@ func:ordinary_child = int32(Session->:s) never fails {
     pass 0i32;
 };
 
+// The cursor becomes the only owner of the source. The inherited
+// getter truncates that source during reentry. A completed iterator
+// remains usable but must release the source at the next collection.
+func:iterator_edges = int32(Session->:s) never fails {
+    Diagnostic:d = raw no_error();
+    Value:a = raw execute_script(s, "source", "let seq=[40,,1],it=seq.values();seq", @d);
+    if (d.code != OK || !(raw number(s, "it.note=1;seq=0;it.next().value", 40.0f64))
+        || !(raw valid_value(@s.program.heap, a))) { pass 76i32; }
+    Value:proto = s.program.builtins.arrays.prototype;
+    Descriptor:desc = EMPTY_DESCRIPTOR;
+    desc.configurable = true;
+    desc.getter = raw execute_script(s, "getter", "(function(){this.length=2;return eval('this[0]+2')})", @d);
+    if (d.code != OK || !(raw answer(raw array_define(@s.program.heap, NO_ROOTS, proto, 1i64, desc), true))
+        || !(raw number(s, "delete it.note;it.next().value", 42.0f64))
+        || (raw array_length(@s.program.heap, a)) != 2i64) { pass 77i32; }
+    if (!(raw answer(raw indexed_delete(@s.program.heap, NO_ROOTS, proto, 1i64), true))
+        || !(raw number(s, "it.next().done?42:0", 42.0f64)) || raw valid_value(@s.program.heap, a)
+        || !(raw number(s, "it.next().done?42:0", 42.0f64))) { pass 78i32; }
+    pass 0i32;
+};
+
 pub func:check_array_descriptors = int32() never fails {
     for (int64:mode in 0i64...2i64) {
         Session:s = (raw new_session(262144i64)) ??! Unreachable;
@@ -322,6 +343,8 @@ pub func:check_array_descriptors = int32() never fails {
         status = raw accessors(@s);
         if (status != 0i32) { pass status; }
         status = raw ordinary_child(@s);
+        if (status != 0i32) { pass status; }
+        status = raw iterator_edges(@s);
         if (status != 0i32) { pass status; }
         status = raw inherited(@s);
         if (status != 0i32) { pass status; }

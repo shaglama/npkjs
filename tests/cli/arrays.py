@@ -204,7 +204,6 @@ def check_arrays(check, fail):
     fail("let a=[];a.x=1;delete a.x;a.x()", 30, "value is not callable", 1, "TypeError")
     fail("let a=[];a.x=1;+a", 16, "unsupported object conversion", 4, "Unsupported")
     fail("let a=[];a[Symbol.unscopables]={};with(a){length}", 43, "unsupported with unscopables", 4, "Unsupported")
-    fail("let a=[];a[Symbol.iterator]", 11, "unsupported array prototype property", 4, "Unsupported")
     fail("let a=[],x=42;a.x=40;with(a){(function(){'use strict';x+=(delete a.x,2)})()}",
          56, "name is not defined", 1, "ReferenceError")
     fail("let a=[];a.map", 11, "unsupported array prototype property", 4, "Unsupported")

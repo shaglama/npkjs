@@ -238,6 +238,66 @@ func:wrapper_pair = ValueStatus(Heap->:h, RootViews:views, Value:object, Value:f
     pass ValueStatus.Ok;
 };
 
+// The array's symbol and string property start with the same function,
+// but either property may subsequently be replaced or removed.
+func:iterator_method = ValueStatus(Heap->:h, RootViews:views, Value:owner, Value:parent, Builtin:kind) never fails {
+    ValueResult:key = raw well_known_symbol(h, views, WellKnown.Iterator);
+    if (key.status != ValueStatus.Ok) { pass key.status; }
+    RootScope:scope = raw begin_roots(h);
+    defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
+    Value:fn = UNDEFINED;
+    ValueStatus:s = raw protect(h, views, raw allocate_builtin(h, views, kind), @fn);
+    if (s != ValueStatus.Ok) { pass s; }
+    string:name = is (kind == Builtin.ArrayValues) : "values" : "[Symbol.iterator]";
+    s = raw install_function(h, views, fn, parent, name, 0.0f64);
+    if (s != ValueStatus.Ok) { pass s; }
+    if (kind == Builtin.ArrayValues) {
+        s = raw define(h, views, owner, name, fn, true, false, true);
+        if (s != ValueStatus.Ok) { pass s; }
+    }
+    Descriptor:d = raw literal_data(fn);
+    d.enumerable = false;
+    pass raw required(raw define_own(h, views, owner, key.value, d));
+};
+
+func:array_methods = ValueStatus(Heap->:h, RootViews:views, Intrinsics->:b, Value:proto,
+    Value->:iterator, Value->:array_iterator) never fails {
+    Value:table = raw array_names(h, proto);
+    Value:parent = b.function_prototype;
+    ValueStatus:s = raw install_method(h, views, table, parent, Builtin.ArrayEntries, "entries", false);
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw install_method(h, views, table, parent, Builtin.ArrayKeys, "keys", false);
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw iterator_method(h, views, table, parent, Builtin.ArrayValues);
+    if (s != ValueStatus.Ok) { pass s; }
+    if ((<-iterator).kind == ValueKind.Undefined) {
+        s = raw protect(h, views, raw ordinary_object(h, views, b.object_prototype), iterator);
+        if (s != ValueStatus.Ok) { pass s; }
+        s = raw iterator_method(h, views, <-iterator, parent, Builtin.IteratorIdentity);
+        if (s != ValueStatus.Ok) { pass s; }
+    }
+    s = raw protect(h, views, raw ordinary_object(h, views, <-iterator), array_iterator);
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw install_method(h, views, <-array_iterator, parent, Builtin.ArrayNext, "next", false);
+    if (s != ValueStatus.Ok) { pass s; }
+    pass raw prototype_tag(h, views, <-array_iterator, "Array Iterator");
+};
+
+// CreateIteratorResultObject defines own data even when a prototype
+// has a setter. Keep both the yield and the new object across key allocation.
+pub func:iterator_result = ValueResult(Heap->:h, RootViews:views, Value:proto, Value:v, bool:done) never fails {
+    RootScope:scope = raw begin_roots(h);
+    defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
+    Value[1]:pending = [v];
+    if (!(raw root_values(h, views, pending[0i64...1i64]))) { pass raw allocation_refusal(h); }
+    Value:out = UNDEFINED;
+    ValueStatus:s = raw protect(h, views, raw ordinary_object(h, views, proto), @out);
+    if (s == ValueStatus.Ok) { s = raw define(h, views, out, "value", v, true, true, true); }
+    if (s == ValueStatus.Ok) { s = raw define(h, views, out, "done", raw boolean_value(done), true, true, true); }
+    if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
+    pass raw value_ok(out);
+};
+
 // The shared prototype is itself an empty array. Bootstrap both
 // directions privately so a refused reservation can be retried.
 pub func:array_constructor = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b) never fails {
@@ -265,19 +325,36 @@ pub func:array_constructor = ValueResult(Heap->:h, RootViews:views, Intrinsics->
     Descriptor:d = raw literal_data(ctor);
     d.enumerable = false;
     s = raw required(raw array_define_own(h, views, proto, b.object_prototype, key, d));
+    Value:iterator = b.iterator_prototype;
+    Value:array_proto = UNDEFINED;
+    if (s == ValueStatus.Ok) { s = raw array_methods(h, views, b, proto, @iterator, @array_proto); }
     if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
     if (!(raw commit_roots(h, scope))) { !!! Unreachable; }
     published = true;
+    b.iterator_prototype = iterator;
+    b.array_iterator_prototype = array_proto;
     b.arrays = WrapperIntrinsics{ constructor: ctor, prototype: proto };
     pass raw value_ok(ctor);
+};
+
+// A literal may reach the shared prototype before the Array global
+// is used. A later miss after deletion must not rebuild the graph.
+func:array_intrinsic = bool(Heap->:h, Value:key) never fails {
+    if (key.kind == ValueKind.Symbol) {
+        pass key.handle.slot.index == h.known[(WellKnown.Iterator =>! int32) => int64].slot.index;
+    }
+    int64:n = raw unit_count(h, key.handle);
+    pass raw ascii_matches(h, key.handle, 0i64, n, "constructor")
+        || raw ascii_matches(h, key.handle, 0i64, n, "values")
+        || raw ascii_matches(h, key.handle, 0i64, n, "keys")
+        || raw ascii_matches(h, key.handle, 0i64, n, "entries");
 };
 
 // Never silently return undefined or a different inherited method for
 // an unimplemented Array.prototype member. Own definitions still win.
 func:pending_array_member = bool(Heap->:h, Value:key) never fails {
     if (key.kind == ValueKind.Symbol) {
-        pass key.handle.slot.index == h.known[(WellKnown.Iterator =>! int32) => int64].slot.index
-            || key.handle.slot.index == h.known[(WellKnown.Unscopables =>! int32) => int64].slot.index;
+        pass key.handle.slot.index == h.known[(WellKnown.Unscopables =>! int32) => int64].slot.index;
     }
     if ((raw unit_count(h, key.handle)) > 24i64) { pass false; }
     string:w = (raw to_utf8(h, key.handle, Utf8Policy.Strict)) ?? "";
@@ -295,8 +372,8 @@ pub func:realm_lookup = PropertyLookup(Heap->:h, RootViews:views, Intrinsics->:b
     Value:tail = MISSING;
     PropertyLookup:found = raw find_explicit(h, owner, key, @tail);
     if (tail.kind == ValueKind.Missing) { pass found; }
-    if (b.arrays.constructor.kind == ValueKind.Undefined && key.kind == ValueKind.String
-        && raw ascii_matches(h, key.handle, 0i64, raw unit_count(h, key.handle), "constructor")) {
+    bool:intrinsic = raw array_intrinsic(h, key);
+    if (intrinsic && b.arrays.constructor.kind == ValueKind.Undefined) {
         ValueResult:r = raw array_constructor(h, views, b);
         if (r.status != ValueStatus.Ok) {
             pass PropertyLookup.Table(OwnResult{ status: r.status, at: -1i64, property: NIL });
@@ -307,7 +384,7 @@ pub func:realm_lookup = PropertyLookup(Heap->:h, RootViews:views, Intrinsics->:b
         OwnResult:entry = raw array_entry(h, proto, key);
         if (entry.status != ValueStatus.Ok || entry.property != NIL) { pass PropertyLookup.Table(entry); }
     }
-    <-pending = raw pending_array_member(h, key);
+    <-pending = !intrinsic && raw pending_array_member(h, key);
     if (overrides_only || (<-pending)) { pass found; }
     pass raw find_property(h, b.object_prototype, key);
 };

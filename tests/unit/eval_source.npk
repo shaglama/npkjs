@@ -203,7 +203,7 @@ func:constructor_stack = int32() never fails {
 // Each shard checks both collection modes against the same successful
 // counters. Interleave the more expensive late cutoffs evenly. With no
 // shard selected, run the original exhaustive sequence in one process.
-pub fixed int64:SWEEP_SHARDS = 8i64;
+pub fixed int64:SWEEP_SHARDS = 16i64;
 
 func:sweep = int32(int64:shard, string:s) never fails {
     Cost:cost = Cost{ work: 0i64, requests: 0i64, bytes: 0i64 };
@@ -317,6 +317,11 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     // The prototype has no other owner when eval first installs Array.
     // Refuse setup, then the shadowing write on the ordinary child.
     status = raw sweep(shard, "let o={__proto__:[40]};o[0]+=eval('o.constructor.isArray(o)?0:2');o[0]");
+    if (status != 0i32) { pass status; }
+    // Retain an iterator through a length conversion and index getter.
+    // Refuse publication of the entry pair or result after reentry.
+    status = raw sweep(shard, "let i={length:{valueOf(){return 1}},get 0(){return eval('42')},v:[].entries}.v();"
+        + "i.next().value[1]");
     if (status != 0i32) { pass status; }
     // Recompile during the second length conversion, then allocate
     // the truncated vector while the original object is still live.

@@ -125,9 +125,14 @@ func:check_prototypes = bool(Heap->:h, List<int64>->:marks) never fails {
 
 func:check_header = bool(Heap->:h, int64:i, ObjectHeader:header) never fails {
     if (h.cells[i].kind != ValueKind.Object) { pass false; }
-    Value:v = raw primitive_value(header.data);
+    Value:v = raw object_payload(header.data);
     if (v.kind == ValueKind.Missing) { pass true; }
-    pass h.cells[i].native == Builtin.None && !header.immutable_prototype && raw valid_value(h, v);
+    if (h.cells[i].native != Builtin.None || header.immutable_prototype || !(raw valid_value(h, v))) { pass false; }
+    if (v.kind != ValueKind.Object) { pass true; }
+    pick (h.cells[raw slot_index(h, v.handle, ValueKind.Object)].fields) {
+        (Fields.Cursor(_)) { pass true; },
+        (*) { pass false; }
+    }
 };
 
 // A named array table cannot duplicate a sparse index or the
@@ -136,9 +141,9 @@ func:check_array_names = bool(Heap->:h, HeapHandle:ref) never fails {
     int64:i = raw slot_index(h, ref, ValueKind.Object);
     if (i < 0i64) { pass false; }
     pick (h.cells[i].fields) {
-        (Fields.EmptyObject(header)) { pass (raw primitive_value(header.data)).kind == ValueKind.Missing; },
+        (Fields.EmptyObject(header)) { pass (raw object_payload(header.data)).kind == ValueKind.Missing; },
         (Fields.Ordinary(t)) {
-            if ((raw primitive_value(t.header.data)).kind != ValueKind.Missing) { pass false; }
+            if ((raw object_payload(t.header.data)).kind != ValueKind.Missing) { pass false; }
             for (int64:j in 0i64...t.items.count) {
                 Value:key = t.items[j].key;
                 if (!(raw is_property_key(h, key)) || (raw array_index(h, key)) != NIL) { pass false; }
@@ -254,6 +259,12 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
                 if (j > 0i64 && names[j - 1i64].hash > e.hash) { pass false; }
             }
             pass true;
+        },
+        (Fields.Cursor(cursor)) {
+            pass h.cells[i].kind == ValueKind.Object && h.cells[i].native == Builtin.None && h.cells[i].aux_bytes == 0i64
+                && cursor.next >= 0i64 && cursor.next <= 9007199254740991i64
+                && (cursor.source.kind == ValueKind.Object || cursor.source.kind == ValueKind.Undefined)
+                && raw valid_value(h, cursor.source);
         },
         (Fields.Captured(v)) {
             pass h.cells[i].kind == ValueKind.Captured && h.cells[i].aux_bytes == 0i64
