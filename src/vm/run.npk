@@ -1002,7 +1002,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             // The store already consumed its target and saved the result.
             ins.lo = c.instructions[raw write_site(view, at)].lo;
         } else if (compound != NIL) {
-            access = raw read_member(h, c, @vm, compound ??! Unreachable, op, d);
+            access = raw read_member(h, c, @vm, builtins, compound ??! Unreachable, op, d);
             if (d.code != OK) { continue; }
         } else if (op == Op.DeleteName) {
             Target:target = raw name_target(h, code, active, @c.plan, ins, @vm, globals, d);
@@ -1065,7 +1065,8 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 vm.operands[slot + 1i64] = key;
             }
             if (builtins.object_prototype.kind == ValueKind.Undefined
-                && (raw object_header(h, vm.operands[slot])) != NIL) {
+                && ((raw object_header(h, vm.operands[slot])) != NIL
+                    || (op != Op.Has && raw boxable(vm.operands[slot])))) {
                 ValueStatus:s = raw ensure_realm(h, c, @vm, builtins);
                 if (s != ValueStatus.Ok) { drop failure(h, d, ins, s); continue; }
             }
@@ -1081,7 +1082,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 {
                     RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                         operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-                    tested = raw property_test(h, views, vm.operands[slot], ref, op, d);
+                    tested = raw property_test(h, views, builtins, vm.operands[slot], ref, op, d);
                 }
                 if (d.code != OK) { continue; }
                 vm.operands[slot] = tested;
@@ -1089,7 +1090,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             } else if (op != Op.ElementTarget) {
                 // Load before evaluating arguments, even when they will
                 // replace the property or reassign the original base.
-                access = raw read_member(h, c, @vm, ref, op, d);
+                access = raw read_member(h, c, @vm, builtins, ref, op, d);
                 if (d.code != OK) { continue; }
             }
         } else if (op == Op.Closure) {
@@ -1206,7 +1207,12 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 },
                 (Target.Method) { !!! Unreachable; },
                 (Target.Element(ref)) {
-                    access = raw write_member(h, c, @vm, ref, v, d, ins.lo);
+                    // An update can produce a fresh BigInt while the old
+                    // value is still needed for a postfix result. Reuse
+                    // the popped target's space until write_member drops
+                    // the operands. Boxing and key resolution can collect.
+                    if (op != Op.Store && v.kind == ValueKind.BigInt) { drop list_push(@vm.operands, v); }
+                    access = raw write_member(h, c, @vm, builtins, ref, v, d, ins.lo);
                     if (d.code != OK) { continue; }
                     top = ref.slot;
                 }
@@ -1330,7 +1336,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     {
                         RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                             operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-                        r = raw object_method(h, views, native, owner, builtins.bigints.prototype);
+                        r = raw object_method(h, views, native, owner, builtins);
                     }
                     if (r.status == ValueStatus.TypeError) {
                         drop uncaught(d, GuestError.Type, ins.lo, "cannot convert null or undefined to object");
@@ -1441,6 +1447,21 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     drop uncaught(d, GuestError.Type, ins.lo, "value is not a constructor");
                 } else { drop diagnose(d, UNSUPPORTED, ins.lo, "unsupported object construction"); }
                 continue;
+            }
+            // OrdinaryCallBindThis boxes once per non-strict invocation.
+            // Replace only this frame's receiver after tail relocation.
+            // Direct reads, parameter defaults, eval and captured cells
+            // must all observe the same object. Arrows inherit their this.
+            if (frame.destination < frame.callee && !dest.plan.scopes[entry].arrow && !dest.plan.scopes[body].strict
+                && raw boxable(vm.operands[frame.destination])) {
+                ValueResult:boxed;
+                {
+                    RootViews:views = RootViews{ constants: dest.constants[0i64...dest.constants.count],
+                        operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                    boxed = raw box_primitive(h, views, builtins, vm.operands[frame.destination]);
+                }
+                if (boxed.status != ValueStatus.Ok) { drop failure(h, d, ins, boxed.status); continue; }
+                vm.operands[frame.destination] = boxed.value;
             }
             int64:binding = dest.plan.scopes[entry].receiver;
             Value:receiver = UNDEFINED;

@@ -221,6 +221,24 @@ def string_programs():
         yield [setup, "p[k]=3;0", "k in s?1:0", edit, "s.length", "+s[k]", "+p[k]"]
 
 
+def primitive_programs():
+    # A sloppy getter boxes its own this. Keep the original primitive
+    # for any following method or setter and observe both after GC.
+    for value, read, write, op, strict, dynamic in product(
+            ("false", "40+2", "40n+2n", "'4'+'2'"), ("", "'use strict';"), ("", "'use strict';"),
+            ("a.x", "a.x=7", "a.x+=2", "++a.x", "a.x--", "a.x??=3", "delete a.x?1:0", "a?.x?.()"),
+            ("", "'use strict';"), (False, True)):
+        result = "function(){'use strict';return this===a?42:0}" if op == "a?.x?.()" else "4"
+        getter = "(function(){" + read + "g=this;return " + result + "})"
+        setter = "(function(v){" + write + "s=this;n=v})"
+        setup = f"let a={value},g,s,n=0;0"
+        run = strict + op
+        if dynamic:
+            run = "eval(" + json.dumps(run) + ")"
+        yield ["--accessor", getter, setter, setup, run, "n", "g===a?1:0", "s===a?1:0",
+               "g?.valueOf()===a?1:0", "s?.valueOf()===a?1:0"]
+
+
 def accessor_programs():
     # Install the very same functions in each engine. Only the host
     # definition step differs until JS descriptor conversion is ready.
@@ -272,9 +290,9 @@ process.stdout.write(JSON.stringify(results));
 def main():
     cases = [*programs(), *dynamic_programs(), *deletion_programs(), *member_programs(),
              *console_programs(), *optional_programs(), *presence_programs(), *accessor_programs(),
-             *length_programs(), *wrapper_programs(), *string_programs()]
-    if len(cases) != 5392 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 5,392 distinct sessions")
+             *length_programs(), *wrapper_programs(), *string_programs(), *primitive_programs()]
+    if len(cases) != 5904 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 5,904 distinct sessions")
     oracle = subprocess.run(["node", "-e", REFERENCE], input=json.dumps(cases), text=True,
                             stdout=subprocess.PIPE, check=True, timeout=30)
     expected = json.loads(oracle.stdout)

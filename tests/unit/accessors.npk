@@ -225,6 +225,27 @@ func:length_conversion = int32(bool:stress) never fails {
     pass 0i32;
 };
 
+// The receiver passed to an accessor belongs to its own call frame.
+// Boxing it must leave the saved base intact for a setter or method.
+func:primitive_accessors = int32(bool:stress) never fails {
+    Session:s = (raw new_session(262144i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    if (!(raw install_endpoint(@s, "x", "(function(){seen=this;return 41n})", true))
+        || !(raw install_endpoint(@s, "x", "(function(v){'use strict';saved=this;arg=v})", false))
+        || !(raw number(@s, "let seen,saved,arg,n=40+2;let old=n.x++;"
+            + "old===41n&&arg===42n&&saved===42&&typeof seen==='object'?seen.valueOf():0", 42.0f64))
+        || !(raw number(@s, "'use strict';let z='a'+'b';++z.x===42n&&saved===z&&seen[1]==='b'?42:0", 42.0f64))
+        || !(raw install_endpoint(@s, "x", "(function(){seen=this;return function(){'use strict';return this}})", true))
+        || !(raw number(@s, "let t=40n+2n;t?.x?.()===t&&seen!==t&&seen.valueOf()===t?42:0", 42.0f64))
+        || !(raw install_endpoint(@s, "x", "(function(){'use strict';throw this})", true))
+        || !(raw number(@s, "try{false.x}catch(e){e===false?42:0}", 42.0f64))
+        || !(raw install_endpoint(@s, "x", "(function(v){throw ()=>this.valueOf()+v})", false))
+        || !(raw number(@s, "try{(40).x=2}catch(f){f()}", 42.0f64))
+        || !(raw number(@s, "delete n.x?42:0", 42.0f64))
+        || !(raw clean(@s))) { pass 85i32; }
+    pass 0i32;
+};
+
 // Wrapper constructors and radix methods installed as setters have a
 // single pending argument. Preserve the original RHS through reentry.
 func:wrapper_setter = int32(bool:stress) never fails {
@@ -296,12 +317,13 @@ func:detach = int32(bool:read) never fails {
     ElementRef:ref = ElementRef{ slot: 0i64, width: 2i64, at: 0i64, strict: true };
     Diagnostic:d = raw no_error();
     Value:arg = UNDEFINED;
+    Intrinsics:b = NO_INTRINSICS;
     if (read) {
-        if ((raw read_member(@h, @c, @vm, ref, Op.GetElement, @d)) != Access.Getter) { pass 42i32; }
+        if ((raw read_member(@h, @c, @vm, @b, ref, Op.GetElement, @d)) != Access.Getter) { pass 42i32; }
     } else {
         arg = (raw ordinary_object(@h, NO_ROOTS, JS_NULL)).value;
         drop list_push(@vm.operands, arg);
-        if ((raw write_member(@h, @c, @vm, ref, arg, @d, 1i64)) != Access.Setter) { pass 43i32; }
+        if ((raw write_member(@h, @c, @vm, @b, ref, arg, @d, 1i64)) != Access.Setter) { pass 43i32; }
         vm.operands[0i64] = UNDEFINED;
     }
     if (d.code != OK || raw scope_active(@h) || h.roots.count != 0i64) { pass 44i32; }
@@ -373,6 +395,8 @@ pub func:check_accessors = int32() never fails {
         r = raw abrupt(stress);
         if (r != 0i32) { pass r; }
         r = raw conversion(stress);
+        if (r != 0i32) { pass r; }
+        r = raw primitive_accessors(stress);
         if (r != 0i32) { pass r; }
         r = raw wrapper_setter(stress);
         if (r != 0i32) { pass r; }

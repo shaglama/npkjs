@@ -165,7 +165,7 @@ Each of these changes in a disposable copy failed the [fixture](../tests/unit/se
 * In [dispatch](../src/vm/run.npk) change the test that selects `child.outer` to `goal.kind == SourceKind.Direct || globals != NIL`. Indirect eval and the constructor see the caller's 7 in place of the global 40. The sum changes from 87 to 21 and `compilation` returns 53.
 * In [global_target](../src/vm/lookup.npk) pass `operands: NIL` when pinning a new global. The last call in `generated_scopes` relies on the operand stack to keep its callee alive through 64 new names. The fixture returns 70.
 
-Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Node.js v22.22.1 agreed on 37,744 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion, 720 with optional chains, 256 with console changes, 128 with array length conversions, 96 with wrapper prototype edits and 240 with String wrappers. Host errors and unexpected values fail the comparison.
+Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Node.js v22.22.1 agreed on 41,328 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion, 720 with optional chains, 256 with console changes, 128 with array length conversions, 96 with wrapper prototype edits, 240 with String wrappers and 512 with accessors on primitive receivers. Host errors and unexpected values fail the comparison.
 
 ### Guest source
 
@@ -610,6 +610,39 @@ let S=Object('').constructor,k=Object();k.toString=()=>k;k.valueOf=()=>eval('42'
 Run `python3 -B tests/cli/differential.py` for 1,612 [String wrapper programs](../tests/cli/differential.py). Compare lone surrogates inside the guest before the UTF-8 output boundary. Run `python3 -B tests/cli/session_matrix.py` for 240 additional sequences with prototype writes across scripts. After changing descriptor or property lookup, also run `python3 -B tests/unit/descriptor_model.py` and `python3 -B tests/unit/property_model.py`.
 
 In a disposable copy of [String creation](../src/object/ordinary.npk), calculate the stored length by advancing by `point_at(...).width` and counting each point once. Run `--gc-stress -p 'let s=Object("A🌍");s.length'`. At both levels the result changes from 3 to 2 and the independent heap verifier reports `invalid heap at teardown` with exit 70. The original exits 0.
+
+### Primitive receivers
+
+Run `scripts/test.sh`. The [shell cases](../tests/cli/receivers.py) cover direct reads, writes, optional calls, updates, deletion, detached functions, borrowed methods, key effects and throws. The [accessor fixture](../tests/unit/accessors.npk) checks a non-strict getter followed by a strict setter, a getter returning a strict method, thrown receivers and a closure escaping a setter. It verifies the heap and collects between scripts.
+
+Run these programs separately with `--gc-stress --stats -p` on each build. Require `42`, one collection per reservation and zero live cells at exit. Repeat at the listed `--work-limit` and `--heap-bytes` values and with both raised by one. Hold the other limit fixed while trying every lower work allowance, heap limits from zero in steps of 17 and one byte below the peak. Every refusal must exit 6 with LimitError, empty stdout and zero live cells. The [native sweep](../tests/unit/eval_source.npk) also refuses each reservation for the first program, checks the code budget and retries on the same heap with and without forced collection.
+
+| Program | Work | Peak bytes | Reservations |
+| --- | ---: | ---: | ---: |
+| First String lookup with a numeric key from eval | 410 | 8,414 | 64 |
+| Capture the receiver during parameter initialization | 472 | 8,424 | 73 |
+| Update an inherited BigInt on a primitive | 472 | 8,272 | 67 |
+| Borrow Object.prototype.valueOf on a computed string | 523 | 8,828 | 67 |
+
+```js
+let s='1'+'2';40+(+s[eval('1')])
+
+let p=(1).constructor.prototype;p.m=function(a=this){return ()=>this===a?+a:0};(42).m()()
+
+let p=(1n).constructor.prototype;p.x=42n;let a=(2n).x++;a===p.x?42:0
+
+let p=''.constructor.prototype;p.m=Object.prototype.valueOf;+('4'+'2').m()
+```
+
+Run `python3 -B tests/cli/differential.py` for 1,700 [primitive programs](../tests/cli/differential.py) that vary method selection, receiver identity, argument effects, keys and strictness. Run `python3 -B tests/cli/session_matrix.py` for 512 sequences that install inherited accessors. Compare the result, setter argument, receiver identities and recovered payloads after collection.
+
+In a disposable copy of [call entry](../src/vm/run.npk), remove the strictness check from the condition that boxes a method receiver. Run `--gc-stress -p` with the following script. At both optimization levels the correct result is `number` and the fault returns `object`.
+
+```js
+let p=Object(0).constructor.prototype;p.who=function(){"use strict";return typeof this};(1).who()
+```
+
+In a second disposable copy, pass `k.holder` as the final argument of `ordinary_set` in [member resolution](../src/vm/elements.npk). At both levels `--gc-stress -p '"use strict";false.x=2'` then prints `2` and exits 0. The original throws TypeError at column 19, prints nothing to stdout and exits 1.
 
 ## Values and heap checkpoint
 

@@ -1,6 +1,8 @@
 mod:elements;
 
 use "./roots.npk".*;
+use "./realm.npk".*;
+use "../code/program.npk".*;
 use "../code/chunk.npk".*;
 use "../object/ordinary.npk".*;
 use "../object/property_read.npk".*;
@@ -42,10 +44,10 @@ func:element_key = int64?(Heap->:h, Value:key) never fails {
 // A missing name selects the indexed path. Width one means the
 // implicit "length" key and never needs a string for indexed storage.
 #[derive(Copy)]
-struct:MemberKey = { Value:name; int64:index; };
+struct:MemberKey = { Value:holder; Value:name; int64:index; };
 
 func:resolve_key = MemberKey(Heap->:h, RootViews:views, Value:owner, ElementRef:ref, Diagnostic->:d) never fails {
-    MemberKey:k = MemberKey{ name: MISSING, index: LENGTH_KEY };
+    MemberKey:k = MemberKey{ holder: owner, name: MISSING, index: LENGTH_KEY };
     bool:indexed = (raw indexed_kind(h, owner)) != IndexedKind.None;
     if (!indexed && (raw object_header(h, owner)) == NIL) {
         drop diagnose(d, UNSUPPORTED, ref.at, "unsupported property access");
@@ -87,9 +89,34 @@ func:property_error = NIL(Heap->:h, Diagnostic->:d, int64:at, ValueStatus:s) nev
     pass raw diagnose(d, INTERNAL, at, "invalid property operation");
 };
 
+// GetValue, PutValue and delete apply ToObject for lookup only. Retain
+// the primitive in its verified slot for accessors and method calls.
+// Finish lazy realm setup before opening a temporary root scope. A
+// converted key can allocate while the wrapper has no other owner.
+func:resolve_member = MemberKey(Heap->:h, RootViews:views, Intrinsics->:b, Value:receiver,
+    ElementRef:ref, Diagnostic->:d) never fails {
+    if (!(raw boxable(receiver))) { pass raw resolve_key(h, views, receiver, ref, d); }
+    ValueResult:r = raw box_primitive(h, views, b, receiver);
+    MemberKey:empty = MemberKey{ holder: MISSING, name: MISSING, index: LENGTH_KEY };
+    if (r.status != ValueStatus.Ok) {
+        drop property_error(h, d, ref.at, r.status);
+        pass empty;
+    }
+    RootScope:scope = raw begin_roots(h);
+    defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
+    Value[1]:pending = [r.value];
+    if (!(raw root_values(h, views, pending[0i64...1i64]))) {
+        drop property_error(h, d, ref.at, (raw allocation_refusal(h)).status);
+        pass empty;
+    }
+    // Lookup copies the descriptor before the next reservation. Only
+    // the receiver, method and any arguments can survive a guest call.
+    pass raw resolve_key(h, views, r.value, ref, d);
+};
+
 // Neither operation reads the property's value. Presence walks the
 // prototype chain, while deletion only touches the receiver's own key.
-pub func:property_test = Value(Heap->:h, RootViews:views, Value:owner, ElementRef:ref, Op:op,
+pub func:property_test = Value(Heap->:h, RootViews:views, Intrinsics->:b, Value:owner, ElementRef:ref, Op:op,
     Diagnostic->:d) never fails {
     if (op == Op.Has && owner.kind != ValueKind.Object) {
         drop uncaught(d, GuestError.Type, ref.at, "right operand of in is not an object");
@@ -99,7 +126,7 @@ pub func:property_test = Value(Heap->:h, RootViews:views, Value:owner, ElementRe
         drop uncaught(d, GuestError.Type, ref.at, "cannot delete property of null or undefined");
         pass EMPTY_COMPLETION;
     }
-    MemberKey:k = raw resolve_key(h, views, owner, ref, d);
+    MemberKey:k = raw resolve_member(h, views, b, owner, ref, d);
     if (d.code != OK) { pass EMPTY_COMPLETION; }
     ValueResult:r;
     if (op == Op.Has) {
@@ -107,7 +134,7 @@ pub func:property_test = Value(Heap->:h, RootViews:views, Value:owner, ElementRe
         else { r = raw ordinary_has(h, owner, k.name); }
     } else {
         if (k.name.kind == ValueKind.Missing) { r = raw indexed_delete(h, views, owner, k.index); }
-        else { r = raw delete_own(h, views, owner, k.name); }
+        else { r = raw delete_own(h, views, k.holder, k.name); }
         if (r.status == ValueStatus.Ok && !r.value.boolean && ref.strict) {
             drop uncaught(d, GuestError.Type, ref.at, "cannot delete non-configurable property");
         }
@@ -121,7 +148,7 @@ pub func:property_test = Value(Heap->:h, RootViews:views, Value:owner, ElementRe
 #[derive(Copy)]
 pub enum:Access = { None; Getter; Setter; Conversion; };
 
-func:read_element = ReadStep(Heap->:h, Chunk->:c, VmRoots->:vm, ElementRef:ref, Diagnostic->:d) never fails {
+func:read_element = ReadStep(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, ElementRef:ref, Diagnostic->:d) never fails {
     Value:owner = vm.operands[ref.slot];
     if (raw nullish_base(owner)) {
         drop uncaught(d, GuestError.Type, ref.at, "cannot read property of null or undefined");
@@ -131,7 +158,7 @@ func:read_element = ReadStep(Heap->:h, Chunk->:c, VmRoots->:vm, ElementRef:ref, 
     {
         RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
             operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-        k = raw resolve_key(h, views, owner, ref, d);
+        k = raw resolve_member(h, views, b, owner, ref, d);
     }
     if (d.code != OK) { pass ReadStep.Done(INVALID_VALUE); }
     // A compound store must reuse the converted key, even when the RHS
@@ -146,13 +173,13 @@ func:read_element = ReadStep(Heap->:h, Chunk->:c, VmRoots->:vm, ElementRef:ref, 
     if (ref.width == 2i64) { vm.operands[ref.slot + 1i64] = k.name; }
     RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
         operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-    pass raw ordinary_get(h, views, owner, k.name, owner);
+    pass raw ordinary_get(h, views, k.holder, k.name, owner);
 };
 
 // Transfer pending roots to the operand stack before reentry. A guest
 // can compile another script, whose pins must outlive the accessor.
-pub func:read_member = Access(Heap->:h, Chunk->:c, VmRoots->:vm, ElementRef:ref, Op:op, Diagnostic->:d) never fails {
-    ReadStep:step = raw read_element(h, c, vm, ref, d);
+pub func:read_member = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, ElementRef:ref, Op:op, Diagnostic->:d) never fails {
+    ReadStep:step = raw read_element(h, c, vm, b, ref, d);
     if (d.code != OK) { pass Access.None; }
     // Read retains both operands for a later store. GetMethod keeps
     // the original receiver even if the getter replaces the property.
@@ -174,39 +201,28 @@ pub func:read_member = Access(Heap->:h, Chunk->:c, VmRoots->:vm, ElementRef:ref,
     }
 };
 
-func:set_element = WriteStep(Heap->:h, RootViews:views, Value:owner, ElementRef:ref, Value:v,
+func:set_element = WriteStep(Heap->:h, RootViews:views, Intrinsics->:b, Value:owner, ElementRef:ref, Value:v,
     Diagnostic->:d, int64:at) never fails {
     if (raw nullish_base(owner)) {
         drop uncaught(d, GuestError.Type, ref.at, "cannot set property of null or undefined");
         pass WriteStep.Done(INVALID_VALUE);
     }
-    // A BigInt update can have a fresh result outside the operand
-    // stack while the implicit length key is being interned.
-    MemberKey:k;
-    if (ref.width == 1i64 && v.kind == ValueKind.BigInt && (raw object_header(h, owner)) != NIL) {
-        RootScope:scope = raw begin_roots(h);
-        defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
-        Value[1]:pending = [v];
-        if (!(raw root_values(h, views, pending[0i64...1i64]))) {
-            pass WriteStep.Done(raw allocation_refusal(h));
-        }
-        k = raw resolve_key(h, views, owner, ref, d);
-    } else { k = raw resolve_key(h, views, owner, ref, d); }
+    MemberKey:k = raw resolve_member(h, views, b, owner, ref, d);
     if (d.code != OK) { pass WriteStep.Done(INVALID_VALUE); }
     if (k.name.kind == ValueKind.Missing) {
         drop write_element(h, views, owner, k.index, ref.at, v, d, at);
         pass WriteStep.Done(raw value_ok(raw boolean_value(true)));
     }
-    pass raw ordinary_set(h, views, owner, k.name, v, owner);
+    pass raw ordinary_set(h, views, k.holder, k.name, v, owner);
 };
 
-pub func:write_member = Access(Heap->:h, Chunk->:c, VmRoots->:vm, ElementRef:ref, Value:v,
+pub func:write_member = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, ElementRef:ref, Value:v,
     Diagnostic->:d, int64:at) never fails {
     WriteStep:step;
     {
         RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
             operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-        step = raw set_element(h, views, vm.operands[ref.slot], ref, v, d, at);
+        step = raw set_element(h, views, b, vm.operands[ref.slot], ref, v, d, at);
     }
     if (d.code != OK) { pass Access.None; }
     // The caller fills ref.slot with the expression result. In a
