@@ -797,6 +797,56 @@ def bulk_definition_programs():
                call + "===a?1:0", "p=null;a[1]", "+a.length", "a.x", "a[0]", "hits"]
 
 
+def object_prototype_programs():
+    # Save the delegate before deleting it, then distinguish property
+    # reads from invocation and keep an object result across collections.
+    for target, read, body, dynamic in product(
+            ("{}", "{n:4}", "Object.create({n:5})", "function f(){}"),
+            ("hits++", "delete this.toString", "this.n=7", "throw 1",
+             "eval('hits+=3')", "return 0", "return undefined", "return method.bind({n:8})"),
+            ("return this.n", "return {n:9}", "return eval('this.n')", "throw 2",
+             "return ++hits", "return arguments.length", "this.n=10;return this", "return undefined"),
+            (False, True)):
+        call = "r=f.call(o,1)"
+        if dynamic:
+            call = "eval(" + json.dumps(call) + ")"
+        yield ["let f=Object.prototype.toLocaleString,hits=0,r,o=" + target + ";"
+               "function method(){hits+=10;" + body + "}0",
+               "delete Object.prototype.toLocaleString;Object.defineProperty(o,'toString',{configurable:true,"
+               "get(){" + read + ";return method}});0",
+               call + ";hits", "o.n", "o=null;hits", "r?.n??(typeof r==='number'?r:0)", "typeof f==='function'?1:0"]
+
+    # Saved accessor endpoints outlive the prototype descriptor.
+    for target, parent, edit, dynamic in product(
+            ("{}", "[]", "function f(){}", "Object.create(null)", "[1]", "Object('a')",
+             "(function(){return arguments})()", "(()=>0).bind(null)"),
+            ("p", "null", "2", "o", "Object.create(o)", "Object.prototype", "{n:8}", "undefined"),
+            ("o.x=7", "p.n=3", "s.call(o,p)", "g.call(o)===p"), (False, True)):
+        call = "s.call(o,q)"
+        if dynamic:
+            call = "eval(" + json.dumps(call) + ")"
+        yield ["let d=Object.getOwnPropertyDescriptor(Object.prototype,'__proto__'),g=d.get,s=d.set;"
+               "let p={n:1},o=" + target + ",q=" + parent + ";0",
+               "delete Object.prototype.__proto__;d=null;0", call, "g.call(o)===q?1:0", edit + ";o.n",
+               "p=q=null;o.x", "g.call(o)===Object.getPrototypeOf(o)?o.n:0"]
+
+    # A retained getter or setter must still be callable after its
+    # definition, its source property and the helper methods are gone.
+    for target, key, kind, change, dynamic in product(
+            ("{}", "[]", "(function(x){return arguments})(5)", "function f(){}"),
+            ("'x'", "0", "Symbol()", "'length'"), ("Getter", "Setter"),
+            ("hits++", "delete o[k]", "o.n=8", "throw 7", "eval('hits+=4')",
+             "Object.defineProperty(o,k,{value:3})", "o[k]=7", "o.__proto__=null"), (False, True)):
+        call = "def.call(o,key,fn)"
+        if dynamic:
+            call = "eval(" + json.dumps(call) + ")"
+        yield ["let p=Object.prototype,def=p.__define" + kind + "__,find=p.__lookup" + kind + "__,"
+               "o=" + target + ",k=" + key + ",hits=0,fn=function(v){return this.n=(v??40)+2};0",
+               "let key={toString(){" + change + ";return k}};delete p.__define" + kind + "__;"
+               "delete p.__lookup" + kind + "__;0", call, "let saved=find.call(o,k);saved===fn?1:0",
+               "key=def=fn=null;delete o[k];hits", "saved?.call(o,40)", "o.n"]
+
+
 def enumeration_programs():
     # Retain arrays of keys or values after discarding the source and
     # public methods. An early getter can change the next descriptor.
@@ -1147,9 +1197,9 @@ def main():
              *function_apply_programs(), *function_bind_programs(), *forwarding_accessors(), *object_query_programs(),
              *prototype_read_programs(), *prototype_change_programs(), *own_descriptor_programs(),
              *bulk_descriptor_programs(mapped_checks), *definition_programs(), *bulk_definition_programs(),
-             *reflect_access_programs(), *enumeration_programs()]
-    if len(cases) != 28972 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 28,972 distinct sessions")
+             *reflect_access_programs(), *enumeration_programs(), *object_prototype_programs()]
+    if len(cases) != 30508 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 30,508 distinct sessions")
     # Bound the number of VM contexts in a single reference process as
     # the matrix grows. Each sequence still runs in one shared realm.
     expected = []

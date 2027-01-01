@@ -509,7 +509,7 @@ func:publish_result = NIL(VmRoots->:vm, Frame:frame, Value:v) never fails {
 // getter reuses the method pair. A prototype getter also keeps the
 // original candidate rooted immediately below its receiver.
 #[derive(Copy)]
-struct:BuiltinRead = { Frame:caller; int64:depth; bool:instance; ObjectTag:fallback; };
+struct:BuiltinRead = { Frame:caller; int64:depth; int64:forwards; bool:instance; ObjectTag:fallback; };
 
 func:read_builtin = bool(Builtin:native) never fails {
     pass native == Builtin.ObjectToString || native == Builtin.HasInstance;
@@ -526,7 +526,7 @@ func:read_failure = NIL(Heap->:h, Diagnostic->:d, Instruction:ins, ValueStatus:s
 // Iterate without growing the host stack. Return true only when normal
 // call dispatch must enter the final getter.
 func:begin_read = bool(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, List<BuiltinRead>->:reads,
-    int64:depth, Frame->:next, Instruction:ins, Diagnostic->:d) never fails {
+    int64:depth, int64:forwards, Frame->:next, Instruction:ins, Diagnostic->:d) never fails {
     Frame:frame = <-next;
     while (true) decreases MAX_CALLS - reads.count {
         int64:slot = frame.callee;
@@ -569,7 +569,8 @@ func:begin_read = bool(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, List<B
                     drop diagnose(d, LIMIT_ERROR, ins.lo, "call depth limit exceeded");
                     pass false;
                 }
-                drop list_push(reads, BuiltinRead{ caller: caller, depth: depth, instance: instance, fallback: fallback });
+                drop list_push(reads, BuiltinRead{ caller: caller, depth: depth, forwards: forwards,
+                    instance: instance, fallback: fallback });
                 frame.setter = false;
                 if (raw forwarder(raw builtin_of(h, get.callee))) {
                     Forward:f = raw resolve_call(h, vm, frame.callee, true, ins.lo, d);
@@ -585,14 +586,15 @@ func:begin_read = bool(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, List<B
 };
 
 func:complete_reads = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, List<BuiltinRead>->:reads,
-    int64:depth, Diagnostic->:d) never fails {
+    int64:depth, int64:forwards, Diagnostic->:d) never fails {
     while (reads.count > 0i64) decreases reads.count {
         BuiltinRead:job = (<-reads)[reads.count - 1i64];
-        // A tail-called Function may still be converting arguments
-        // above the destination. Only consume the actual return value.
+        // A forwarded getter can temporarily occupy its result slot
+        // before returning. Its own continuation must run first, even
+        // when the outer call is a setter that discards the result.
         int64:slot = job.caller.destination;
         int64:width = is (job.instance) : 2i64 : 1i64;
-        if (job.depth != depth || vm.operands.count != slot + width) { break; }
+        if (job.depth != depth || job.forwards != forwards || vm.operands.count != slot + width) { break; }
         discard(raw list_pop(reads));
         ValueResult:r;
         if (job.instance) {
@@ -1033,7 +1035,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         Chunk->:c = view.chunk;
         d.source = c.plan.owner;
         if (reads.count > 0i64) {
-            drop complete_reads(h, c, @vm, builtins, @reads, frames.count, d);
+            drop complete_reads(h, c, @vm, builtins, @reads, frames.count, forwards.count, d);
             if (d.code == UNCAUGHT) { continue; }
             if (d.code != OK) { pass EMPTY_COMPLETION; }
         }
@@ -1807,7 +1809,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 // A prototype getter returns to a pending comparison
                 // with a live candidate below the getter's receiver.
                 if (native == Builtin.HasInstance) { tail = false; }
-                if (!(raw begin_read(h, c, @vm, builtins, @reads, frames.count, @frame, ins, d))) { continue; }
+                if (!(raw begin_read(h, c, @vm, builtins, @reads, frames.count, forwards.count, @frame, ins, d))) { continue; }
                 slot = frame.callee;
                 callee = vm.operands[slot];
                 native = raw builtin_of(h, callee);
@@ -1818,7 +1820,8 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             bool:definition = raw is_definition(native);
             bool:reflection = raw is_reflect_access(native);
             bool:enumeration = raw is_enumeration(native);
-            bool:query_call = op != Op.Construct && (definition || reflection || enumeration || raw is_query(native));
+            bool:locale = native == Builtin.ObjectToLocaleString;
+            bool:query_call = op != Op.Construct && (definition || reflection || enumeration || locale || raw is_query(native));
             if (query_call || (op != Op.Construct && (native == Builtin.FunctionBind || native == Builtin.HasInstance))
                 || (raw bound_slot(h, callee)) >= 0i64) {
                 // The original frame has consumed any method marker.
@@ -1834,7 +1837,8 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                         drop diagnose(d, LIMIT_ERROR, ins.lo, "call depth limit exceeded");
                         continue;
                     }
-                    if (enumeration) { job.step = ForwardStep.Enumerate(raw start_enumeration(native)); }
+                    if (locale) { job.step = ForwardStep.LocaleRead; }
+                    else if (enumeration) { job.step = ForwardStep.Enumerate(raw start_enumeration(native)); }
                     else if (reflection) { job.step = ForwardStep.Reflect(raw start_reflect(native)); }
                     else { job.step = is (definition) : ForwardStep.Define(raw start_definition(native)) : ForwardStep.Query(native); }
                     drop list_push(@forwards, job);

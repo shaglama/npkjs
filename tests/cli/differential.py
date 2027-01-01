@@ -1578,6 +1578,57 @@ for key, target, change, call, dynamic in product(
                           "console.log(r.y);console.log(r.a);Object.keys(r).length")
 compare_effects("assignment effects", assign_effects)
 
+# Delegation uses the original receiver and no arguments. A method
+# getter may mutate its own slot before returning a callable.
+locale_effects = []
+for target, getter, body, call, dynamic in product(
+        ("{}", "{n:2}", "Object.create({n:4})", "function f(){}"),
+        ("return f", "delete this.toString;return f", "return f.bind({n:8})", "throw 1",
+         "return 0", "this.n=5;return f", "return eval('f')", "return ()=>this.n"),
+        ("return this.n", "return arguments.length", "return eval('this.n')", "throw 2",
+         "return undefined", "return this===o", "return 7n", "return 'text'"),
+        ("l.call(o,1,2)", "l.bind(o)(1)"), (False, True)):
+    if dynamic:
+        call = "eval(" + json.dumps(call) + ")"
+    locale_effects.append("let o=" + target + ",l=Object.prototype.toLocaleString;"
+                          "function f(){console.log(this===o);console.log(arguments.length);" + body + "}"
+                          "Object.defineProperty(o,'toString',{configurable:true,get(){console.log(this===o);"
+                          + getter + "}});try{" + call + "}finally{console.log(o.n)}")
+compare_effects("locale delegation", locale_effects)
+
+proto_effects = []
+for target, parent, change, dynamic in product(
+        ("{}", "Object.create(null)", "function f(){}", "[]", "(function(){return arguments})()",
+         "Object('a')", "{['__proto__']:7}", "Object.create({set __proto__(v){console.log(2)}})"),
+        ("null", "o", "{n:5}", "Object.create(o)", "undefined", "0", "Symbol()", "Object.prototype"),
+        ("o.__proto__=p", "s.call(o,p)", "s.bind(o)(p)", "Reflect.set(o,'__proto__',p)",
+         "Reflect.set(Object.prototype,'__proto__',p,o)", "Object.assign(o,{['__proto__']:p})",
+         "Object.defineProperty(o,'__proto__',{value:p})", "delete Object.prototype.__proto__;o.__proto__=p"),
+        (False, True)):
+    if dynamic:
+        change = "eval(" + json.dumps(change) + ")"
+    proto_effects.append("let d=Object.getOwnPropertyDescriptor(Object.prototype,'__proto__'),s=d.set,o="
+                         + target + ",p=" + parent + ";try{" + change + "}finally{console.log(d.get.call(o)===p);"
+                         "console.log(Object.hasOwn(o,'__proto__'));console.log(o.n)}o.__proto__===p")
+compare_effects("prototype accessor", proto_effects)
+
+legacy_effects = []
+for target, key, kind, edit, dynamic in product(
+        ("{}", "[]", "Object('a')", "(function(x){return arguments})(3)", "function f(){}",
+         "Object.create(null)", "{get x(){console.log(5);return 6}}", "Object.create({set x(v){console.log(4)}})"),
+        ("'x'", "0", "s", "'length'"), ("Getter", "Setter"),
+        ("console.log(1)", "throw 7", "delete o[k]", "o[k]=8", "eval('o.n=3')",
+         "Object.defineProperty(o,k,{value:1})", "o.__proto__=null", "fn=null"), (False, True)):
+    call = "def.call(o,key,fn)"
+    if dynamic:
+        call = "eval(" + json.dumps(call) + ")"
+    legacy_effects.append("let s=Symbol(),o=" + target + ",k=" + key + ",p=Object.prototype,def=p.__define"
+                          + kind + "__,find=p.__lookup" + kind + "__,fn=function(v){console.log(this===o);"
+                          "this.n=v;return 6},saved=fn,key={toString(){console.log(0);" + edit + ";return k}};"
+                          "try{" + call + ";o[k]=2}finally{console.log(find.call(o,k)===saved);"
+                          "console.log(o.n);console.log(Object.hasOwn(o,k))}o[k]")
+compare_effects("legacy accessors", legacy_effects)
+
 # Observe the original receiver, including through inherited getters,
 # index holes and a setter that replaces the parent during the write.
 prototype_targets = ("{}", "[]", "[,2]", "(function(){return arguments})()", "Object.create(null)",

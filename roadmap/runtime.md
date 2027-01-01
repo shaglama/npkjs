@@ -311,6 +311,20 @@ Only `values` and `entries` read property values. They snapshot the keys once, t
 
 All seven methods are writable, configurable and non-enumerable. They reject construction. `assign` has length 2 and the other methods have length 1.
 
+### Object prototype methods
+
+[`Object.prototype.toLocaleString`](engine.md#object-prototype-methods) reads `this.toString` once and calls it without arguments. Its result can be any value. A strict override sees a primitive receiver unchanged. A missing or non-callable method, `null` or `undefined` raises `TypeError`. Array and Function stringification still have their own guards.
+
+The shell supports these legacy Object prototype properties in strict and non-strict code.
+
+| Property | Behavior |
+| --- | --- |
+| `__proto__` | Get the immediate prototype or attempt to set it to an object or `null`. A cycle or a prohibited change throws `TypeError`. Other proposed parents are ignored. |
+| `__defineGetter__(key, fn)` and `__defineSetter__(key, fn)` | Define one half of an enumerable, configurable accessor and return `undefined`. A non-callable endpoint or rejected definition throws `TypeError`. |
+| `__lookupGetter__(key)` and `__lookupSetter__(key)` | Return the requested function from the first matching descriptor on the chain. Return `undefined` for a data property, missing endpoint or absent property. No getter runs during the search. |
+
+Both `__proto__` functions and all four helpers reject nullish receivers. A saved reference still works after deletion of the original property. Deleting the inherited `__proto__` accessor lets a subsequent assignment create a normal data property. A null-prototype object has no inherited accessor to begin with. `Object.assign` honors an inherited setter. A computed literal key such as `{["__proto__"]: value}` and object spread create own properties directly. Looking up a guarded intrinsic descriptor or resolving a `with` accessor reports `Unsupported`.
+
 ### Eval calls
 
 The global `eval` binding is writable. A plain global `var eval` keeps the intrinsic, a function declaration can replace it and a local name can shadow it. `typeof eval` initially returns `"function"`. The [call tests](../tests/cli/eval_calls.py) cover an alias, a shadowing parameter, a saved indexed method and an assignment during argument evaluation.

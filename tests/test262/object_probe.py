@@ -44,6 +44,12 @@ GROUPS = {
     "property": ("built-ins/Object/prototype/hasOwnProperty/",),
     "enumerable": ("built-ins/Object/prototype/propertyIsEnumerable/",),
     "prototype": ("built-ins/Object/prototype/isPrototypeOf/",),
+    "locale": ("built-ins/Object/prototype/toLocaleString/",),
+    "proto": ("built-ins/Object/prototype/__proto__/",),
+    "define-getter": ("built-ins/Object/prototype/__defineGetter__/",),
+    "define-setter": ("built-ins/Object/prototype/__defineSetter__/",),
+    "lookup-getter": ("built-ins/Object/prototype/__lookupGetter__/",),
+    "lookup-setter": ("built-ins/Object/prototype/__lookupSetter__/",),
     "instanceof": (
         "language/expressions/instanceof/", "built-ins/Function/prototype/Symbol.hasInstance/",
         "built-ins/Symbol/hasInstance/",
@@ -106,6 +112,8 @@ def selection():
     if Counter(map(group, cases)) != {
             "objects": 223, "instanceof": 56, "arguments": 263, "call": 49, "apply": 48, "bind": 100,
             "identity": 21, "own": 62, "property": 63, "enumerable": 16, "prototype": 10,
+            "locale": 12, "proto": 15, "define-getter": 11, "define-setter": 11,
+            "lookup-getter": 16, "lookup-setter": 16,
             "object-assign": 38, "object-getOwnPropertyNames": 45, "object-getOwnPropertySymbols": 12,
             "object-keys": 59, "object-values": 20, "object-entries": 21, "reflect-ownKeys": 13,
             "reflect-deleteProperty": 11, "reflect-get": 11, "reflect-has": 10, "reflect-set": 18,
