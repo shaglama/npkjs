@@ -824,6 +824,25 @@ for start in ("function f(...a){let x=1;", "function f(x){let a=arguments;",
         indexed_edits.append("".join(parts) + "}f(1,undefined,3)")
 compare_effects("indexed edit", indexed_edits)
 
+# Replace the method during the first conversion. Observe both lookups,
+# the result identity and edits that survive a failed length assignment.
+length_cases = []
+for first in ("1", "1.75", "4294967297", "-1.25", "NaN", "Infinity", "' 2 '", "1n"):
+    for second in ("return 0", "return -0", "return 1", "return 2", "return 4294967295",
+                   "return 1.75", "return NaN", "return 2n", "return this", "throw 7",
+                   "a[7]=9;return 1", "a.length=0;return eval('2')"):
+        for store in ("r=a.length=k", "r=a['length']=k", "r=a[q]=k", "r=a.length&&=k",
+                      "r=a.length??=k", "a.length=0;r=a.length||=k", "with(a){r=length=k}", "r=a[1]=k"):
+            length_cases.append(
+                "function f(...a){let k=Object(),q=Object(),r;"
+                "q.toString=()=>{console.log('key');return 'length'};"
+                "k.toString=()=>{console.log('fallback');return '1'};"
+                "k.valueOf=function(){console.log('first');this.valueOf=function(){console.log('second');"
+                + second + "};return " + first + "};try{" + store + "}finally{"
+                "console.log(r===k);console.log(a.length);console.log(1 in a);console.log(a[7])}"
+                "return a[0]}f(40,5,6)")
+compare_effects("array length", length_cases)
+
 # A nested target may refer to the same array or replace the binding
 # while either reference is live. Check short circuits on both sides.
 nested_rng = random.Random(43)
@@ -1080,8 +1099,8 @@ compare_effects("finally", finalizers)
 
 # Check these against the specified results independently. Node v22.22.1
 # differs on two finalizers, two assignments whose RHS creates a new
-# binding, global declaration preflight, a default parameter conflict
-# and reuse of a converted property key in a compound assignment.
+# binding, global declaration preflight, a default parameter conflict,
+# compound key reuse and two ArraySetLength cases with ToUint32(-1).
 for source, expected, observed in (
     ("for(let i=0;i<1;i++)try{4}finally{inner:{break inner}}", "4", "undefined"),
     ("try{try{4}finally{throw 3}}catch{}", "undefined", "4"),
@@ -1090,6 +1109,10 @@ for source, expected, observed in (
     ('let x=1;try{(0,eval)("function y(){};var x")}catch{}typeof y', "undefined", "function"),
     ('function f(x=eval("var arguments=4")){return arguments}try{f()}catch{42}', "42", "4"),
     ("let k=Object(),a=Object(),n=0;a.x=40;k.toString=()=>{n++;return 'x'};a[k]+=2;n", "1", "2"),
+    ("function f(...a){let n=0,k=Object();k.valueOf=()=>++n===1?-1:0;"
+     "try{a.length=k}catch{return -1}return a.length}f(42)", "-1", "0"),
+    ("function f(...a){let n=0,k=Object();k.valueOf=()=>++n===1?-1:4294967295;"
+     "try{a.length=k}catch{return -1}return a.length}f(42)", "4294967295", "-1"),
 ):
     for binary in BINARIES:
         actual = subprocess.run([binary, "--gc-stress", "-p", source], capture_output=True, timeout=5)

@@ -48,7 +48,72 @@ def check_rest(check, fail):
         fail(prefix + expr + ",...xs){} f(undefined,1)", len(prefix) + 1,
              "cannot access binding before initialization", 1, "ReferenceError")
 
+    # ArraySetLength converts the original object twice. The first
+    # assignment returns the object, the second fails before shrinking.
+    for source, expected in (
+        ("function f(...a){let n=0,k=Object();k.valueOf=()=>{n++;return 1};"
+         "return (a.length=k)===k?n*10+a.length:0}f(1,2,3)", "21"),
+        ("function f(...a){let n=0,k=Object();k.valueOf=()=>++n;"
+         "try{a.length=k}catch{return n*10+a.length}}f(1,2,3)", "23"),
+        # Tail replacement can start Function source conversion at the
+        # same depth as the pending length conversion. Fall back twice.
+        ("'use strict';function f(...a){let k=Object(),p=Object(),n=0;p.toString=()=> 'return 42';"
+         "k.valueOf=()=>Function(p);k.toString=()=>++n===1?1:eval('1');"
+         "a.length=k;return a[0]+n}f(40,7)", "42"),
+    ):
+        for flags in ([], ["--gc-stress"]):
+            check([*flags, "--stats", "-p", source], (expected + "\n").encode(), stats={})
+
     make = "function collect(...a){return a} "
+    # Keep the target and the original value across both lookups. Only
+    # publish the length after user code has finished editing the array.
+    setup = make + "let a=collect(40,5,6),n=0,k=Object();"
+    for source, expected in (
+        ("k.valueOf=function(){this.valueOf=()=>1;return 4294967297};"
+         "a['length']=k;a.length===1&&!(1 in a)&&a[0]===40", "true"),
+        ("k.valueOf=()=>++n===1?NaN:-0;a.length=k;1/a.length", "Infinity"),
+        ("k.valueOf=()=>++n===1?-1:4294967295;a.length=k;a.length", "4294967295"),
+        ("k.valueOf=()=>k;k.toString=function(){delete this.valueOf;this.toString=()=>1;return '1.9'};"
+         "a.length=k;a.length", "1"),
+        ("k.valueOf=()=>{if(++n===2)a[10]=7;return 3};a.length=k;a.length===3&&!(10 in a)", "true"),
+        ("k.valueOf=()=>{if(++n===1)a.length=0;return 3};a.length=k;a.length===3&&!(0 in a)", "true"),
+        ("let b=a;k.valueOf=function(){a=collect();k=0;return 1};k.x=42;"
+         "(a.length=k).x+a.length+b.length", "43"),
+        ("let q=Object();q.toString=()=>{n=n*10+2;return 'len'+'gth'};"
+         "k.valueOf=()=>{n=n*10+3;return 1};a[q]=(n=1,k);n*10+a.length", "12331"),
+        ("let q=Object();q.toString=()=>{throw 42};k.valueOf=()=>++n;"
+         "try{a[q]=k}catch(e){e+n}", "42"),
+        ("k.valueOf=()=>{++n;return 1};a.length||=k;a.length??=k;"
+         "a.length&&=k;a.length=0;a['length']||=k;n*10+a.length", "41"),
+        ("k.valueOf=()=>{++n;return 1};let b;with(a){b=length=k}b===k?n*10+a.length:0", "21"),
+        ("k.valueOf=()=>{throw 7};let x=Object();x.length=a[0]=k;"
+         "function f(){with(arguments){length=k}return arguments.length}x.length===k&&a[0]===k&&f()===k", "true"),
+        ("let j=Object();j.valueOf=()=>{n++;return 1};k.valueOf=()=>{a.length=j;return 2};"
+         "a.length=k;n*10+a.length", "42"),
+        ("k.valueOf=()=>{if(++n===2)throw k;return 0.5};"
+         "try{try{a.length=k}finally{a[1]=40}}catch(e){e===k?a[1]+n:0}", "42"),
+        ("k.valueOf=()=>{n++;throw k};try{a.length=k}catch(e){e===k?n*10+a.length:0}", "13"),
+        ("k.valueOf=()=>{n++;return 1n};try{a.length=k}catch{n*10+a.length}", "13"),
+        ("k.valueOf=()=>++n===1?1:2n;try{a.length=k}catch{a.length=2;n*10+a.length}", "22"),
+        ("k.valueOf=()=>{if(++n===2){a[3]=42;return 2}return 1};"
+         "try{a.length=k}catch{a[3]}", "42"),
+        ("k.valueOf=()=>++n===1?'1':eval('1');(a.length=k)===k&&a.length===1?a[0]+n:0", "42"),
+        ("let p=Object();p.toString=()=> 'return 1';k.valueOf=()=>{++n;return Function(p)()};"
+         "a.length=k;a[0]+n", "42"),
+    ):
+        for flags in ([], ["--gc-stress"]):
+            check([*flags, "--stats", "-p", setup + source], (expected + "\n").encode(), stats={})
+
+    for method, reason, category in (
+        ("()=>++n", "invalid array length", "RangeError"),
+        ("()=>++n===1?-1:0", "invalid array length", "RangeError"),
+        ("()=>++n===1?1:1n", "cannot convert array length to Number", "TypeError"),
+        ("()=>1n", "cannot convert array length to Number", "TypeError"),
+        ("()=>k;k.toString=()=>k", "cannot convert object to primitive value", "TypeError"),
+    ):
+        prefix = setup + "k.valueOf=" + method + ";a['length']"
+        fail(prefix + "=k", len(prefix) + 1, reason, 1, category)
+
     for source, expected in (
         ("collect()", "[Array]"),
         ("typeof collect(1)", "object"),

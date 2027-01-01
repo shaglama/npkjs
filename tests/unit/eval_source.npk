@@ -254,6 +254,11 @@ pub func:check_eval_source = int32() never fails {
     status = raw sweep("let p=Object(),b=Object();p.toString=()=> 'ar'+'g';b.toString=()=>b;"
         + "b.valueOf=()=> 'return '+ 'arg+1';new Function(p,b)(41)");
     if (status != 0i32) { pass status; }
+    // Recompile during the second length conversion, then allocate
+    // the truncated vector while the original object is still live.
+    status = raw sweep("function f(...a){let k=Object(),n=0;k.valueOf=()=>++n===1?1:eval('1');"
+        + "return (a.length=k)===k&&a.length===1?a[0]+n:0}f(40,7)");
+    if (status != 0i32) { pass status; }
     status = raw sweep("Function(42n)()===undefined?42:0");
     if (status != 0i32) { pass status; }
     // Discard a saved throw before compiling. The next replacement

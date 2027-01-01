@@ -105,6 +105,14 @@ def check_traces(check, binary, work):
     assert [s["depth"] for s in steps if s["op"] == "Return"] == [1] * 4
     assert (stats["instructions"], stats["work"]) == (31, 350)
 
+    # ArraySetLength suspends a single Store for two independent calls.
+    source = "function f(...a){let k=Object();k.valueOf=()=>1;a.length=k;return a[0]}f(42,7)"
+    code, out, error, steps, _, stats = observe(binary, work, source, flags=("--gc-stress",))
+    assert (code, out, error) == (0, b"42\n", None)
+    assert [(s["op"], s["depth"]) for s in steps if s["offset"] == source.index("=k;")] == [("Store", 1)]
+    assert [s["depth"] for s in steps if s["op"] == "Return"] == [2, 2, 1]
+    assert (stats["instructions"], stats["work"]) == (30, 314)
+
     # The constructor call is charged and traced once. The conversion
     # method uses the vacated frame, then the generated source enters.
     source = "'use strict';let a=Object();a.toString=()=> 'return 42';function make(){return Function(a)}make()()"

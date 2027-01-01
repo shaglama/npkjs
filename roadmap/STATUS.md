@@ -8,23 +8,26 @@ The [CI bootstrap](https://github.com/shaglama/npkjs/pull/1) and [plan](https://
 
 [Ordinary conversion](https://github.com/shaglama/npkjs/pull/75) covers arithmetic, updates, comparison and computed keys. [The VM](../src/vm/primitive.npk) roots the receiver in its operand slot. [Realm setup](../src/vm/realm.npk) installs the ordinary prototype defaults. [The two faults](verification.md#ordinary-object-conversion) changed 42 to `[object Object]1` and `2` at both optimization levels. Keep the seventh known difference with Node separate. [GetValue](engine.md#saved-member-references) saves the converted key on a compound read and Node.js v22.22.1 converts it twice.
 
-On `feat/function-source-conversion`, [Function source arguments](engine.md#function-constructor) now accept ordinary objects. Both previous probes pass. [Dispatch](../src/vm/run.npk) suspends the constructor while guest methods run, retains earlier strings across compilation and resumes at the current slot. [Native fixtures](../tests/unit/accessors.npk) cover compilation permission, a getter that deletes itself and compiles a method, a setter and cleanup. [Allocation tests](../tests/unit/eval_source.npk) refuse each reservation and shorter work budget, then retry.
+[Function source arguments](https://github.com/shaglama/npkjs/pull/76) accept ordinary objects. [Dispatch](../src/vm/run.npk) suspends the constructor during guest calls, retains earlier strings across compilation and resumes at the current slot. [Verification](verification.md#function-source-conversion) covers the budget sweeps, repeated arguments and two faults.
 
-`scripts/test.sh` passed at O0 and O2 with unchanged Test262 baselines. The final CLI runs passed 3,933 cases and 1,200 traces per build, including a rerun of `python3 -B tests/cli/check.py build/O0/npkjs` after adding the repeated argument case. `python3 -B tests/limits/replay.py` matched six budget observations. `python3 -B tests/cli/trace_matrix.py` matched 360 stack traces.
+On `feat/array-length-conversion`, both previous [array length probes](../tests/cli/rest.py) pass. [Conversion](../src/vm/primitive.npk) keeps the original object rooted while it runs two independent number-hint lookups. [Indexed storage](../src/vm/elements.npk) receives the validated unsigned length after any guest edits. [Stack traces](../tests/cli/diagnostics.py) distinguish computed keys from assigned values, including across a strict tail call.
 
-[Verification](verification.md#function-source-conversion) includes the exact budget sweeps, 4,096 repeated object arguments and two faults. Forcing numeric order gave 1 and constructing a conversion method gave 7 in both builds. The controls returned 42. All four relevant [differential groups](../tests/cli/differential.py) matched Node on 4,832 programs per build, including 768 new cases. `python3 -B tests/cli/session_matrix.py` matched 34,496 observations per build across 4,928 sessions.
+`scripts/test.sh` passed at O0 and O2 with unchanged Test262 baselines. After adding the strict nested conversion and negative integer check, `python3 -B tests/cli/check.py build/O0/npkjs` and the O2 equivalent passed 3,989 cases and 1,200 traces each. `python3 -B tests/limits/replay.py` matched six observations per build and `python3 -B tests/cli/trace_matrix.py` matched 360 traces. The [four budget sweeps](verification.md#array-length-conversion) passed. Skipping the second lookup changed 21 and 23 to 11 and undefined at both levels.
 
-Next, support an ordinary object assigned to a rest array's length. These [indexed writes](../src/vm/elements.npk) still exit 4. Node.js v22.22.1 returns 21 and 23 respectively.
+`python3 -B tests/cli/session_matrix.py` matched 35,392 observations across 5,056 sessions per build. Eleven selected [differential groups](../tests/cli/differential.py) matched Node.js v22.22.1 on 11,985 programs per build, including 768 array length cases. Keep the nine documented differences separate. The two new ones involve a first result of −1. The specification requires unsigned wrap to 4,294,967,295 even if the second result is zero.
+
+Next, implement primitive boxing through `Object` and `new Object`, starting with Number, Boolean and BigInt. These probes currently exit 4 with `unsupported primitive boxing`. Node.js v22.22.1 returns `42`, `true` and `42n`.
 
 ```sh
-build/O2/npkjs -p 'function f(...a){let n=0,k=Object();k.valueOf=()=>{n++;return 1};return (a.length=k)===k?n*10+a.length:0}f(1,2,3)'
-build/O2/npkjs -p 'function f(...a){let n=0,k=Object();k.valueOf=()=>++n;try{a.length=k}catch{return n*10+a.length}}f(1,2,3)'
+build/O2/npkjs -p 'Object(41)+1'
+build/O2/npkjs -p 'let b=new Object(false);b.valueOf()===false&&b!==Object(false)&&Object(b)===b'
+build/O2/npkjs -p 'Object(40n)+2n'
 ```
 
-1. Add both cases to [the rest tests](../tests/cli/rest.py). Include bracket keys, a converted key, logical assignment and `with` length references. Check that ordinary properties named `length` and `arguments.length` preserve the object without converting it.
-2. Implement [ArraySetLength](https://262.ecma-international.org/17.0/#sec-arraysetlength) before consuming the saved target. Keep the original right-hand side rooted as the expression result. Run [ToUint32 then ToNumber](../src/value/coerce.npk) on that same original object, each with a fresh number-hint lookup. Compare with `number_same_value_zero`. A mismatch throws RangeError. A throw or BigInt on the first conversion must prevent the second.
-3. Only after both conversions succeed should [indexed storage](../src/heap/indexed.npk) read the current length and shrink or grow the array. Check changes to the array and its methods during conversion, a nested length assignment, caught errors, collection, limits and retry. As a fault, reuse the first primitive instead of looking up the method again.
-4. Continue 05.03 with boxing, indexed string descriptors, primitive receivers and symbol hooks. Keep indexed arrays, arguments objects and functions distinct from ordinary objects when adding their prototype behavior.
+1. Replace the [`Object(3)` refusal](../tests/cli/members.py) with tests for fresh identity, conversion, overridden methods, signed zero, NaN and borrowed methods with an incompatible receiver. Keep existing `Object(null)`, `Object(undefined)` and object identity behavior.
+2. Design a branded primitive slot alongside [ordinary property storage](../src/object/ordinary.npk). Trace any heap-backed payload through [field enumeration](../src/heap/slots.npk) and validate and charge storage. Check that adding, replacing or deleting the last property preserves the slot. As a fault, drop the payload during the first property edit.
+3. Create per-realm prototype identities and callable methods in [realm setup](../src/vm/realm.npk). Connect [Object dispatch](../src/vm/run.npk) and [conversion](../src/vm/primitive.npk). Use the pinned [ToObject](https://262.ecma-international.org/17.0/#sec-toobject) rules. Test collection, retry, realm isolation and the existing small-heap budgets.
+4. Continue 05.03 with boxed strings and their UTF-16 index descriptors, primitive property receivers, Symbols and conversion hooks. Keep array, arguments and function prototype behavior distinct.
 
 ### Dynamic code and follow-up work
 

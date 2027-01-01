@@ -178,6 +178,23 @@ def presence_programs():
                "a[k]", "a[k]=9;read()", "a.length"]
 
 
+def length_programs():
+    # The object, the assignment and the conversion methods come from
+    # different scripts. Check effects even after an uncaught exception.
+    methods = ("return 1", "return n", "return n===1?4294967297:1", "return 1n",
+               "if(n===2)throw 7;return 1", "this.valueOf=()=>2;return 1",
+               "a.length=0;return 2", "return eval('1')")
+    for method, site, edit, dynamic in product(
+            methods, ("a.length=k", "a['length']=k", "a[q]=k", "a.length&&=k"),
+            ("a[2]=5", "a.length=0"), (False, True)):
+        setup = ("function pack(...a){return a}let a=pack(40,2),n=0,k=Object(),q=Object();"
+                 "q.toString=()=> 'length';0")
+        run = f"({site})===k?1:0"
+        if dynamic:
+            run = "eval(" + json.dumps(run) + ")"
+        yield [setup, f"k.valueOf=function(){{++n;{method}}};0", edit, run, "n", "a.length", "a[0]"]
+
+
 def accessor_programs():
     # Install the very same functions in each engine. Only the host
     # definition step differs until JS descriptor conversion is ready.
@@ -216,7 +233,7 @@ const results = cases.map(inputs => {
             if (value === undefined || typeof value === 'number') return String(value);
         } catch (e) {
             if (typeof e === 'number') return 'Uncaught';
-            if (['SyntaxError', 'TypeError', 'ReferenceError'].includes(e.name)) return e.name;
+            if (['SyntaxError', 'TypeError', 'RangeError', 'ReferenceError'].includes(e.name)) return e.name;
             throw e;
         }
         throw Error('unexpected observation');
@@ -228,9 +245,10 @@ process.stdout.write(JSON.stringify(results));
 
 def main():
     cases = [*programs(), *dynamic_programs(), *deletion_programs(), *member_programs(),
-             *console_programs(), *optional_programs(), *presence_programs(), *accessor_programs()]
-    if len(cases) != 4928 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 4,928 distinct sessions")
+             *console_programs(), *optional_programs(), *presence_programs(), *accessor_programs(),
+             *length_programs()]
+    if len(cases) != 5056 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 5,056 distinct sessions")
     oracle = subprocess.run(["node", "-e", REFERENCE], input=json.dumps(cases), text=True,
                             stdout=subprocess.PIPE, check=True, timeout=30)
     expected = json.loads(oracle.stdout)
