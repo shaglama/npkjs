@@ -5,6 +5,7 @@ use "../code/chunk.npk".*;
 use "../code/program.npk".*;
 use "../heap/slots.npk".*;
 use "../heap/collect.npk".*;
+use "../heap/array_build.npk".*;
 use "../heap/utf16.npk".*;
 use "../heap/allocate.npk".*;
 use "../object/property_read.npk".*;
@@ -21,6 +22,9 @@ use "./define_property.npk".*;
 use "./reflect_access.npk".*;
 use "./reflect_calls.npk".*;
 use "./enumerate.npk".*;
+use "./completion.npk".*;
+use "./iterator_record.npk".*;
+use "./object_iterables.npk".*;
 
 // Original keeps the original apply method marker until dispatch.
 // All other calls have already consumed their reference, if any.
@@ -33,6 +37,7 @@ pub enum:ForwardStep = {
     BindLength; BindName; FinishBind;
     Instance; Hook; HookResult;
     LocaleRead; LocaleInvoke; LocaleResult;
+    Consume(Consumer); CloseRead; CloseCall; RestoreThrow;
     Query(Builtin); QueryKey(Builtin); Define(DefineCall); Reflect(ReflectCall); Enumerate(Enumeration);
 };
 
@@ -207,10 +212,58 @@ func:query = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, List<Forw
     pass raw finish(vm, jobs, r.value);
 };
 
+// The original exception value is rooted at destination. Keep the
+// diagnostic and source sites independent of any guest cleanup calls.
+pub struct:PendingClose = { Completion:flow; Diagnostic:diagnostic; };
+
+// Called before checking handlers in each frame on the way out. Only
+// the innermost active consumer at this depth can intercept the throw.
+// Other interrupted calls at this depth have no further work to do.
+pub func:interrupt_consumer = bool(Heap->:h, VmRoots->:vm, List<ForwardCall>->:jobs,
+    List<PendingClose>->:closing, int64:depth, Completion:flow, Value:v, Diagnostic->:d) never fails {
+    while (jobs.count > 0i64) decreases jobs.count {
+        int64:last = jobs.count - 1i64;
+        ForwardCall:job = (<-jobs)[last];
+        if (job.depth < depth) { break; }
+        bool:close = false;
+        bool:restore = false;
+        pick (job.step) {
+            (ForwardStep.Consume(call)) { close = raw needs_close(call); },
+            (ForwardStep.CloseCall) { restore = true; },
+            (ForwardStep.RestoreThrow) { restore = true; },
+            (*) {}
+        }
+        if (close || restore) {
+            int64:dest = job.destination;
+            if (close) {
+                StackTrace:trace = StackTrace{ sites: raw copy_sites(@d.trace), truncated: d.trace.truncated };
+                Diagnostic:prior = Diagnostic{ trace: move(trace), guest: d.guest, code: d.code,
+                    source: d.source, offset: d.offset, message: d.message + "" };
+                drop list_push(closing, PendingClose{ flow: flow, diagnostic: move(prior) });
+                Value:iterator = vm.operands[dest + 2i64];
+                drop list_truncate(@vm.operands, dest);
+                drop list_push(@vm.operands, v);
+                drop list_push(@vm.operands, iterator);
+                job.step = ForwardStep.CloseRead;
+            } else {
+                // A throw from GetMethod or Call loses to the saved throw.
+                drop list_truncate(@vm.operands, dest + 1i64);
+                job.step = ForwardStep.RestoreThrow;
+            }
+            drop discard_arrays(h, dest + 1i64);
+            (<-jobs)[last] = job;
+            <-d = raw no_error();
+            pass true;
+        }
+        discard(raw list_pop(jobs));
+    }
+    pass false;
+};
+
 // Each visit is charged by dispatch. A negative count means the
 // operation completed locally or needs another read or conversion.
 pub func:advance_forward = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, List<ForwardCall>->:jobs,
-    List<Coercion>->:conversions, int64:targets, int64->:count, bool->:converted, Diagnostic->:d) never fails {
+    List<Coercion>->:conversions, int64:targets, int64->:count, bool->:converted, bool->:restore, Diagnostic->:d) never fails {
     int64:last = jobs.count - 1i64;
     ForwardCall:job = (<-jobs)[last];
     int64:at = c.instructions[job.site].lo;
@@ -282,6 +335,49 @@ pub func:advance_forward = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics-
             if (out.kind != ValueKind.Missing) { pass raw finish(vm, jobs, out); }
             (<-jobs)[last].step = ForwardStep.Reflect(pending);
             pass raw forward_setter(vm, jobs, job, a, at, d);
+        },
+        (ForwardStep.Consume(call)) {
+            Consumer:pending = call;
+            Value:out = MISSING;
+            Access:a = raw advance_consumer(h, c, vm, b, @pending, conversions, job.depth, job.site,
+                dest, job.count, targets, @out, d);
+            // Even a synchronous exception may require IteratorClose.
+            (<-jobs)[last].step = ForwardStep.Consume(pending);
+            if (d.code != OK) { pass Access.None; }
+            if (out.kind != ValueKind.Missing) { pass raw finish(vm, jobs, out); }
+            // Guest callbacks enter directly, preserving the full frame
+            // budget. A native or bound callback can require additional
+            // forwarding or argument conversion before entry.
+            if (a == Access.Callback && (raw closure_of(h, vm.operands[vm.operands.count - 3i64])) == NIL) {
+                if (jobs.count >= MAX_CALLS) {
+                    drop diagnose(d, LIMIT_ERROR, at, "call depth limit exceeded");
+                    pass Access.None;
+                }
+                job.step = ForwardStep.Ready;
+                job.mode = CallMode.Implicit;
+                job.destination = vm.operands.count - 4i64;
+                job.count = 2i64;
+                drop list_push(jobs, job);
+                pass Access.None;
+            }
+            pass a;
+        },
+        (ForwardStep.CloseRead) {
+            (<-jobs)[last].step = ForwardStep.CloseCall;
+            pass raw iterator_read(h, c, vm, b, "return", Op.GetPair, at, d);
+        },
+        (ForwardStep.CloseCall) {
+            // A missing or non-callable method, a primitive result and
+            // a thrown error all preserve the incoming throw completion.
+            (<-jobs)[last].step = ForwardStep.RestoreThrow;
+            if (raw callable(h, vm.operands[dest + 2i64])) { pass Access.Getter; }
+            pass Access.None;
+        },
+        (ForwardStep.RestoreThrow) {
+            drop list_truncate(@vm.operands, dest + 1i64);
+            discard(raw list_pop(jobs));
+            <-restore = true;
+            pass Access.None;
         },
         (ForwardStep.Enumerate(call)) {
             Enumeration:pending = call;

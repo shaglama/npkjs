@@ -359,6 +359,16 @@ A bound target prepends saved arguments and ignores its saved receiver. Each bou
 
 The methods have lengths 3 and 2 respectively. Both are writable, configurable and non-enumerable on `Reflect`. Neither method is a constructor. Oversized argument lists and excessive call depth raise [resource errors](#resource-limits).
 
+### Object.fromEntries and Object.groupBy
+
+[`Object.fromEntries(items)`](https://262.ecma-international.org/17.0/#sec-object.fromentries) builds an ordinary object from a synchronous iterable. Each entry must be an object. The method reads its `0` and `1` properties in that order, then converts the first value to a property key. The entry itself needs no iterator. The last value for a key wins. A key such as `__proto__` becomes an own data property. Inherited setters do not run.
+
+[`Object.groupBy(items, callback)`](https://262.ecma-international.org/17.0/#sec-object.groupby) rejects nullish input and checks that the callback is callable before looking up the iterator. Each call supplies `undefined` as the receiver and exactly two arguments, the current item and its zero-based index. Ordinary receiver substitution still applies to non-strict functions. The return value becomes a property key before the next step. Each group is a dense array in encounter order. Iterating a sparse array visits its holes. The result has a null prototype.
+
+Both methods preserve Symbol keys and create writable, enumerable, configurable data properties. Their lengths are 1 and 2 respectively. The methods are writable, configurable and non-enumerable on `Object`. Neither supports construction.
+
+An invalid entry, a failed entry read, a failed key conversion or an exception from a callback [closes the iterator](engine.md#objectfromentries-and-objectgroupby). Cleanup may have observable effects. If cleanup throws too, the first exception wins. Normal exhaustion and errors from `next`, `done` or `value` skip cleanup.
+
 ### Eval calls
 
 The global `eval` binding is writable. A plain global `var eval` keeps the intrinsic, a function declaration can replace it and a local name can shadow it. `typeof eval` initially returns `"function"`. The [call tests](../tests/cli/eval_calls.py) cover an alias, a shadowing parameter, a saved indexed method and an assignment during argument evaluation.

@@ -797,6 +797,32 @@ def bulk_definition_programs():
                call + "===a?1:0", "p=null;a[1]", "+a.length", "a.x", "a[0]", "hits"]
 
 
+def iterable_programs():
+    # Keep only the returned object and the detached method between
+    # calls. The iterator closes over a different script's bindings.
+    methods = (
+        ("fromEntries", ("[]", "[['x',4]]", "[[k,6],['x',2]]", "[['x',1],['x',3]]", "[0]",
+                         "[{get 0(){n++;return k},1:3}]", "[{get 1(){throw 9}}]", "[[key,7]]"),
+         "r.x", "r[k]", "f([['x',42]]).x"),
+        ("groupBy", ("[]", "[4]", "[1,2,3]", "[,1]", "[4,5,6]", "[5,7]", "[8]", "[9]"),
+         "r.x?.length", "r[k]?.[0]", "f([42],()=>k)[k][0]"),
+    )
+    closes = ("", ",return(){n+=2;return {}}", ",get return(){n+=4;throw 3}", ",return(){n+=8;throw 0}")
+    for method, inputs, first, second, retry in methods:
+        args = "i" if method == "fromEntries" else "i,g"
+        for data, close, call, dynamic, abrupt in product(
+                inputs, closes, ("f(@)", "f.call(1,@)", "f.bind(null)(@)", "Reflect.apply(f,null,[@])"),
+                (False, True), (False, True)):
+            call = call.replace("@", args)
+            if dynamic:
+                call = "eval(" + json.dumps(call) + ")"
+            effect = "throw 7" if abrupt else "return k"
+            yield ["let k=Symbol(),n=0,r={},f=Object." + method + ",key={toString(){n++;" + effect + "}};0",
+                   "let a=" + data + ",p=0,g=(v,j)=>j%2?'x':key,i={[Symbol.iterator](){return this},"
+                   "next(){n++;return p<a.length?{value:a[p++]}:{done:true}}" + close + "};delete Object."
+                   + method + ";n", "r=" + call + ";n", "a=i=g=key=null;n", first, second, retry]
+
+
 def reflect_call_programs():
     # The first script defines the callee. Later entries detach the
     # intrinsic, run the list getters and recover after a thrown call.
@@ -1264,9 +1290,9 @@ def main():
              *prototype_read_programs(), *prototype_change_programs(), *own_descriptor_programs(),
              *bulk_descriptor_programs(mapped_checks), *definition_programs(), *bulk_definition_programs(),
              *reflect_access_programs(), *enumeration_programs(), *object_prototype_programs(), *integrity_programs(),
-             *reflect_call_programs()]
-    if len(cases) != 34092 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 34,092 distinct sessions")
+             *reflect_call_programs(), *iterable_programs()]
+    if len(cases) != 35116 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 35,116 distinct sessions")
     # Bound the number of VM contexts in a single reference process as
     # the matrix grows. Each sequence still runs in one shared realm.
     expected = []

@@ -1,0 +1,146 @@
+mod:iterator_record;
+
+use "../contracts.npk".*;
+use "../code/chunk.npk".*;
+use "../code/program.npk".*;
+use "../value/value.npk".*;
+use "../value/symbol.npk".*;
+use "../value/coerce.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/allocate.npk".*;
+use "../heap/indexed.npk".*;
+use "../heap/utf16.npk".*;
+use "../object/ordinary.npk".*;
+use "../object/property_read.npk".*;
+use "./elements.npk".*;
+use "./realm.npk".*;
+use "./roots.npk".*;
+
+// The source and its method become [iterator, cached next] at slot.
+// A consumer may retain other operands above that pair between steps.
+// Every reentry uses the paid instruction of the owning consumer.
+#[derive(Copy)]
+enum:Phase = { Method; Iterator; Next; Step; Done; Value; };
+
+#[derive(Copy)]
+pub struct:IteratorRecord = { hidden int64:slot; hidden Phase:phase; };
+
+#[derive(Copy)]
+pub enum:IteratorResult = { Pending; Item; Done; };
+
+pub func:iterator_record = IteratorRecord(int64:slot) never fails {
+    pass IteratorRecord{ slot: slot, phase: Phase.Method };
+};
+
+pub func:before_next = bool(IteratorRecord:job) never fails {
+    pass job.phase == Phase.Next;
+};
+
+func:failed = Access(Heap->:h, Diagnostic->:d, int64:at, ValueStatus:s) never fails {
+    if (s == ValueStatus.RangeError) { drop uncaught(d, GuestError.Range, at, "invalid array length"); }
+    else { drop property_error(h, d, at, s); }
+    pass Access.None;
+};
+
+// The iterator and done reads retain the receiver. The final value
+// read replaces the result object, even when an accessor suspends.
+pub func:iterator_read = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, string:name,
+    Op:op, int64:at, Diagnostic->:d) never fails {
+    int64:slot = vm.operands.count - 1i64;
+    Value:key;
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        if (string_equals(name, "")) {
+            ValueResult:r = raw well_known_symbol(h, views, WellKnown.Iterator);
+            if (r.status != ValueStatus.Ok) { pass raw failed(h, d, at, r.status); }
+            key = r.value;
+        } else {
+            HeapHandle?:ref = raw intern_utf8(h, views, name);
+            if (ref == NIL) { pass raw failed(h, d, at, (raw allocation_refusal(h)).status); }
+            key = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
+        }
+    }
+    // Saved errors use inherited methods and accessors too.
+    Value:owner = vm.operands[slot];
+    if (owner.kind == ValueKind.Object && (raw indexed_kind(h, owner)) == IndexedKind.None
+        && (raw object_header(h, owner)) == NIL) {
+        Value:proto = b.object_prototype;
+        ReadStep:step;
+        {
+            RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+            step = raw read_result(h, views, raw read_lookup(h, views, raw find_property(h, proto, key)), owner);
+        }
+        if (op == Op.GetElement) { discard(raw list_pop(@vm.operands)); }
+        pass raw push_read(h, vm, step, at, d);
+    }
+    drop list_push(@vm.operands, key);
+    ElementRef:ref = ElementRef{ slot: slot, width: 2i64, at: at, strict: false };
+    pass raw read_member(h, c, vm, b, ref, op, d);
+};
+
+// Only signal Item after the value getter has returned successfully.
+// On exhaustion remove the step result and leave the record to its owner.
+pub func:advance_iterator = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
+    IteratorRecord->:job, IteratorResult->:outcome, int64:at, Diagnostic->:d) never fails {
+    int64:slot = job.slot;
+    <-outcome = IteratorResult.Pending;
+    if (job.phase == Phase.Method) {
+        if (!(raw callable(h, vm.operands[slot + 1i64]))) {
+            drop uncaught(d, GuestError.Type, at, "value is not iterable");
+            pass Access.None;
+        }
+        job.phase = Phase.Iterator;
+        pass Access.Getter;
+    }
+    if (job.phase == Phase.Iterator) {
+        if (vm.operands[slot].kind != ValueKind.Object) {
+            drop uncaught(d, GuestError.Type, at, "iterator is not an object");
+            pass Access.None;
+        }
+        job.phase = Phase.Next;
+        pass raw iterator_read(h, c, vm, b, "next", Op.GetPair, at, d);
+    }
+    if (job.phase == Phase.Next) {
+        Value:receiver = vm.operands[slot];
+        Value:method = vm.operands[slot + 1i64];
+        if (!(raw callable(h, method))) {
+            drop uncaught(d, GuestError.Type, at, "iterator next is not callable");
+            pass Access.None;
+        }
+        drop list_push(@vm.operands, receiver);
+        drop list_push(@vm.operands, method);
+        job.phase = Phase.Step;
+        pass Access.Getter;
+    }
+    if (job.phase == Phase.Step) {
+        if (vm.operands[vm.operands.count - 1i64].kind != ValueKind.Object) {
+            drop uncaught(d, GuestError.Type, at, "iterator result is not an object");
+            pass Access.None;
+        }
+        job.phase = Phase.Done;
+        pass raw iterator_read(h, c, vm, b, "done", Op.GetPair, at, d);
+    }
+    if (job.phase == Phase.Done) {
+        ValueResult:r;
+        {
+            RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+            r = raw convert_primitive(h, views, Conversion.Boolean, vm.operands[vm.operands.count - 1i64]);
+        }
+        if (r.status != ValueStatus.Ok) { pass raw failed(h, d, at, r.status); }
+        if (r.value.boolean) {
+            drop list_truncate(@vm.operands, vm.operands.count - 2i64);
+            <-outcome = IteratorResult.Done;
+            pass Access.None;
+        }
+        discard(raw list_pop(@vm.operands));
+        job.phase = Phase.Value;
+        pass raw iterator_read(h, c, vm, b, "value", Op.GetElement, at, d);
+    }
+    job.phase = Phase.Next;
+    <-outcome = IteratorResult.Item;
+    pass Access.None;
+};

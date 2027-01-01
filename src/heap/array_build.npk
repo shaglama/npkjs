@@ -56,8 +56,13 @@ pub func:array_gap = ValueStatus(Heap->:h, int64:gap) never fails {
 // The caller retains v on the VM stack through possible growth.
 // Literal initialization never performs an inherited setter lookup.
 pub func:append_array = ValueStatus(Heap->:h, RootViews:views, Value:v) never fails {
-    int64:last = h.builders.count - 1i64;
-    if (last < 0i64 || !(raw is_guest(v))) { pass ValueStatus.Invalid; }
+    pass raw append_builder(h, views, h.builders.count - 1i64, v);
+};
+
+// Object.groupBy interleaves appends to several unpublished arrays.
+// Keep indices stable until the consumer closes them in reverse order.
+pub func:append_builder = ValueStatus(Heap->:h, RootViews:views, int64:last, Value:v) never fails {
+    if (last < 0i64 || last >= h.builders.count || !(raw is_guest(v))) { pass ValueStatus.Invalid; }
     int64:index = h.builders[last].length;
     if (index == MAX_LENGTH) { pass ValueStatus.RangeError; }
     if (!(raw charge_work(@h.work, 1i64))) { pass ValueStatus.Limit; }
