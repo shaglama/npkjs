@@ -1666,7 +1666,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 continue;
             }
             if (op == Op.Construct) {
-                if (dest.plan.scopes[entry].arrow || dest.plan.scopes[entry].method) {
+                if (!(raw constructor_layout(dest.plan.scopes[entry]))) {
                     drop uncaught(d, GuestError.Type, ins.lo, "value is not a constructor");
                 } else { drop diagnose(d, UNSUPPORTED, ins.lo, "unsupported object construction"); }
                 continue;

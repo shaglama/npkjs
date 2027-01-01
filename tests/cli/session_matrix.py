@@ -477,6 +477,25 @@ def function_name_programs():
                "let copy={...f};'name' in copy?copy.name:-1"]
 
 
+def constructor_prototype_programs():
+    # Keep the first observed value across scripts and compare each
+    # side of the constructor link after a direct or evaluated edit.
+    for expr, setup, edit, dynamic in product(
+            ("function F(){}", "function(){}", "(()=>function(){})()", "eval('(function(){})')",
+             "Function('')", "()=>0", "({m(){}}).m", "eval('()=>0')"),
+            ("0", "f.x=f", "delete f.name", "Function.prototype.prototype=42"),
+            ("f.prototype=42", "delete f.prototype", "child.prototype=42", "'use strict';delete f.prototype",
+             "f.prototype=undefined", "f[0]=f", "if(saved && saved!==42)delete saved.constructor",
+             "if(saved && saved!==42)saved.constructor=42"),
+            (False, True)):
+        start = f"let f={expr},child={{__proto__:f}};0"
+        action = "eval(" + json.dumps(edit) + ")" if dynamic else edit
+        observe = "f.prototype===saved?1:f.prototype===42?2:f.prototype===undefined?3:4"
+        yield [start, setup + ";0", "let saved=f.prototype;saved===undefined?0:saved===42?1:2",
+               action + ";0", observe, observe.replace("f.prototype", "child.prototype"),
+               "saved && saved.constructor===f?1:saved && saved.constructor===42?2:0"]
+
+
 def array_child_programs():
     # Publish a shared property after saving a child. Check the parent,
     # the child's own copy and the result after removing any override.
@@ -600,9 +619,9 @@ def main():
              *array_property_programs(), *array_descriptor_programs(), *array_prototype_programs(),
              *array_child_programs(), *array_child_descriptor_programs(), *array_iterator_programs(),
              *array_spread_programs(), *string_iterator_programs(), *function_property_programs(),
-             *function_length_programs(), *function_name_programs()]
-    if len(cases) != 14180 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 14,180 distinct sessions")
+             *function_length_programs(), *function_name_programs(), *constructor_prototype_programs()]
+    if len(cases) != 14692 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 14,692 distinct sessions")
     oracle = subprocess.run(["node", "-e", REFERENCE], input=json.dumps(cases), text=True,
                             stdout=subprocess.PIPE, check=True, timeout=30)
     expected = json.loads(oracle.stdout)

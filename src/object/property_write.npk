@@ -31,6 +31,12 @@ pub func:request_setter = WriteStep(Heap->:h, RootViews:views, Value:setter, Val
     pass WriteStep.Call(SetterCall{ callee: setter, receiver: receiver, argument: v, scope: scope });
 };
 
+// An initial prototype is writable. Setting it needs only the
+// receiver's own descriptor, even when the function is inherited.
+pub func:writable_target = OwnResult() never fails {
+    pass OwnResult{ status: ValueStatus.Ok, at: 0i64, property: NIL };
+};
+
 // OrdinarySetWithOwnDescriptor. Lookup starts at owner, which may be
 // unrelated to receiver. A miss behaves like a writable data property.
 // The caller decides whether a false result becomes a strict-mode throw.
@@ -38,6 +44,7 @@ pub func:ordinary_set = WriteStep(Heap->:h, RootViews:views, Value:owner, Value:
     if (!(raw ready_value(h, v)) || !(raw ready_value(h, receiver))) { pass WriteStep.Done(INVALID_VALUE); }
     OwnResult:r;
     pick (raw find_property(h, owner, key)) {
+        (PropertyLookup.Prototype(_)) { r = raw writable_target(); },
         (PropertyLookup.Name(item)) { pass raw refused(); },
         (PropertyLookup.Unit(item)) { pass raw refused(); },
         (PropertyLookup.Table(entry)) { r = entry; }

@@ -234,6 +234,29 @@ func:finish = bool(Session->:s) never fails {
         && s.program.heap.aux_bytes == 0i64 && raw verify_heap(@s.program.heap);
 };
 
+// A prototype can retain an older closure after the binding and
+// forward link change. An explicit null parent must stop realm lookup.
+func:constructor_links = int32(bool:stress) never fails {
+    Session:s = (raw new_session(131072i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    Value:f = raw execute_script(@s, "create", "let F=(a=>function C(){return a})(42);F", @d);
+    if (d.code != OK || (raw own_count(@s.program.heap, f)) != 3i64
+        || !(raw collect_heap(@s.program.heap, NO_ROOTS))) { pass 110i32; }
+    Value:proto = raw execute_script(@s, "read", "let p=F.prototype;p", @d);
+    if (d.code != OK || !(raw property_at(@s.program.heap, f, 2i64, "prototype", proto, true, false))
+        || !(raw property_at(@s.program.heap, proto, 0i64, "constructor", f, true, true))
+        || (raw own_count(@s.program.heap, proto)) != 1i64) { pass 111i32; }
+    Value:v = raw execute_script(@s, "detach", "F.prototype=0;F=null;Object.prototype.n=2;p.n", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 2.0f64
+        || !(raw collect_heap(@s.program.heap, NO_ROOTS)) || !(raw verify_heap(@s.program.heap))
+        || !(raw callable(@s.program.heap, f))) { pass 112i32; }
+    if (!(raw accepted(raw set_prototype(@s.program.heap, NO_ROOTS, proto, JS_NULL)))) { pass 113i32; }
+    v = raw execute_script(@s, "call", "'n' in p?0:p.constructor()", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64 || !(raw finish(@s))) { pass 114i32; }
+    pass 0i32;
+};
+
 // The wrapper is the only owner of a BigInt or a local Symbol and its
 // description. Follow each header shape, then leave a stale generation.
 func:wrapper_edges = int32(bool:stress, bool:symbol) never fails {
@@ -612,6 +635,8 @@ pub func:check_realms = int32() never fails {
     for (int64:i in 0i64...2i64) {
         bool:stress = i == 1i64;
         int32:r = raw call_after_edit(stress);
+        if (r != 0i32) { pass r; }
+        r = raw constructor_links(stress);
         if (r != 0i32) { pass r; }
         r = raw native_calls(stress);
         if (r != 0i32) { pass r; }

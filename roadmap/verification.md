@@ -4,7 +4,7 @@
 
 Run `scripts/test.sh` from a clean checkout. It checks the roadmap and [Test262 inventory](../tests/test262/README.md), then runs the byte seed, Nitpick core tests, generated arithmetic and CLI fixtures at both optimization levels. A separate [lexical selection](../tests/test262/README.md#parse-only-checks) compares parser observations, repaired controls and reconciled variant counts in both builds. Parse checks alone give no execution credit. The [execution selection](../tests/test262/README.md#script-execution) checks actual Script completions, parse negatives and separate controls under forced collection. The optional `python3 tests/cli/differential.py` uses a local Node.js as a second opinion. To exercise all downloads locally without installing packages, use `NPKJS_CI_SKIP_APT=1 .github/ci/setup-tools.sh` first. The default local toolchain script only bootstraps Nitpick. Local LLVM must already be present. Delete only the affected ignored cache under `.tools/` after diagnosing a mismatch. Changing a pin requires rebuilding cold, confirming provenance and comparing results with the old pin.
 
-[The core binary](../tests/unit/core.npk) without arguments runs all checks in one process. The [gate](../scripts/test.sh) gives each group ten seconds. Run `build/O0/core base < build/identifier-flags.bin` for the base checks and `build/O0/core objects` for object and realm fixtures. The `core` selector still runs both together. Run `build/O0/core sweep-0` through `sweep-15` separately for the [source refusal sweeps](../tests/unit/eval_source.npk), then repeat at O2. Each sweep group measures the successful execution in both collection modes. Assign every work allowance, allocation index and code limit to the group matching its remainder modulo sixteen. This interleaves the more expensive late cutoffs. Require silent success from the object fixtures and each sweep, and `5` from the base checks. An unknown selector must exit 2.
+[The core binary](../tests/unit/core.npk) without arguments runs all checks in one process. The [gate](../scripts/test.sh) gives each group ten seconds. Run `build/O0/core base < build/identifier-flags.bin` for the base checks and `build/O0/core objects` for object and realm fixtures. The `core` selector still runs both together. Run `build/O0/core sweep-0` through `sweep-31` separately for the [source refusal sweeps](../tests/unit/eval_source.npk), then repeat at O2. Each sweep group measures the successful execution in both collection modes. Assign every work allowance, allocation index and code limit to the group matching its remainder modulo 32. This interleaves the more expensive late cutoffs. Require silent success from the object fixtures and each sweep, and `5` from the base checks. An unknown selector must exit 2.
 
 [Builds](../scripts/build.sh) check the LLVM IR emitted by Nitpick and the output of `opt` before lowering. The [flag check](../scripts/check-fp.awk) rejects [LLVM fast-math flags](https://releases.llvm.org/20.1.0/docs/LangRef.html#fast-math-flags) and function attributes that relax floating-point behavior. It targets the textual form emitted by the pinned tools. Run `bash tests/unit/check-fp.sh` to exercise the policy. For a failing build, inspect the reported IR line and compare it with the unoptimized file.
 
@@ -1016,13 +1016,13 @@ The [storage checks](../tests/unit/ordinary_tests.npk) delete the initial name a
 
 Run `python3 -B tests/cli/differential.py` for 1,024 property edits and 256 conversion programs. Compare the original caller, an inheriting object and a spread copy. Run `python3 -B tests/cli/session_matrix.py` for 512 seven-script sequences with captured state. Replace or delete a property after saving the copy. Check both calls and the original counter across collections. Repeat the [descriptor](../tests/unit/descriptor_model.py) and [property](../tests/unit/property_model.py) models after changes to storage.
 
-Repeat the [resource checks](#array-constructor-and-prototype) at O0 and O2. Require `42` at the listed limits, and 7,347 clean refusals per build below the limits. The [native sweeps](../tests/unit/eval_source.npk) also refuse each allocation of the first program and retry on the same heap.
+Repeat the [resource checks](#array-constructor-and-prototype) at O0 and O2. Require `42` at the listed limits, and 7,404 clean refusals per build below the limits. The third program materializes the [constructor prototype](#constructor-prototypes) when it first writes `f.x`. The [native sweeps](../tests/unit/eval_source.npk) also refuse each allocation of the first program and retry on the same heap.
 
 | Source | Work | Peak bytes | Requests |
 | --- | ---: | ---: | ---: |
 | `let f=(x=>()=>x)(40);f.g=eval('(x=>()=>x)(2)');let n=f.g();delete f.g;f()+n` | 347 | 7,574 | 68 |
 | `let k=Symbol(),f=()=>0;f[k]=42;let a={...f};delete f[k];k in f?0:a[k]` | 1,390 | 25,394 | 145 |
-| `function f(){}Function.prototype.x=40;f.x+=2;let x=f.x;delete f.x;f.x===40?x:0` | 343 | 7,342 | 51 |
+| `function f(){}Function.prototype.x=40;f.x+=2;let x=f.x;delete f.x;f.x===40?x:0` | 369 | 7,870 | 53 |
 | `let f=()=>42;f[Symbol.toPrimitive]=function(){return this()};+f` | 1,404 | 25,266 | 144 |
 
 For a negative control, run `function f(){return 42}f.x=1;typeof f==='function'?f():0` with `--gc-stress -p`. In a disposable copy of [first_table](../src/object/ordinary.npk), clear `header.data` to `ObjectData.None` immediately before publishing the nonempty table. This loses the call target and changes the result from `42` to `0`.
@@ -1078,6 +1078,33 @@ Repeat the [resource checks](#array-constructor-and-prototype) at both optimizat
 For a negative control, run `let s=Symbol('work'),o={[s](){}};o[s].name==='[work]'?42:0` with `--gc-stress -p`. In a disposable copy of [key_text](../src/object/function_name.npk) change the opening bracket from unit 91 to 40. Both builds changed from `42` to `0`.
 
 For an unscored syntax check under `test/language/`, select `fn-name-{arrow,cover,fn}.js` in `expressions/assignment` and `statements/{variable,let,const}`. Add `fn-name-lhs-{cover,member}.js` from the assignment directory, `name.js` from `expressions/{arrow-function,function}` and `statements/function`, plus `statements/function/name-unicode.js`. In `expressions/object` add `__proto__-fn-name.js` and the three `method-definition` files `fn-name-fn.js` and `name-name-prop-{string,symbol}.js`. Check both variants of all 22 files. Run the [unmodified harness](#guest-function-properties) separately before considering any execution credit. All 44 parsed on both builds. All 360 variants in the expanded selection reached the unsupported `instanceof` in `sta.js` at harness index 1.
+
+### Constructor prototypes
+
+Run `scripts/test.sh`. The [member cases](../tests/cli/members.py) check the original object, the reverse link, inherited access, reassignment and deletion in both strictness modes. Create two functions from one body and compare their prototypes. Assign a prototype to an arrow and to a concise method and require both construction attempts to throw TypeError.
+
+The [ordinary object tests](../tests/unit/ordinary_tests.npk) require one cell, no atoms and no property vector at creation. Count requests across a presence test, a failed deletion and a rejected descriptor. Check order after adding an index, replacing `length` or `name` and deleting and recreating `name`. Refuse the first read on a non-extensible constructor, then make the descriptor read-only without supplying a value. Require a default object, rejection of a later write and reclamation of the cycle. The [realm test](../tests/unit/realms.npk) saves the prototype in a later script, clears the forward link and original binding, collects, sets a null parent and calls the closure through `constructor`.
+
+Run `python3 -B tests/cli/session_matrix.py` for 512 sequences across separately compiled scripts. Keep the original prototype alive across a direct or evaluated edit. Compare the function, an inheriting object and the saved reverse link. Run the [effect comparisons](../tests/cli/differential.py) for 1,536 programs varying the creation path, earlier property edits, first access, subsequent write or deletion and strictness. Rerun the [descriptor](../tests/unit/descriptor_model.py) and [receiver](../tests/unit/property_model.py) models.
+
+Repeat the [resource checks](#array-constructor-and-prototype) at O0 and O2. Each source returned `42` at its limits. Both builds gave 3,024 clean refusals below the limits. The [native sweeps](../tests/unit/eval_source.npk) retry the first two programs after refusing each reservation, work allowance and code boundary. They exercise the first read and a first write that preserves the prototype.
+
+| Source | Work | Peak bytes | Requests |
+| --- | ---: | ---: | ---: |
+| `let F=eval('(function F(){return 42})');let p=F.prototype;F.prototype=0;p.constructor()` | 378 | 7,694 | 57 |
+| `let F=function(){return 40};F.x=eval('()=>2');F.prototype.constructor()+F.x()` | 353 | 7,608 | 58 |
+| `function F(){}F.prototype=42;F.prototype` | 273 | 6,764 | 44 |
+| `let a=()=>0;a.prototype=42;try{new a()}catch(e){a.prototype}` | 296 | 7,150 | 50 |
+
+Check cycle reclamation with `--stats --heap-bytes 16384 -p` on this source. Repeat with `--gc-stress` and with both occurrences of 10000 changed to 100. Each build returned `42` and finished with zero live bytes. Peak usage stayed at 13,852 bytes in normal operation and 7,068 bytes under forced collection for both loop counts.
+
+```js
+let i=0;while(i<10000){let f=function(){};if(f.prototype.constructor!==f)throw i;i++}i===10000?42:0
+```
+
+For a negative control, run `function F(){}F.prototype.constructor===F?42:0` with `--gc-stress -p`. In a disposable copy of [default_prototype](../src/object/constructor.npk), replace the owner in the `constructor` data property with `UNDEFINED`. Both builds changed from `42` to `0`.
+
+Extend the [unscored Test262 selection](#function-names) with `arrow-function/prototype-rules.js` and `object/method-definition/name-prototype{,-prop}.js` under `test/language/expressions/`. Add `S15.3.5.2_A1_T1.js` and `S15.3.5.2_A1_T2.js` under `test/built-ins/Function/prototype/`. Both builds accepted all ten variants in syntax mode. The unmodified harness stopped at `instanceof` in `sta.js` at index 1 for all 370 variants across 189 files. Leave the scored selections unchanged.
 
 ## Values and heap checkpoint
 

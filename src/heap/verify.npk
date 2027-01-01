@@ -50,6 +50,7 @@ func:check_buckets = bool(Heap->:h, int64:expected) never fails {
 
 func:check_table = bool(Heap->:h, PropertyTable:table, int64:bytes) never fails {
     int64:n = table.items.count;
+    if (table.header.initial_prototype) { pass false; }
     if (n <= 0i64 || n > 4294967295i64 || n != table.items.cap || n * #size_of<OwnEntry>() != bytes) {
         pass false;
     }
@@ -128,7 +129,9 @@ func:check_header = bool(Heap->:h, int64:i, ObjectHeader:header) never fails {
     if (h.cells[i].kind != ValueKind.Object) { pass false; }
     if (header.inline_length < -1i32 || (header.inline_length => int64) > MAX_SOURCE) { pass false; }
     Value:v = raw object_payload(header.data);
-    if (v.kind == ValueKind.Missing) { pass header.inline_length == -1i32; }
+    if (header.object_parent && (v.kind != ValueKind.Missing || !(raw null_ref(header.prototype))
+        || header.immutable_prototype || h.cells[i].native != Builtin.None)) { pass false; }
+    if (v.kind == ValueKind.Missing) { pass header.inline_length == -1i32 && !header.initial_prototype; }
     if (h.cells[i].native != Builtin.None || header.immutable_prototype || !(raw valid_value(h, v))) { pass false; }
     pick (header.data) {
         (ObjectData.Closure(fn)) {
@@ -137,7 +140,7 @@ func:check_header = bool(Heap->:h, int64:i, ObjectHeader:header) never fails {
         },
         (*) {}
     }
-    if (header.inline_length >= 0i32) { pass false; }
+    if (header.inline_length >= 0i32 || header.initial_prototype) { pass false; }
     if (v.kind != ValueKind.Object) { pass true; }
     pick (h.cells[raw slot_index(h, v.handle, ValueKind.Object)].fields) {
         (Fields.Cursor(_)) { pass true; },

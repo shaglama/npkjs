@@ -1,0 +1,50 @@
+mod:constructor;
+
+use "./property.npk".*;
+use "../value/value.npk".*;
+use "../value/numeric_text.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/allocate.npk".*;
+use "../heap/utf16.npk".*;
+use "../work.npk".*;
+
+#[derive(Copy)]
+pub struct:PrototypeSite = { Value:owner; Value:key; };
+
+pub func:is_prototype_key = bool(Heap->:h, Value:key) never fails {
+    pass key.kind == ValueKind.String && raw ascii_matches(h, key.handle, 0i64,
+        raw unit_count(h, key.handle), "prototype");
+};
+
+pub func:public_prototype_key = ValueResult(Heap->:h, RootViews:views) never fails {
+    HeapHandle?:ref = raw intern_utf8(h, views, "prototype");
+    if (ref == NIL) { pass raw allocation_refusal(h); }
+    pass raw value_ok((raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable);
+};
+
+pub func:prototype_property = Property(Value:v, bool:writable) never fails {
+    DataProperty:data = DataProperty{ value: v, writable: writable };
+    pass Property{ body: PropertyBody.Data(data), enumerable: false, configurable: false };
+};
+
+// MakeConstructor creates a distinct object for each function. The
+// caller keeps the function rooted until both sides are published.
+pub func:default_prototype = ValueResult(Heap->:h, RootViews:views, Value:owner) never fails {
+    if (!(raw charge_work(@h.work, 1i64))) { pass VALUE_LIMIT; }
+    HeapHandle?:k = raw intern_utf8(h, views, "constructor");
+    if (k == NIL) { pass raw allocation_refusal(h); }
+    Value:key = (raw reference_value(ValueKind.String, k ??! Unreachable)) ??! Unreachable;
+    Value[2]:edges = [owner, key];
+    HeapHandle:ref = (raw reserve_object_slot(h, views, edges[0i64...2i64], #size_of<OwnEntry>())) ?? NO_HANDLE;
+    if (raw absent_handle(ref)) { pass raw allocation_refusal(h); }
+    ObjectHeader:header = EMPTY_OBJECT;
+    header.object_parent = true;
+    DataProperty:data = DataProperty{ value: owner, writable: true };
+    Property:p = Property{ body: PropertyBody.Data(data), enumerable: false, configurable: true };
+    List<OwnEntry>:items = raw list_init::<OwnEntry>(1i64);
+    drop list_push(@items, OwnEntry{ key: key, property: p });
+    int64:i = raw slot_index(h, ref, ValueKind.Object);
+    h.cells[i].fields = Fields.Ordinary(PropertyTable{ header: header, items: move(items) });
+    pass raw value_ok((raw reference_value(ValueKind.Object, ref)) ??! Unreachable);
+};

@@ -375,9 +375,9 @@ func:pending_array_member = bool(Heap->:h, Value:key) never fails {
 // Missing intrinsic properties must not silently resolve to an unrelated
 // Object.prototype member. Distinguish writable methods from locked data.
 #[derive(Copy)]
-pub enum:PendingMember = { None; Array; Method; Prototype; Restricted; HasInstance; };
+pub enum:PendingMember = { None; Array; Method; Restricted; HasInstance; };
 
-pub func:function_member = PendingMember(Heap->:h, Value:key, bool:guest) never fails {
+pub func:function_member = PendingMember(Heap->:h, Value:key) never fails {
     if (key.kind == ValueKind.Symbol) {
         if (key.handle.slot.index == h.known[(WellKnown.HasInstance =>! int32) => int64].slot.index) {
             pass PendingMember.HasInstance;
@@ -386,9 +386,6 @@ pub func:function_member = PendingMember(Heap->:h, Value:key, bool:guest) never 
     }
     int64:n = raw unit_count(h, key.handle);
     if (n > 9i64) { pass PendingMember.None; }
-    if (guest) {
-        if (raw ascii_matches(h, key.handle, 0i64, n, "prototype")) { pass PendingMember.Prototype; }
-    }
     if (raw ascii_matches(h, key.handle, 0i64, n, "caller") || raw ascii_matches(h, key.handle, 0i64, n, "arguments")) {
         pass PendingMember.Restricted;
     }
@@ -405,8 +402,8 @@ pub func:function_member = PendingMember(Heap->:h, Value:key, bool:guest) never 
 func:function_lookup = PropertyLookup(Heap->:h, RootViews:views, Intrinsics->:b, Value:tail, Value:key,
     PropertyLookup:found, PendingMember->:pending) never fails {
     bool:guest = (raw builtin_of(h, tail)) != Builtin.FunctionPrototype;
-    PendingMember:member = raw function_member(h, key, guest);
-    if (guest && member != PendingMember.Prototype) {
+    PendingMember:member = raw function_member(h, key);
+    if (guest) {
         OwnResult:entry = raw get_own(h, views, b.function_prototype, key);
         if (entry.status != ValueStatus.Ok || entry.property != NIL) { pass PropertyLookup.Table(entry); }
     }
@@ -424,6 +421,9 @@ pub func:realm_lookup = PropertyLookup(Heap->:h, RootViews:views, Intrinsics->:b
     PropertyLookup:found = raw find_explicit(h, owner, key, true, @tail);
     if (tail.kind == ValueKind.Missing) { pass found; }
     if ((raw indexed_kind(h, tail)) != IndexedKind.Array) {
+        // A default constructor prototype is an ordinary object.
+        // Its implicit parent is distinct from an explicitly null one.
+        if (!(raw callable(h, tail))) { pass raw find_property(h, b.object_prototype, key); }
         pass raw function_lookup(h, views, b, tail, key, found, pending);
     }
     bool:intrinsic = raw array_intrinsic(h, key);

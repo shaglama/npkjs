@@ -242,11 +242,8 @@ pub func:property_test = Value(Heap->:h, RootViews:views, Intrinsics->:b, Value:
         else {
             PendingMember:pending = PendingMember.None;
             PropertyLookup:found = raw realm_lookup(h, views, b, k.holder, k.name, false, @pending);
-            if (pending == PendingMember.Prototype) {
-                drop diagnose(d, UNSUPPORTED, ref.at, "unsupported property access");
-                pass EMPTY_COMPLETION;
-            }
             pick (found) {
+                (PropertyLookup.Prototype(_)) { r = raw value_ok(raw boolean_value(true)); },
                 (PropertyLookup.Name(_)) { r = raw value_ok(raw boolean_value(true)); },
                 (PropertyLookup.Unit(_)) { r = raw value_ok(raw boolean_value(true)); },
                 (PropertyLookup.Table(entry)) {
@@ -263,14 +260,10 @@ pub func:property_test = Value(Heap->:h, RootViews:views, Intrinsics->:b, Value:
             if (table.kind == ValueKind.Missing || k.index >= 0i64) { r = raw value_ok(raw boolean_value(true)); }
             else { r = raw delete_own(h, views, table, k.name); }
         } else {
-            if (raw callable(h, owner)) {
-                bool:guest = (raw closure_of(h, owner)) != NIL;
-                PendingMember:member = raw function_member(h, k.name, guest);
-                if (member == PendingMember.Prototype
-                    || ((raw builtin_of(h, owner)) == Builtin.FunctionPrototype && member != PendingMember.None)) {
-                    drop diagnose(d, UNSUPPORTED, ref.at, "unsupported property access");
-                    pass EMPTY_COMPLETION;
-                }
+            if ((raw builtin_of(h, owner)) == Builtin.FunctionPrototype
+                && (raw function_member(h, k.name)) != PendingMember.None) {
+                drop diagnose(d, UNSUPPORTED, ref.at, "unsupported property access");
+                pass EMPTY_COMPLETION;
             }
             r = raw delete_own(h, views, k.holder, k.name);
         }
@@ -384,7 +377,7 @@ func:set_element = WriteStep(Heap->:h, RootViews:views, Intrinsics->:b, Value:ow
     }
     PendingMember:pending = PendingMember.None;
     PropertyLookup:found = raw realm_lookup(h, views, b, k.holder, k.name, false, @pending);
-    if (pending == PendingMember.Prototype || pending == PendingMember.Restricted) {
+    if (pending == PendingMember.Restricted) {
         drop diagnose(d, UNSUPPORTED, ref.at, "unsupported property access");
         pass WriteStep.Done(INVALID_VALUE);
     }
@@ -392,6 +385,9 @@ func:set_element = WriteStep(Heap->:h, RootViews:views, Intrinsics->:b, Value:ow
         pass WriteStep.Done(raw value_ok(raw boolean_value(false)));
     }
     pick (found) {
+        (PropertyLookup.Prototype(_)) {
+            pass raw set_result(h, views, b.object_prototype, k.name, v, owner, raw writable_target());
+        },
         (PropertyLookup.Name(_)) { pass WriteStep.Done(raw value_ok(raw boolean_value(false))); },
         (PropertyLookup.Unit(_)) { pass WriteStep.Done(raw value_ok(raw boolean_value(false))); },
         (PropertyLookup.Table(entry)) {
