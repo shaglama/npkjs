@@ -133,10 +133,10 @@ func:install_globals = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics
 // Direct reads and the cell shared by arrows select the same receiver.
 // A method's value is still rooted below the callee during entry.
 func:call_receiver = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Frame:frame, int64:body) never fails {
-    if (frame.destination < frame.callee && vm.operands[frame.destination].kind != ValueKind.Undefined) {
-        pass raw value_ok(vm.operands[frame.destination]);
+    Value:v = is (frame.destination < frame.callee) : vm.operands[frame.destination] : UNDEFINED;
+    if (c.plan.scopes[body].strict || (v.kind != ValueKind.Undefined && v.kind != ValueKind.Null)) {
+        pass raw value_ok(v);
     }
-    if (c.plan.scopes[body].strict) { pass raw value_ok(UNDEFINED); }
     pass raw global_receiver(h, c, vm);
 };
 
@@ -313,6 +313,50 @@ func:start_script = bool(Heap->:h, Chunk->:script, VmRoots->:vm, Entry:init, Int
     if (status == ValueStatus.Limit) { drop diagnose_limit(h, d, 0i64, "script bindings exceed budget"); }
     else { drop diagnose(d, INTERNAL, 0i64, "invalid script environment"); }
     pass false;
+};
+
+// Resolve Function.prototype.call chains without changing the stack.
+// Wrapper conversion may run guest code and resume at the original
+// instruction, which still expects its verified argument count.
+#[derive(Copy)]
+struct:Forward = { Value:callee; Value:receiver; int64:first; };
+
+func:resolve_call = Forward(Heap->:h, VmRoots->:vm, int64:slot, bool:method, int64:at, Diagnostic->:d) never fails {
+    Forward:f = Forward{ callee: vm.operands[slot], receiver: is (method) : vm.operands[slot - 1i64] : UNDEFINED,
+        first: slot + 1i64 };
+    // Each hop consumes one argument. With no arguments a final
+    // call of call itself receives undefined and fails IsCallable.
+    int64:left = vm.operands.count - f.first + 2i64;
+    while ((raw builtin_of(h, f.callee)) == Builtin.FunctionCall) decreases left {
+        left -= 1i64;
+        if (!(raw charge_work(@h.work, 1i64))) {
+            drop diagnose(d, LIMIT_ERROR, at, "work limit exceeded");
+            pass f;
+        }
+        if (!(raw callable(h, f.receiver))) {
+            drop uncaught(d, GuestError.Type, at, "value is not callable");
+            pass f;
+        }
+        f.callee = f.receiver;
+        f.receiver = UNDEFINED;
+        if (f.first < vm.operands.count) {
+            f.receiver = vm.operands[f.first];
+            f.first += 1i64;
+        }
+    }
+    pass f;
+};
+
+// Keep the caller's result slot, handler and any pending setter.
+// Move the remaining arguments once even for a long chain of calls.
+func:place_call = NIL(Heap->:h, VmRoots->:vm, int64:slot, Forward:f, int64:at, Diagnostic->:d) never fails {
+    int64:count = vm.operands.count - f.first;
+    if (!(raw charge_work(@h.work, count))) { pass raw diagnose(d, LIMIT_ERROR, at, "work limit exceeded"); }
+    vm.operands[slot - 1i64] = f.receiver;
+    vm.operands[slot] = f.callee;
+    for (int64:i in 0i64...count) { vm.operands[slot + 1i64 + i] = vm.operands[f.first + i]; }
+    drop list_truncate(@vm.operands, slot + 1i64 + count);
+    pass NIL;
 };
 
 func:call_frame = Frame(int64:active, int64:pc, int64:slot, int64:base, List<Target>->:targets,
@@ -492,7 +536,13 @@ func:begin_read = bool(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, List<B
                 }
                 drop list_push(reads, BuiltinRead{ caller: caller, depth: depth, instance: instance, fallback: fallback });
                 frame.setter = false;
-                if (!(raw read_builtin(raw builtin_of(h, get.callee)))) { <-next = frame; pass true; }
+                if ((raw builtin_of(h, get.callee)) == Builtin.FunctionCall) {
+                    Forward:f = raw resolve_call(h, vm, frame.callee, true, ins.lo, d);
+                    if (d.code != OK) { pass false; }
+                    drop place_call(h, vm, frame.callee, f, ins.lo, d);
+                    if (d.code != OK) { pass false; }
+                }
+                if (!(raw read_builtin(raw builtin_of(h, vm.operands[frame.callee])))) { <-next = frame; pass true; }
             }
         }
     }
@@ -1207,10 +1257,21 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 continue;
             }
         }
+        Forward?:forwarded = NIL;
+        if (invoke && access == Access.None && op != Op.Construct) {
+            int64:slot = vm.operands.count - ins.operand - 1i64;
+            if ((raw builtin_of(h, vm.operands[slot])) == Builtin.FunctionCall) {
+                forwarded = raw resolve_call(h, @vm, slot, op == Op.CallMethod, ins.lo, d);
+                if (d.code != OK) { continue; }
+            }
+        }
         if (access == Access.None && !converted_argument && length.kind == ValueKind.Missing) {
             int64:operand = argument;
             Hint:hint = is (source_call) : Hint.String : raw preferred(op);
-            if (invoke) { operand = raw wrapper_operand(h, @vm, ins, @hint); }
+            if (forwarded != NIL) {
+                Forward:f = forwarded ??! Unreachable;
+                operand = raw wrapper_argument(h, @vm, f.first, f.callee, f.receiver, false, @hint);
+            } else if (invoke) { operand = raw wrapper_operand(h, @vm, ins, @hint); }
             else if (!source_call) { operand = raw conversion_slot(@vm, @targets, ins); }
             OperandAction:action = OperandAction.Replace;
             if (op == Op.Store) {
@@ -1591,6 +1652,23 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             }
             int64:slot = vm.operands.count - ins.operand - 1i64;
             Frame:frame = raw call_frame(active, pc, slot, base, @targets, h.records.count, op, access, call_site);
+            if (access != Access.None) {
+                // A conversion may itself call the intrinsic while an
+                // outer invocation is suspended on the stack below.
+                forwarded = NIL;
+                if ((raw builtin_of(h, vm.operands[slot])) == Builtin.FunctionCall) {
+                    forwarded = raw resolve_call(h, @vm, slot, true, ins.lo, d);
+                    if (d.code != OK) { continue; }
+                }
+            }
+            if (forwarded != NIL) {
+                drop place_call(h, @vm, slot, forwarded ??! Unreachable, ins.lo, d);
+                if (d.code != OK) { continue; }
+                // A forwarded eval is always indirect.
+                op = Op.Call;
+                ins.op = op;
+                ins.operand = vm.operands.count - slot - 1i64;
+            }
             Value:callee = vm.operands[slot];
             bool:tail = invoke && (<-view.maps)[at].tail;
             Builtin:native = raw builtin_of(h, callee);

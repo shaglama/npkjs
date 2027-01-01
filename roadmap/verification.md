@@ -122,7 +122,7 @@ The [native fixture](../tests/unit/diagnostic_tests.npk) rejects out-of-range na
 
 The [CLI cases](../tests/cli/diagnostics.py) compare exact JSON bytes at both optimization levels, including CRLF, U+2028, astral columns, escaped identifiers, invalid filename bytes, normal and overriding finalizers, earlier stdout, and stats order. A script plus 15 calls fits. One more call sets `truncated`. Check the deepest permitted recursion too. A host refusal during thrown-value display must leave no guest frames. The [driver tests](../tests/cli/check.py) send diagnostics to `/dev/full` and require exit 3.
 
-Run `python3 -B tests/cli/trace_matrix.py` after `scripts/test.sh` for an optional [cross-build comparison](../tests/cli/trace_matrix.py). It generates 840 call chains with distinct names, CRLF separators and an astral character on each function line. Half start with `new` and use constructors for the calls that retain a frame. The generator computes offsets and columns while assembling each source. For 336 chains the generator selects all or alternating function callers for strict tail calls. Omit replaced frames before applying the 16-frame limit. It checks the entire diagnostic against those locations and requires zero live cells after collection for every build and collection mode.
+Run `python3 -B tests/cli/trace_matrix.py` after `scripts/test.sh` for an optional [cross-build comparison](../tests/cli/trace_matrix.py). It generates 1,260 call chains with distinct names, CRLF separators and an astral character on each function line. There are 420 chains apiece for plain calls, `Function.prototype.call` and construction. The construction cases use `new` for calls that retain a frame. The generator computes offsets and columns while assembling each source. For 504 chains the generator selects all or alternating function callers for strict tail calls. Omit replaced frames before applying the 16-frame limit. It checks the entire diagnostic against those locations and requires zero live cells after collection for every build and collection mode.
 
 The native conversion test exercises an abrupt `Conversion.String` request. The [diagnostic tests](../tests/cli/diagnostics.py) install a function called `toString` at array index zero and as a named method on an ordinary object. Calling it explicitly must print 91 and throw 92. Throwing the container must produce `[Array]` or `[Object]` with no stdout. For the 04.08 fault in a disposable copy, change [dispatch](../src/vm/run.npk) immediately before the `Throw` case to replace a thrown array with its first element and execute `Call` with zero arguments. Require the unexpected 91 and the changed exception on both builds. The [accessor fixture](../tests/unit/accessors.npk) also installs a throwing `toString` getter. An explicit read throws 91. Reporting the object must still produce `[Object]` and a single script frame.
 
@@ -1208,7 +1208,7 @@ For the new selection, 40 mismatches are ReferenceErrors for missing globals or 
 
 Run `scripts/test.sh`. The [CLI cases](../tests/cli/arguments.py) exercise simple, repeated, default and strict parameters, Symbol identity, conversion, methods, object spread, prototype lookup and deletion. The [native accessor cases](../tests/unit/accessors.npk) check the receiver through inherited getters and setters. During spread an earlier getter changes a recreated `length`, deletes a later Symbol and writes through a mapped index. The copy must keep the previous index value and read the new length.
 
-The [escaped object fixture](../tests/unit/arguments.npk) refuses each reservation for a first named write, collects the heap, checks the sparse storage and retries the same operation on the same object. Its old `length` points to the owner itself. Check both mapping modes, the surviving cell and reclamation of the cycle. The [source sweeps](../tests/unit/eval_source.npk) also exercise a first Symbol write after deletion of `length`. A group of the previous 32-way split timed out under load and took 9.44 seconds in isolation. The 64 groups retain all cutoffs and the ten-second limit.
+The [escaped object fixture](../tests/unit/arguments.npk) refuses each reservation for a first named write, collects the heap, checks the sparse storage and retries the same operation on the same object. Its old `length` points to the owner itself. Check both mapping modes, the surviving cell and reclamation of the cycle. The [source sweeps](../tests/unit/eval_source.npk) also exercise a first Symbol write after deletion of `length`. A group of the previous 32-way split timed out under load and took 9.44 seconds in isolation. At that checkpoint, splitting the sweeps into 64 groups retained all cutoffs and the ten-second limit.
 
 Run the [effect comparison](../tests/cli/differential.py) and [session matrix](../tests/cli/session_matrix.py). The 1,024 programs compare the parameter, object, child and spread copy across eight keys and eight edits. The 512 sessions put the arguments object on a constructor’s prototype chain after the function returns. Collect between scripts, then repeat direct and evaluated edits, including a throwing right side. The reference runs in batches of at most 4,096 sessions to bound the number of contexts per Node.js process.
 
@@ -1357,6 +1357,55 @@ Repeat the [unscored object probe](../tests/test262/README.md#optional-object-an
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Arguments objects | 460 | 64 | 43 | 204 | 29 | 0 | 120 |
 | Full object probe | 1,009 | 237 | 243 | 248 | 157 | 2 | 122 |
+
+### Function.prototype.call
+
+Run `scripts/test.sh`. The [realm checks](../tests/unit/realms.npk) compare descriptor flags, arity, name, parent and shared identity. Expose `eval`, `Function`, the arguments iterator and the global receiver before preparing the realm. Interrupt each reservation and work prefix of the next script, collect and retry in the same program. The [source sweeps](../tests/unit/eval_source.npk) also interrupt the two nested calls below at every work allowance, allocation request and retained code boundary in both collection modes.
+
+On a busy host, group 45 of the 64-way split timed out again on its own after 10.09 seconds of wall time and 1.01 seconds of user CPU time. Run 256 groups per build. The [gate](../scripts/test.sh) reads the group count from the fixture. The same remainder rule visits each work allowance, allocation index and code boundary once per mode. Keep the ten-second limit on each group.
+
+The [CLI cases](../tests/cli/function_call.py) use strict, sloppy, lexical and native targets. Check that a bad target sees all argument effects, a wrapper with a bad receiver skips radix conversion and deleting the public method during the call leaves the saved reference intact. Nest 512 extra calls of `call` in one argument list. The [trace checks](../tests/cli/tracing.py) require the original operand count during conversion and depth one across tail replacements. The [stack trace comparison](#diagnostic-stacks) adds 420 chains, including preserved and omitted frames.
+
+Run `python3 -B tests/cli/session_matrix.py`. Of 544 additional sequences, 512 retain the method across prototype edits and 32 install it directly as an accessor. Exercise both a setter and a getter on the ordinary prototype, then a tag getter inside `Object.prototype.toString`. Compare the results after deleting the public method. The [effect comparison](../tests/cli/differential.py) adds 1,024 programs covering direct, optional, nested and detached calls both inside and outside `eval`. A further 640 programs compare 20 native target and receiver pairs. A conversion hook logs the hint, deletes `Function.prototype.call` and returns a value or throws.
+
+Repeat the [work and heap checks](#array-constructor-and-prototype). The four scripts returned `42` at the stated limits and one unit above with collection before every allocation. Each build rejected 4,709 smaller budgets with exit 6, no output and zero live cells at teardown.
+
+| Source | Work | Peak bytes | Requests |
+| --- | ---: | ---: | ---: |
+| `let c=Function.prototype.call;function f(x=eval('this.n')){return x+arguments[1]}c.call(f,{n:40},undefined,2)` | 457 | 12,836 | 78 |
+| `let c=Function.prototype.call;c.call((1).constructor,null,{valueOf(){return eval('42')}})` | 566 | 13,278 | 81 |
+| `function f(x=this){return ()=>x===this&&eval('this.valueOf()')}f.call(42)()` | 549 | 13,534 | 94 |
+| `let n=0,o={m:Function.prototype.call};try{o.m(n=40,n+=2)}catch{n}` | 354 | 7,572 | 57 |
+
+To check counts on both sides of 65,536, pipe the following generated scripts separately to `--stats -` and repeat with `--gc-stress`. At 65,537 the long chain used 131,480 work units and 7,978 peak guest bytes. The wide argument list used 262,548 units and 2,633,702 bytes. Both builds printed `42` and reclaimed all cells for every count and mode.
+
+```python
+for n in (65535, 65536, 65537):
+    chain = ("let c=Function.prototype.call;function f(x){return this.n+x}console.log(c.call("
+             + "c," * n + "f,{n:40},2))")
+    wide = ("function f(x){return arguments.length===" + str(n)
+            + "?this.n+x+arguments[arguments.length-1]:0}console.log(f.call({n:39},1,"
+            + "0," * (n - 2) + "2))")
+```
+
+In a disposable copy change [`place_call`](../src/vm/run.npk) to store `UNDEFINED` in the receiver slot. Run `function f(x){'use strict';return this===null?x:0}f.call(null,42)` with forced collection. Both changed builds returned `0`. Both clean builds returned `42`.
+
+Run these separately with `--stats --heap-bytes 32768 -p` and then add `--gc-stress`. Repeat with 100 in place of 10000 throughout. Both builds returned `42` with zero live cells at teardown. The strict tail chain peaked at 7,432 bytes for both sizes and modes. The closure that captures a boxed receiver peaked at 22,862 bytes normally and 12,910 with forced collection at both sizes.
+
+```js
+'use strict';function f(n){return n?f.call(this,n-1):this.x}f.call({x:42},10000)
+
+function f(x=this){return ()=>x===this&&this.valueOf()}let n=0;for(let i=0;i<10000;i++)n+=f.call(42)();n===42*10000?42:0
+```
+
+Repeat the [unscored object probe](../tests/test262/README.md#optional-object-and-function-probe). Add all 49 files in `built-ins/Function/prototype/call/`. Compare the original 1,009 variants by path and mode against [#104](https://github.com/shaglama/npkjs/pull/104). Ten previously unsupported variants now pass. They cover array tags, a nested iterator length read, a non-callable receiver for `Symbol.hasInstance` and `new.target`. Six previously unsupported iterator cases now reach `Object.getPrototypeOf`, which is still missing. The other 993 verdicts matched.
+
+| Selection | Variants | Pass | Runtime mismatch | Unsupported in test | Unsupported in helper | Helper threw | Async skipped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Function.prototype.call | 90 | 55 | 27 | 4 | 4 | 0 | 0 |
+| Full object probe | 1,099 | 302 | 276 | 236 | 161 | 2 | 122 |
+
+The new group had zero passes at #104. Check the remaining failures again as the library grows. The strict `15.3.4.4-1-s.js` through `15.3.4.4-3-s.js` cases use the global `String`, `Number` and `Boolean` bindings. The cases for non-callable targets and construction use the global `TypeError`. Both forms of `S15.3.4.4_A9.js` require `hasOwnProperty`, and `S15.3.4.4_A16.js` starts with a regular expression literal. Keep these observations separate from the scored baselines.
 
 ## Values and heap checkpoint
 

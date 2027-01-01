@@ -141,7 +141,18 @@ def check_traces(check, binary, work):
     assert [s["op"] for s in steps if s.get("tail")] == ["Call", "Call"]
     assert sum(s["op"] == "Return" for s in steps) == 1 and all(s["op"] != "Jump" for s in steps)
 
-    # A native console call follows the same reference path as a guest method.
+    # Forwarding keeps the original CallMethod width and trace site.
+    # Conversion may suspend it once. Tail replacement consumes no extra frame.
+    source = "let c=Function.prototype.call;c.call((1).constructor,null,{valueOf(){return eval('42')}})"
+    code, out, error, steps, _, _ = observe(binary, work, source, flags=("--gc-stress",))
+    assert (code, out, error) == (0, b"42\n", None)
+    assert [(s["depth"], s["operand"]) for s in steps if s["op"] == "CallMethod"] == [(0, 3), (1, 1)]
+    source = "'use strict';function f(n){return n?f.call(this,n-1):this.x}f.call({x:42},2)"
+    code, out, error, steps, _, _ = observe(binary, work, source, flags=("--gc-stress",))
+    assert (code, out, error) == (0, b"42\n", None)
+    assert max(s["depth"] for s in steps) == 1
+    assert [(s["op"], s["offset"]) for s in steps if s.get("tail")] == [("CallMethod", source.index("(this"))] * 2
+
     # Both operands need two calls. The suspended operator appears
     # once, and each implicit call enters at the next frame depth.
     source = "let a=Object();a.valueOf=()=>a;a.toString=()=>21;a+a"
@@ -168,6 +179,7 @@ def check_traces(check, binary, work):
     assert [(s["source"], s["depth"]) for s in steps if s["op"] == "Body"] == [(1, 1), (1, 1), (2, 1)]
     assert (stats["instructions"], stats["work"]) == (27, 357)
 
+    # A native console call follows the same reference path as a guest method.
     code, out, error, steps, _, _ = observe(binary, work, "console.log(42)")
     assert (code, out, error) == (0, b"42\nundefined\n", None)
     assert [s["op"] for s in steps] == ["Load", "Const", "GetMethod", "Const", "CallMethod", "End"]

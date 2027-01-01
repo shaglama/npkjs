@@ -90,13 +90,19 @@ func:property_at = bool(Heap->:h, Value:owner, int64:at, string:name,
 };
 
 func:function_shape = bool(Heap->:h, Value:fn, Builtin:target, string:name, Value:base) never fails {
+    pass raw check_function(h, fn, target, name, base, false);
+};
+
+func:check_function = bool(Heap->:h, Value:fn, Builtin:target, string:name, Value:base, bool:call_installed) never fails {
     bool:method = target == Builtin.ConsoleLog || target == Builtin.ObjectValueOf || target == Builtin.ObjectToString
         || target == Builtin.ArrayKeys || target == Builtin.ArrayEntries || target == Builtin.ArrayValues
         || target == Builtin.ArrayNext || target == Builtin.IteratorIdentity
         || target == Builtin.StringIterator || target == Builtin.StringNext;
     flt64:length = is (target == Builtin.FunctionPrototype || method) : 0.0f64 : 1.0f64;
     int64:count = is (target == Builtin.Eval || target == Builtin.ArrayIsArray || target == Builtin.HasInstance || method) : 2i64 : 3i64;
+    if (target == Builtin.FunctionCall) { count = 2i64; }
     if (target == Builtin.Array) { count = 4i64; }
+    if (call_installed) { count += 1i64; }
     if (target == Builtin.FunctionPrototype && !(raw absent_handle(h.known[(WellKnown.HasInstance =>! int32) => int64]))) {
         Value:key = (raw well_known_symbol(h, NO_ROOTS, WellKnown.HasInstance)).value;
         OwnResult:r = raw get_own(h, NO_ROOTS, fn, key);
@@ -109,12 +115,12 @@ func:function_shape = bool(Heap->:h, Value:fn, Builtin:target, string:name, Valu
         && raw property_at(h, fn, 1i64, "name", raw key(h, name), false, true);
 };
 
-func:object_method_at = bool(Heap->:h, Intrinsics:b, int64:at, string:name, Builtin:kind) never fails {
-    OwnResult:r = raw get_own(h, NO_ROOTS, b.object_prototype, raw key(h, name));
+func:method_at = bool(Heap->:h, Intrinsics:b, Value:owner, int64:at, string:name, Builtin:kind) never fails {
+    OwnResult:r = raw get_own(h, NO_ROOTS, owner, raw key(h, name));
     if (r.status != ValueStatus.Ok || r.property == NIL) { pass false; }
     Descriptor:d = raw describe_property(r.property ??! Unreachable);
     Value:fn = d.value;
-    pass raw property_at(h, b.object_prototype, at, name, fn, true, true)
+    pass raw property_at(h, owner, at, name, fn, true, true)
         && raw function_shape(h, fn, kind, name, b.function_prototype);
 };
 
@@ -126,9 +132,10 @@ func:check_graph = bool(Heap->:h, Value:receiver, Intrinsics:b) never fails {
     pass raw collect_heap(h, NO_ROOTS) && raw verify_heap(h)
         && raw parent(h, receiver, b.object_prototype) && raw parent(h, b.object_prototype, JS_NULL)
         && !(raw callable(h, b.object_prototype)) && (raw own_count(h, b.object_prototype)) == 3i64
-        && raw object_method_at(h, b, 1i64, "toString", Builtin.ObjectToString)
-        && raw object_method_at(h, b, 2i64, "valueOf", Builtin.ObjectValueOf)
-        && raw function_shape(h, b.function_prototype, Builtin.FunctionPrototype, "", b.object_prototype)
+        && raw method_at(h, b, b.object_prototype, 1i64, "toString", Builtin.ObjectToString)
+        && raw method_at(h, b, b.object_prototype, 2i64, "valueOf", Builtin.ObjectValueOf)
+        && (!b.call_installed || raw method_at(h, b, b.function_prototype, 3i64, "call", Builtin.FunctionCall))
+        && raw check_function(h, b.function_prototype, Builtin.FunctionPrototype, "", b.object_prototype, b.call_installed)
         && raw function_shape(h, b.object_constructor, Builtin.Object, "Object", b.function_prototype)
         && raw function_shape(h, b.function_constructor, Builtin.Function, "Function", b.function_prototype)
         && raw function_shape(h, b.evaluator, Builtin.Eval, "eval", b.function_prototype)
@@ -431,7 +438,7 @@ func:warm_retry = int32(bool:stress, int64:refusal, int64:budget, Cost->:cost) n
     p.heap.alloc.stress = stress;
     Diagnostic:d = raw no_error();
     int64:first = raw add_script(@p, "first", "eval===Function;(function(){return arguments})();this", @d);
-    int64:second = raw add_script(@p, "later", "eval.name==='eval'&&this.constructor.constructor===Function", @d);
+    int64:second = raw add_script(@p, "later", "eval.name==='eval'&&this.constructor.constructor===Function&&eval.call===Function.call", @d);
     Value:global = raw execute_program(@p, first, "", @d);
     Intrinsics:b = p.builtins;
     if (d.code != OK || b.object_prototype.kind != ValueKind.Undefined
@@ -469,7 +476,8 @@ func:warm_retry = int32(bool:stress, int64:refusal, int64:budget, Cost->:cost) n
         v = raw execute_program(@p, second, "", @d);
     }
     if (d.code != OK || v.kind != ValueKind.Boolean || !v.boolean || !(raw graph(@p))
-        || !(raw same(@p.heap, global, p.receiver)) || !(raw same(@p.heap, b.evaluator, p.builtins.evaluator))
+        || !p.builtins.call_installed || !(raw same(@p.heap, global, p.receiver))
+        || !(raw same(@p.heap, b.evaluator, p.builtins.evaluator))
         || !(raw same(@p.heap, b.function_constructor, p.builtins.function_constructor))
         || !(raw same(@p.heap, b.array_values, p.builtins.array_values))
         || !(raw function_shape(@p.heap, b.array_values, Builtin.ArrayValues, "values", p.builtins.function_prototype))

@@ -42,15 +42,21 @@ func:receiver_data = Value(Heap->:h, Value:owner) never fails {
 pub func:wrapper_operand = int64(Heap->:h, VmRoots->:vm, Instruction:ins, Hint->:hint) never fails {
     if (ins.operand == 0i64) { pass -1i64; }
     int64:first = vm.operands.count - ins.operand;
-    if (vm.operands[first].kind != ValueKind.Object) { pass -1i64; }
-    Builtin:fn = raw builtin_of(h, vm.operands[first - 1i64]);
-    if (fn == Builtin.String || (ins.op != Op.Construct && (fn == Builtin.Symbol || fn == Builtin.SymbolFor))) {
+    Value:owner = is (ins.op == Op.CallMethod) : vm.operands[first - 2i64] : UNDEFINED;
+    pass raw wrapper_argument(h, vm, first, vm.operands[first - 1i64], owner, ins.op == Op.Construct, hint);
+};
+
+pub func:wrapper_argument = int64(Heap->:h, VmRoots->:vm, int64:first, Value:callee, Value:owner,
+    bool:construct, Hint->:hint) never fails {
+    if (first == vm.operands.count || vm.operands[first].kind != ValueKind.Object) { pass -1i64; }
+    Builtin:fn = raw builtin_of(h, callee);
+    if (fn == Builtin.String || (!construct && (fn == Builtin.Symbol || fn == Builtin.SymbolFor))) {
         <-hint = Hint.String;
         pass first;
     }
-    if (fn == Builtin.Number || (fn == Builtin.BigInt && ins.op != Op.Construct)) { pass first; }
-    if (ins.op == Op.CallMethod && (fn == Builtin.NumberToString || fn == Builtin.BigIntToString)
-        && (raw receiver_data(h, vm.operands[first - 2i64])).kind == (raw wrapper_brand(fn))) { pass first; }
+    if (fn == Builtin.Number || (fn == Builtin.BigInt && !construct)) { pass first; }
+    if (!construct && (fn == Builtin.NumberToString || fn == Builtin.BigIntToString)
+        && (raw receiver_data(h, owner)).kind == (raw wrapper_brand(fn))) { pass first; }
     pass -1i64;
 };
 

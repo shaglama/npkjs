@@ -1132,6 +1132,52 @@ for signature, before, receiver, edit, dynamic in product(
                               + "finally{console.log(k in {__proto__:null,...t});console.log(a[k]===f()[k])}")
 compare_effects("arguments iterator", argument_iterators)
 
+# Each form selects its callee before evaluating the arguments. A
+# detached call must wait for the same effects before it can throw.
+function_calls = []
+for target, receiver, form, args, dynamic in product(
+        ("function(x){return take(this,x,arguments.length)}",
+         "function(x){'use strict';return take(this,x,arguments.length)}",
+         "function(x=++n,...r){return take(this,x,r.length)}", "x=>take(this,x,0)"),
+        ("null", "undefined", "42", "o"),
+        ("f.call(", "f.call?.(", "c.call(c,f,", "(0,f.call)("),
+        ("", ",++n", ",n++,++n", ",missing", ",(f.call=0,++n)", ",(delete p.call,++n)",
+         ",(f=0,++n)", ",(n=1,eval('++n')),missing"),
+        (False, True)):
+    expr = form + "(n++," + receiver + ")" + args + ")"
+    if dynamic:
+        expr = "eval(" + json.dumps(expr) + ")"
+    function_calls.append("let n=0,o={},f=" + target + ",c=f.call,p=Function.prototype;"
+                          "function take(t,x,k){console.log(t===globalThis?1:t===o?2:typeof t);"
+                          "console.log(t===null);console.log(k);return x}"
+                          "try{" + expr + "}finally{console.log(n);console.log(c===p.call)}")
+compare_effects("function call", function_calls)
+
+# Wrapper methods check their brand before converting an argument.
+# Other natives ignore the argument or read properties on the receiver.
+# A conversion hook can delete the very method awaiting its result.
+native_calls = []
+native_targets = (
+    ("(1).constructor", "null", ""), ("(1n).constructor", "null", ""), ("''.constructor", "null", ""),
+    ("Symbol.for", "null", ".description"), ("Symbol", "null", ".description"),
+    ("(42).toString", "42", ""), ("(42n).toString", "42n", ""), ("(42n).toString", "42", ""),
+    ("(42).toString", "null", ""), ("(42).toString", "Object(42)", ""), ("(42).toString", "{}", ""),
+    ("Function", "undefined", "()"), ("Array", "o", ".length"), ("Object", "o", "===x"),
+    ("[].values", "o", ".next().value"), ("[].entries", "o", ".next().value[1]"),
+    ("Object.prototype.toString", "o", ""), ("Object.prototype.valueOf", "o", "===o"),
+    ("Array.isArray", "null", ""), ("(true).constructor", "null", ""),
+)
+for (target, receiver, suffix), body, form in product(
+        native_targets,
+        ("return 2", "return undefined", "return Symbol()", "throw 42", "return eval('2')",
+         "return 'return 42'", "return 2n", "return 1.5"),
+        ("fn.call(", "c.call(fn,", "c.call(c,fn,", "fn.call?.(")):
+    native_calls.append("let c=Function.prototype.call,o={length:1,get 0(){console.log(4);return 42},"
+                        "get [Symbol.toStringTag](){console.log(5);return 'OK'}},fn=" + target
+                        + ",x={[Symbol.toPrimitive](hint){console.log(hint);delete Function.prototype.call;"
+                        + body + "}};" + form + receiver + ",x)" + suffix)
+compare_effects("forwarded native", native_calls)
+
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
     for expr in ("x++", "--x", "++(x)", "(x)--", "x+=x++", "x*=(x=3)", "x+=(x=5n)", "x=(x++,x)"):
