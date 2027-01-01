@@ -19,16 +19,17 @@ use "./bound.npk".*;
 use "./object_query.npk".*;
 use "./define_property.npk".*;
 use "./reflect_access.npk".*;
+use "./reflect_calls.npk".*;
 use "./enumerate.npk".*;
 
 // Original keeps the original apply method marker until dispatch.
 // All other calls have already consumed their reference, if any.
 #[derive(Copy)]
-pub enum:CallMode = { Original; Explicit; Implicit; Setter; Construct; };
+pub enum:CallMode = { Original; Explicit; Implicit; Setter; Construct; PreparedConstruct; };
 
 #[derive(Copy)]
 pub enum:ForwardStep = {
-    ListRead(ApplyCall); Ready; Argument;
+    ListRead(ApplyCall); Construct(Construction); Discard; Ready; Argument;
     BindLength; BindName; FinishBind;
     Instance; Hook; HookResult;
     LocaleRead; LocaleInvoke; LocaleResult;
@@ -80,7 +81,7 @@ pub func:begin_bound = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, Li
         drop list_truncate(@vm.operands, slot + 1i64);
     } else {
         bool:construct = job.mode == CallMode.Construct;
-        drop expand_bound(h, vm, slot, dest, construct, targets, d, at);
+        drop expand_bound(h, vm, slot, dest, construct, -1i64, targets, d, at);
         if (d.code != OK) { pass NIL; }
         job.count = vm.operands.count - dest - (is (construct) : 1i64 : 2i64);
     }
@@ -225,6 +226,37 @@ pub func:advance_forward = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics-
             }
             job.count = <-count;
         },
+        (ForwardStep.Construct(call)) {
+            Construction:pending = call;
+            Value:out = MISSING;
+            int64:n = -1i64;
+            bool:prepared = false;
+            Access:a = raw advance_construction(h, c, vm, b, @pending, conversions, job.depth, job.site,
+                dest, targets, @n, @prepared, @out, d);
+            if (d.code != OK) { pass Access.None; }
+            if (out.kind != ValueKind.Missing) { pass raw finish(vm, jobs, out); }
+            bool:direct = raw direct_construct(pending);
+            bool:discarded = job.mode == CallMode.Setter;
+            (<-jobs)[last].step = is (direct) : ForwardStep.Discard : ForwardStep.Construct(pending);
+            if (n < 0i64) { pass a; }
+            job.mode = is (prepared) : CallMode.PreparedConstruct : CallMode.Construct;
+            job.count = n;
+            job.step = ForwardStep.Ready;
+            // Release the list job before entering a guest body so a
+            // 256-deep chain gets the same frame budget as ordinary new.
+            if (direct && !discarded) {
+                (<-jobs)[last] = job;
+                pass Access.None;
+            }
+            if (jobs.count >= MAX_CALLS) {
+                drop diagnose(d, LIMIT_ERROR, at, "call depth limit exceeded");
+                pass Access.None;
+            }
+            if (!direct) { job.destination = dest + 1i64; }
+            drop list_push(jobs, job);
+            pass Access.None;
+        },
+        (ForwardStep.Discard) { pass raw finish(vm, jobs, UNDEFINED); },
         (ForwardStep.Ready) {},
         (ForwardStep.LocaleRead) {
             (<-jobs)[last].step = ForwardStep.LocaleInvoke;

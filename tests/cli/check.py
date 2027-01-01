@@ -39,6 +39,7 @@ from reflect_access import check_reflect_access
 from enumeration import check_enumeration
 from object_prototype import check_object_prototype
 from integrity import check_integrity
+from reflect_calls import check_reflect_calls
 from optional import check_optional
 from parameters import check_parameters
 from receivers import check_receivers
@@ -120,6 +121,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check_enumeration(check, fail)
     check_object_prototype(check, fail)
     check_integrity(check, fail)
+    check_reflect_calls(check, fail)
     check_console(check, fail)
     check_conversion(check, fail)
     check_constructors(check, fail)

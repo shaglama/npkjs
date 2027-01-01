@@ -76,7 +76,7 @@ pub func:bound_name = ValueStatus(Heap->:h, RootViews:views, Value:fn, Value:nam
 // Measure the whole bound chain before touching operands. Move the
 // caller's suffix once, then fill leading arguments from right to left.
 // No guest allocation or callback can intervene between these passes.
-pub func:expand_bound = NIL(Heap->:h, VmRoots->:vm, int64:slot, int64:dest, bool:construct,
+pub func:expand_bound = NIL(Heap->:h, VmRoots->:vm, int64:slot, int64:dest, bool:construct, int64:new_target,
     int64:targets, Diagnostic->:d, int64:at) never fails {
     Value:fn = vm.operands[slot];
     int64:out = is (construct) : dest : dest + 1i64;
@@ -111,7 +111,13 @@ pub func:expand_bound = NIL(Heap->:h, VmRoots->:vm, int64:slot, int64:dest, bool
         cursor -= n - 2i64;
         for (int64:j in 2i64...n) { vm.operands[cursor + j - 2i64] = raw field_at(h.cells[i].fields, j); }
         if (!construct) { vm.operands[dest] = raw field_at(h.cells[i].fields, 1i64); }
-        fn = raw field_at(h.cells[i].fields, 0i64);
+        // Reflect.construct carries a distinct new target one slot below
+        // the callee. Substitute only at a matching bound wrapper.
+        Value:target = raw field_at(h.cells[i].fields, 0i64);
+        if (new_target >= 0i64 && vm.operands[new_target].handle.slot.index == fn.handle.slot.index) {
+            vm.operands[new_target] = target;
+        }
+        fn = target;
     }
     vm.operands[out] = fn;
     pass NIL;

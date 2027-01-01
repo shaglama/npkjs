@@ -57,7 +57,13 @@ def chain(depth, error, cleanup, period, style):
             replace = period > 0 and i % period == 0
             if replace:
                 head += '"use strict";return '
-            if style == "construct" and not replace:
+            if style == "Reflect.construct" and not replace:
+                # Use a distinct new target at each level. The original
+                # call marker survives list expansion and prototype lookup.
+                append(f"f{i}", head + style, "(", f"f{i - 1},[1],f{i})" + tail)
+            elif style == "Reflect.apply" or style == "Reflect.construct":
+                append(f"f{i}", head + "Reflect.apply", "(", f"f{i - 1},null,[1])" + tail, retained=not replace)
+            elif style == "construct" and not replace:
                 # Even a strict return of a new expression retains the
                 # caller. The marker spans the full new keyword.
                 if not cleanup:
@@ -65,7 +71,11 @@ def chain(depth, error, cleanup, period, style):
                 append(f"f{i}", head, "new", f" f{i - 1}()" + tail)
             else:
                 append(f"f{i}", head + f"{target}{i - 1}" + method, "(", argument + ")" + tail, retained=not replace)
-    if style == "construct":
+    if style == "Reflect.construct":
+        append("<script>", style, "(", f"f{depth - 1},[1],Object)")
+    elif style == "Reflect.apply":
+        append("<script>", style, "(", f"f{depth - 1},null,[1])")
+    elif style == "construct":
         append("<script>", "", "new", f" f{depth - 1}")
     else:
         append("<script>", f"{target}{depth - 1}" + method, "(", argument + ")")
@@ -75,7 +85,7 @@ def chain(depth, error, cleanup, period, style):
 def compare():
     count = 0
     variants = [(cleanup, 0) for cleanup in CLEANUPS] + [("", 1), ("", 2)]
-    styles = ("plain", "construct", "call", "apply", "bind")
+    styles = ("plain", "construct", "call", "apply", "bind", "Reflect.apply", "Reflect.construct")
     for depth, error, (cleanup, period), style in product(DEPTHS, ERRORS, variants, styles):
         source, expected = chain(depth, error, cleanup, period, style)
         for mode, flags in product(("O0", "O2"), ([], ["--gc-stress"])):

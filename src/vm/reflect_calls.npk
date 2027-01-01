@@ -1,0 +1,234 @@
+mod:reflect_calls;
+
+use "../contracts.npk".*;
+use "../code/chunk.npk".*;
+use "../code/program.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/collect.npk".*;
+use "../object/constructor.npk".*;
+use "../object/ordinary.npk".*;
+use "../resolve/layout.npk".*;
+use "../value/value.npk".*;
+use "../work.npk".*;
+use "./apply.npk".*;
+use "./bound.npk".*;
+use "./elements.npk".*;
+use "./lookup.npk".*;
+use "./primitive.npk".*;
+use "./realm.npk".*;
+use "./roots.npk".*;
+
+// IsConstructor never reads a public property. A bound arrow can have
+// a prototype property and still must fail before the first list Get.
+func:check_constructor = NIL(Heap->:h, Dispatch->:code, int64:active, Value:target,
+    int64:at, Diagnostic->:d) never fails {
+    int64:left = h.live;
+    int64:i = raw bound_slot(h, target);
+    while (i >= 0i64) decreases left {
+        if (left == 0i64) { pass raw diagnose(d, INTERNAL, at, "invalid bound target chain"); }
+        left -= 1i64;
+        if (!(raw charge_work(@h.work, 1i64))) { pass raw diagnose(d, LIMIT_ERROR, at, "work limit exceeded"); }
+        target = raw field_at(h.cells[i].fields, 0i64);
+        i = raw bound_slot(h, target);
+    }
+    Builtin:fn = raw builtin_of(h, target);
+    // Symbol and BigInt have [[Construct]]. They throw only on
+    // invocation and can supply a prototype as a different new target.
+    if (fn == Builtin.Object || fn == Builtin.Array || fn == Builtin.Function
+        || fn == Builtin.Number || fn == Builtin.String || fn == Builtin.Boolean
+        || fn == Builtin.Symbol || fn == Builtin.BigInt) { pass NIL; }
+    Closure?:closure = raw closure_of(h, target);
+    if (closure != NIL) {
+        Closure:f = closure ??! Unreachable;
+        int64:index = raw find_code(code, active, f.owner);
+        if (index < 0i64) { pass raw diagnose(d, INTERNAL, at, "missing closure code"); }
+        Chunk->:entry_code = (raw view_code(code, index)).chunk;
+        int64:entry = raw closure_entry(@entry_code.plan, f.body => int64);
+        if (entry >= 0i64 && raw constructor_layout(entry_code.plan.scopes[entry])) { pass NIL; }
+    }
+    pass raw uncaught(d, GuestError.Type, at, "value is not a constructor");
+};
+
+// Both methods ignore their receiver. Reuse its slot (or the function
+// slot on a plain call) for thisArgument or the effective new target.
+pub func:reflect_list = ApplyCall?(Heap->:h, Dispatch->:code, int64:active, VmRoots->:vm, int64:dest,
+    int64:slot, bool:construct, int64:at, Diagnostic->:d) never fails {
+    int64:n = vm.operands.count - slot - 1i64;
+    Value:target = is (n > 0i64) : vm.operands[slot + 1i64] : UNDEFINED;
+    Value:second = is (n > 1i64) : vm.operands[slot + 2i64] : UNDEFINED;
+    Value:third = is (n > 2i64) : vm.operands[slot + 3i64] : UNDEFINED;
+    Value:receiver = second;
+    Value:source = third;
+    if (construct) {
+        drop check_constructor(h, code, active, target, at, d);
+        if (d.code != OK) { pass NIL; }
+        receiver = is (n > 2i64) : third : target;
+        if (n > 2i64) {
+            drop check_constructor(h, code, active, receiver, at, d);
+            if (d.code != OK) { pass NIL; }
+        }
+        source = second;
+    } else if (!(raw callable(h, target))) {
+        drop uncaught(d, GuestError.Type, at, "value is not callable");
+        pass NIL;
+    }
+    // Unlike Function.prototype.apply, a missing or null list is invalid.
+    if (source.kind != ValueKind.Object) {
+        drop uncaught(d, GuestError.Type, at, "Reflect requires an array-like object");
+        pass NIL;
+    }
+    pass raw begin_apply(vm, dest + 1i64, target, receiver, source);
+};
+
+#[derive(Copy)]
+enum:Phase = { List; Parent; Complete; NativeResult; NativeParent; ArrayResult; };
+
+#[derive(Copy)]
+pub struct:Construction = { hidden Phase:phase; hidden ApplyCall:list; };
+
+pub func:construction = Construction(ApplyCall:list) never fails {
+    pass Construction{ phase: Phase.List, list: list };
+};
+
+// A direct handoff leaves no parent job in the VM. Only native
+// results with a pending prototype change need a continuation.
+pub func:direct_construct = bool(Construction:job) never fails {
+    pass job.phase == Phase.Complete;
+};
+
+// GetPrototypeFromConstructor can reach an inherited getter on a bound
+// new target. Keep all actuals and the original new target below it.
+func:read_parent = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
+    int64:dest, int64:targets, int64:at, Diagnostic->:d) never fails {
+    int64:top = vm.operands.count;
+    if (top + targets + 2i64 > MAX_STACK_SLOTS) {
+        drop diagnose(d, LIMIT_ERROR, at, "stack limit exceeded");
+        pass Access.None;
+    }
+    ValueResult:key;
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...top], realms: vm.realms[0i64...vm.realms.count] };
+        key = raw public_prototype_key(h, views);
+    }
+    if (key.status != ValueStatus.Ok) { drop property_error(h, d, at, key.status); pass Access.None; }
+    Value:owner = vm.operands[dest];
+    drop list_push(@vm.operands, owner);
+    drop list_push(@vm.operands, key.value);
+    ElementRef:ref = ElementRef{ slot: top, width: 2i64, at: at, strict: false };
+    pass raw read_member(h, c, vm, b, ref, Op.GetElement, d);
+};
+
+// Native construction already gives the fresh object its intrinsic
+// fallback. An explicit object parent replaces it before publication.
+func:native_parent = NIL(Heap->:h, RootViews:views, Intrinsics->:b, Value:instance, Value:parent,
+    int64:at, Diagnostic->:d) never fails {
+    if (parent.kind != ValueKind.Object) { pass NIL; }
+    if (!(raw valid_prototype(h, parent))) { pass raw diagnose(d, UNSUPPORTED, at, "unsupported constructor prototype"); }
+    ValueResult:r = raw change_prototype(h, views, raw realm_parents(b), instance, parent);
+    if (r.status != ValueStatus.Ok) { pass raw property_error(h, d, at, r.status); }
+    if (!r.value.boolean) { pass raw diagnose(d, INTERNAL, at, "invalid constructor prototype"); }
+    pass NIL;
+};
+
+// After list expansion the operands are [newTarget, target, ...actuals].
+// For a native result needing a prototype change keep dest as a root
+// and collect the nested invocation's result at dest+1.
+pub func:advance_construction = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
+    Construction->:job, List<Coercion>->:conversions, int64:depth, int64:site, int64:dest, int64:targets,
+    int64->:count, bool->:prepared, Value->:out, Diagnostic->:d) never fails {
+    int64:at = c.instructions[site].lo;
+    int64:slot = dest + 1i64;
+    if (job.phase == Phase.List) {
+        int64:n = -1i64;
+        Access:a = raw advance_apply(h, c, vm, b, @job.list, conversions, depth, site, targets, @n, d);
+        if (n < 0i64 || d.code != OK) { pass a; }
+        if ((raw bound_slot(h, vm.operands[slot])) >= 0i64) {
+            drop expand_bound(h, vm, slot, slot, true, dest, targets, d, at);
+            if (d.code != OK) { pass Access.None; }
+        }
+        Value:target = vm.operands[slot];
+        Builtin:fn = raw builtin_of(h, target);
+        if (target.handle.slot.index == vm.operands[dest].handle.slot.index
+            || fn == Builtin.Symbol || fn == Builtin.BigInt) {
+            // Ordinary new can consume this call directly. The two
+            // throwing constructors never inspect newTarget.prototype.
+            int64:top = vm.operands.count;
+            if (!(raw charge_work(@h.work, top - slot))) {
+                drop diagnose(d, LIMIT_ERROR, at, "work limit exceeded");
+                pass Access.None;
+            }
+            for (int64:i in slot...top) { vm.operands[i - 1i64] = vm.operands[i]; }
+            discard(raw list_pop(@vm.operands));
+            job.phase = Phase.Complete;
+            <-count = top - slot - 1i64;
+            pass Access.None;
+        } else if (fn == Builtin.Function || fn == Builtin.Number || fn == Builtin.String || fn == Builtin.Boolean) {
+            // Conversion and Function parsing can throw or change the
+            // prototype. Only read it after those operations succeed.
+            job.phase = Phase.NativeResult;
+        } else {
+            job.phase = Phase.Parent;
+            pass raw read_parent(h, c, vm, b, dest, targets, at, d);
+        }
+        <-count = vm.operands.count - slot - 1i64;
+        pass Access.None;
+    }
+    if (job.phase == Phase.NativeResult) {
+        job.phase = Phase.NativeParent;
+        pass raw read_parent(h, c, vm, b, dest, targets, at, d);
+    }
+    int64:top = vm.operands.count - 1i64;
+    Value:parent = vm.operands[top];
+    if (job.phase != Phase.Parent) {
+        Value:instance = vm.operands[slot];
+        {
+            RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+            if (job.phase == Phase.ArrayResult) { parent = vm.operands[dest]; }
+            drop native_parent(h, views, b, instance, parent, at, d);
+        }
+        <-out = instance;
+        pass Access.None;
+    }
+    Builtin:fn = raw builtin_of(h, vm.operands[slot]);
+    if (fn == Builtin.Array) {
+        // Array reads the parent before validating its length.
+        vm.operands[dest] = parent;
+        discard(raw list_pop(@vm.operands));
+        job.phase = Phase.ArrayResult;
+        <-count = top - slot - 1i64;
+        pass Access.None;
+    }
+    if (parent.kind != ValueKind.Object) { parent = b.object_prototype; }
+    if (!(raw valid_prototype(h, parent))) {
+        drop diagnose(d, UNSUPPORTED, at, "unsupported constructor prototype");
+        pass Access.None;
+    }
+    ValueResult:r;
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        r = raw ordinary_object(h, views, parent);
+    }
+    if (r.status != ValueStatus.Ok) { drop property_error(h, d, at, r.status); pass Access.None; }
+    // Object with a distinct new target ignores even an object argument.
+    if (fn == Builtin.Object) { <-out = r.value; pass Access.None; }
+    // Reuse the prototype result slot for the shift. No allocation
+    // intervenes before [receiver, newTarget, target, ...actuals] is live.
+    if (!(raw charge_work(@h.work, top - slot))) {
+        drop diagnose(d, LIMIT_ERROR, at, "work limit exceeded");
+        pass Access.None;
+    }
+    int64:i = top;
+    while (i > slot) decreases i {
+        vm.operands[i] = vm.operands[i - 1i64];
+        i -= 1i64;
+    }
+    vm.operands[slot] = vm.operands[dest];
+    vm.operands[dest] = r.value;
+    job.phase = Phase.Complete;
+    <-prepared = true;
+    <-count = top - slot - 1i64;
+    pass Access.None;
+};

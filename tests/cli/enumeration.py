@@ -19,8 +19,9 @@ def check_enumeration(check, fail):
         "k[2]==='callee'&&k[3]===Symbol.iterator?arguments[k[0]]:0}f(0)",
         "let k=Object.getOwnPropertyNames('xy');k.length===3&&k[0]==='0'&&k[1]==='1'&&k[2]==='length'?42:0",
         "let o={get x(){throw 0},[Symbol()]:1};let k=Object.keys(o);k.length===1&&k[0]==='x'?42:0",
-        "let r=Reflect;r.set;r.extra=0;delete r.get;r.get=0;let k=Reflect.ownKeys(r);k[0]==='defineProperty'&&"
-        "k[1]==='deleteProperty'&&k[k.length-3]==='extra'&&k[k.length-2]==='get'&&"
+        "let r=Reflect;r.set;r.extra=0;delete r.get;r.get=0;let k=Reflect.ownKeys(r);k[0]==='apply'&&"
+        "k[1]==='construct'&&k[2]==='defineProperty'&&k[3]==='deleteProperty'&&"
+        "k[k.length-3]==='extra'&&k[k.length-2]==='get'&&"
         "k[k.length-1]===Symbol.toStringTag?42:0",
         "let r=Reflect,f=r.ownKeys.bind(null,{x:42});delete r.ownKeys;f()[0]==='x'&&!Object.hasOwn(r,'ownKeys')?"
         "42:0",
@@ -99,7 +100,7 @@ def check_enumeration(check, fail):
         "a[a.length-1]==='Reflect'&&Object.getOwnPropertyNames(Object)[1]==='name'?42:0",
         "let p=Object.prototype;p.x=42;let k=Object.keys(p);k.length===1?p[k[0]]:0",
         "let a=Object.getOwnPropertyNames(Reflect),s=Object.getOwnPropertySymbols(Reflect);"
-        "a[0]==='defineProperty'&&s.length===1&&s[0]===Symbol.toStringTag?42:0",
+        "a[0]==='apply'&&a[1]==='construct'&&a[2]==='defineProperty'&&s.length===1&&s[0]===Symbol.toStringTag?42:0",
         # Snapshots, nested builders and abrupt completion.
         "let o={get x(){throw 0},[Symbol()]:1};Reflect.ownKeys(o).length===2&&"
         "Object.getOwnPropertyNames(o)[0]==='x'&&Object.getOwnPropertySymbols(o).length===1?42:0",

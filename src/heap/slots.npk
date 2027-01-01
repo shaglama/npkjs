@@ -106,7 +106,7 @@ pub enum:Builtin = {
     ObjectFreeze; ObjectSeal; ObjectIsFrozen; ObjectIsSealed;
     ObjectAssign; ObjectKeys; ObjectValues; ObjectEntries;
     ObjectGetOwnPropertyNames; ObjectGetOwnPropertySymbols; ReflectOwnKeys;
-    ReflectGet; ReflectSet; ReflectHas; ReflectDeleteProperty;
+    ReflectApply; ReflectConstruct; ReflectGet; ReflectSet; ReflectHas; ReflectDeleteProperty;
     ObjectDefineProperty; ReflectDefineProperty; ObjectDefineProperties;
     ObjectSetPrototypeOf; ReflectSetPrototypeOf; ObjectGetPrototypeOf; ReflectGetPrototypeOf; ObjectCreate; ObjectIs; ObjectHasOwn; HasOwnProperty; PropertyIsEnumerable; IsPrototypeOf;
     ArrayValues; ArrayKeys; ArrayEntries; ArrayNext; StringIterator; StringNext; IteratorIdentity;

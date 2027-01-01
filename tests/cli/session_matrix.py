@@ -797,6 +797,37 @@ def bulk_definition_programs():
                call + "===a?1:0", "p=null;a[1]", "+a.length", "a.x", "a[0]", "hits"]
 
 
+def reflect_call_programs():
+    # The first script defines the callee. Later entries detach the
+    # intrinsic, run the list getters and recover after a thrown call.
+    lists = ("[3,4]", "[,2]", "{length:1,get 0(){n++;return 4}}", "{length:2,1:4,__proto__:{0:6}}",
+             "{length:{valueOf(){n++;return 1}},0:2}", "{get length(){n++;throw 4}}",
+             "{length:1,get 0(){n++;throw 7}}", "null")
+    for target, receiver, args, call, dynamic in product(
+            ("f", "f.bind({x:4},6)", "(x,y)=>x+y", "0"), ("{x:5}", "{get x(){n++;return 6}}", "null", "4"),
+            lists, ("a(t,o,l)", "a.call(null,t,o,l)", "a.bind(null,t)(o,l)", "a(a,null,[t,o,l])"), (False, True)):
+        if dynamic:
+            call = "eval(" + json.dumps(call) + ")"
+        yield ["let a=Reflect.apply,n=0,v=0;function f(x,y){'use strict';n++;return (this?.x??1)+(x??0)+(y??0)}0",
+               "let t=" + target + ",o=" + receiver + ",l=" + args + ";delete Reflect.apply;n",
+               "v=" + call, "t=o=l=null;n", "v", "a(f,{x:1},[2,3])", "n"]
+
+    # An arrow captures new.target even after the saved constructor,
+    # argument list and inherited getter are gone. Distinguish all
+    # wrappers by assigning each a separate number.
+    for target, new_target, args, call, dynamic in product(
+            ("F", "b", "d", "()=>0"), ("", ",F", ",G", ",b", ",d", ",p", ",undefined", ",()=>0"),
+            lists, ("c(t,l@)", "a(c,0,[t,l@])"), (False, True)):
+        call = call.replace("@", new_target)
+        if dynamic:
+            call = "eval(" + json.dumps(call) + ")"
+        yield ["let c=Reflect.construct,a=Reflect.apply,n=0,r={};function F(x,y){n++;this.x=x;this.y=y;"
+               "this.tag=()=>new.target.id}function G(){}let b=F.bind(0,10),d=b.bind(0,11),p=G.bind(null);"
+               "F.id=1;G.id=2;b.id=3;d.id=4;p.id=5;Object.setPrototypeOf(p,{get prototype(){n++;return {v:8}}});0",
+               "let t=" + target + ",l=" + args + ";delete Reflect.construct;delete Reflect.apply;n",
+               "r=" + call + ";n", "b=d=p=t=l=c=a=null;r.x", "r.y", "r.tag?.()", "n+(r.v??0)"]
+
+
 def integrity_programs():
     # Retain a non-extensible receiver and a saved method across seven
     # entries. Include hidden data, a setter, a Symbol and a prototype.
@@ -1232,9 +1263,10 @@ def main():
              *function_apply_programs(), *function_bind_programs(), *forwarding_accessors(), *object_query_programs(),
              *prototype_read_programs(), *prototype_change_programs(), *own_descriptor_programs(),
              *bulk_descriptor_programs(mapped_checks), *definition_programs(), *bulk_definition_programs(),
-             *reflect_access_programs(), *enumeration_programs(), *object_prototype_programs(), *integrity_programs()]
-    if len(cases) != 32044 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 32,044 distinct sessions")
+             *reflect_access_programs(), *enumeration_programs(), *object_prototype_programs(), *integrity_programs(),
+             *reflect_call_programs()]
+    if len(cases) != 34092 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 34,092 distinct sessions")
     # Bound the number of VM contexts in a single reference process as
     # the matrix grows. Each sequence still runs in one shared realm.
     expected = []
