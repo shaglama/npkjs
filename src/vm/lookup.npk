@@ -12,6 +12,7 @@ use "../heap/indexed.npk".*;
 use "../heap/utf16.npk".*;
 use "../heap/allocate.npk".*;
 use "../object/ordinary.npk".*;
+use "../object/array_own.npk".*;
 use "../object/property.npk".*;
 use "../object/property_write.npk".*;
 use "../value/symbol.npk".*;
@@ -232,7 +233,7 @@ func:with_target = Target?(Heap->:h, Dispatch->:code, Chunk->:c, VmRoots->:vm, I
         drop diagnose(d, INTERNAL, at, "invalid with environment");
         pass Target.Unresolvable;
     }
-    if (key == WithKey.Constructor || (kind != IndexedKind.Array && key == WithKey.ObjectMember)) {
+    if (key == WithKey.Constructor || (kind != IndexedKind.Array && (key == WithKey.ObjectMember || key == WithKey.Callee))) {
         ValueStatus:status = raw ensure_realm(h, c, vm, builtins);
         if (status != ValueStatus.Ok) { drop property_error(h, d, at, status); pass Target.Unresolvable; }
     }
@@ -267,7 +268,12 @@ func:with_target = Target?(Heap->:h, Dispatch->:code, Chunk->:c, VmRoots->:vm, I
                         // must recheck the current descriptor after the RHS.
                         pass Target.Named(WithName{ owner: base, binding: id, value: data.value, strict: strict });
                     },
-                    (PropertyBody.Accessor(_)) {
+                    (PropertyBody.Accessor(pair)) {
+                        // Resolving the binding for delete or assignment must
+                        // not run the restricted getter before the RHS.
+                        if ((raw builtin_of(h, pair.getter)) == Builtin.ThrowTypeError) {
+                            pass Target.Named(WithName{ owner: base, binding: id, value: EMPTY_COMPLETION, strict: strict });
+                        }
                         drop diagnose(d, UNSUPPORTED, at, "unsupported with accessor");
                         pass Target.Unresolvable;
                     }
@@ -275,7 +281,7 @@ func:with_target = Target?(Heap->:h, Dispatch->:code, Chunk->:c, VmRoots->:vm, I
             }
             // A deleted built-in can expose an outer binding. Keep
             // reporting unsupported methods that were never installed.
-            if (key == WithKey.Constructor) { pass NIL; }
+            if (key == WithKey.Constructor || key == WithKey.Callee) { pass NIL; }
             if (kind != IndexedKind.Array && key == WithKey.ObjectMember) {
                 int64:n = raw unit_count(h, name.handle);
                 if (raw ascii_matches(h, name.handle, 0i64, n, "toString")
@@ -326,9 +332,7 @@ pub func:edit_with_name = ValueResult(Heap->:h, Dispatch->:code, Chunk->:c, VmRo
     Value:key = raw with_name(h, views, code, @c.plan, target.binding, at, d);
     if (d.code != OK) { pass INVALID_VALUE; }
     if (v.kind == ValueKind.Missing) {
-        Value:table = raw indexed_names(h, target.owner);
-        if (table.kind == ValueKind.Missing) { pass raw value_ok(raw boolean_value(true)); }
-        pass raw delete_own(h, views, table, key);
+        pass raw delete_indexed_name(h, views, target.owner, key);
     }
     // Recheck the entire chain on the saved receiver after the RHS.
     // Only a sloppy write may recreate a vanished name.
@@ -347,6 +351,10 @@ pub func:edit_with_name = ValueResult(Heap->:h, Dispatch->:code, Chunk->:c, VmRo
         },
         (WriteStep.Call(call)) {
             if (!(raw release_setter(h, call))) { !!! Unreachable; }
+            if ((raw builtin_of(h, call.callee)) == Builtin.ThrowTypeError) {
+                drop uncaught(d, GuestError.Type, at, "restricted arguments property");
+                pass INVALID_VALUE;
+            }
             drop diagnose(d, UNSUPPORTED, at, "unsupported with accessor");
             pass INVALID_VALUE;
         }

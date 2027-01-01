@@ -560,6 +560,26 @@ def argument_member_programs():
                "let c={...a};c[k]", "a[k]=1;read()"]
 
 
+def callee_programs():
+    # Keep the original function observable after both its activation
+    # and its original name binding have gone. Force GC before each script.
+    for signature, setup, receiver, edit, dynamic in product(
+            ("(){", "(x,x){", "(x=1){", "(x){'use strict';"),
+            ("", "a.n=0;", "delete a.length;a.length=0;", "delete a.callee;"),
+            ("a", "child"),
+            ("t.callee=2", "delete t.callee", "t.callee=t.callee===original?2:3", "t.callee=missing",
+             "delete a.callee;t.callee=40", "t.callee=(a.n=1,2)", "t.callee===original", "a[0]=2"),
+            (False, True)):
+        init = ("function f" + signature + "return arguments}let original=f,a=f(4,5);f=null;"
+                + setup + "let child={__proto__:a},t=" + receiver + ";0")
+        change = "eval(" + json.dumps(edit) + ")" if dynamic else edit
+        yield [init, "a.callee===original?1:0", "'use strict';" + change + ";0",
+               "a.callee===original?1:typeof a.callee==='number'?a.callee:0",
+               "child.callee===original?1:typeof child.callee==='number'?child.callee:0",
+               "let copy={...a};('callee' in copy?1:0)+('length' in copy?2:0)+('n' in copy?4:0)",
+               "('callee' in a?10:0)+('callee' in child?1:0)"]
+
+
 def argument_descriptor_programs():
     # The parameter changes before the definition, then again after it.
     # Observe the cell, entries and spread independently across collections.
@@ -707,9 +727,9 @@ def main():
              *array_spread_programs(), *string_iterator_programs(), *function_property_programs(),
              *function_length_programs(), *function_name_programs(), *constructor_prototype_programs(),
              *guest_construction_programs(), *new_target_programs(), *instance_programs(), *argument_member_programs(),
-             *argument_descriptor_programs()]
-    if len(cases) != 18276 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 18,276 distinct sessions")
+             *argument_descriptor_programs(), *callee_programs()]
+    if len(cases) != 18788 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 18,788 distinct sessions")
     # Bound the number of VM contexts in a single reference process as
     # the matrix grows. Each sequence still runs in one shared realm.
     expected = []

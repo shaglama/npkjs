@@ -68,7 +68,7 @@ The [rest fixtures](../tests/unit/rest.npk) reject inconsistent positions, malfo
 
 The [CLI suite](../tests/cli/rest.py) covers 4,096 actuals, sparse writes, logical assignment, invalid lengths and 1,000 cycles of arrays and closures within 4 KiB. Run `node examples/median.js` for an independent check of both medians. In a disposable copy of [`parameter_value`](../src/vm/environment.npk), change `values[slot...stop]` to `values[first...stop]`. Both builds must fail the first rest case with 3 instead of 2. The [Node.js comparison](../tests/cli/differential.py) checks 512 rest signatures and 1,000 executions, including 500 generated sequences of operations through aliases with seed 4062. A further 384 nested assignments with seed 43 exercise short circuits and receiver replacement across calls.
 
-The [arguments fixtures](../tests/unit/arguments.npk) check metadata before dispatch and collect an escaped arguments object with no other roots. A mapped single argument retains just the object and one cell. An unmapped numeric entry retains only the object. Refuse a `length` edit, retry and reclaim a cycle. Sweep work budgets 0–57 in both collection modes. Refuse each of 12 allocations in a mapped callback and each of seven in a default with a body `var arguments`. Run the same chunk again after every refusal. The core runner labels these failures `arguments fixture failed` and uses fixture-local exit codes.
+The [arguments fixtures](../tests/unit/arguments.npk) check metadata before dispatch and collect an escaped arguments object with no other roots. The mapped single-argument fixture retains the object, one cell and the called closure. Its unmapped counterpart keeps the object, the shared thrower, its two property keys and its empty name. Refuse a `length` edit, retry and reclaim a cycle. Sweep work budgets 0–57 in both collection modes. Refuse each of 12 allocations in a mapped callback and each of 15 in a default with a body `var arguments`. Run the same chunk again after every refusal. The core runner labels these failures `arguments fixture failed` and uses fixture-local exit codes.
 
 The [CLI checks](../tests/cli/arguments.py) include 512 shared cells, 4,096 repeated formals and 1,000 escaped callbacks in 4 KiB. In a disposable copy remove `!l.strict &&` from [`mapped_arguments`](../src/resolve/layout.npk). The second arguments case, run on its own, must then fail on both builds with 7 instead of 1. The [Node.js comparison](../tests/cli/differential.py) checks 1,177 cases per build, including 400 sequences of updates through escaped references with seed 4063.
 
@@ -410,7 +410,7 @@ In disposable copies repeat the [wrong receiver checks](#receiver-and-assignment
 
 Run `scripts/test.sh`. The [member cases](../tests/cli/members.py) distinguish grouped references from comma expressions, inherited data from own properties, holes from `undefined` and strict from sloppy deletion. The [diagnostic tests](../tests/cli/diagnostics.py) check that a rethrow preserves the `in` or member span. The [native fixtures](../tests/unit/presence.npk) reject malformed instruction widths and an operation that would consume a saved target. They also exercise a throwing getter and a getter that deletes itself during a compound assignment.
 
-For an escaped mapped arguments object, refuse the copy at work limits 0 and 1 and then refuse the reservation at 2. The old cell must remain reachable. Retry with exactly 2 units. After collection only the arguments object survives. Delete its length, remove the last remaining index and insert a self-reference. Verify the heap after each change.
+For an escaped mapped arguments object, refuse the copy at work limits 0 and 1 and then refuse the reservation at 2. The old cell must remain reachable. Retry with exactly 2 units. After collection the arguments object and its closure survive. Refuse deletion of `callee`, check that the closure survives, then delete it successfully and confirm only the arguments object remains. Delete its length, remove the last remaining index and insert a self-reference. Verify the heap after each change.
 
 Run `python3 -B tests/cli/session_matrix.py` with Node.js. Compare eight keys, three own states, two prototype states, both strictness modes and direct or evaluated deletion. Check 64 more sequences with mapped, strict, default-parameter and rest storage. The accessor cases also test `in`, deleting inherited and own properties and evaluating a comma expression before deletion.
 
@@ -1212,16 +1212,16 @@ The [escaped object fixture](../tests/unit/arguments.npk) refuses each reservati
 
 Run the [effect comparison](../tests/cli/differential.py) and [session matrix](../tests/cli/session_matrix.py). The 1,024 programs compare the parameter, object, child and spread copy across eight keys and eight edits. The 512 sessions put the arguments object on a constructor’s prototype chain after the function returns. Collect between scripts, then repeat direct and evaluated edits, including a throwing right side. The reference runs in batches of at most 4,096 sessions to bound the number of contexts per Node.js process.
 
-Repeat the [work and heap checks](#array-constructor-and-prototype). Both builds returned `42` at the listed costs with a collection on every request. Each produced 5,357 clean refusals below those limits.
+Repeat the [work and heap checks](#array-constructor-and-prototype). Both builds returned `42` at the listed costs with a collection on every request. With the [callee descriptor](#arguments-callee), each produced 5,528 clean refusals below those limits.
 
 | Source | Work | Peak bytes | Requests |
 | --- | ---: | ---: | ---: |
-| `function f(x){arguments.n=eval('2');arguments[0]=40;return x+arguments.n}f(1)` | 307 | 7,630 | 59 |
-| `let k=Symbol();function f(x=0){delete arguments.length;arguments[k]=x;return arguments}let a=f(40);a.length=eval('2');let b={...a};b[k]+b.length` | 1,481 | 25,900 | 162 |
-| `function f(){with(arguments){length=(arguments.a=40,2);return length+a}}f(1)` | 334 | 7,796 | 60 |
-| `function F(){}function f(x){F.prototype=arguments;arguments.n=2;x=40;let o=new F;return o[0]+o.n}f(1)` | 342 | 7,766 | 62 |
+| `function f(x){arguments.n=eval('2');arguments[0]=40;return x+arguments.n}f(1)` | 326 | 7,866 | 61 |
+| `let k=Symbol();function f(x=0){delete arguments.length;arguments[k]=x;return arguments}let a=f(40);a.length=eval('2');let b={...a};b[k]+b.length` | 1,535 | 26,222 | 168 |
+| `function f(){with(arguments){length=(arguments.a=40,2);return length+a}}f(1)` | 354 | 8,032 | 62 |
+| `function F(){}function f(x){F.prototype=arguments;arguments.n=2;x=40;let o=new F;return o[0]+o.n}f(1)` | 361 | 7,962 | 64 |
 
-Run each line with `--stats --heap-bytes 32768 -p`. Repeat with `--gc-stress`, then replace both occurrences of 10000 with 100 and repeat both modes. Each run returned `42` with no live cells after teardown. Peak guest bytes stayed constant as the call count grew. The mapped cycle used 26,844 bytes normally and 8,340 under forced collection. The strict cycle used 29,138 and 25,790 respectively.
+Run each line with `--stats --heap-bytes 32768 -p`. Repeat with `--gc-stress`, then replace both occurrences of 10000 with 100 and repeat both modes. Each run returned `42` with no live cells after teardown. Peak guest bytes stayed constant as the call count grew. The mapped cycle used 27,096 bytes normally and 8,576 under forced collection. The strict cycle used 29,438 and 25,902 respectively.
 
 ```js
 function f(x){let a=arguments;a.self=a;a.read=()=>x;a[0]=40;a.n=2;return a.read()+a.self.n}let n=0;for(let i=0;i<10000;i++)n+=f(1);n===42*10000?42:0
@@ -1235,7 +1235,7 @@ In a disposable copy of [indexed storage](../src/heap/indexed.npk), preserve `a.
 function f(x){let a=arguments;a.n=2;a[1]=9;x=40;return a.n===2?a[0]+a.n:0}f(1)
 ```
 
-Run the [unscored object probe](../tests/test262/README.md#optional-object-and-function-probe). Extend the [previous selection](#instance-checks) with all 263 files under `test/language/arguments-object/`. Both builds agreed on all observations. The new passes include one negative parse test. Keep these results separate from the required execution baseline.
+Run the [unscored object probe](../tests/test262/README.md#optional-object-and-function-probe). Extend the [previous selection](#instance-checks) with all 263 files under `test/language/arguments-object/`. Both builds agreed on all observations. The new passes include one negative parse test. The table records the initial arguments selection at [#101](https://github.com/shaglama/npkjs/pull/101). See [arguments callee](#arguments-callee) for the updated results. Keep these results separate from the required execution baseline.
 
 | Selection | Variants | Pass | Runtime mismatch | Unsupported in test | Unsupported in helper | Helper threw | Async skipped |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -1262,7 +1262,7 @@ For the failed data edit, use work allowances of zero and one before refusing th
 
 Run `python3 -B tests/cli/session_matrix.py`. The [reference](../tests/cli/session_matrix.py) uses `Object.defineProperty` and `Object.preventExtensions` in Node.js. The [Nitpick probe](../tests/unit/sessionprobe.npk) applies the same configurations internally until [05.06](steps/05-objects.md) exposes these methods. Cross simple, duplicate, default and strict signatures with twelve configurations, eight edits, strict and sloppy callers and direct or evaluated edits. Collect between scripts. Compare completion or error, captured parameter, two entries, length, spread result and accessor count. All 1,536 new sessions matched Node.js v22.22.1 on each build. The [array controls](#array-descriptors) still pass.
 
-Repeat the [arguments resource probes and unscored object probe](#arguments-properties). The four programs kept their work, peak bytes and request counts, with 5,357 clean refusals on each build. Both cycle tests retained the same peak bytes at 100 and 10,000 calls. The 1,009 unscored observations per build were byte-for-byte identical to those from [the previous change](https://github.com/shaglama/npkjs/pull/101).
+Repeat the [arguments resource probes and unscored object probe](#arguments-properties). At [the descriptor checkpoint](https://github.com/shaglama/npkjs/pull/102) the four programs kept their work, peak bytes and request counts, with 5,357 clean refusals on each build. Both cycle tests retained the same peak bytes at 100 and 10,000 calls. The 1,009 unscored observations per build were byte-for-byte identical to those from [the previous change](https://github.com/shaglama/npkjs/pull/101).
 
 Replay these five controls through JavaScript in 05.06. Each returns `42` in Node.js v22.22.1. They exercise a writable update, an implicit snapshot, an explicit final value, an incompatible definition and a getter that changes the keys during spread.
 
@@ -1273,6 +1273,50 @@ build/O2/npkjs -p 'function f(x){Object.defineProperty(arguments,0,{value:40,wri
 build/O2/npkjs -p 'function f(x){Object.defineProperty(arguments,0,{configurable:false});try{Object.defineProperty(arguments,0,{value:0,configurable:true})}catch{x+=2;return arguments[0]}}f(40)'
 build/O2/npkjs -p 'function f(x){Object.defineProperty(arguments,0,{get(){delete this.length;this.n=1;this.length=2;return 40}});let b={...arguments};return "n" in b?0:b[0]+b.length}f(1)'
 ```
+
+### Arguments callee
+
+Run `scripts/test.sh`. Before this change, `function f(){return arguments.callee===f?42:0}f()` and a caught read inside `function f(x=1){try{return arguments.callee}catch{return 42}}f()` exited 4 at property access. Both now return `42`. The [CLI tests](../tests/cli/arguments.py) exercise recursion, rebinding, constructors, defaults, inherited access and deletion. [Object environments](../tests/cli/with_scope.py) distinguish reading, assigning and deleting the restricted binding.
+
+The [native checks](../tests/unit/argument_descriptors.npk) test the initial descriptors and their order after recreating `length` and attaching a table to a non-extensible object. An indexed getter deletes and recreates `callee` during object spread. The copy must see its new value and skip the unrelated new key. Verify that strict and non-simple calls share the same locked accessor endpoints across collection and migration. Check the thrower's own attributes and refusal of an incompatible setter. The [mapped callback](../tests/unit/arguments.npk) still uses 56 work units and 12 requests. On a fresh heap, the default-parameter fixture now uses 41 units and 15 requests, up from 23 and seven. The first unmapped arguments object creates the thrower. Later calls reuse it.
+
+Run the [session comparison](../tests/cli/session_matrix.py) and [effect comparison](../tests/cli/differential.py). The 512 sessions compare a retained function, an escaped arguments object, a child and a spread copy across seven scripts. The 640 effect programs compare reads, strict writes, deletes, inherited values, exceptions and updates during right-hand evaluation. A further 512 programs resolve `callee` inside `with` and direct eval, including receiver selection for a method call.
+
+The [unmapped arguments algorithm](https://262.ecma-international.org/17.0/#sec-createunmappedargumentsobject) supplies [`%ThrowTypeError%`](https://262.ecma-international.org/17.0/#sec-%throwtypeerror%) as setter. Calling it throws even in sloppy code. Node.js v22.22.1 suppresses this exception in the following cases. Compare them independently. Both npkjs builds must return `42`. The reference returned `0`, `41` and `undefined` respectively.
+
+```js
+function f(x=0){return arguments}let a=f();try{a.callee=0}catch{42}
+
+function f(){'use strict';return arguments}let a=f(),o={__proto__:a},n=0;try{o.callee}catch{n+=40}try{o.callee=(n++,7)}catch{n++}n
+
+function f(x=1){let i=0;with(arguments){try{callee=(i=40)}catch{return i+2}}}f()
+```
+
+In a disposable copy replace `setter: fn` with `setter: UNDEFINED` in [`initial_callee`](../src/heap/indexed.npk). The first control returned `0` on both altered builds with forced collection. The clean binaries returned `42`.
+
+Repeat the [work and heap checks](#array-constructor-and-prototype). Each build returned `42` at these limits under forced collection and produced 2,981 clean refusals below them.
+
+| Source | Work | Peak bytes | Requests |
+| --- | ---: | ---: | ---: |
+| `function f(x){return arguments.callee===f?x:0}f(42)` | 264 | 7,302 | 51 |
+| First restricted setter control above | 294 | 7,550 | 59 |
+| `function f(){let a=arguments;delete a.length;a.length=2;a.callee=40;return a.callee+a.length}f()` | 326 | 7,422 | 56 |
+| Third restricted setter control above | 335 | 7,570 | 61 |
+
+Run each program separately with `--stats --heap-bytes 32768 -p` and repeat with `--gc-stress`. Replace `10000` throughout with `100` and repeat. All runs returned `42` and reclaimed every cell. At 100 and 10,000 iterations the cycle through the closure peaked at 23,198 bytes normally and 7,550 with forced collection. The repeated setter exceptions peaked at 25,365 and 25,429 bytes respectively in normal mode and 7,678 bytes at both sizes under forced collection.
+
+```js
+function make(x){let a;function f(){if(arguments.length)return a.callee===f?x:0;return arguments}a=f();return a}let n=0;for(let i=0;i<10000;i++)n+=make(42).callee(1);n===42*10000?42:0
+
+function f(x=1){return arguments}let n=0;for(let i=0;i<10000;i++){let a=f();try{a.callee=i}catch{n++}}n===10000?42:0
+```
+
+Repeat the [unscored object probe](../tests/test262/README.md#optional-object-and-function-probe) and compare by path and variant with [#102](https://github.com/shaglama/npkjs/pull/102). In both builds the sloppy variants of `10.6-12-1.js`, `S10.6_A3_T3.js`, `S10.6_A3_T4.js` and `S10.6_A4.js` moved from unsupported at runtime to passing. The other 1,005 verdicts stayed the same. The scored baselines are unchanged.
+
+| Selection | Variants | Pass | Runtime mismatch | Unsupported in test | Unsupported in helper | Helper threw | Async skipped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Arguments objects | 460 | 64 | 43 | 204 | 29 | 0 | 120 |
+| Full object probe | 1,009 | 229 | 243 | 256 | 157 | 2 | 122 |
 
 ## Values and heap checkpoint
 

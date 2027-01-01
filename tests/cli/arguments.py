@@ -8,6 +8,27 @@ def check_arguments(check, fail):
          "cannot access binding before initialization", 1, "ReferenceError")
 
     for source, expected in (
+        # The callee is the actual function, independent of supplied arguments and bindings.
+        ("function f(){return arguments.callee===f?42:0}f()", "42"),
+        ("function f(x){let a=arguments;f=0;return a}let original=f;original()['callee']===original", "true"),
+        ("let f=function g(n){return n?arguments.callee(n-1)+1:0};f(42)", "42"),
+        ("function F(){this.fn=arguments.callee}new F().fn===F", "true"),
+        ("function f(){return ()=>arguments.callee}let read=f();read()===f", "true"),
+        ("function f(){return eval('arguments.callee')}f()===f", "true"),
+        ("function f(){return arguments}let a=f(),o={__proto__:a};o.callee===f&&'callee' in o", "true"),
+        ("function f(){return arguments}let a=f(),o={__proto__:a};o.callee=42;a.callee===f?o.callee:0", "42"),
+        ("function f(x){arguments.callee=2;arguments[0]=40;return 'callee' in {...arguments}?0:x+arguments.callee}f(1)", "42"),
+        ("function f(){let a=arguments;a.x=1;delete a.callee;a.callee=42;return {...a}.callee}f()", "42"),
+        ("function f(){return arguments}let a=f();delete a.callee;let b=f();'callee' in a||b.callee!==f?0:42", "42"),
+        ("function f(){let a=arguments;delete a.callee;Object.prototype.callee=42;return a.callee}f()", "42"),
+        ("function f(){'use strict';return arguments}let a=f();'callee' in a&&!(delete a.callee)&&!('callee' in {...a})", "true"),
+        ("function f(x=0){return arguments}let a=f();try{a.callee=0}catch{42}", "42"),
+        ("function f(...v){try{return arguments.callee}catch{return 42}}f(1)", "42"),
+        ("function f(x=arguments.callee){}try{f()}catch{42}", "42"),
+        ("function f(){'use strict';return arguments}let a=f(),o={__proto__:a},n=0;"
+         "try{o.callee}catch{n+=40}try{o.callee=(n++,7)}catch{n++}n", "42"),
+        ("function f(){'use strict';return arguments}let a=f();try{delete a.callee;0}catch{1}", "0"),
+        ("'use strict';function f(){return arguments}try{delete f().callee}catch{42}", "42"),
         # Attaching a name moves length into the ordered table and keeps
         # the existing mapping, including for an escaped arguments object.
         ("function f(x){arguments.x=2;arguments[0]=40;return x+arguments.x}f(1)", "42"),
@@ -140,8 +161,7 @@ def check_arguments(check, fail):
     for op in ("=3", "++", " += 2"):
         fail("function f(){'use strict';arguments" + op + "}", 27, "restricted target in strict mode")
     fail("function f(x){return arguments[0]()}f(2)", 34, "value is not callable", 1, "TypeError")
-    fail("function f(){return arguments.callee}f()", 30, "unsupported property key", 4, "Unsupported")
-    fail("function f(){return arguments['callee']}f()", 30, "unsupported property key", 4, "Unsupported")
+    fail("function f(x=1){return arguments.callee}f()", 33, "restricted arguments property", 1, "TypeError")
 
     # A callback closes over a parameter and survives in a new entry of
     # its arguments object. The indexed read follows the callback's write.

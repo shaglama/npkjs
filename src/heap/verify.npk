@@ -220,6 +220,16 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
                 if (!(raw check_indexed_names(h, a.names, args))) { pass false; }
                 if (a.items.count > 0i64 && a.items[0i64].ordinal == 0u32) { pass false; }
             }
+            if (raw absent_handle(a.callee)) {
+                if (a.late_length || (a.kind == IndexedKind.Arguments && raw absent_handle(a.names))) { pass false; }
+            } else {
+                if (!args || !(raw absent_handle(a.names)) || (a.late_length
+                    && (a.items.count == 0i64 || a.items[0i64].ordinal != 0u32))) { pass false; }
+                Value:fn = (raw reference_value(ValueKind.Object, a.callee)) ?? MISSING;
+                if (a.kind == IndexedKind.MappedArguments) {
+                    if ((raw closure_of(h, fn)) == NIL) { pass false; }
+                } else if ((raw builtin_of(h, fn)) != Builtin.ThrowTypeError) { pass false; }
+            }
             // Only arrays have a virtual length with a separate lock.
             if (args && a.fixed_length) { pass false; }
             bool:custom = false;

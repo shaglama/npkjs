@@ -51,8 +51,8 @@ func:reclaimed = bool(Heap->:h) never fails {
         && raw verify_heap(h) && raw collect_heap(h, NO_ROOTS) && h.live == 0i64 && h.aux_bytes == 0i64;
 };
 
-// Once the activation is gone the mapped object retains just its cell.
-// Unmapped objects retain the supplied values without a context or cell.
+// The mapped object retains its cell and the called closure. The
+// unmapped one keeps the thrower, its two keys and the empty name.
 func:check_escaped = int32(bool:mapped, int64:refusal, int64->:requests) never fails {
     string:s = is (mapped) : "function f(x){return arguments}f(3)" : "function f(x=4){return arguments}f(3)";
     Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
@@ -65,7 +65,7 @@ func:check_escaped = int32(bool:mapped, int64:refusal, int64->:requests) never f
     Value[1]:keep = [a];
     RootViews:views = RootViews{ constants: NIL, operands: keep[0i64...1i64], realms: NIL };
     if (!(raw collect_heap(@h, views)) || !(raw verify_heap(@h))
-        || h.live != (is (mapped) : 2i64 : 1i64)) { pass 7i32; }
+        || h.live != (is (mapped) : 3i64 : 5i64)) { pass 7i32; }
     int64:i = raw slot_index(@h, a.handle, ValueKind.Object);
     Value:v = raw field_at(h.cells[i].fields, 1i64);
     if (v.kind != (is (mapped) : ValueKind.Captured : ValueKind.Number)
@@ -119,8 +119,8 @@ func:exercise_arguments = int32(bool:mapped, bool:stress, int64:budget, int64:re
         : "function make(x){let a=arguments;a[2]=function(){return ++x};return a}"
           + "let a=make(1);a[0]=7;a[2]()*10+a[0]"
         : "function f(a=arguments){var arguments;return a===arguments}f()";
-    int64:cost = is (mapped) : 56i64 : 23i64;
-    int64:allocations = is (mapped) : 12i64 : 7i64;
+    int64:cost = is (mapped) : 56i64 : 41i64;
+    int64:allocations = is (mapped) : 12i64 : 15i64;
     Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
     h.alloc.stress = stress;
     Chunk:c = raw compile(@h, s);
@@ -162,7 +162,7 @@ pub func:check_arguments = int32() never fails {
                 status = raw exercise_arguments(mapped, mode != 0i64, j, 0i64);
                 if (status != 0i32) { pass status; }
             }
-            int64:attempts = is (mapped) : 12i64 : 7i64;
+            int64:attempts = is (mapped) : 12i64 : 15i64;
             for (int64:j in 1i64...(attempts + 1i64)) {
                 status = raw exercise_arguments(mapped, mode != 0i64, 56i64, j);
                 if (status != 0i32) { pass status; }

@@ -6,6 +6,7 @@ import random
 import struct
 import subprocess
 from fractions import Fraction
+from itertools import product
 from pathlib import Path
 
 RNG = random.Random(691)
@@ -1094,6 +1095,25 @@ for params, directive in (("x", ""), ("x", "'use strict';"), ("x=0", ""), ("x,x"
                     + "console.log(a[k]);console.log(b[k]);console.log('length' in b);read()")
 compare_effects("arguments properties", argument_members)
 
+# Strict writes agree with the reference. Check the sloppy restricted
+# setter against the specification separately below.
+callee_cases = []
+for signature, before, target, expr, dynamic in product(
+        ("(){", "(x,x){", "(x=1){", "(...x){", "(x){'use strict';"),
+        ("", "a.n=2;", "delete a.callee;", "delete a.length;a.length=2;"),
+        ("a", "child"),
+        ("t.callee", "delete t.callee", "t.callee=(++n,2)", "t.callee=(n++,missing)",
+         "t.callee===f", "'callee' in t", "delete t.callee;t.callee=1", "t.callee===f && (t.callee=++n)"),
+        (False, True)):
+    code = "eval(" + json.dumps(expr) + ")" if dynamic else expr
+    callee_cases.append("function f" + signature + "return arguments}let a=f(4,5),n=0;"
+                        + "let child={__proto__:a},t=" + target + ";Object.prototype.callee=3;"
+                        + before + "function run(){'use strict';" + code + "}"
+                        + "try{run()}finally{console.log(n);console.log('callee' in {__proto__:null,...a});"
+                        + "console.log('callee' in {__proto__:null,...child});"
+                        + "try{console.log(a.callee===f);console.log(t.callee===f)}catch{console.log(9)}}n")
+compare_effects("arguments callee", callee_cases)
+
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
     for expr in ("x++", "--x", "++(x)", "(x)--", "x+=x++", "x*=(x=3)", "x+=(x=5n)", "x=(x++,x)"):
@@ -1633,8 +1653,13 @@ compare_effects("finally", finalizers)
 # binding, global declaration preflight, a default parameter conflict,
 # compound key reuse, two ArraySetLength cases with ToUint32(-1),
 # three with assignments whose RHS deletes the chosen property and
-# the length getter of an exhausted array-like iterator.
+# the length getter of an exhausted array-like iterator. It also
+# suppresses restricted arguments setter exceptions in sloppy code.
 for source, expected, observed in (
+    ("function f(x=0){return arguments}let a=f();try{a.callee=0}catch{42}", "42", "0"),
+    ("function f(){'use strict';return arguments}let a=f(),o={__proto__:a},n=0;"
+     "try{o.callee}catch{n+=40}try{o.callee=(n++,7)}catch{n++}n", "42", "41"),
+    ("function f(x=1){let i=0;with(arguments){try{callee=(i=40)}catch{return i+2}}}f()", "42", "undefined"),
     ("let n=0,i={get length(){n++;return 0},v:[].values}.v();i.next();i.next();n", "1", "2"),
     ("let a=[],x=8;a.x=40;with(a){x+=(delete a.x,2)}x===8?a.x:0", "42", "0"),
     ("let a=[],x=7;a.x=40;with(a){try{(function(){'use strict';x+=(delete a.x,2)})();0}"
@@ -1725,6 +1750,22 @@ for key in ("x", "map", "at", "values", "y", "callee", "λ", "score"):
                     array_names.append(f"let {key}=8,a=[40];a.{key}={init};with(a){{{block}}}"
                                        f"console.log({key});console.log('{key}' in a);let copy={{...a}};copy.{key}")
 compare_effects("array with", array_names)
+
+# Resolve the name before choosing read, call, delete or assignment.
+# For indirect observation of a write, also check the RHS effect.
+callee_names = []
+for signature, setup, expr, dynamic, parent in product(
+        ("(){", "(x,x){", "(x=0){", "(...r){"),
+        ("", "delete a.callee;", "a.own=2;", "delete a.length;a.length=1;"),
+        ("typeof callee", "callee===f", "delete callee", "callee===a.callee",
+         "typeof callee==='function'?callee(7)===a:0", "delete callee;typeof callee",
+         "callee===f?42:0", "(function(){'use strict';return callee=(a.n=2,40)})()"),
+        (False, True), ("", "Object.prototype.callee=2;")):
+    code = "eval(" + json.dumps(expr) + ")" if dynamic else expr
+    callee_names.append("function f" + signature + "if(arguments[0]===7)return this;return arguments}"
+                        + "let callee=0,a=f(2,3);" + parent + setup
+                        + "with(a){try{" + code + "}finally{console.log(a.n)}}")
+compare_effects("arguments with callee", callee_names)
 
 # Preserve the loaded callable while evaluating later arguments, even if
 # they replace the writable binding. Compare object results by identity.

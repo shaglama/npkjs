@@ -1153,6 +1153,10 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     value = r.value;
                 },
                 (Target.Named(property)) {
+                    if (property.value.kind == ValueKind.Empty) {
+                        drop uncaught(d, GuestError.Type, ins.lo, "restricted arguments property");
+                        continue;
+                    }
                     receiver = property.owner;
                     value = property.value;
                 },
@@ -1716,6 +1720,9 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     if (d.code != OK) { pass EMPTY_COMPLETION; }
                     drop publish_result(@vm, frame, UNDEFINED);
                     continue;
+                } else if (native == Builtin.ThrowTypeError) {
+                    drop uncaught(d, GuestError.Type, ins.lo, "restricted arguments property");
+                    continue;
                 } else if (native == Builtin.FunctionPrototype) {
                     drop publish_result(@vm, frame, UNDEFINED);
                     continue;
@@ -1867,7 +1874,16 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     split = dest.plan.scopes[vars].kind == RecordKind.Variables;
                     if (!split) { status = raw instantiate(h, views, @dest.plan, vars, ins.operand); }
                     if (status == ValueStatus.Ok) {
-                        status = raw install_arguments(h, views, @dest.plan, records, ins.operand);
+                        int64:layout = h.records[records].layout;
+                        Value:member = callee;
+                        if (dest.plan.scopes[layout].arguments >= 0i64 && !(raw mapped_arguments(@dest.plan, layout))) {
+                            ValueResult:thrower = raw argument_thrower(h, views, builtins);
+                            status = thrower.status;
+                            member = thrower.value;
+                        }
+                        if (status == ValueStatus.Ok) {
+                            status = raw install_arguments(h, views, @dest.plan, records, ins.operand, member);
+                        }
                     }
                 }
             }

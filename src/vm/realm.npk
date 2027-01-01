@@ -88,6 +88,31 @@ func:install_function = ValueStatus(Heap->:h, RootViews:views, Value:fn, Value:p
     pass raw define(h, views, fn, "name", v, false, false, true);
 };
 
+// %ThrowTypeError% has an empty name and locked metadata. Its
+// Function.prototype link is implicit until the realm is initialized.
+// Publish the identity once, only after both properties are complete.
+pub func:argument_thrower = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b) never fails {
+    if (b.throw_type_error.kind == ValueKind.Object) { pass raw value_ok(b.throw_type_error); }
+    RootScope:scope = raw begin_roots(h);
+    bool:published = false;
+    defer { if (!published && !(raw end_roots(h, scope))) { !!! Unreachable; } }
+    Value:fn = UNDEFINED;
+    ValueStatus:s = raw protect(h, views, raw allocate_builtin(h, views, Builtin.ThrowTypeError), @fn);
+    if (s == ValueStatus.Ok) { s = raw define(h, views, fn, "length", raw number_value(0.0f64), false, false, false); }
+    if (s == ValueStatus.Ok) {
+        HeapHandle?:ref = raw intern_utf8(h, views, "");
+        if (ref == NIL) { pass raw allocation_refusal(h); }
+        Value:empty = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
+        s = raw define(h, views, fn, "name", empty, false, false, false);
+    }
+    if (s == ValueStatus.Ok) { s = raw required(raw prevent_extensions(h, views, fn)); }
+    if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: UNDEFINED }; }
+    if (!(raw commit_roots(h, scope))) { !!! Unreachable; }
+    published = true;
+    b.throw_type_error = fn;
+    pass raw value_ok(fn);
+};
+
 func:pair = ValueStatus(Heap->:h, RootViews:views, Value:ctor, Value:proto) never fails {
     ValueStatus:s = raw define(h, views, ctor, "prototype", proto, false, false, false);
     if (s != ValueStatus.Ok) { pass s; }
@@ -378,13 +403,12 @@ func:pending_array_member = bool(Heap->:h, Value:key) never fails {
 #[derive(Copy)]
 pub enum:PendingMember = { None; Array; Method; Restricted; };
 
-// These initial own properties have special descriptors. Keep them
-// explicit until both creation modes can supply the real intrinsics.
+// The own iterator is still pending for both arguments modes.
 pub func:pending_arguments_member = bool(Heap->:h, Value:key) never fails {
     if (key.kind == ValueKind.Symbol) {
         pass key.handle.slot.index == h.known[(WellKnown.Iterator =>! int32) => int64].slot.index;
     }
-    pass raw ascii_matches(h, key.handle, 0i64, raw unit_count(h, key.handle), "callee");
+    pass false;
 };
 
 pub func:function_member = PendingMember(Heap->:h, Value:key) never fails {

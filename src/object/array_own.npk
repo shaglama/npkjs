@@ -16,7 +16,7 @@ pub func:indexed_own_count = int64(Heap->:h, Value:owner) never fails {
     IndexedKind:kind = raw indexed_kind(h, owner);
     if (kind == IndexedKind.None) { pass -1i64; }
     int64:n = raw element_count(h, owner);
-    if (kind == IndexedKind.Array) { n += 1i64; }
+    if (kind == IndexedKind.Array || (raw initial_callee(h, owner)) != NIL) { n += 1i64; }
     Value:table = raw indexed_names(h, owner);
     if (table.kind == ValueKind.Object) { n += raw own_count(h, table); }
     pass n;
@@ -29,6 +29,7 @@ pub func:indexed_own_key = ValueResult(Heap->:h, RootViews:views, Value:owner, i
     if (count < 0i64) { pass INVALID_VALUE; }
     if (at < 0i64 || at >= count) { pass raw value_ok(MISSING); }
     int64:n = raw element_count(h, owner);
+    if ((raw initial_callee(h, owner)) != NIL) { n += 1i64; }
     if (at >= n) {
         if ((raw indexed_kind(h, owner)) == IndexedKind.Array) {
             if (at == n) { pass raw length_key(h, views); }
@@ -37,9 +38,10 @@ pub func:indexed_own_key = ValueResult(Heap->:h, RootViews:views, Value:owner, i
         pass raw own_key(h, views, raw indexed_names(h, owner), at - n);
     }
     int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
-    int64:index = raw element_index(raw enumerated_element(h.cells[i].fields, at));
+    int64:index = raw initial_key(h.cells[i].fields, at);
     if (index == LENGTH_KEY) { pass raw length_key(h, views); }
-    HeapHandle?:ref = raw intern_utf8(h, views, int_to_string(index));
+    string:name = is (index == CALLEE_KEY) : "callee" : int_to_string(index);
+    HeapHandle?:ref = raw intern_utf8(h, views, name);
     if (ref == NIL) { pass raw allocation_refusal(h); }
     pass raw value_ok((raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable);
 };
@@ -47,6 +49,16 @@ pub func:indexed_own_key = ValueResult(Heap->:h, RootViews:views, Value:owner, i
 pub func:indexed_get_own = Definition(Heap->:h, Value:owner, Value:key) never fails {
     OwnResult:r = raw indexed_entry(h, owner, key);
     pass Definition{ status: r.status, property: r.property };
+};
+
+// Until a name table is attached, callee is an inline own descriptor.
+pub func:delete_indexed_name = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:key) never fails {
+    Value:table = raw indexed_names(h, owner);
+    if (table.kind == ValueKind.Object) { pass raw delete_own(h, views, table, key); }
+    if ((raw callee_name(h, key)) && (raw initial_callee(h, owner)) != NIL) {
+        pass raw delete_initial_callee(h, views, owner);
+    }
+    pass raw value_ok(raw boolean_value(true));
 };
 
 // An existing named table and its sparse owner have distinct storage.
@@ -62,7 +74,13 @@ func:apply_indexed = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:p
         pass raw indexed_define(h, views, owner, index ??! Unreachable, d);
     }
     Value:table = raw indexed_names(h, owner);
-    if (!(raw indexed_state(h, owner)).extensible) {
+    bool:initial = table.kind == ValueKind.Missing && raw callee_name(h, key) && (raw initial_callee(h, owner)) != NIL;
+    if (initial && kind == IndexedKind.Arguments) {
+        if (assignment) { pass raw value_ok(raw boolean_value(false)); }
+        Definition:check = raw validate_descriptor(h, raw initial_callee(h, owner), false, d);
+        pass ValueResult{ status: check.status, value: raw boolean_value(check.property != NIL) };
+    }
+    if (!initial && !(raw indexed_state(h, owner)).extensible) {
         if (table.kind == ValueKind.Missing) { pass raw value_ok(raw boolean_value(false)); }
         OwnResult:entry = raw get_own(h, views, table, key);
         if (entry.status != ValueStatus.Ok) { pass ValueResult{ status: entry.status, value: EMPTY_COMPLETION }; }
@@ -84,19 +102,26 @@ func:apply_indexed = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:p
     if (r.status != ValueStatus.Ok) { pass r; }
     table = r.value;
     if (kind != IndexedKind.Array) {
-        Property?:length = raw indexed_property(h, owner, LENGTH_KEY);
-        if (length != NIL) {
-            // Keep the unpublished table alive while interning length.
-            // The old sparse entry roots its value until attach_names.
+        // Migrate just the initial strings, in creation order. The
+        // original object retains every descriptor until publication.
+        int64:first = raw element_count(h, owner);
+        if ((raw indexed_has(h, owner, LENGTH_KEY)).value.boolean) { first -= 1i64; }
+        int64:stop = raw indexed_own_count(h, owner);
+        if (first < stop) {
             Value[1]:hold = [table];
             if (!(raw root_values(h, views, hold[0i64...1i64]))) { pass raw allocation_refusal(h); }
-            r = raw length_key(h, views);
+        }
+        for (int64:j in first...stop) {
+            r = raw indexed_own_key(h, views, owner, j);
             if (r.status != ValueStatus.Ok) { pass r; }
-            r = raw define_own(h, views, table, r.value, raw describe_property(length ??! Unreachable));
+            Definition:entry = raw indexed_get_own(h, owner, r.value);
+            if (entry.property == NIL) { pass INVALID_VALUE; }
+            r = raw define_own(h, views, table, r.value, raw describe_property(entry.property ??! Unreachable));
             if (r.status != ValueStatus.Ok || !r.value.boolean) { pass r; }
         }
     }
-    r = raw define_own(h, views, table, key, d);
+    if (assignment && initial) { r = raw write_own_data(h, views, table, key, d.value); }
+    else { r = raw define_own(h, views, table, key, d); }
     if (r.status != ValueStatus.Ok || !r.value.boolean) { pass r; }
     ValueStatus:status = raw attach_names(h, views, owner, table);
     if (status != ValueStatus.Ok) { pass ValueResult{ status: status, value: EMPTY_COMPLETION }; }
