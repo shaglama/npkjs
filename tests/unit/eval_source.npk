@@ -534,6 +534,23 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     status = raw sweep(shard, "let o={},k=Symbol();o.__defineSetter__(k,function(v){this.n=eval('v.n')});"
         + "o[k]={n:42};o.n");
     if (status != 0i32) { pass status; }
+    // Retain both entry fields across conversion. Interleaved group
+    // builders must survive nested compilation and close on refusal.
+    // Stress collections also reclaim temporary iterator keys.
+    status = raw sweep_requests(shard, "let k={toString(){return eval(\"'x'\")}};"
+        + "Object.fromEntries([[k,{n:42}]]).x.n", 2i64);
+    if (status != 0i32) { pass status; }
+    // Compile once, with both builders live, so a code refusal must
+    // leave the original program size unchanged.
+    status = raw sweep_requests(shard, "let o=Object.groupBy([40,0,2],(x,i)=>i===2?eval('0'):i);"
+        + "o[0][0]+o[0][1]", 6i64);
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let n=0,i={[Symbol.iterator](){return this},next(){return {value:0}},"
+        + "return(){n=eval('2');throw 0}};try{Object.groupBy(i,()=>{throw {x:40}})}catch(e){e.x+n}");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let n=0,i={[Symbol.iterator](){return this},next(){return {value:0}},"
+        + "get return(){n=eval('42');throw 0}};try{Object.fromEntries(i)}catch{n}");
+    if (status != 0i32) { pass status; }
     // Reflect can enter a getter during list creation or after every
     // argument has run. Keep the effective new target rooted throughout.
     status = raw sweep(shard, "let l={get length(){return {valueOf(){return 1}}},get 0(){return eval('2')}};"

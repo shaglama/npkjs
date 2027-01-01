@@ -140,7 +140,7 @@ func:install_method = ValueStatus(Heap->:h, RootViews:views, Value:owner, Value:
         || kind == Builtin.ObjectIsSealed || kind == Builtin.ObjectIsFrozen
         || kind == Builtin.ObjectGetOwnPropertyDescriptors || kind == Builtin.ReflectOwnKeys
         || kind == Builtin.ObjectGetOwnPropertyNames || kind == Builtin.ObjectGetOwnPropertySymbols
-        || kind == Builtin.ObjectKeys || kind == Builtin.ObjectValues || kind == Builtin.ObjectEntries
+        || kind == Builtin.ObjectFromEntries || kind == Builtin.ObjectKeys || kind == Builtin.ObjectValues || kind == Builtin.ObjectEntries
         || kind == Builtin.ArrayIsArray || kind == Builtin.NumberToString
         || kind == Builtin.SymbolFor || kind == Builtin.SymbolKeyFor || kind == Builtin.HasOwnProperty
         || kind == Builtin.PropertyIsEnumerable || kind == Builtin.IsPrototypeOf;
@@ -151,6 +151,7 @@ func:install_method = ValueStatus(Heap->:h, RootViews:views, Value:owner, Value:
         || kind == Builtin.ObjectGetOwnPropertyDescriptor || kind == Builtin.ReflectGetOwnPropertyDescriptor
         || kind == Builtin.ObjectSetPrototypeOf || kind == Builtin.ReflectSetPrototypeOf
         || kind == Builtin.ReflectGet || kind == Builtin.ReflectHas || kind == Builtin.ReflectDeleteProperty
+        || kind == Builtin.ObjectGroupBy
         || kind == Builtin.ObjectDefineProperties || kind == Builtin.ObjectCreate || kind == Builtin.ObjectAssign) { length = 2.0f64; }
     if (kind == Builtin.ObjectDefineProperty || kind == Builtin.ReflectDefineProperty
         || kind == Builtin.ReflectSet || kind == Builtin.ReflectApply) { length = 3.0f64; }
@@ -492,7 +493,7 @@ pub func:ensure_function_method = ValueStatus(Heap->:h, RootViews:views, Intrins
 // creation order. Builtin.None means this entry needs no lazy method.
 // The index selects a bit in both object_methods and removed_initial_keys.
 pub struct:InitialName = { string:name; Builtin:method; };
-pub fixed InitialName[59]:INITIAL_NAMES = [
+pub fixed InitialName[61]:INITIAL_NAMES = [
     InitialName{ name: "length", method: Builtin.None },
     InitialName{ name: "name", method: Builtin.None },
     InitialName{ name: "prototype", method: Builtin.None },
@@ -516,7 +517,9 @@ pub fixed InitialName[59]:INITIAL_NAMES = [
     InitialName{ name: "isSealed", method: Builtin.ObjectIsSealed },
     InitialName{ name: "keys", method: Builtin.ObjectKeys },
     InitialName{ name: "entries", method: Builtin.ObjectEntries },
+    InitialName{ name: "fromEntries", method: Builtin.ObjectFromEntries },
     InitialName{ name: "values", method: Builtin.ObjectValues },
+    InitialName{ name: "groupBy", method: Builtin.ObjectGroupBy },
 
     InitialName{ name: "constructor", method: Builtin.None },
     InitialName{ name: "__defineGetter__", method: Builtin.DefineGetter },
@@ -566,11 +569,11 @@ pub struct:InitialRange = { int64:first; int64:stop; };
 
 pub func:initial_range = InitialRange(Intrinsics->:b, Value:owner) never fails {
     uint32:id = owner.handle.slot.index;
-    if (id == b.object_constructor.handle.slot.index) { pass InitialRange{ first: 0i64, stop: 24i64 }; }
-    if (id == b.object_prototype.handle.slot.index) { pass InitialRange{ first: 24i64, stop: 36i64 }; }
-    if (id == b.reflect.handle.slot.index) { pass InitialRange{ first: 36i64, stop: 49i64 }; }
-    if (id == b.global_object.handle.slot.index) { pass InitialRange{ first: 49i64, stop: 50i64 }; }
-    if (id == b.function_prototype.handle.slot.index) { pass InitialRange{ first: 50i64, stop: 59i64 }; }
+    if (id == b.object_constructor.handle.slot.index) { pass InitialRange{ first: 0i64, stop: 26i64 }; }
+    if (id == b.object_prototype.handle.slot.index) { pass InitialRange{ first: 26i64, stop: 38i64 }; }
+    if (id == b.reflect.handle.slot.index) { pass InitialRange{ first: 38i64, stop: 51i64 }; }
+    if (id == b.global_object.handle.slot.index) { pass InitialRange{ first: 51i64, stop: 52i64 }; }
+    if (id == b.function_prototype.handle.slot.index) { pass InitialRange{ first: 52i64, stop: 61i64 }; }
     pass InitialRange{ first: 0i64, stop: 0i64 };
 };
 

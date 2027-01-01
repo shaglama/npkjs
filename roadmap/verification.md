@@ -2099,6 +2099,58 @@ Compare the [unscored object probe](../tests/test262/README.md#optional-object-a
 
 All 16 runtime mismatches in the two new directories throw `ReferenceError`. To locate each failing identifier, concatenate the listed helpers and the test into a disposable script, then run both CLIs with `--gc-stress --diagnostic-json`. Seven files stop at `assert.throws(TypeError, …)`. The other file, `Reflect/apply/arguments-list-is-not-array-like-but-still-valid.js`, stops at `new Number()`. Recheck after the error and wrapper globals arrive. Keep the original per-script probe for reporting results.
 
+### Object.fromEntries and Object.groupBy
+
+Run `scripts/test.sh`. The first 34 [CLI programs](../tests/cli/object_iterables.py) reproduce [the handoff at #119](https://github.com/shaglama/npkjs/blob/cb480e4a19bf135f92335bdc8d022ba394d52277/roadmap/STATUS.md#next-for-0506). All 89 positive cases return `42` with `--stats -p` and `--gc-stress --stats -p`. Check the 20 additional failures for argument checks, iterator protocol violations, non-constructible methods, diagnostic frames, work and depth limits. The 256th callback can throw a catchable value. One more call reaches the host limit. An infinite source hits the work bound without invoking its `return` method.
+
+Use a fresh Script context for each Node.js comparison. Node.js v22.22.1 returns `0` for handoff lines 13–15. It observes `return` after a failure in `next`, `done` or `value`. [AddEntriesFromIterable](https://262.ecma-international.org/17.0/#sec-add-entries-from-iterable) propagates these [IteratorStepValue](https://262.ecma-international.org/17.0/#sec-iteratorstepvalue) failures directly. Test the three results independently. Contrast a malformed entry, a failed entry read or a [grouping callback](https://262.ecma-international.org/17.0/#sec-groupby) throw, which requires [IteratorClose](https://262.ecma-international.org/17.0/#sec-iteratorclose).
+
+The [realm tests](../tests/unit/realms.npk) check both function descriptors and the safe integer boundary without iterating 2⁵³ times. Keep a Symbol-keyed array reachable through a result after deleting the methods and dropping the input. The [source sweeps](../tests/unit/eval_source.npk) cover eval during key conversion, a callback with two open builders, a throwing cleanup method and a throwing `return` getter. Refuse each guest allocation, work allowance and final code byte. Require no open builders at exit and retry on the same heap when the resource can be restored.
+
+Repeat the [shard audit](#reflect-calls-and-construction) on these 87 sources. Both builds produced 142,225 distinct records in each inventory. Each collection mode covered 62,539 work limits and 261 code limits. Ordinary execution checked 8,301 allocation indices and forced collection checked 8,324.
+
+Use `--gc-stress --stats -p` on the following handoff lines. Require `42`, collection at every request and identical counters at the exact pair of bounds and again with both raised by one. With the heap bound fixed, try every smaller work allowance. With the work bound fixed, try all multiples of 17 below the heap bound and the last byte below it. Both builds refused 17,519 work limits and 16,276 heap limits with `LimitError`, no output and zero live bytes after collection.
+
+| Handoff line | Work | Peak bytes | Requests |
+| ---: | ---: | ---: | ---: |
+| 2 | 1,954 | 28,976 | 229 |
+| 4 | 959 | 15,592 | 133 |
+| 7 | 1,984 | 29,024 | 224 |
+| 9 | 1,585 | 25,822 | 169 |
+| 10 | 1,627 | 25,982 | 176 |
+| 12 | 1,652 | 26,090 | 178 |
+| 14 | 1,565 | 25,820 | 167 |
+| 16 | 926 | 15,376 | 134 |
+| 20 | 918 | 15,430 | 141 |
+| 25 | 906 | 15,206 | 138 |
+| 27 | 1,644 | 26,034 | 181 |
+| 29 | 1,799 | 27,032 | 196 |
+
+Run each loop with `--heap-bytes 32768 --stats -p` in both collection modes. Replace all occurrences of `10000` with `100` and repeat. Each loop returned `42`. Peak bytes stayed constant between the two lengths. Ordinary peaks in order were 28,186, 28,064, 27,194 and 30,056 bytes. Forced collection peaks were 15,510, 15,464, 26,002 and 29,162 bytes. Both builds agreed on every counter and retained no live bytes at exit.
+
+```js
+let k={toString(){return 'x'}},a=[[k,42]];for(let i=0;i<10000;i++){if(Object.fromEntries(a).x!==42)throw 0}42
+let f=(x,i)=>i%2,a=[40,0,2];for(let i=0;i<10000;i++){let b=Object.groupBy(a,f);if(b[0][0]+b[0][1]!==42)throw 0}42
+let n=0,z={[Symbol.iterator](){return this},next(){return {value:1}},return(){n++;throw 0}};for(let i=0;i<10000;i++){try{Object.groupBy(z,()=>{throw 42})}catch(e){if(e!==42)throw 0}}n===10000?42:0
+let n=0,z={[Symbol.iterator](){return this},next(){return {value:1}},return(){n++;Object.fromEntries([1])}};for(let i=0;i<10000;i++){try{Object.fromEntries(z)}catch{}}n===10000?42:0
+```
+
+To check growth with many items, use `let o=Object.groupBy(Array(1000),(v,i)=>0);o[0].length` at the default limits. Work rose from 50,712 to 507,074 when the input grew to 10,000. With `i%8` as the key it rose from 56,379 to 562,241. This exercises repeated appends to both the most recent group and earlier groups.
+
+In a disposable copy of [the consumer](../src/vm/object_iterables.npk) make `needs_close` return false. Give the groups object `Object.prototype` as its prototype. With forced collection, handoff lines 10 and 26 changed from `42` to `40` and line 22 changed from `42` to `0` at both optimization levels.
+
+The [effect comparison](../tests/cli/differential.py) adds 512 entry, 2,048 grouping and 1,152 cleanup programs. These combine six causes of abrupt completion, eight cleanup behaviors, six failure sites and four enclosing expressions. The [session comparison](../tests/cli/session_matrix.py) adds 512 sequences per method, covering saved references, ordered output, cleanup effects and a second call after collection or failure.
+
+Compare [unscored observations](../tests/test262/README.md#optional-object-and-function-probe) by path and variant with [#119](https://github.com/shaglama/npkjs/pull/119). All 8,125 earlier result, phase and error class combinations were unchanged. Running the two added directories with the earlier binaries gave no passes. Both current builds pass 53 of their 85 variants.
+
+| Selection | Variants | Pass | Runtime mismatch | Unsupported in test | Unsupported in helper | Helper threw | Async skipped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `Object.fromEntries` | 50 | 26 | 16 | 2 | 6 | 0 | 0 |
+| `Object.groupBy` | 35 | 27 | 4 | 0 | 4 | 0 | 0 |
+| Full object probe | 8,210 | 3,004 | 2,307 | 844 | 1,931 | 2 | 122 |
+
+All 20 runtime mismatches in the added directories throw `ReferenceError`. For diagnosis only, concatenate the listed helpers and each test and run with `--gc-stress --diagnostic-json`. Nine files stop at the `TypeError` argument to `assert.throws`. The remaining file, `string-entry-string-object-succeeds.js`, stops at `new String('ab')`. Repeat after adding those globals. Keep the original probe and scored baselines intact.
+
 ## Values and heap checkpoint
 
 Run `python3 -B tests/limits/replay.py` immediately after `scripts/test.sh` to capture the [milestone 03 results](../research/values.md). The [CLI cases](../tests/cli/limits.py) enforce exact counters, positions, exit codes and output around both boundaries. The [Nitpick checks](../tests/limits/budgets.npk) exercise each intermediate work cutoff, verify constant and result types, force reclamation during evaluation and check that a final collection removes every cell. Refusing one charge must leave the accepted total unchanged. The [allocation checks](../tests/unit/allocation.npk) ensure that a retry never repeats a work charge.

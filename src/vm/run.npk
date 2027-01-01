@@ -32,6 +32,7 @@ use "./object_query.npk".*;
 use "./define_property.npk".*;
 use "./reflect_access.npk".*;
 use "./reflect_calls.npk".*;
+use "./object_iterables.npk".*;
 use "./enumerate.npk".*;
 use "../heap/indexed.npk".*;
 use "../heap/array_build.npk".*;
@@ -724,6 +725,7 @@ func:capture_stack = NIL(Dispatch->:code, int64:code_index, List<Frame>->:frames
 // until the first handler needs to retain it as a guest object.
 func:route_abrupt = int64(Heap->:h, Dispatch->:code, int64->:active, VmRoots->:vm,
     List<Frame>->:frames, List<Target>->:targets, List<SavedCompletion>->:pending,
+    List<ForwardCall>->:forwards, List<PendingClose>->:closing, bool:resumed, bool->:paused,
     int64->:base, int64:site, int64:compile_site, Completion:flow, Diagnostic->:d) never fails {
     // A caller's finally can resume a throw from a different script.
     Chunk->:source = (raw view_code(code, flow.code_index)).chunk;
@@ -743,7 +745,7 @@ func:route_abrupt = int64(Heap->:h, Dispatch->:code, int64->:active, VmRoots->:v
     // Resume has already closed the finalizer. Continue the search in
     // its enclosing scope, never in the range that caused this cleanup.
     if (start.instructions[site].op == Op.Resume) { site = (<-initial)[site].entry; }
-    else if (flow.kind == CompletionKind.Throw) {
+    else if (!resumed && flow.kind == CompletionKind.Throw) {
         int64:at = site;
         if (generated != 0i32) { at = compile_site; }
         else if (d.code == UNCAUGHT && (origin.op == Op.Store || raw is_update(origin.op))) {
@@ -755,6 +757,12 @@ func:route_abrupt = int64(Heap->:h, Dispatch->:code, int64->:active, VmRoots->:v
     while (true) decreases frames.count {
         CodeView:view = raw view_code(code, <-active);
         Chunk->:c = view.chunk;
+        // A guest handler inside the callback runs before its caller's
+        // iterator is closed. Do not cross the caller's try block yet.
+        if (flow.kind == CompletionKind.Throw && raw interrupt_consumer(h, vm, forwards, closing, frames.count, flow, v, d)) {
+            <-paused = true;
+            pass site + 1i64;
+        }
         int64:landing = raw exit_blocks(h, c, view.maps, pending, base, site, stop, flow.kind);
         if (landing == -2i64) {
             <-d = raw no_error();
@@ -902,6 +910,8 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
     List<Frame>:frames = raw list_init::<Frame>(4i64);
     List<Coercion>:conversions = raw list_init::<Coercion>(0i64);
     List<ForwardCall>:forwards = raw list_init::<ForwardCall>(0i64);
+    List<PendingClose>:closing = raw list_init::<PendingClose>(0i64);
+    bool:resumed_throw = false;
     List<IteratorCall>:iterators = raw list_init::<IteratorCall>(0i64);
     List<BuiltinRead>:reads = raw list_init::<BuiltinRead>(0i64);
     List<Spread>:spreads = raw list_init::<Spread>(0i64);
@@ -996,17 +1006,16 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         // Host failures bypass guest cleanup. Every abrupt exit is
         // dispatched after the originating instruction has paid its cost.
         if (d.code != OK && d.code != UNCAUGHT) { pass EMPTY_COMPLETION; }
-        if (d.code == UNCAUGHT) { flow = Completion{ kind: CompletionKind.Throw, code_index: active, origin: pc - 1i64 }; }
+        if (d.code == UNCAUGHT && !resumed_throw) { flow = Completion{ kind: CompletionKind.Throw, code_index: active, origin: pc - 1i64 }; }
         if (flow.kind != CompletionKind.Normal) {
             int64:from = pc - 1i64;
-            pc = raw route_abrupt(h, code, @active, @vm, @frames, @targets, @pending, @base, from, compile_site, flow, d);
+            bool:paused = false;
+            pc = raw route_abrupt(h, code, @active, @vm, @frames, @targets, @pending, @forwards, @closing,
+                resumed_throw, @paused, @base, from, compile_site, flow, d);
+            resumed_throw = false;
             if (pc < 0i64) { pass EMPTY_COMPLETION; }
             if (flow.kind == CompletionKind.Throw) {
                 drop discard_conversions(@conversions, frames.count);
-                while (forwards.count > 0i64 && forwards[forwards.count - 1i64].depth >= frames.count)
-                    decreases forwards.count {
-                    discard(raw list_pop(@forwards));
-                }
                 while (iterators.count > 0i64 && iterators[iterators.count - 1i64].depth >= frames.count)
                     decreases iterators.count {
                     discard(raw list_pop(@iterators));
@@ -1024,6 +1033,10 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 while (constructors.count > 0i64 && constructors[constructors.count - 1i64].depth >= frames.count)
                     decreases constructors.count {
                     discard(raw list_pop(@constructors));
+                }
+                if (paused) {
+                    forwards[forwards.count - 1i64].constructors = constructors.count;
+                    forwards[forwards.count - 1i64].iterators = iterators.count;
                 }
             }
             if (flow.kind == CompletionKind.Transfer) {
@@ -1328,8 +1341,22 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             mode = forwards[forwards.count - 1i64].mode;
             call_step = forwards[forwards.count - 1i64].trace_step;
             int64:count = -1i64;
+            bool:restore = false;
             access = raw advance_forward(h, c, @vm, builtins, @forwards,
-                @conversions, targets.count, @count, @converted_argument, d);
+                @conversions, targets.count, @count, @converted_argument, @restore, d);
+            if (restore) {
+                PendingClose:saved = raw list_pop(@closing);
+                flow = saved.flow;
+                d.code = saved.diagnostic.code;
+                d.guest = saved.diagnostic.guest;
+                d.source = saved.diagnostic.source;
+                d.offset = saved.diagnostic.offset;
+                d.message = saved.diagnostic.message + "";
+                drop restore_trace(@d.trace, saved.diagnostic.trace.sites[0i64...saved.diagnostic.trace.sites.count],
+                    saved.diagnostic.trace.truncated);
+                resumed_throw = true;
+                continue;
+            }
             if (d.code != OK || (count < 0i64 && access == Access.None)) { continue; }
             if (count >= 0i64) {
                 invoke = true;
@@ -1410,8 +1437,8 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             // A constructor or method awaiting its argument must retain
             // its target. Only the outer invocation can replace a frame.
             if (invoke) { invoke = false; op = Op.Call; ins.op = Op.Call; }
-        } else if (access == Access.Getter) {
-            // A list or iterator read has already prepared the implicit call.
+        } else if (access == Access.Getter || access == Access.Callback) {
+            // A list or iterator operation already prepared the implicit call.
         } else if (access == Access.Setter) {
             // The store already consumed its target and saved the result.
             ins.lo = c.instructions[raw write_site(view, at)].lo;
@@ -1762,6 +1789,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         if (invoke || access != Access.None) {
             if (access != Access.None) {
                 ins.operand = is (access == Access.Setter) : 1i64 : 0i64;
+                if (access == Access.Callback) { ins.operand = 2i64; }
                 if (access == Access.Conversion) {
                     Coercion:job = conversions[conversions.count - 1i64];
                     if (!job.getter && job.attempt == 0i64) { ins.operand = 1i64; }
@@ -1785,8 +1813,8 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 // A conversion may itself call the intrinsic while an
                 // outer invocation is suspended on the stack below.
                 forwarded = NIL;
-                // Implicit calls supply at most one argument, so
-                // apply always uses an empty list here.
+                // Implicit native calls here supply at most one
+                // argument. Two-argument callbacks here are guest code.
                 if (raw forwarder(raw builtin_of(h, vm.operands[slot]))) {
                     forwarded = raw resolve_call(h, @vm, slot, true, ins.lo, d);
                     if (d.code != OK) { continue; }
@@ -1825,7 +1853,9 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             bool:enumeration = raw is_enumeration(native);
             bool:locale = native == Builtin.ObjectToLocaleString;
             bool:list_call = native == Builtin.ReflectApply || native == Builtin.ReflectConstruct;
-            bool:query_call = op != Op.Construct && (definition || reflection || enumeration || locale || list_call || raw is_query(native));
+            bool:consume = native == Builtin.ObjectFromEntries || native == Builtin.ObjectGroupBy;
+            bool:query_call = op != Op.Construct && (definition || reflection || enumeration || locale
+                || list_call || consume || raw is_query(native));
             if (query_call || (op != Op.Construct && (native == Builtin.FunctionBind || native == Builtin.HasInstance))
                 || (raw bound_slot(h, callee)) >= 0i64) {
                 // The original frame has consumed any method marker.
@@ -1841,7 +1871,9 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                         drop diagnose(d, LIMIT_ERROR, ins.lo, "call depth limit exceeded");
                         continue;
                     }
-                    if (list_call) {
+                    if (consume) {
+                        job.step = ForwardStep.Consume(raw start_consumer(frame.destination, native == Builtin.ObjectGroupBy));
+                    } else if (list_call) {
                         bool:construct = native == Builtin.ReflectConstruct;
                         ApplyCall?:list = raw reflect_list(h, code, active, @vm, frame.destination, slot, construct, ins.lo, d);
                         if (list == NIL) { continue; }

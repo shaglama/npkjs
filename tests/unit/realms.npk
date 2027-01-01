@@ -16,6 +16,7 @@ use "../../src/value/compare.npk".*;
 use "../../src/value/number_bigint.npk".*;
 use "../../src/value/symbol.npk".*;
 use "../../src/vm/realm.npk".*;
+use "../../src/vm/object_iterables.npk".*;
 use "../../src/vm/run.npk".*;
 use "../../src/vm/session.npk".*;
 use "../../src/work.npk".*;
@@ -107,7 +108,7 @@ func:check_function = bool(Heap->:h, Value:fn, Builtin:target, string:name, Valu
         || target == Builtin.ReflectGet || target == Builtin.ReflectHas || target == Builtin.ReflectDeleteProperty
         || target == Builtin.DefineGetter || target == Builtin.DefineSetter
         || target == Builtin.ObjectCreate || target == Builtin.ObjectDefineProperties || target == Builtin.ObjectAssign
-        || target == Builtin.ObjectSetPrototypeOf
+        || target == Builtin.ObjectGroupBy || target == Builtin.ObjectSetPrototypeOf
         || target == Builtin.ReflectSetPrototypeOf) {
         count = 2i64;
         length = 2.0f64;
@@ -120,7 +121,7 @@ func:check_function = bool(Heap->:h, Value:fn, Builtin:target, string:name, Valu
         || target == Builtin.ObjectPreventExtensions || target == Builtin.ReflectPreventExtensions
         || target == Builtin.ObjectGetOwnPropertyDescriptors || target == Builtin.ReflectOwnKeys
         || target == Builtin.ObjectGetOwnPropertyNames || target == Builtin.ObjectGetOwnPropertySymbols
-        || target == Builtin.ObjectKeys || target == Builtin.ObjectValues || target == Builtin.ObjectEntries
+        || target == Builtin.ObjectFromEntries || target == Builtin.ObjectKeys || target == Builtin.ObjectValues || target == Builtin.ObjectEntries
         || target == Builtin.ObjectGetPrototypeOf || target == Builtin.ReflectGetPrototypeOf) {
         count = 2i64;
     }
@@ -873,11 +874,11 @@ func:bulk_descriptors = int32(bool:stress) never fails {
     if (d.code != OK || !(raw bag_order(@s.program.heap, v, function[0i64...3i64]))) { pass 84i32; }
     v = raw execute_script(@s, "order", "Object.setPrototypeOf;Object.z=3;Object.is=2;Object[1]=0;"
         + "delete Object.hasOwn;Object[k]=1;Object.hasOwn=42;let c=all(Object);c", @d);
-    fixed string[27]:ctor = ["1","length","name","prototype","assign","getOwnPropertyDescriptor",
+    fixed string[29]:ctor = ["1","length","name","prototype","assign","getOwnPropertyDescriptor",
         "getOwnPropertyDescriptors","getOwnPropertyNames","getOwnPropertySymbols","is","preventExtensions",
         "seal","create","defineProperties","defineProperty","freeze","getPrototypeOf","setPrototypeOf",
-        "isExtensible","isFrozen","isSealed","keys","entries","values","z","hasOwn","@"];
-    if (d.code != OK || !(raw bag_order(@s.program.heap, v, ctor[0i64...27i64]))) { pass 85i32; }
+        "isExtensible","isFrozen","isSealed","keys","entries","fromEntries","values","groupBy","z","hasOwn","@"];
+    if (d.code != OK || !(raw bag_order(@s.program.heap, v, ctor[0i64...29i64]))) { pass 85i32; }
     v = raw execute_script(@s, "reflect", "Reflect.extra=0;Reflect.setPrototypeOf;"
         + "delete Reflect.getPrototypeOf;Reflect.getPrototypeOf=2;let r=all(Reflect);r", @d);
     fixed string[15]:names = ["apply","construct","defineProperty","deleteProperty","get","getOwnPropertyDescriptor",
@@ -1084,10 +1085,36 @@ func:reflect_calls = int32(bool:stress) never fails {
     pass 0i32;
 };
 
+func:iterable_methods = int32(bool:stress) never fails {
+    Diagnostic:d = raw no_error();
+    drop check_group_index(9007199254740990i64, 7i64, @d);
+    if (d.code != OK) { pass 110i32; }
+    drop check_group_index(9007199254740991i64, 7i64, @d);
+    if (d.code != UNCAUGHT || d.guest != GuestError.Type || d.offset != 7i64) { pass 111i32; }
+    d = raw no_error();
+    Session:s = (raw new_session(262144i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    Value:v = raw execute_script(@s, "save", "let f=Object.fromEntries,g=Object.groupBy,k=Symbol(),"
+        + "a=[{n:40},{n:2}],read=x=>k;g", @d);
+    Intrinsics:b = s.program.builtins;
+    if (d.code != OK || !(raw method_at(@s.program.heap, b, b.object_constructor, 3i64,
+        "fromEntries", Builtin.ObjectFromEntries))
+        || !(raw method_at(@s.program.heap, b, b.object_constructor, 4i64, "groupBy", Builtin.ObjectGroupBy))) { pass 112i32; }
+    v = raw execute_script(@s, "retain", "delete Object.groupBy;delete Object.fromEntries;let o=f([[k,g(a,read)[k]]]);"
+        + "a=read=g=f=null;o", @d);
+    if (d.code != OK || v.kind != ValueKind.Object || !(raw collect_heap(@s.program.heap, NO_ROOTS))
+        || !(raw verify_heap(@s.program.heap))) { pass 113i32; }
+    v = raw execute_script(@s, "observe", "o[k][0].n+o[k][1].n", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64 || !(raw finish(@s))) { pass 114i32; }
+    pass 0i32;
+};
+
 pub func:check_realms = int32() never fails {
     for (int64:i in 0i64...2i64) {
         bool:stress = i == 1i64;
-        int32:r = raw reflect_calls(stress);
+        int32:r = raw iterable_methods(stress);
+        if (r != 0i32) { pass r; }
+        r = raw reflect_calls(stress);
         if (r != 0i32) { pass r; }
         r = raw integrity_methods(stress);
         if (r != 0i32) { pass r; }

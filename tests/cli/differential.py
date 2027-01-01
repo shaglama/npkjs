@@ -1739,6 +1739,65 @@ for target, items, parent, call, dynamic in product(
                                 "console.log(o.length);o.x")
 compare_effects("Reflect native construction", native_constructions)
 
+
+# Observe iterator acquisition once, cached next, both entry reads,
+# key conversions and any lookup or invocation of return.
+iterator_closes = ("", ",return(){console.log(7);return {}}", ",get return(){console.log(8);throw 3}",
+                   ",return(){console.log(9);throw 2}")
+iterator_calls = ("Object.METHOD(@)", "f(@)", "Reflect.apply(f,1,[@])", "f.bind(null)(@)")
+iterator_prefix = ("let p=0,k=Symbol(),key={[Symbol.toPrimitive](h){console.log(h);return k}},"
+                   "bad={toString(){console.log(6);throw 5}},a=")
+iterator_body = (",i={[Symbol.iterator](){console.log(1);return this},get next(){console.log(2);"
+                 "return function(){console.log(p);return p<a.length?{value:a[p++]}:{done:true}}}")
+entry_effects = []
+for data, close, call, dynamic, strict in product(
+        ("[]", "[['x',3]]", "[['x',1],[k,2],['x',4]]", "[['__proto__',6]]", "[['x',1],0]",
+         "[{get 0(){console.log(3);this[1]=5;return key}}]", "[{get 1(){throw 3}}]", "[[bad,4]]"),
+        iterator_closes, iterator_calls, (False, True), ("", "'use strict';")):
+    call = call.replace("METHOD", "fromEntries").replace("@", "i")
+    if dynamic:
+        call = "eval(" + json.dumps(call) + ")"
+    entry_effects.append(strict + iterator_prefix + data + iterator_body + close + "},f=Object.fromEntries,r="
+                         + call + ";console.log(r.x);console.log(r[k]);console.log(Object.hasOwn(r,'__proto__'));"
+                         "Reflect.ownKeys(r).length")
+compare_effects("Object.fromEntries", entry_effects)
+
+group_effects = []
+for data, callback, close, call, dynamic, strict in product(
+        ("[]", "[1]", "[1,2,3,4]", "[,2]"),
+        ("j%2", "j%2?'x':key", "j?bad:k", "'__proto__'", "v", "1n", "j?missing:0", "j?boom():0"),
+        iterator_closes, iterator_calls, (False, True), ("", "'use strict';")):
+    call = call.replace("METHOD", "groupBy").replace("@", "i,g")
+    if dynamic:
+        call = "eval(" + json.dumps(call) + ")"
+    group_effects.append(strict + iterator_prefix + data + iterator_body + close + "},f=Object.groupBy;"
+                         "function boom(){throw 4}function g(v,j){console.log(this===undefined);console.log(v);"
+                         "console.log(j);return " + callback + "}let r=" + call + ";"
+                         "console.log(Object.getPrototypeOf(r)===null);console.log(r[0]?.length);"
+                         "console.log(r[k]?.[1]);console.log(r.__proto__?.length);Reflect.ownKeys(r).length")
+compare_effects("Object.groupBy", group_effects)
+
+# Observe the original exception, cleanup receiver, number of arguments
+# and inside-out order even if the return getter or method throws.
+cleanup_effects = []
+for cause, cleanup, (item, call), outer in product(
+        ("throw 42", "throw err", "missing", "eval('throw 42')", "try{throw err}finally{console.log(5)}",
+         "try{throw err}finally{throw 42}"),
+        ("return 2", "return null", "throw 1", "return ()=>{throw 0}",
+         "return function(){console.log(this===i);return 0}", "return function(){console.log(arguments.length);return {}}",
+         "return function(){Object.fromEntries([1])}", "return function(){try{eval('throw 1')}finally{console.log(7)}}"),
+        (("{get 0(){bad()}}", "Object.fromEntries(i)"), ("{0:2,get 1(){bad()}}", "Object.fromEntries(i)"),
+         ("[{toString:bad},1]", "Object.fromEntries(i)"), ("4", "Object.groupBy(i,bad)"),
+         ("4", "Object.groupBy(i,()=>({toString:bad}))"), ("4", "Reflect.apply(Object.groupBy,null,[i,bad.bind(null)])")),
+        ("@", "Object.groupBy(j,()=>@)", "Object.fromEntries([[{toString(){return @}},1]])",
+         "eval('Object.groupBy(j,()=>@)')")):
+    cleanup_effects.append("let err={t:42},i={[Symbol.iterator](){return this},next(){return {value:" + item + "}},"
+                           "get return(){console.log(6);" + cleanup + "}},j={[Symbol.iterator](){return this},"
+                           "next(){return {value:3}},return(){console.log(9);throw 2}};function bad(){console.log(1);"
+                           + cause + "}try{" + outer.replace("@", call) + "}catch(e){console.log(e===err?40:e===42?42:0)}"
+                           "finally{console.log(10)}")
+compare_effects("iterator cleanup", cleanup_effects)
+
 # Observe the original receiver, including through inherited getters,
 # index holes and a setter that replaces the parent during the write.
 prototype_targets = ("{}", "[]", "[,2]", "(function(){return arguments})()", "Object.create(null)",
@@ -2331,7 +2390,15 @@ compare_effects("finally", finalizers)
 # the length getter of an exhausted array-like iterator. It also
 # suppresses restricted arguments setter exceptions in sloppy code
 # and overlooks writable length on non-extensible arrays without elements.
+# Object.fromEntries also closes on abrupt next, done and value in
+# this Node version. IteratorStepValue failures propagate directly.
 for source, expected, observed in (
+    ("let i={[Symbol.iterator](){return this},next(){throw 42},get return(){n=0}},n=42;"
+     "try{Object.fromEntries(i)}catch(e){e===42?n:0}", "42", "0"),
+    ("let i={[Symbol.iterator](){return this},next(){return {get done(){throw 42}}},return(){n=0}},n=42;"
+     "try{Object.fromEntries(i)}catch(e){e===42?n:0}", "42", "0"),
+    ("let i={[Symbol.iterator](){return this},next(){return {get value(){throw 42}}},return(){n=0}},n=42;"
+     "try{Object.fromEntries(i)}catch(e){e===42?n:0}", "42", "0"),
     ("let a=Object.seal([]);!Object.isFrozen(a)&&Reflect.set(a,'length',42)?a.length:0", "42", "0"),
     ("let a=Object.preventExtensions(Array(3));Object.freeze(a);!Reflect.set(a,'length',42)"
      "&&!Object.getOwnPropertyDescriptor(a,'length').writable?42:0", "42", "0"),

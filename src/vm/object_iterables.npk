@@ -1,0 +1,217 @@
+mod:object_iterables;
+
+use "../contracts.npk".*;
+use "../code/chunk.npk".*;
+use "../code/program.npk".*;
+use "../heap/array_build.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/slots.npk".*;
+use "../object/descriptor.npk".*;
+use "../object/ordinary.npk".*;
+use "../value/coerce.npk".*;
+use "../value/value.npk".*;
+use "./elements.npk".*;
+use "./iterator_record.npk".*;
+use "./primitive.npk".*;
+use "./realm.npk".*;
+use "./roots.npk".*;
+
+#[derive(Copy)]
+enum:Phase = { Start; Iterate; EntryKey; EntryValue; Key; Convert; Publish; };
+
+// The stack retains [output, callback, iterator, next, ...group keys].
+// Above them a consumer keeps [item, key] during ToPropertyKey.
+#[derive(Copy)]
+pub struct:Consumer = {
+    hidden Phase:phase; hidden IteratorRecord:record; hidden bool:group;
+    hidden int64:index; hidden int64:builders;
+};
+
+pub func:start_consumer = Consumer(int64:dest, bool:group) never fails {
+    pass Consumer{ phase: Phase.Start, record: raw iterator_record(dest + 2i64),
+        group: group, index: 0i64, builders: 0i64 };
+};
+
+pub func:needs_close = bool(Consumer:job) never fails {
+    pass job.phase != Phase.Start && job.phase != Phase.Iterate && job.phase != Phase.Publish;
+};
+
+// Check before asking for another step, including the final done result.
+pub func:check_group_index = NIL(int64:index, int64:at, Diagnostic->:d) never fails {
+    if (index >= 9007199254740991i64) { pass raw uncaught(d, GuestError.Type, at, "too many group items"); }
+    pass NIL;
+};
+
+func:begin = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, Consumer->:job,
+    int64:dest, int64:count, int64:at, Diagnostic->:d) never fails {
+    int64:first = vm.operands.count - count;
+    Value:source = is (count > 0i64) : vm.operands[first] : UNDEFINED;
+    if (source.kind == ValueKind.Undefined || source.kind == ValueKind.Null) {
+        drop uncaught(d, GuestError.Type, at, "value is not iterable");
+        pass Access.None;
+    }
+    Value:callback = UNDEFINED;
+    if (job.group) {
+        if (count > 1i64) { callback = vm.operands[first + 1i64]; }
+        if (!(raw callable(h, callback))) {
+            drop uncaught(d, GuestError.Type, at, "value is not callable");
+            pass Access.None;
+        }
+    }
+    drop list_truncate(@vm.operands, dest);
+    drop list_push(@vm.operands, UNDEFINED);
+    drop list_push(@vm.operands, callback);
+    drop list_push(@vm.operands, source);
+    ValueResult:r;
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        r = raw ordinary_object(h, views, is (job.group) : JS_NULL : b.object_prototype);
+    }
+    if (r.status != ValueStatus.Ok) { drop property_error(h, d, at, r.status); pass Access.None; }
+    vm.operands[dest] = r.value;
+    job.builders = h.builders.count;
+    job.phase = Phase.Iterate;
+    pass raw iterator_read(h, c, vm, b, "", Op.GetPair, at, d);
+};
+
+func:define_item = ValueStatus(Heap->:h, RootViews:views, Value:obj, Value:key, Value:v) never fails {
+    ValueResult:r = raw define_own(h, views, obj, key, raw literal_data(v));
+    if (r.status != ValueStatus.Ok) { pass r.status; }
+    if (!r.value.boolean) { pass ValueStatus.Invalid; }
+    pass ValueStatus.Ok;
+};
+
+// Store private builder indices in the fresh null-prototype object.
+// No guest can observe these values. Only a first occurrence saves a
+// key, so overwriting the index later preserves property creation order.
+func:add_group = ValueStatus(Heap->:h, RootViews:views, Value:obj, Value:key, Value:item,
+    int64:slot, bool->:fresh) never fails {
+    OwnResult:r = raw get_own(h, views, obj, key);
+    if (r.status != ValueStatus.Ok) { pass r.status; }
+    int64:i;
+    if (r.property == NIL) {
+        i = h.builders.count;
+        ValueResult:a = raw open_array(h, views, slot);
+        if (a.status != ValueStatus.Ok) { pass a.status; }
+        ValueStatus:s = raw define_item(h, views, obj, key, raw number_value(i =>! flt64));
+        if (s != ValueStatus.Ok) { pass s; }
+        <-fresh = true;
+    } else {
+        Value:v = (raw describe_property(r.property ??! Unreachable)).value;
+        i = v.number =>! int64;
+    }
+    pass raw append_builder(h, views, i, item);
+};
+
+// Publish one dense array per paid visit. The key and new array stay
+// on the operand stack through both reservations.
+func:publish_group = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, int64:dest) never fails {
+    int64:last = h.builders.count - 1i64;
+    int64:slot = vm.operands.count - 1i64;
+    if (h.builders[last].slot != slot) { pass ValueStatus.Invalid; }
+    Value:a = (raw reference_value(ValueKind.Object, h.builders[last].owner)) ??! Unreachable;
+    drop list_push(@vm.operands, a);
+    ValueStatus:s;
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        s = raw close_array(h, views, a);
+        if (s == ValueStatus.Ok) { s = raw define_item(h, views, vm.operands[dest], vm.operands[slot], a); }
+    }
+    drop list_truncate(@vm.operands, slot);
+    pass s;
+};
+
+pub func:advance_consumer = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
+    Consumer->:job, List<Coercion>->:conversions, int64:depth, int64:site, int64:dest, int64:count,
+    int64:targets, Value->:out, Diagnostic->:d) never fails {
+    int64:at = c.instructions[site].lo;
+    int64:top = vm.operands.count;
+    int64:base = is (job.phase == Phase.Start) : dest : top;
+    if (base + targets + 5i64 > MAX_STACK_SLOTS) {
+        drop diagnose(d, LIMIT_ERROR, at, "stack limit exceeded");
+        pass Access.None;
+    }
+    if (job.phase == Phase.Start) { pass raw begin(h, c, vm, b, job, dest, count, at, d); }
+    if (job.phase == Phase.Publish) {
+        if (h.builders.count == job.builders) { <-out = vm.operands[dest]; }
+        else {
+            ValueStatus:s = raw publish_group(h, c, vm, dest);
+            if (s != ValueStatus.Ok) { drop property_error(h, d, at, s); }
+        }
+        pass Access.None;
+    }
+    if (job.phase == Phase.Iterate) {
+        if (job.group && raw before_next(job.record)) {
+            drop check_group_index(job.index, at, d);
+            if (d.code != OK) { job.phase = Phase.Key; pass Access.None; }
+        }
+        IteratorResult:outcome = IteratorResult.Pending;
+        Access:a = raw advance_iterator(h, c, vm, b, @job.record, @outcome, at, d);
+        if (outcome == IteratorResult.Pending) { pass a; }
+        if (outcome == IteratorResult.Done) { job.phase = Phase.Publish; pass Access.None; }
+        Value:item = vm.operands[top - 1i64];
+        if (job.group) {
+            job.phase = Phase.Key;
+            drop list_push(@vm.operands, UNDEFINED);
+            drop list_push(@vm.operands, vm.operands[dest + 1i64]);
+            drop list_push(@vm.operands, item);
+            drop list_push(@vm.operands, raw number_value(job.index =>! flt64));
+            job.index += 1i64;
+            pass Access.Callback;
+        }
+        job.phase = Phase.EntryKey;
+        if (item.kind != ValueKind.Object) {
+            drop uncaught(d, GuestError.Type, at, "iterator entry is not an object");
+            pass Access.None;
+        }
+        pass raw iterator_read(h, c, vm, b, "0", Op.GetPair, at, d);
+    }
+    if (job.phase == Phase.EntryKey) {
+        Value:entry = vm.operands[top - 2i64];
+        job.phase = Phase.EntryValue;
+        drop list_push(@vm.operands, entry);
+        pass raw iterator_read(h, c, vm, b, "1", Op.GetElement, at, d);
+    }
+    if (job.phase == Phase.EntryValue) {
+        // Only now may the key's conversion run guest code.
+        vm.operands[top - 3i64] = vm.operands[top - 1i64];
+        discard(raw list_pop(@vm.operands));
+        top -= 1i64;
+        job.phase = Phase.Key;
+    }
+    if (job.phase == Phase.Convert) {
+        Value:ignored = MISSING;
+        Access:a = raw resume_operand(h, c, vm, conversions, b, d, @ignored);
+        if (d.code != OK || a != Access.None) { pass a; }
+        top = vm.operands.count;
+    } else if (vm.operands[top - 1i64].kind == ValueKind.Object) {
+        job.phase = Phase.Convert;
+        drop begin_operand(h, c, vm, conversions, b, depth, top - 1i64, site, Hint.String, OperandAction.Replace, d);
+        pass Access.Conversion;
+    }
+    ValueResult:key;
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...top], realms: vm.realms[0i64...vm.realms.count] };
+        key = raw convert_primitive(h, views, Conversion.PropertyKey, vm.operands[top - 1i64]);
+    }
+    if (key.status != ValueStatus.Ok) { drop property_error(h, d, at, key.status); pass Access.None; }
+    vm.operands[top - 1i64] = key.value;
+    Value:item = vm.operands[top - 2i64];
+    ValueStatus:s;
+    bool:fresh = false;
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...top], realms: vm.realms[0i64...vm.realms.count] };
+        if (job.group) {
+            s = raw add_group(h, views, vm.operands[dest], key.value, item, top - 2i64, @fresh);
+        } else { s = raw define_item(h, views, vm.operands[dest], key.value, item); }
+    }
+    if (s != ValueStatus.Ok) { drop property_error(h, d, at, s); pass Access.None; }
+    drop list_truncate(@vm.operands, top - 2i64);
+    if (fresh) { drop list_push(@vm.operands, key.value); }
+    job.phase = Phase.Iterate;
+    pass Access.None;
+};
