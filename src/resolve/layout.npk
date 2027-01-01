@@ -25,7 +25,7 @@ pub enum:BindingKind = {
 // Distinguish the indexed objects' supported own property from names
 // that require prototype access. A missing name continues lexical lookup.
 #[derive(Copy)]
-pub enum:WithKey = { Absent; Length; Constructor; ObjectMember; ArrayMember; Blocked; Callee; };
+pub enum:WithKey = { Absent; Length; Constructor; ObjectMember; ObjectQuery; ArrayMember; Blocked; Callee; };
 
 pub func:fixed_global = bool(BindingKind:k) never fails {
     pass k == BindingKind.Undefined || k == BindingKind.NaN || k == BindingKind.Infinity;

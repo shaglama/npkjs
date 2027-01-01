@@ -101,7 +101,13 @@ func:check_function = bool(Heap->:h, Value:fn, Builtin:target, string:name, Valu
     flt64:length = is (target == Builtin.FunctionPrototype || method) : 0.0f64 : 1.0f64;
     int64:count = is (target == Builtin.Eval || target == Builtin.ArrayIsArray || target == Builtin.HasInstance || method) : 2i64 : 3i64;
     if (target == Builtin.FunctionCall || target == Builtin.FunctionBind) { count = 2i64; }
-    if (target == Builtin.FunctionApply) { count = 2i64; length = 2.0f64; }
+    if (target == Builtin.FunctionApply || target == Builtin.ObjectIs || target == Builtin.ObjectHasOwn) {
+        count = 2i64;
+        length = 2.0f64;
+    }
+    if (target == Builtin.HasOwnProperty || target == Builtin.PropertyIsEnumerable || target == Builtin.IsPrototypeOf) {
+        count = 2i64;
+    }
     if (target == Builtin.Array) { count = 4i64; }
     count += extra;
     if (target == Builtin.FunctionPrototype && !(raw absent_handle(h.known[(WellKnown.HasInstance =>! int32) => int64]))) {
@@ -689,10 +695,38 @@ func:iterator_retry = int32(bool:text, bool:stress, int64:refusal, int64:budget,
     pass 0i32;
 };
 
+// A shadow must leave a deferred method untouched. Check the
+// descriptors after first use through both direct and inherited reads.
+func:query_methods = int32(bool:stress) never fails {
+    Program:p = (raw new_program(131072i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    int64:first = raw add_script(@p, "shadows", "({__proto__:Object,is:42}).is"
+        + "+({hasOwnProperty:0}).hasOwnProperty", @d);
+    int64:second = raw add_script(@p, "methods", "let o={__proto__:Object};o.is(o,o)"
+        + "&&Object.hasOwn(o,'is')===false&&o.hasOwnProperty('is')===false"
+        + "&&Object.isPrototypeOf(o)&&!o.propertyIsEnumerable('is')", @d);
+    Value:v = raw execute_program(@p, first, "", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64 || !(raw graph(@p))) { pass 70i32; }
+    v = raw execute_program(@p, second, "", @d);
+    Intrinsics:b = p.builtins;
+    if (d.code != OK || v.kind != ValueKind.Boolean || !v.boolean || !(raw collect_heap(@p.heap, NO_ROOTS))
+        || !(raw verify_heap(@p.heap))
+        || !(raw method_at(@p.heap, b, b.object_constructor, 3i64, "is", Builtin.ObjectIs))
+        || !(raw method_at(@p.heap, b, b.object_constructor, 4i64, "hasOwn", Builtin.ObjectHasOwn))
+        || !(raw method_at(@p.heap, b, b.object_prototype, 3i64, "hasOwnProperty", Builtin.HasOwnProperty))
+        || !(raw method_at(@p.heap, b, b.object_prototype, 4i64, "isPrototypeOf", Builtin.IsPrototypeOf))
+        || !(raw method_at(@p.heap, b, b.object_prototype, 5i64, "propertyIsEnumerable", Builtin.PropertyIsEnumerable))
+        || !(raw clean(@p))) { pass 71i32; }
+    pass 0i32;
+};
+
 pub func:check_realms = int32() never fails {
     for (int64:i in 0i64...2i64) {
         bool:stress = i == 1i64;
-        int32:r = raw call_after_edit(stress);
+        int32:r = raw query_methods(stress);
+        if (r != 0i32) { pass r; }
+        r = raw call_after_edit(stress);
         if (r != 0i32) { pass r; }
         r = raw guest_construction(stress);
         if (r != 0i32) { pass r; }

@@ -265,14 +265,13 @@ pub func:property_test = Value(Heap->:h, RootViews:views, Intrinsics->:b, Value:
             if (k.index >= 0i64) { r = raw value_ok(raw boolean_value(true)); }
             else { r = raw delete_indexed_name(h, views, owner, k.name); }
         } else {
-            if ((raw builtin_of(h, owner)) == Builtin.FunctionPrototype) {
-                if ((raw function_member(h, k.name)) != PendingMember.None) {
-                    drop diagnose(d, UNSUPPORTED, ref.at, "unsupported property access");
-                    pass EMPTY_COMPLETION;
-                }
-                ValueStatus:s = raw ensure_function_method(h, views, b, k.name);
-                if (s != ValueStatus.Ok) { drop property_error(h, d, ref.at, s); pass EMPTY_COMPLETION; }
+            if ((raw builtin_of(h, owner)) == Builtin.FunctionPrototype
+                && (raw function_member(h, k.name)) != PendingMember.None) {
+                drop diagnose(d, UNSUPPORTED, ref.at, "unsupported property access");
+                pass EMPTY_COMPLETION;
             }
+            ValueStatus:s = raw ensure_own_method(h, views, b, owner, k.name);
+            if (s != ValueStatus.Ok) { drop property_error(h, d, ref.at, s); pass EMPTY_COMPLETION; }
             r = raw delete_own(h, views, k.holder, k.name);
         }
         if (r.status == ValueStatus.Ok && !r.value.boolean && ref.strict) {

@@ -402,6 +402,17 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     status = raw sweep(shard, "let a={length:1,get 0(){return {valueOf(){return eval('42')}}}};"
         + "(1).constructor.apply(null,a)");
     if (status != 0i32) { pass status; }
+    // Refuse each method installation and retry in the same realm.
+    // The receiver and key can change while a lookup is suspended.
+    status = raw sweep(shard, "let o={x:0},k={toString(){delete o.x;return eval(\"'x'\")}};"
+        + "Object.is(Object.hasOwn(o,k),false)?42:0");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let p=Object.prototype,k={toString(){return eval(\"'0'\")}};"
+        + "p.hasOwnProperty.call('a','length')&&p.propertyIsEnumerable.call('a',k)?42:0");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "function F(){}let p=F.prototype,x=new F;"
+        + "p.isPrototypeOf.bind(p)(x)?eval('42'):0");
+    if (status != 0i32) { pass status; }
     // Bound edges survive metadata allocation, ordinary property edits,
     // nested calls, construction and the instance check on the result.
     status = raw sweep(shard, "function f(x,y){return this.n+x.n+y}let g=f.bind({n:38},{n:2}).bind(0);"

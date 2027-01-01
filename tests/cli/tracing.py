@@ -185,6 +185,15 @@ def check_traces(check, binary, work):
     assert max(step["depth"] for step in steps) == 1
     assert [(s["op"], s["offset"]) for s in steps if s.get("tail")] == [("Call", source.index("(n-1"))] * 2
 
+    # One native query is suspended across two conversions. Each
+    # conversion can run another query without duplicating its caller.
+    source = ("let o={x:42},k={toString(){return o.hasOwnProperty("
+              "{toString(){return 'x'}})?'x':'y'}};Object.hasOwn(o,k)?o.x:0")
+    code, out, error, steps, _, _ = observe(binary, work, source, flags=("--gc-stress",))
+    assert (code, out, error) == (0, b"42\n", None)
+    assert [(s["depth"], s["operand"]) for s in steps if s["op"] == "CallMethod"] == [(0, 2), (1, 1)]
+    assert [s["depth"] for s in steps if s["op"] == "Return"] == [2, 1]
+
     # Both operands need two calls. The suspended operator appears
     # once, and each implicit call enters at the next frame depth.
     source = "let a=Object();a.valueOf=()=>a;a.toString=()=>21;a+a"

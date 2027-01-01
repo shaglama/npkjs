@@ -1,0 +1,92 @@
+mod:object_query;
+
+use "../contracts.npk".*;
+use "../code/chunk.npk".*;
+use "../code/program.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/indexed.npk".*;
+use "../object/ordinary.npk".*;
+use "../value/value.npk".*;
+use "../value/compare.npk".*;
+use "../value/coerce.npk".*;
+use "./roots.npk".*;
+use "./instance.npk".*;
+use "./primitive.npk".*;
+use "./realm.npk".*;
+
+pub func:is_query = bool(Builtin:fn) never fails {
+    pass fn == Builtin.ObjectIs || fn == Builtin.ObjectHasOwn || fn == Builtin.HasOwnProperty
+        || fn == Builtin.PropertyIsEnumerable || fn == Builtin.IsPrototypeOf;
+};
+
+// The static method boxes its first argument before key conversion.
+// The prototype methods leave their receiver untouched until afterwards.
+// A missing result asks the caller to finish the rooted [base, key] pair.
+pub func:start_query = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, Builtin:fn,
+    int64:dest, int64:count, int64:targets) never fails {
+    int64:slot = vm.operands.count - count - 1i64;
+    Value:x = is (count > 0i64) : vm.operands[slot + 1i64] : UNDEFINED;
+    Value:y = is (count > 1i64) : vm.operands[slot + 2i64] : UNDEFINED;
+    Value:base = is (dest < slot) : vm.operands[dest] : UNDEFINED;
+    if (fn == Builtin.ObjectIs) { pass raw compare_values(h, NO_ROOTS, Comparison.SameValue, x, y); }
+    if (fn == Builtin.IsPrototypeOf && x.kind != ValueKind.Object) { pass raw value_ok(raw boolean_value(false)); }
+    if (fn == Builtin.ObjectHasOwn || fn == Builtin.IsPrototypeOf) {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        ValueResult:r = raw object_value(h, views, is (fn == Builtin.ObjectHasOwn) : x : base, b);
+        if (r.status != ValueStatus.Ok) { pass r; }
+        if (fn == Builtin.IsPrototypeOf) { pass raw finish_instance(h, b, x, r.value); }
+        base = r.value;
+        x = y;
+    }
+    if (dest + 2i64 + targets > MAX_STACK_SLOTS) { pass VALUE_LIMIT; }
+    vm.operands[dest] = base;
+    drop list_truncate(@vm.operands, dest + 1i64);
+    drop list_push(@vm.operands, x);
+    pass raw value_ok(MISSING);
+};
+
+// Consult the current descriptor only once all user code has run.
+// Publishing the converted key in its old slot keeps it alive across
+// boxing and lazy method installation without retaining a table view.
+pub func:finish_query = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, Builtin:fn,
+    int64:dest, Diagnostic->:d, int64:at) never fails {
+    Value:key = vm.operands[dest + 1i64];
+    if (key.kind != ValueKind.String && key.kind != ValueKind.Symbol) {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        ValueResult:r = raw convert_primitive(h, views, Conversion.PropertyKey, key);
+        if (r.status != ValueStatus.Ok) { pass r; }
+        key = r.value;
+    }
+    vm.operands[dest + 1i64] = key;
+    Value:base = vm.operands[dest];
+    if (fn != Builtin.ObjectHasOwn) {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        ValueResult:r = raw object_value(h, views, base, b);
+        if (r.status != ValueStatus.Ok) { pass r; }
+        base = r.value;
+    }
+    vm.operands[dest] = base;
+    if ((raw object_header(h, base)) == NIL && (raw indexed_kind(h, base)) == IndexedKind.None) {
+        drop diagnose(d, UNSUPPORTED, at, "unsupported property access");
+        pass INVALID_VALUE;
+    }
+    RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+        operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+    ValueStatus:s = raw ensure_own_method(h, views, b, base, key);
+    if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
+    bool:enumerable = fn == Builtin.PropertyIsEnumerable;
+    ValueResult:r = raw query_own(h, base, key, enumerable);
+    if (r.status != ValueStatus.Ok || r.value.boolean || enumerable) { pass r; }
+    // Guarded methods count as present only on their defining prototype.
+    if ((raw builtin_of(h, base)) == Builtin.FunctionPrototype && (raw function_member(h, key)) != PendingMember.None) {
+        pass raw value_ok(raw boolean_value(true));
+    }
+    if (base.handle.slot.index == b.arrays.prototype.handle.slot.index && raw pending_array_member(h, key)) {
+        pass raw value_ok(raw boolean_value(true));
+    }
+    pass r;
+};

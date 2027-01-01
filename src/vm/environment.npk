@@ -291,7 +291,8 @@ pub func:enter_with = ValueStatus(Heap->:h, RootViews:views, Plan->:q, int64:id,
 // Symbol.unscopables mask never hides a name on an arguments object.
 pub func:has_member = bool(IndexedKind:kind, WithKey:key) never fails {
     if (kind == IndexedKind.None) { pass false; }
-    if (key == WithKey.Length || key == WithKey.Constructor || key == WithKey.ObjectMember) { pass true; }
+    if (key == WithKey.Length || key == WithKey.Constructor || key == WithKey.ObjectMember
+        || key == WithKey.ObjectQuery) { pass true; }
     if (kind == IndexedKind.Array) { pass key == WithKey.ArrayMember || key == WithKey.Blocked; }
     pass key == WithKey.Callee;
 };

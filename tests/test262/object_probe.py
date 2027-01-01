@@ -17,6 +17,11 @@ GROUPS = {
     "apply": ("built-ins/Function/prototype/apply/",),
     "bind": ("built-ins/Function/prototype/bind/",),
     "call": ("built-ins/Function/prototype/call/",),
+    "identity": ("built-ins/Object/is/",),
+    "own": ("built-ins/Object/hasOwn/",),
+    "property": ("built-ins/Object/prototype/hasOwnProperty/",),
+    "enumerable": ("built-ins/Object/prototype/propertyIsEnumerable/",),
+    "prototype": ("built-ins/Object/prototype/isPrototypeOf/",),
     "instanceof": (
         "language/expressions/instanceof/", "built-ins/Function/prototype/Symbol.hasInstance/",
         "built-ins/Symbol/hasInstance/",
@@ -74,7 +79,9 @@ def selection():
         path = entry["path"]
         if entry["kind"] == "test" and group(path):
             cases[path] = entry
-    if Counter(map(group, cases)) != {"objects": 223, "instanceof": 56, "arguments": 263, "call": 49, "apply": 48, "bind": 100}:
+    if Counter(map(group, cases)) != {
+            "objects": 223, "instanceof": 56, "arguments": 263, "call": 49, "apply": 48, "bind": 100,
+            "identity": 21, "own": 62, "property": 63, "enumerable": 16, "prototype": 10}:
         raise ValueError("unexpected object probe selection")
     return cases
 

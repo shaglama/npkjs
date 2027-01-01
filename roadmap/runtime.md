@@ -222,6 +222,16 @@ The method has name `"bind"` and length 1. Its property is writable, configurabl
 
 A bound function starts without an own `prototype` property. Construction requires a constructible target and uses its current prototype. The target sees the new receiver and itself as `new.target`, even after repeated binding. An explicit object result still replaces that receiver. Default `instanceof` delegates to the target, including a custom `Symbol.hasInstance` hook. Assigning `prototype` to the bound function leaves these rules unchanged.
 
+### Object queries
+
+[`Object.is(a,b)`](engine.md#object-queries) uses SameValue. It compares objects and Symbols by identity, strings by UTF-16 content and BigInts by value. `Object.is(NaN,NaN)` is true and `Object.is(0,-0)` is false. Missing arguments supply `undefined`.
+
+`Object.hasOwn(value,key)` and `Object.prototype.hasOwnProperty.call(value,key)` test for an own property. `Object.prototype.propertyIsEnumerable.call(value,key)` also requires it to be enumerable. An array hole is absent. An explicit `undefined` element is present and enumerable. Neither a data value nor a getter result is needed. The static method rejects a null or undefined value before converting the key. Both prototype methods convert the key first, so a key that throws can determine the error.
+
+`Object.prototype.isPrototypeOf.call(parent,item)` returns false for a primitive item before examining the parent. For an object it searches the chain starting at the immediate prototype. The parent must be coercible to an object. The search ignores `Symbol.hasInstance`.
+
+Both static methods have length 2 and each prototype method has length 1. All five are writable, configurable, non-enumerable and reject construction. [Prototype changes and descriptor APIs](steps/05-objects.md) remain in 05.06.
+
 ### Eval calls
 
 The global `eval` binding is writable. A plain global `var eval` keeps the intrinsic, a function declaration can replace it and a local name can shadow it. `typeof eval` initially returns `"function"`. The [call tests](../tests/cli/eval_calls.py) cover an alias, a shadowing parameter, a saved indexed method and an assignment during argument evaluation.

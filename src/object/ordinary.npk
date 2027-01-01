@@ -449,10 +449,28 @@ pub func:indexed_entry = OwnResult(Heap->:h, Value:owner, Value:key) never fails
     }
 };
 
-// A realm lookup also needs to know when the chain reaches a guest
-// function or Function.prototype. Ordinary native lookup follows only
-// the explicit links, including a caller-supplied function prototype.
-pub func:find_explicit = PropertyLookup(Heap->:h, Value:owner, Value:key, bool:realm, Value->:tail) never fails {
+// Answer presence and enumerability from the descriptor alone. Keep
+// String units, function names and constructor prototypes virtual.
+pub func:query_own = ValueResult(Heap->:h, Value:owner, Value:key, bool:enumerable) never fails {
+    PropertyLookup:r;
+    if ((raw indexed_kind(h, owner)) == IndexedKind.None) { r = raw lookup_own(h, owner, key); }
+    else { r = PropertyLookup.Table(raw indexed_entry(h, owner, key)); }
+    pick (r) {
+        (PropertyLookup.Prototype(_)) { pass raw value_ok(raw boolean_value(!enumerable)); },
+        (PropertyLookup.Name(_)) { pass raw value_ok(raw boolean_value(!enumerable)); },
+        (PropertyLookup.Unit(_)) { pass raw value_ok(raw boolean_value(true)); },
+        (PropertyLookup.Table(entry)) {
+            if (entry.status != ValueStatus.Ok) { pass ValueResult{ status: entry.status, value: EMPTY_COMPLETION }; }
+            pass raw value_ok(raw boolean_value(entry.property != NIL
+                && (!enumerable || (entry.property ??! Unreachable).enumerable)));
+        }
+    }
+};
+
+// Stop at a deferred intrinsic only after checking for shadows. Native
+// lookup follows the explicit chain with no realm or deferred owner.
+pub func:find_explicit = PropertyLookup(Heap->:h, Value:owner, Value:key, bool:realm, uint32:deferred,
+    Value->:tail) never fails {
     <-tail = MISSING;
     int64:left = h.live;
     while (left > 0i64) decreases left {
@@ -472,7 +490,7 @@ pub func:find_explicit = PropertyLookup(Heap->:h, Value:owner, Value:key, bool:r
         }
         ObjectHeader:header = (raw object_header(h, owner)) ??! Unreachable;
         if (realm) {
-            if (header.object_parent || (raw builtin_of(h, owner)) == Builtin.FunctionPrototype
+            if (owner.handle.slot.index == deferred || header.object_parent || (raw builtin_of(h, owner)) == Builtin.FunctionPrototype
                 || (raw builtin_of(h, owner)) == Builtin.ThrowTypeError) { <-tail = owner; pass r; }
             pick (header.data) {
                 (ObjectData.Closure(_)) {
@@ -490,7 +508,7 @@ pub func:find_explicit = PropertyLookup(Heap->:h, Value:owner, Value:key, bool:r
 
 pub func:find_property = PropertyLookup(Heap->:h, Value:owner, Value:key) never fails {
     Value:tail = MISSING;
-    pass raw find_explicit(h, owner, key, false, @tail);
+    pass raw find_explicit(h, owner, key, false, 0u32, @tail);
 };
 
 pub func:ordinary_has = ValueResult(Heap->:h, Value:owner, Value:key) never fails {
