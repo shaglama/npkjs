@@ -1,7 +1,63 @@
-"""Script, plain call and indexed method receivers."""
+"""Script, plain call, primitive and indexed method receivers."""
 
 
 def check_receivers(check, fail):
+    # Primitive lookup uses a temporary wrapper. The base is still
+    # available for an accessor or a method chosen before its arguments.
+    for source, expected in (
+        ("'cat'[1]", "a"),
+        ("('a'+'b')[1n]", "b"),
+        ("'A🌍'.length", "3"),
+        (r"'A🌍'[2]==='\udf0d'", "true"),
+        ("'abc'?.[3]?.x", "undefined"),
+        ("'ab'['01']", "undefined"),
+        ("false?.valueOf?.()", "false"),
+        ("(40n+2n).toString(2)", "101010"),
+        ("1/(-0).valueOf()", "-Infinity"),
+        ("let k=Object();k.toString=()=>eval('1');('a'+'b')[k]", "b"),
+        ("let k=Object();k.toString=()=>{throw 42};try{true[k]}catch(e){e}", "42"),
+        ("let k=Object(),n=0;k.toString=()=>++n;try{k in 'ab'}catch{}n", "0"),
+        ("let k=Object(),n=0;k.toString=()=>++n;try{null[k]}catch{}n", "0"),
+        ("let k=Object(),n=0;k.toString=()=>n=n*10+1;false[k]=(n=2);n", "21"),
+        ("let k=Object(),n=0;k.toString=()=>{n=n*10+1;return 0};'3'[k]+=(n=n*10+2);n", "12"),
+        ("'x'[0]='y'", "y"),
+        ("let v='x';v[0]='y';v[0]", "x"),
+        ("'abc'.length++", "3"),
+        ("false.x=1;false.x", "undefined"),
+        ("let p=(1).constructor.prototype;p.x=41n;let r=(1).x++;r+p.x", "82n"),
+        ("let p=''.constructor.prototype;p[1]='p';'a'[1]+'ab'[1]", "pb"),
+        ("delete 'x'?.[0]", "false"),
+        ("delete 'x'.length", "false"),
+        ("delete 'x'[1]", "true"),
+        ("delete true.toString&&true.toString()", "true"),
+        ("(255).toString(16)", "ff"),
+        ("let p=Object(0).constructor.prototype;p.who=function(){'use strict';return typeof this};(1).who()", "number"),
+        ("let p=Object(0).constructor.prototype;p.who=function(){return typeof this};(1).who()", "object"),
+        ("let p=(1).constructor.prototype;p.m=function(){return this};(1).m()!==(1).m()", "true"),
+        ("let p=''.constructor.prototype;p.m=function(){this.n=41;return this.n+1};'s'.m()", "42"),
+        ("let p=(1).constructor.prototype;p.m=function(a=this){return ()=>a===this&&eval('this===a')};"
+         "(42).m()()", "true"),
+        ("let p=(1n).constructor.prototype;p.m=function(){'use strict';return eval('()=>this')};"
+         "(40n+2n).m()()", "42n"),
+        ("let p=true.constructor.prototype;p.m=()=>this;false.m()===globalThis", "true"),
+        ("let p=(1).constructor.prototype;p.m=function(){'use strict';return this};"
+         "function f(){'use strict';return (42).m(p.m=0)}f()", "42"),
+        ("let p=''.constructor.prototype;p.m=function(){return typeof this};"
+         "function f(){'use strict';return 's'.m()}f()", "object"),
+        ("let p=(1).constructor.prototype;p.m=function(){'use strict';return this};(0,(1).m)()", "undefined"),
+        ("let p=(1).constructor.prototype;p.m=Object.prototype.valueOf;"
+         "let a=(42).m();a!==(42).m()&&typeof a==='object'&&a.valueOf()", "42"),
+        ("let p=''.constructor.prototype;p.m=Object.prototype.toString;'s'.m()", "[object String]"),
+        ("let p=(1n).constructor.prototype;p.m=Object.prototype.toString;(1n).m()", "[object BigInt]"),
+    ):
+        for flags in ([], ["--gc-stress"]):
+            check([*flags, "--stats", "-p", source], (expected + "\n").encode(), stats={})
+    fail("'use strict';'cat'[1]=0", 19, "assignment to read-only property", 1, "TypeError")
+    fail("'use strict';false.x=2", 19, "assignment to read-only property", 1, "TypeError")
+    fail("'use strict';delete 's'[0]", 24, "cannot delete non-configurable property", 1, "TypeError")
+    fail("'0' in 'hello'", 5, "right operand of in is not an object", 1, "TypeError")
+    fail("let f=''.valueOf;f()", 19, "incompatible primitive receiver", 1, "TypeError")
+
     check(["--gc-stress", "-p", "function f(){return this} f()===this"], b"true\n")
     check(["--gc-stress", "-p", "function f(){'use strict';return this} f()"], b"undefined\n")
     check(["--gc-stress", "-p", "function f(...a){return (a[0])()===a} f(function(){return this})"], b"true\n")

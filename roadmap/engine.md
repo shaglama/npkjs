@@ -123,6 +123,14 @@ An implicit numeric call uses the number hint. Save the outer method target, con
 
 [Explicit numeric conversions](../src/value/number_bigint.npk) are available through the constructors. BigInt accepts integral finite Numbers and extracts at most 35 base-2³⁰ limbs. Number keeps up to 53 significant bits of the magnitude and rounds once using the next bit, all lower bits and the parity of the retained integer. Magnitudes exceeding 1,024 bits overflow directly. Ordinary implicit conversions still reject crossing the two numeric types.
 
+### Primitive receivers
+
+For [GetValue](https://262.ecma-international.org/17.0/#sec-getvalue) and [PutValue](https://262.ecma-international.org/17.0/#sec-putvalue), keep the original primitive in the reference's operand slot. [Member resolution](../src/vm/elements.npk) creates a temporary wrapper for the lookup. Finish lazy prototype setup before opening the temporary root scope so the realm keeps its pins. Protect the wrapper while resolving a key. Lookup copies a descriptor or UTF-16 unit before the next allocation. The wrapper can then die. Only the original receiver crosses an accessor call. A [BigInt update](../src/vm/run.npk) uses the space freed by popping the assignment target to root the new value alongside the old one until the write consumes its operands.
+
+[Ordinary set](../src/object/property_write.npk) can call an inherited setter with the primitive. A data write fails because it needs an object receiver. [Deletion](https://262.ecma-international.org/17.0/#sec-delete-operator) checks the temporary wrapper's own properties, including String indices and length. The `in` operator rejects a primitive right operand before key conversion. A nullish member base also fails before conversion.
+
+Apply [OrdinaryCallBindThis](https://262.ecma-international.org/17.0/#sec-ordinarycallbindthis) after any tail call relocation and before initializing parameters. For a non-strict ordinary function replace the primitive in the callee's receiver slot with a fresh wrapper. Direct reads, captured cells and direct eval must agree on its identity. A strict function keeps the primitive. An arrow inherits its enclosing receiver. Borrowed [Object methods](../src/vm/primitive.npk) perform their own conversion. In particular, each borrowed `valueOf` call on a primitive returns a fresh wrapper.
+
 ### String exotic objects
 
 [StringCreate](https://262.ecma-international.org/17.0/#sec-stringcreate) stores the original string and defines a fixed, non-enumerable `length`. [Creation](../src/object/ordinary.npk) protects the string and prototype while interning the name, then reserves the cell and its one-entry table together. The empty String prototype uses the same layout. The [String constructor](../src/vm/wrappers.npk) requests the string hint even when installed as a setter. Omitted input gives the empty string. Only a direct Symbol argument to the call form uses descriptive conversion.
@@ -282,7 +290,7 @@ Each case test has its own expression root in `Clause.a`. Emit all case tests be
 
 A single execution has one global receiver. [`global_receiver`](../src/vm/run.npk) reuses the [prepared](#realm-initialization) object or allocates a slot on demand. Entry zero in `vm.realms` holds it during execution. Script entry initializes any `GlobalThis` binding and any hidden script receiver before guest code. Otherwise the first direct read or capture of the global receiver requests the object. A top-level `var globalThis` reuses the writable binding. A function declaration can replace it, and lexical declarations can shadow it. The realm table keeps the original object alive independently of the binding.
 
-An ordinary method call uses the object immediately below the callee. This applies to ordinary objects, rest arrays and arguments objects in both strict and sloppy code. A plain call reads `undefined` when the callee's body layout is strict and the global receiver otherwise. The body layout also identifies the function during parameter evaluation. A strict script still uses the global object at top level. Primitive receivers follow in 05.03.
+An ordinary method call uses the receiver immediately below the callee. This applies to ordinary objects, rest arrays and arguments objects in both strict and sloppy code. A plain call reads `undefined` when the callee's body layout is strict and the global receiver otherwise. The body layout also identifies the function during parameter evaluation. A strict script still uses the global object at top level. For [primitive receivers](#primitive-receivers), the callee's strictness controls boxing.
 
 ### Eval identity and references
 

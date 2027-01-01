@@ -628,6 +628,28 @@ for first in ("return this", "return 'x'", "return 40n", "return eval('42')", "t
                                  "k.valueOf=function(){console.log(2);" + second + "};" + call)
 compare_effects("String wrappers", strings_boxed)
 
+# Vary the callee's strictness independently of the caller. A getter
+# returning a method is also exercised across scripts by session_matrix.
+primitive_members = []
+for value in ("false", "true", "-0", "NaN", "1/0", "40+2", "-1n", "2n**80n", "''", "'4'+'2'"):
+    setup = f"let v={value},p=v.constructor.prototype;"
+    for method in ("function(){return typeof this}", "function(){'use strict';return typeof this}",
+                   "function(a=this){return ()=>a===this}", "function(){'use strict';return eval('this===v')}",
+                   "()=>this===globalThis", "Object.prototype.toString", "Object.prototype.valueOf", "p.valueOf"):
+        for call in ("v.m()", "v['m']()", "(v?.m)()", "v?.m?.()", "(0,v.m)()", "v.m(p.m=0)",
+                     "v.m(v=null)", "eval('v.m()')", "tail()", "v.m()()"):
+            # Results can include a fresh wrapper or a closure. Observe
+            # identity, type and primitive payload without formatting it.
+            primitive_members.append(setup + "p.m=" + method + ";function tail(){'use strict';return v.m()}"
+                                     + "let r=" + call + ";console.log(typeof r);"
+                                     "typeof r==='object'?r.valueOf():typeof r==='function'?r():r")
+    for key in ("0", "1n", "'length'", "'x'", "Object('x')"):
+        for strict in ("", "'use strict';"):
+            for action in ("v[k]", "delete v[k]", "k in v", "v[k]=3", "v[k]??=3", "v[k]++",
+                           "++v[k]", "v[k]+=2", "v?.[k]?.valueOf()"):
+                primitive_members.append(strict + setup + f"let k={key};p[k]=7;console.log({action});v[k]")
+compare_effects("primitive receivers", primitive_members)
+
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
     for expr in ("x++", "--x", "++(x)", "(x)--", "x+=x++", "x*=(x=3)", "x+=(x=5n)", "x=(x++,x)"):

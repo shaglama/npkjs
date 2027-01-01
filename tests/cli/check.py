@@ -320,7 +320,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check(["-p", "1,2"], b"2\n")
     check(["--check", "-"], data=b"1,2")
     check(["--check", "-"], data=b"1?.x")
-    fail("1?.x", 2, "unsupported property access", 4, "Unsupported")
+    check(["-p", "1?.x"], b"undefined\n")
     for source, expected in (("1&&2", 2), ("1||2", 1), ("1??2", 1), ("1?2:3", 2)):
         check(["--check", "-"], data=source.encode())
         check(["-p", source], f"{expected}\n".encode())
@@ -538,7 +538,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check(["-p", "console.log(7); 0n"], b'7\n0n\n')
     check(["-p", "console.log(7); 2147483648"], b"7\n2147483648\n")
     fail("2147483648 +", 13, "expected expression")
-    fail("1..x", 3, "unsupported property access", 4, "Unsupported")
+    check(["-p", "1..x"], b"undefined\n")
     fail("1..", 4, "expected property name")
     fail("0xA.1", 4, "expected ';' between statements")
     fail("1n.2", 3, "expected ';' between statements")

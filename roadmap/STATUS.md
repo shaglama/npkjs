@@ -14,27 +14,27 @@ The [CI bootstrap](https://github.com/shaglama/npkjs/pull/1) and [plan](https://
 
 [Number, Boolean and BigInt wrappers](https://github.com/shaglama/npkjs/pull/78) share per-kind prototypes and constructors within a realm. The [ordinary header](../src/object/property.npk) retains the payload through edits. Weak atom links live in the string payload, keeping the heap cell at 128 bytes. See [primitive boxing](engine.md#primitive-boxing) for the BigInt prototype exception and temporary tag handling.
 
-On `feat/string-wrappers`, the [three String probes](../tests/cli/boxing.py) now return `a`, `3` and `a`. [Storage](../src/object/ordinary.npk) reserves one table entry for length and traces the original string. [String exotic objects](engine.md#string-exotic-objects) expose virtual UTF-16 indices. Both `get_own` and `own_key` now take root views. Only value reads and key enumeration need to create strings. Use `own_key` positions for enumeration and physical positions for table edits. Constructors remain available through `.constructor`. Global names follow in milestone 06.
+[String wrappers](https://github.com/shaglama/npkjs/pull/79) have one physical length entry and virtual [UTF-16 indices](engine.md#string-exotic-objects). Use `own_key` positions for enumeration and physical positions for table edits. [Verification](verification.md#string-exotic-objects) includes a 32,768-unit wrapper under 80 KiB and a code point counting fault that the heap verifier caught.
 
-[Verification](verification.md#string-exotic-objects) covers all four budget sweeps, allocation refusals and retries, inherited indices, prototype edits in isolated realms and a 32,768-unit wrapper under 80 KiB. Counting code points changed `Object("A🌍").length` from 3 to 2 at both levels and produced exit 70 at teardown. The independent verifier detected the inconsistent length.
+On `feat/primitive-receivers`, the [four probes](../tests/cli/receivers.py) now return `a`, `ff`, `number` and `object`. [Member lookup](../src/vm/elements.npk) boxes Numbers, Booleans, BigInts and Strings while keeping the original base for inherited accessors and methods. [Call entry](../src/vm/run.npk) boxes a non-strict receiver once per call after tail relocation. A [BigInt update](engine.md#primitive-receivers) keeps the new value on the stack during lookup. [Verification](verification.md#primitive-receivers) covers four budget sweeps, retries and two receiver faults.
 
-`scripts/test.sh` passed at O0 and O2 with 4,154 CLI cases and 1,200 generated traces per build. The Test262 baselines are unchanged. `python3 -B tests/limits/replay.py` matched six observations per build and `python3 -B tests/cli/trace_matrix.py` matched 360 traces.
+`scripts/test.sh` passed at O0 and O2 with 4,237 CLI cases and 1,200 generated traces per build. The Test262 baselines are unchanged. `python3 -B tests/limits/replay.py` matched six observations per build and `python3 -B tests/cli/trace_matrix.py` matched 360 traces.
 
-`python3 -B tests/unit/descriptor_model.py` and `python3 -B tests/unit/property_model.py` matched Node.js v22.22.1 on 66,402 descriptor transitions and 6,075 property cases per build. `python3 -B tests/cli/session_matrix.py` matched 37,744 observations across 5,392 sessions per build. Fourteen selected [differential groups](../tests/cli/differential.py) agreed on 13,129 programs per build, including 1,612 new String wrapper cases. Keep the nine documented differences separate.
+`python3 -B tests/unit/descriptor_model.py` and `python3 -B tests/unit/property_model.py` matched Node.js v22.22.1 on 66,402 descriptor transitions and 6,075 property cases per build. `python3 -B tests/cli/session_matrix.py` matched 41,328 observations across 5,904 sessions per build. Fifteen selected [differential groups](../tests/cli/differential.py) agreed on 14,829 programs per build, including 1,700 new primitive receiver cases. Keep the nine documented differences separate.
 
-Next, implement property access on primitive receivers. The following probes currently exit 4 with `unsupported property access`. Node.js v22.22.1 returns `a`, `ff`, `number` and `object`.
+Next, continue 05.03 with Symbol boxing and hooks. The first probe currently returns `undefined`. The other three exit 4 with `unsupported token`. Node.js v22.22.1 returns `function`, `true`, `42` and `default`.
 
 ```sh
-build/O2/npkjs -p '"cat"[1]'
-build/O2/npkjs -p '(255).toString(16)'
-build/O2/npkjs -p 'let p=Object(0).constructor.prototype;p.who=function(){"use strict";return typeof this};(1).who()'
-build/O2/npkjs -p 'let p=Object(0).constructor.prototype;p.who=function(){return typeof this};(1).who()'
+build/O2/npkjs -p 'typeof Symbol'
+build/O2/npkjs -p 'let s=Symbol("k");Object(s).valueOf()===s'
+build/O2/npkjs -p 'let s=Symbol("k"),o=Object();o[s]=42;o[Object(s)]'
+build/O2/npkjs -p 'let o=Object();o[Symbol.toPrimitive]=hint=>hint;""+o'
 ```
 
-1. Replace the [numeric member refusals](../tests/cli/check.py) for `1?.x` and `1..x` with undefined results. Test String indices, length, missing and inherited keys, optional chains, detached calls, strict writes, deletion, exceptions and getter effects. Keep the right-hand side of `in` object-only.
-2. In [member lookup](../src/vm/elements.npk), keep the original primitive as the reference base and receiver. Use [ToObject](https://262.ecma-international.org/17.0/#sec-toobject) for lookup and deletion. Pass the primitive receiver into [ordinary set](../src/object/property_write.npk) so an inherited setter runs but a data write cannot persist. Root temporary objects and converted keys across reservations and preserve compound reference order.
-3. In [call entry](../src/vm/run.npk), strict functions see the primitive and non-strict functions get a fresh wrapper. Check captured `this`, parameter defaults, tail calls and native methods, including borrowed Object prototype methods. Test collection and refusal at first-use prototype setup. As a fault, pass the temporary wrapper as `this` to a strict function.
-4. Continue 05.03 with Symbol boxing, `Symbol.toPrimitive` and `Symbol.toStringTag`. Keep the array, arguments and function prototype cases distinct.
+1. Start with [the native injection fixture](../tests/unit/realms.npk). It supplies `f` as a rooted local Symbol to a real script. Test `Object(f).valueOf()===f`, direct and borrowed methods, a wrong receiver and two Symbols with equal descriptions. Add a traced Symbol to [PrimitiveData](../src/object/property.npk). Test a wrapper as the only owner, stale handles, collection during edits and dropped payloads. Keep the prototype free of Symbol data.
+2. Reuse [agent identities](engine.md#symbols-and-private-names) and the [realm cache](../src/vm/realm.npk). Keep `new Symbol()` a TypeError. Exercise well-known keys via native descriptors before exposing them to scripts. Track the global binding work with [06.01](steps/06-library.md) and replay the four shell probes as it lands.
+3. In [conversion](../src/vm/primitive.npk), look up `Symbol.toPrimitive` before the ordinary candidates. Pass one hint, preserve Symbol keys and reject non-callable hooks and object results. Cover a deleting getter, reentry, abrupt completion and allocation refusal. As a fault, let an object result fall through to ordinary conversion.
+4. Replace the BigInt tag shortcut with `Symbol.toStringTag` lookup, including inherited getters, non-string results and throws. Keep the array, arguments and function prototype cases distinct.
 
 ### Dynamic code and follow-up work
 

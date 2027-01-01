@@ -2,6 +2,8 @@ mod:primitive;
 
 use "../contracts.npk".*;
 use "../code/chunk.npk".*;
+use "../code/program.npk".*;
+use "./realm.npk".*;
 use "../heap/slots.npk".*;
 use "../heap/allocate.npk".*;
 use "../heap/collect.npk".*;
@@ -43,9 +45,10 @@ pub func:discard_conversions = NIL(List<Coercion>->:jobs, int64:depth) never fai
 };
 
 func:key_slot = int64(VmRoots->:vm, int64:owner, int64:key) never fails {
-    // A nullish base throws before ToPropertyKey. The right side of
-    // 'in' must likewise be an object before converting the left side.
-    if (vm.operands[owner].kind == ValueKind.Object && vm.operands[key].kind == ValueKind.Object) { pass key; }
+    // A nullish base throws before ToPropertyKey. Other primitives
+    // support computed members with the same key order as objects.
+    Value:base = vm.operands[owner];
+    if (vm.operands[key].kind == ValueKind.Object && (base.kind == ValueKind.Object || raw boxable(base))) { pass key; }
     pass -1i64;
 };
 
@@ -54,7 +57,11 @@ func:key_slot = int64(VmRoots->:vm, int64:owner, int64:key) never fails {
 pub func:conversion_slot = int64(VmRoots->:vm, List<Target>->:targets, Instruction:ins) never fails {
     Op:op = ins.op;
     int64:last = vm.operands.count - 1i64;
-    if (op == Op.Has) { pass raw key_slot(vm, last, last - 1i64); }
+    if (op == Op.Has) {
+        // Reject a primitive right operand before converting the key.
+        if (vm.operands[last].kind != ValueKind.Object) { pass -1i64; }
+        pass raw key_slot(vm, last, last - 1i64);
+    }
     if (op == Op.GetElement || op == Op.GetMethod || op == Op.GetPair || op == Op.DeleteElement) {
         if (ins.operand == 2i64) { pass raw key_slot(vm, last - 1i64, last); }
         pass -1i64;
@@ -229,7 +236,14 @@ pub func:resume_operand = Access(Heap->:h, Chunk->:c, VmRoots->:vm, List<Coercio
 
 // These are ordinary writable prototype methods, including when
 // borrowed or called directly.
-pub func:object_method = ValueResult(Heap->:h, RootViews:views, Builtin:kind, Value:owner, Value:bigint_proto) never fails {
+pub func:object_method = ValueResult(Heap->:h, RootViews:views, Builtin:kind, Value:owner, Intrinsics->:b) never fails {
+    // Borrowed Object methods apply ToObject themselves. valueOf
+    // exposes the result, so each call must produce a fresh wrapper.
+    if (raw boxable(owner)) {
+        ValueResult:r = raw box_primitive(h, views, b, owner);
+        if (r.status != ValueStatus.Ok) { pass r; }
+        owner = r.value;
+    }
     if (kind == Builtin.ObjectValueOf) {
         if (owner.kind == ValueKind.Undefined || owner.kind == ValueKind.Null) { pass TYPE_ERROR; }
         if (owner.kind != ValueKind.Object) { pass INVALID_VALUE; }
@@ -249,7 +263,7 @@ pub func:object_method = ValueResult(Heap->:h, RootViews:views, Builtin:kind, Va
         // Until @@toStringTag lookup, include the unboxed prototype
         // that supplies the initial BigInt tag to its instances.
         else if (data.kind == ValueKind.BigInt || (owner.kind == ValueKind.Object
-            && owner.handle.slot.index == bigint_proto.handle.slot.index)) { tag = "[object BigInt]"; }
+            && owner.handle.slot.index == b.bigints.prototype.handle.slot.index)) { tag = "[object BigInt]"; }
     }
     HeapHandle?:ref = raw intern_utf8(h, views, tag);
     if (ref == NIL) { pass raw allocation_refusal(h); }

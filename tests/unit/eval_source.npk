@@ -262,6 +262,10 @@ pub func:check_eval_source = int32() never fails {
     // conversion. Reading the selected unit may itself allocate.
     status = raw sweep("let s=Object('1'+'2'),k=Object();k.toString=()=>eval('1');40+(+s[k])");
     if (status != 0i32) { pass status; }
+    // A direct primitive read must retain its temporary String wrapper
+    // through conversion of a numeric key on first use.
+    status = raw sweep("let s='1'+'2';40+(+s[eval('1')])");
+    if (status != 0i32) { pass status; }
     // Recompile during the second length conversion, then allocate
     // the truncated vector while the original object is still live.
     status = raw sweep("function f(...a){let k=Object(),n=0;k.valueOf=()=>++n===1?1:eval('1');"
