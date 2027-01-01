@@ -82,11 +82,17 @@ func:logical_code = Op?(Kind:k) never fails {
 };
 
 #[derive(Copy)]
-enum:Role = { Value; Assign; Modify; Query; Delete; Method; Pair; Branch; LiteralKey; Shorthand; Prototype; ObjectSpread; };
+enum:Role = { Value; Assign; Modify; Query; Delete; Method; Pair; Branch; LiteralKey; Shorthand; Prototype; ObjectSpread; ArrayItem; };
+
+// The opening instruction reserves only present entries. The closing
+// instruction supplies the logical length, including trailing holes.
+#[derive(Copy)]
+struct:ArrayLiteral = { int64:opening; int64:length; };
 
 struct:Emission = {
     RootViews:live;
     List<Role>:roles;
+    List<ArrayLiteral>:arrays;
     List<int64>:after;
     List<int64>:pending;
     int64:completion;
@@ -102,7 +108,7 @@ func:member_access = bool(Node:n) never fails {
 // Parent nodes determine whether an identifier yields a value or a
 // reference. Classify first to keep emission iterative on long spines.
 func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails {
-    Emission:e = Emission{ live: live, roles: raw list_init::<Role>(p.nodes.count),
+    Emission:e = Emission{ live: live, arrays: raw list_init::<ArrayLiteral>(1i64), roles: raw list_init::<Role>(p.nodes.count),
         after: raw list_init::<int64>(p.nodes.count), pending: raw list_init::<int64>(4i64),
         completion: -1i64, control: false, in_function: false,
         destinations: raw list_init::<Destination>(4i64) };
@@ -131,6 +137,12 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
                 e.roles[n.left] = Role.Prototype;
                 e.roles[i] = Role.Prototype;
             } else { e.roles[n.left] = Role.LiteralKey; }
+        } else if (n.kind == Expr.Array) {
+            int64:item = n.right;
+            while (item >= 0i64) decreases item {
+                if (p.nodes[item].kind == Expr.Item) { e.roles[item] = Role.ArrayItem; }
+                item = p.nodes[item].left;
+            }
         } else if (n.kind == Expr.Object) {
             // Calls and arrays also use Item. Only a bare reference in
             // this object's own list supplies both a name and a value.
@@ -362,7 +374,7 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission-
         Node:n = p.nodes[i];
         cursor = raw next_node(n, i);
         Role:role = e.roles[i];
-        if (n.kind == Expr.Branches || n.kind == Expr.Item) { continue; }
+        if (n.kind == Expr.Branches || (n.kind == Expr.Item && role != Role.ArrayItem)) { continue; }
         if (role == Role.Prototype && n.kind != Expr.Pair) { continue; }
         Token:t = n.token;
         if (n.kind == Expr.Property || role == Role.Shorthand) {
@@ -375,7 +387,21 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission-
         Op:op = Op.Const;
         int64:arg = 0i64;
         bool:output = true;
-        if (n.kind == Expr.ObjectStart) { op = Op.NewObject; }
+        if (n.kind == Expr.ArrayStart) {
+            drop list_push(@e.arrays, ArrayLiteral{ opening: c.instructions.count, length: 0i64 });
+            op = Op.NewArray;
+        } else if (role == Role.ArrayItem || n.kind == Expr.Hole) {
+            int64:last = e.arrays.count - 1i64;
+            arg = e.arrays[last].length;
+            e.arrays[last].length += 1i64;
+            if (n.kind == Expr.Hole) { continue; }
+            c.instructions[e.arrays[last].opening].operand += 1i64;
+            op = Op.ArrayItem;
+        } else if (n.kind == Expr.Array) {
+            ArrayLiteral:a = raw list_pop(@e.arrays);
+            arg = a.length;
+            op = Op.EndArray;
+        } else if (n.kind == Expr.ObjectStart) { op = Op.NewObject; }
         else if (n.kind == Expr.Object) { op = Op.EndObject; }
         else if (role == Role.ObjectSpread) { op = Op.SpreadObject; }
         else if (n.kind == Expr.Pair) {

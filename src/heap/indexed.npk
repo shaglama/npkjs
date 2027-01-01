@@ -13,6 +13,24 @@ func:element_bytes = int64(int64:count) never fails {
     pass (is (count > 0i64) : count : 1i64) * #size_of<Element>();
 };
 
+// An array initializer cannot expose the new object to its expressions.
+// Reserve its slot and exact table cost before evaluating any of them.
+// Pending values stay on the traced operand stack until publication.
+pub func:reserve_array = ValueResult(Heap->:h, RootViews:views, int64:count) never fails {
+    if (count < 0i64 || count > MAX_LENGTH) { pass INVALID_VALUE; }
+    HeapHandle:ref = (raw allocate_slot(h, views, ValueKind.Object, raw element_bytes(count))) ?? NO_HANDLE;
+    if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
+    pass raw value_ok((raw reference_value(ValueKind.Object, ref)) ??! Unreachable);
+};
+
+pub func:publish_array = NIL(Heap->:h, Value:owner, int64:length, move List<Element>:items) never fails {
+    int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
+    if (i < 0i64 || h.cells[i].aux_bytes != items.cap * #size_of<Element>()) { !!! Unreachable; }
+    h.cells[i].fields = Fields.Indexed(Elements{ kind: IndexedKind.Array,
+        enumerable_length: false, length: length, items: move(items) });
+    pass NIL;
+};
+
 // Values remain pending roots throughout reservation. Fill the private
 // vector and publish it without any intervening guest allocation.
 pub func:reserve_elements = ValueResult(Heap->:h, RootViews:views, fixed Value[]:values, IndexedKind:kind) never fails {

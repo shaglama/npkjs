@@ -21,6 +21,7 @@ from exceptions import check_exceptions
 from finalizers import check_finalizers
 from functions import check_functions
 from limits import check_demo, check_limits
+from arrays import check_arrays
 from literals import check_literals
 from members import check_members
 from optional import check_optional
@@ -83,6 +84,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check_symbols(check, fail)
     check_members(check, fail)
     check_literals(check, fail)
+    check_arrays(check, fail)
     check_boxing(check, fail)
     check_optional(check, fail)
     check_delete_names(check, fail)

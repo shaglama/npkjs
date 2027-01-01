@@ -167,7 +167,7 @@ Each of these changes in a disposable copy failed the [fixture](../tests/unit/se
 * In [dispatch](../src/vm/run.npk) change the test that selects `child.outer` to `goal.kind == SourceKind.Direct || globals != NIL`. Indirect eval and the constructor see the caller's 7 in place of the global 40. The sum changes from 87 to 21 and `compilation` returns 53.
 * In [global_target](../src/vm/lookup.npk) pass `operands: NIL` when pinning a new global. The last call in `generated_scopes` relies on the operand stack to keep its callee alive through 64 new names. The fixture returns 70.
 
-Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Check 56,252 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion, 720 with optional chains, 256 with console changes, 128 with array length conversions, 96 with wrapper prototype edits, 240 with String wrappers, 512 with accessors on primitive receivers, 64 with Symbol registry and binding changes, 224 with conversion getters, 52 with well-known keys, 512 with tag getters, 512 with object data properties, 384 with literal methods and accessors and 384 with object spread. Compare 56,220 observations directly with Node.js v22.22.1 and check the [32 strict tag receivers](#object-tags) separately. Host errors and unexpected values fail the comparison.
+Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Check 59,836 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion, 720 with optional chains, 256 with console changes, 128 with array length conversions, 96 with wrapper prototype edits, 240 with String wrappers, 512 with accessors on primitive receivers, 64 with Symbol registry and binding changes, 224 with conversion getters, 52 with well-known keys, 512 with tag getters, 512 with object data properties, 384 with literal methods and accessors, 384 with object spread and 512 with array literals. Compare 59,804 observations directly with Node.js v22.22.1 and check the [32 strict tag receivers](#object-tags) separately. Host errors and unexpected values fail the comparison.
 
 ### Guest source
 
@@ -812,6 +812,39 @@ let a={get x(){delete this.y;this.z=7;return 40},y:1};let b={...a};b.x+("y" in b
 
 let s=Object('4');s.x=2;let a={...s};'length' in a?0:+(a[0]+a.x)
 ```
+
+### Array literals
+
+Run `scripts/test.sh`. The [parser fixture](../tests/unit/expressions.npk) nests an array inside arguments. The [literal fixture](../tests/unit/literals.npk) checks the count, indices, length and marker chain for `[,40,,2,,]`. Reject bad counts, repeated or decreasing indices, indices beyond the length, missing markers and operations on protected values. After collection, check exact sparse storage and the difference between missing and present undefined. Read the nested values again in a later script.
+
+The [trace](../tests/cli/tracing.py) preserves the first element across a conditional in the second. The [uncaught throw](../tests/cli/diagnostics.py) points to the initializer call. The following log must never run. The [source sweeps](../tests/unit/eval_source.npk) interrupt a nested literal at each guest reservation and work cutoff and check the limit on code growth. A retry on the same heap must still produce `42` after restoring the resource.
+
+The [CLI checks](../tests/cli/arrays.py) compare statistics before and after inserting 16,384 leading holes into three arrays. All counters must stay identical. A dense literal with 4,096 entries also requires just one guest reservation. Run [the route finder](../examples/routes.js) on Node.js and both builds. The free transfer via Pier and Orchard brings the fare to Museum down from 12 to 5. Island remains unreachable.
+
+Run these scripts individually with `--gc-stress --stats -p`. Expect `42`, one collection per request and zero live cells at teardown on both builds.
+
+| Program | Work | Peak bytes | Reservations |
+| --- | ---: | ---: | ---: |
+| Hole and explicit undefined | 35 | 324 | 3 |
+| Nested literal in eval | 288 | 7,140 | 51 |
+| Abrupt initializer | 40 | 700 | 7 |
+| Highest array index | 58 | 364 | 4 |
+
+```js
+let a=[,undefined,];a.length===2&&!(0 in a)&&1 in a?42:0
+
+let a=[{x:40},,eval('[,2]')];a[0].x+a[2][1]
+
+let a=[41],n=0;try{a=[++n,missing,++n]}catch{}a[0]+n
+
+let a=[];a[4294967294]=42;a.length===4294967295?a[4294967294]:0
+```
+
+Set `--work-limit` and `--heap-bytes` to the measured boundaries, then raise both by one. All counters must match the original run. Hold the heap at peak and reduce work to each value down to zero. Hold work at its boundary and test heap budgets from zero in steps of 17 below peak, plus one byte below peak. All 928 refusals per build must exit 6 with LimitError, no stdout and zero final live cells.
+
+For negative controls use two separate copies of [lowering](../src/code/lower.npk). First emit `Undefined` for a hole and let it fall through to `ArrayItem`. The first script must change from `42` to `0`. Then set the `EndArray` operand to the opening count. The control `let a=[42,,];a.length===2?a[0]:0` must also change from `42` to `0`. Confirm both at O0 and O2.
+
+Run `python3 -B tests/cli/differential.py` for 2,560 [array comparisons](../tests/cli/differential.py) with Node.js. Check presence, reads, object spread, side effects and errors, including across eval. Run `python3 -B tests/cli/session_matrix.py` for 512 [sequences](../tests/cli/session_matrix.py) retaining or replacing arrays across scripts and collections. Check length and surviving properties even after an abrupt initializer or failed length assignment.
 
 ## Values and heap checkpoint
 

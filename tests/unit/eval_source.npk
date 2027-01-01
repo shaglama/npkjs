@@ -302,6 +302,10 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     // A String copy allocates both the index key and its single code unit.
     status = raw sweep(shard, "let a={...eval(\"'42'\")};+(a[0]+a[1])");
     if (status != 0i32) { pass status; }
+    // Earlier values are rooted only by the pending array while eval
+    // grows the code arena and creates its own nested sparse literal.
+    status = raw sweep(shard, "let a=[{x:40},,eval('[,2]')];a[0].x+a[2][1]");
+    if (status != 0i32) { pass status; }
     // Recompile during the second length conversion, then allocate
     // the truncated vector while the original object is still live.
     status = raw sweep(shard, "function f(...a){let k=Object(),n=0;k.valueOf=()=>++n===1?1:eval('1');"

@@ -9,6 +9,7 @@ use "../../src/heap/slots.npk".*;
 use "../../src/heap/collect.npk".*;
 use "../../src/heap/utf16.npk".*;
 use "../../src/heap/verify.npk".*;
+use "../../src/heap/indexed.npk".*;
 use "../../src/object/ordinary.npk".*;
 use "../../src/object/descriptor.npk".*;
 use "../../src/value/value.npk".*;
@@ -90,6 +91,45 @@ func:spread_maps = int32() never fails {
     pass 0i32;
 };
 
+// Neither a hole nor a trailing comma adds an operand. The marker
+// chain protects both the fresh array and every completed expression.
+func:array_maps = int32() never fails {
+    string:s = "[,40,,2,,]";
+    Heap:h = (raw new_heap(65536i64)) ??! Unreachable;
+    Chunk:c = raw compile(@h, s);
+    List<StackMap>:m = raw list_init::<StackMap>(c.instructions.count);
+    if (c.instructions.count != 7i64 || (raw verify_maps(@c, @h, s.len, @m)) != 3i64
+        || c.instructions[0i64].op != Op.NewArray || c.instructions[0i64].operand != 2i64
+        || c.instructions[2i64].op != Op.ArrayItem || c.instructions[2i64].operand != 1i64
+        || c.instructions[4i64].op != Op.ArrayItem || c.instructions[4i64].operand != 3i64
+        || c.instructions[5i64].op != Op.EndArray || c.instructions[5i64].operand != 5i64
+        || m[5i64].target != 4i64 || m[4i64].target != 2i64 || m[2i64].target != 0i64
+        || m[6i64].target != -1i64 || m[6i64].height != 1i64) { pass 32i32; }
+
+    int64[7]:sites = [0i64, 0i64, 2i64, 4i64, 4i64, 5i64, 5i64];
+    int64[7]:bad = [1i64, 3i64, -1i64, 0i64, 1i64, 3i64, 100i64];
+    for (int64:i in 0i64...sites.len) {
+        int64:pc = sites[i];
+        int64:arg = c.instructions[pc].operand;
+        c.instructions[pc].operand = bad[i];
+        if ((raw verify(@c, @h, s.len)) != 0i64) { pass 33i32; }
+        c.instructions[pc].operand = arg;
+    }
+    // A plain value cannot open the array. A later initializer cannot
+    // negate the previous one or use it as an assignment target.
+    int64[5]:points = [0i64, 1i64, 3i64, 4i64, 5i64];
+    Op[5]:ops = [Op.NewObject, Op.ArrayItem, Op.Neg, Op.Store, Op.EndObject];
+    for (int64:j in 0i64...points.len) {
+        int64:pc = points[j];
+        Instruction:saved = c.instructions[pc];
+        c.instructions[pc].op = ops[j];
+        c.instructions[pc].operand = 0i64;
+        if ((raw verify(@c, @h, s.len)) != 0i64) { pass 34i32; }
+        c.instructions[pc] = saved;
+    }
+    pass 0i32;
+};
+
 // Numeric indices sort first. Overwriting a key keeps its position.
 // Defining x must bypass the inherited setter, even in strict mode.
 func:properties = int32(bool:stress) never fails {
@@ -117,9 +157,27 @@ func:properties = int32(bool:stress) never fails {
     if (status != 0i32) { pass status; }
     Value:v = raw execute_script_with_compilation(@s, "call", "b.x=42;b.m()", @d);
     if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64) { pass 18i32; }
+    Value:values = raw execute_script_with_compilation(@s, "arrays",
+        "let values=[,undefined,,{x:40},eval('[,2]'),,];values", @d);
+    if (d.code != OK || !(raw program_ready(@s.program))) { pass 35i32; }
+    status = raw inspect_array(@s.program.heap, values);
+    if (status != 0i32) { pass status; }
+    v = raw execute_script_with_compilation(@s, "after", "values[3].x+values[4][1]", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64) { pass 36i32; }
     if (!(raw close_session(@s)) || !(raw collect_heap(@s.program.heap, NO_ROOTS))
         || s.program.heap.live != 0i64 || s.program.heap.aux_bytes != 0i64
         || !(raw verify_heap(@s.program.heap))) { pass 11i32; }
+    pass 0i32;
+};
+
+func:inspect_array = int32(Heap->:h, Value:v) never fails {
+    if (!(raw collect_heap(h, NO_ROOTS)) || !(raw verify_heap(h)) || (raw array_length(h, v)) != 6i64) { pass 37i32; }
+    int64:i = raw slot_index(h, v.handle, ValueKind.Object);
+    if (h.cells[i].aux_bytes != 3i64 * #size_of<Element>() || (raw field_count(h.cells[i].fields)) != 3i64
+        || (raw indexed_get(h, v, 0i64)).kind != ValueKind.Missing
+        || (raw indexed_get(h, v, 1i64)).kind != ValueKind.Undefined
+        || (raw indexed_get(h, v, 2i64)).kind != ValueKind.Missing
+        || (raw indexed_get(h, v, 5i64)).kind != ValueKind.Missing) { pass 38i32; }
     pass 0i32;
 };
 
@@ -175,6 +233,8 @@ pub func:check_literals = int32() never fails {
     r = raw method_maps();
     if (r != 0i32) { pass r; }
     r = raw spread_maps();
+    if (r != 0i32) { pass r; }
+    r = raw array_maps();
     if (r != 0i32) { pass r; }
     r = raw properties(false);
     if (r != 0i32) { pass r; }

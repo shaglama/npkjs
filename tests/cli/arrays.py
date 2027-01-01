@@ -1,0 +1,72 @@
+"""Sparse array creation, elisions and initializer effects."""
+
+from pathlib import Path
+
+
+def check_arrays(check, fail):
+    for source, expected in (
+        ("([,42])[1]", "42"),
+        ("let a=[,undefined,];a.length===2&&!(0 in a)&&1 in a?42:0", "42"),
+        ("let a=[1,2,3];a.length=1;a.length=3;2 in a?0:42", "42"),
+        ("let a=[];a[4294967294]=42;a.length===4294967295?a[4294967294]:0", "42"),
+        ("[]", "[Array]"),
+        ("[].length", "0"),
+        ("[,].length", "1"),
+        ("[,,].length", "2"),
+        ("[42,].length", "1"),
+        ("[42,,].length", "2"),
+        ("[,,42,,].length", "4"),
+        ("[,][0]", "undefined"),
+        ("let a=[,,];a[0]=undefined;0 in a&&!(1 in a)&&a.length===2", "true"),
+        ("let a=[,42];delete a[1]&&!(1 in a)&&a.length===2", "true"),
+        ("let a=[,,42];delete a.length", "false"),
+        ("let a=[1];try{a.length=0.5}catch{}a[0]+a.length", "2"),
+        ("let a=[42];a.length={valueOf(){return 1}};a[0]", "42"),
+        ("let a=[,42];let b={...a};0 in b||'length' in b?0:b[1]", "42"),
+        ("let a=[,undefined];let b={...a};0 in b||!(1 in b)?0:42", "42"),
+        ("let a=[];a[0]=a;a[0]===a", "true"),
+        ("let Array=()=>0;let f=()=>[];f()!==f()", "true"),
+        ("let n=0,a=[++n,,++n,++n];a[0]*100+a[2]*10+a[3]", "123"),
+        ("[1+2,[,40],{a:[2]}][1][1]+[,,{x:2}][2].x", "42"),
+        ("let a=[40, function(){return this[0]+2}];a[1]()", "42"),
+        ("function f(x=[,42]){return x[1]}f()", "42"),
+        ("function f(x,y){return x[1]+y[0]}f([,40],[2])", "42"),
+        ("let f=x=>[,x];let a=f(42);f(0)[1]=1;a[1]", "42"),
+        ("let a=[(()=>[42])(),,[,]];a[0][0]+a[2].length-1", "42"),
+        ("let a=[true?[40]:[],null?.x,0||2];a[0][0]+a[2]", "42"),
+        ("let t={};t.x=[,t.y=40,2];t.x[1]+t.x[2]", "42"),
+        ("let k=[{[40+2]:42}];k[0][42]", "42"),
+        ("let a={get x(){return [,42]}};[a.x][0][1]", "42"),
+        ("let a;let b=[,(a=[42]),,a[0]];b[1]===a?b[3]:0", "42"),
+        ("let a=[42],n=0;try{a=[++n,missing,++n]}catch{}a[0]+n-1", "42"),
+        ("let n=0;try{[n++,{get x(){throw 41}}.x,n++]}catch(e){n+e}", "42"),
+        ("let a=[{x:40},,eval('[,2]')];a[0].x+a[2][1]", "42"),
+        ("let a=[,,42];let b=eval('[,a]');b[1][2]", "42"),
+        ("let a=[0];try{a=[,eval('throw 42')]}catch(e){e+a[0]}", "42"),
+    ):
+        for flags in ([], ["--gc-stress"]):
+            check(["--stats", *flags, "-p", source], (expected + "\n").encode(), stats={})
+    # A long run of holes costs no additional guest storage or runtime
+    # instructions. Initializing a dense array also reserves just once.
+    for source in ("[]", "[42]", "[1,2]"):
+        stats = check(["--gc-stress", "--stats", "-p", source], b"[Array]\n",
+                      stats={"requests": 1, "collections": 1})
+        prefix = "[" + "," * 16384
+        check(["--gc-stress", "--stats", "-p", prefix + source[1:]], b"[Array]\n", stats=stats)
+    dense = ",".join(map(str, range(4096)))
+    check(["--gc-stress", "--stats", "-p", f"[{dense}][4095]"], b"4095\n", stats={"requests": 1})
+    fail("[1 2]", 4, "expected ']'")
+    fail("([,x]=a)", 6, "unsupported assignment pattern", 4, "Unsupported")
+    fail("([,])=>0", 2, "unsupported binding pattern", 4, "Unsupported")
+    fail("[,missing]", 3, "name is not defined", 1, "ReferenceError")
+    fail("[...[]]", 2, "unsupported token", 4, "Unsupported")
+    fail("console.log(1);[,...[]]", 18, "unsupported token", 4, "Unsupported")
+    fail("let a=[];a[4294967295]=42", 11, "unsupported property key", 4, "Unsupported")
+
+    demo = Path("examples/routes.js").resolve()
+    expected = (b"Market -> Pier -> Orchard = 3\n"
+                b"Market -> Pier = 3\n"
+                b"Market -> Pier -> Orchard -> Museum = 5\n"
+                b"Island is unreachable\n")
+    for flags in ([], ["--gc-stress"]):
+        check(["--stats", *flags, demo], expected, stats={})

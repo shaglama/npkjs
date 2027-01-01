@@ -10,7 +10,7 @@ pub enum:Expr = {
     Numeric; Text; Reference; Keyword; Group; Cover; Function;
     Unary; Prefix; Postfix; Binary; Assignment; Conditional; Branches; Sequence;
     Property; Member; Index; Call; New; Construct;
-    Array; ObjectStart; Object; Computed; Pair; Method; Getter; Setter; Item; Spread; Hole;
+    ArrayStart; Array; ObjectStart; Object; Computed; Pair; Method; Getter; Setter; Item; Spread; Hole;
 };
 
 // A statement-level expression root stores its first node in start.
@@ -22,8 +22,8 @@ pub enum:Expr = {
 // marks absorbed parameter syntax, skipped along with the body.
 // Most children are earlier node IDs, with -1 for an absent child.
 // Conditional.right points to a Branches pair. Call, Construct, Array and
-// Object use right for the last Item, Spread or Hole. Object.left
-// identifies its ObjectStart before the first key. Each entry points
+// Object use right for the last Item, Spread or Hole. Array and Object
+// point left to their opening node before any values. Each entry points
 // left to its predecessor and right to its value. Text uses the parts arena.
 #[derive(Copy)]
 pub struct:Node = {

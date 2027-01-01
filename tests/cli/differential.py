@@ -790,6 +790,27 @@ for signature, source in (("x", "arguments"), ("x=0", "arguments"), ("...r", "r"
             spread_cases.append(f"function f({signature}){{let a={source};{change};let b={{...a}};return {result}}}f(1,2)")
 compare_effects("object spread", spread_cases)
 
+# Observe both presence and value. An elision and an explicit undefined
+# give the same read, even after copying into an ordinary object.
+array_cases = []
+for literal in ("[]", "[,]", "[,,]", "[40,]", "[,40,]", "[undefined,,2]", "[40,,]", "[,undefined,2,,]"):
+    for edit in ("", "a[0]=1;", "a[1]=undefined;", "a[4294967294]=42;", "delete a[1];",
+                 "a.length=1;", "a.length=0;a.length=3;", "a.length=4294967295;"):
+        for key in ("0", "1", "2", "'0'", "1n", "-0", "4294967294", "'length'"):
+            for result in ("a[k]", "k in a", "b[k]", "k in b"):
+                array_cases.append(f"let a={literal},k={key};{edit}let b={{...a}};console.log(a.length);{result}")
+for item in ("n", "++n", "void n++", "eval('++n')", "(()=>++n)()", "({get x(){return ++n}}).x",
+             "missing", "eval('throw 42')"):
+    for prefix in ("", ",", "[n++],,", "(console.log(n),++n),"):
+        for suffix in (",", ",,", ",++n", ",(console.log(n),++n),,"):
+            for strict in ("", "'use strict';"):
+                for dynamic in (False, True):
+                    literal = f"[{prefix}{item}{suffix}]"
+                    init = "eval(" + json.dumps(literal) + ")" if dynamic else literal
+                    array_cases.append(strict + f"let n=0,a=[0];try{{a={init}}}finally{{"
+                                       "console.log(n);console.log(a.length);console.log(1 in a)}n")
+compare_effects("array literal", array_cases)
+
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
     for expr in ("x++", "--x", "++(x)", "(x)--", "x+=x++", "x*=(x=3)", "x+=(x=5n)", "x=(x++,x)"):

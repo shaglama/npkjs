@@ -959,7 +959,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             drop list_push(@vm.operands, c.constants[ins.operand]);
             continue;
         }
-        if (op == Op.Mark || op == Op.Clause || op == Op.EndObject) { continue; }
+        if (op == Op.Mark || op == Op.Clause || op == Op.EndObject || op == Op.ArrayItem) { continue; }
         if (op == Op.Resume) {
             if (!(raw leave_record(h, ins.operand)) || pending.count == 0i64 || base == 0i64
                 || vm.operands.count != base + 1i64) {
@@ -1155,10 +1155,13 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 continue;
             }
             drop list_push(@vm.operands, r.value);
+        } else if (op == Op.EndArray) {
+            ValueStatus:s = raw finish_array(h, view, @vm, at);
+            if (s != ValueStatus.Ok) { drop failure(h, d, ins, s); continue; }
         } else if (op == Op.SpreadObject) {
             access = raw spread_object(h, c, @vm, builtins, @spreads, frames.count, copying, ins.lo, d);
             if (d.code != OK) { continue; }
-        } else if (op == Op.NewObject || op == Op.LiteralKey || op == Op.DefineData
+        } else if (op == Op.NewArray || op == Op.NewObject || op == Op.LiteralKey || op == Op.DefineData
             || raw method_definition(op) || op == Op.SetPrototype) {
             if (op == Op.NewObject) {
                 ValueStatus:s = raw ensure_realm(h, c, @vm, builtins);
