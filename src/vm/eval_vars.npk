@@ -133,7 +133,7 @@ pub func:prepare_vars = NIL(Heap->:h, Dispatch->:code, int64:index, Plan->:q, Va
             }
             if (dest.cell.kind == ValueKind.Undefined) {
                 if (b.kind == BindingKind.Var && (string_equals(w, "globalThis")
-                    || string_equals(w, "eval") || string_equals(w, "Function"))) { continue; }
+                    || string_equals(w, "eval") || string_equals(w, "Function") || string_equals(w, "Object"))) { continue; }
                 if (globals == NIL) {
                     int64:prior = raw added_index(h, table.sources, @vm.added, w, dest.hash, at, d);
                     if (d.code != OK) { pass NIL; }

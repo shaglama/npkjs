@@ -70,9 +70,7 @@ def check_receivers(check, fail):
     check(["--stats", "-p", "false&&this"], b"false\n", stats={"requests": 0})
     check(["--stats", "-p", "this===this"], b"true\n", stats={"requests": 1})
     fail("this=1", 5, "invalid assignment target")
-    fail("function f(){return this.x}f()", 25, "unsupported token", 4, "Unsupported")
-    fail("this.length", 5, "unsupported property access", 4, "Unsupported")
-    fail("function f(){return this[0]()}f()", 25, "unsupported property access", 4, "Unsupported")
+    fail("function f(){return this[0]()}f()", 28, "value is not callable", 1, "TypeError")
     fail("undefined.length", 10, "cannot read property of null or undefined", 1, "TypeError")
     fail("let a;function f(...xs){a=xs}f(1);a[0](console.log(3))", 39,
          "value is not callable", 1, "TypeError", b"3\n")

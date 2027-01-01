@@ -104,8 +104,8 @@ def check_rest(check, fail):
     prefix = make + "collect(1)"
     for key in ("4294967295", "1.5", "NaN", "-1", "'01'", "'-0'", "'other'", "collect()"):
         fail(prefix + "[" + key + "]", len(prefix) + 1, "unsupported property key", 4, "Unsupported")
-    fail(prefix + ".other", len(prefix) + 1, "unsupported token", 4, "Unsupported")
-    fail("console.log(7);function f(...a){return a.other}", 40, "unsupported token", 4, "Unsupported")
+    fail(prefix + ".other", len(prefix) + 1, "unsupported property key", 4, "Unsupported")
+    check(["-e", "console.log(7);function f(...a){return a.other}"], b"7\n")
     fail("let f=function(){}; f.length", 22, "unsupported property access", 4, "Unsupported")
     fail("function f(...x){return +x} f()", 25, "unsupported object conversion", 4, "Unsupported")
 

@@ -17,6 +17,7 @@ from exceptions import check_exceptions
 from finalizers import check_finalizers
 from functions import check_functions
 from limits import check_demo, check_limits
+from members import check_members
 from parameters import check_parameters
 from receivers import check_receivers
 from references import check_references
@@ -72,6 +73,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check_eval(check, fail)
     check_arrows(check, fail)
     check_receivers(check, fail)
+    check_members(check, fail)
     check_arguments(check, fail)
     check_functions(check, fail)
     check_constructors(check, fail)
@@ -527,7 +529,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check(["-p", "console.log(7); 0n"], b'7\n0n\n')
     check(["-p", "console.log(7); 2147483648"], b"7\n2147483648\n")
     fail("2147483648 +", 13, "expected expression")
-    fail("1..x", 3, "unsupported token", 4, "Unsupported")
+    fail("1..x", 3, "unsupported property access", 4, "Unsupported")
     fail("1..", 4, "expected property name")
     fail("0xA.1", 4, "expected ';' between statements")
     fail("1n.2", 3, "expected ';' between statements")

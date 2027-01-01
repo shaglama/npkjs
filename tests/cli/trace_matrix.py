@@ -12,6 +12,7 @@ DEPTHS = (1, 2, 3, 7, 14, 15, 16, 17, 29, 40, 128, 256)
 ERRORS = (
     ("missing", "missing", "ReferenceError", "name is not defined"),
     ("null[1]=3", "[", "TypeError", "cannot set property of null or undefined"),
+    ("Object.length++", ".", "TypeError", "assignment to read-only property"),
     ("1n/0n", "/", "RangeError", "BigInt division by zero"),
     ("throw 23", "throw", "Uncaught", "23"),
     ("throw ()=>4", "throw", "Uncaught", "[Function]"),
@@ -36,7 +37,11 @@ def chain(depth, error, cleanup, period):
         start += len(lines[-1].encode()) + 2  # CRLF
 
     for i in range(depth):
-        head = f'function f{i}(){{"🐞";' + ("try{" if cleanup else "")
+        head = f'function f{i}(){{"🐞";'
+        if i == 0 and failure == "Object.length++":
+            head += '"use strict";'
+        if cleanup:
+            head += "try{"
         tail = ("}" + cleanup if cleanup else "") + "}"
         if i == 0:
             before, after = failure.split(token, 1)

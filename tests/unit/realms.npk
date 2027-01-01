@@ -222,6 +222,56 @@ func:retry = int32(bool:stress, int64:refusal, int64:budget, Cost->:cost) never 
     pass 0i32;
 };
 
+// A prior dispatch has exposed all three early identities. Refuse each
+// step in a later dispatch, including the links installed in place. A
+// retry must see either untouched shells or the complete graph.
+func:warm_retry = int32(bool:stress, int64:refusal, int64:budget, Cost->:cost) never fails {
+    Program:p = (raw new_program(65536i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    int64:first = raw add_script(@p, "first", "eval===Function;this", @d);
+    int64:second = raw add_script(@p, "later", "eval.name==='eval'&&this.constructor.constructor===Function", @d);
+    Value:global = raw execute_program(@p, first, "", @d);
+    Intrinsics:b = p.builtins;
+    if (d.code != OK || b.object_prototype.kind != ValueKind.Undefined
+        || b.function_constructor.kind != ValueKind.Object || b.evaluator.kind != ValueKind.Object
+        || !(raw collect_heap(@p.heap, NO_ROOTS))) { pass 51i32; }
+    int64:roots = p.heap.roots.count;
+    int64:live = p.heap.live;
+    int64:bytes = p.heap.aux_bytes;
+    int64:start = p.heap.alloc.requests;
+    if (refusal != 0i64) { p.heap.alloc.fail_at = start + refusal; }
+    p.heap.work = raw new_work(budget);
+    Value:v = raw execute_program(@p, second, "", @d);
+    if (refusal == 0i64 && budget == DEFAULT_WORK_LIMIT) {
+        cost.requests = p.heap.alloc.requests - start;
+        cost.work = p.heap.work.used;
+        if (cost.requests < 6i64 || cost.work <= 0i64) { pass 52i32; }
+    } else {
+        if (d.code != LIMIT_ERROR || v.kind != ValueKind.Empty || p.heap.alloc.invalid
+            || (is (refusal > 0i64) : p.heap.alloc.requests != start + refusal : !p.heap.work.denied)
+            || !(raw program_ready(@p)) || !(raw verify_heap(@p.heap)) || !(raw collect_heap(@p.heap, NO_ROOTS))) {
+            pass 53i32;
+        }
+        p.heap.work = raw new_work(DEFAULT_WORK_LIMIT);
+        p.heap.alloc.fail_at = 0i64;
+        if (p.builtins.object_prototype.kind == ValueKind.Undefined) {
+            if (p.heap.roots.count != roots || p.heap.live != live || p.heap.aux_bytes != bytes
+                || !(raw parent(@p.heap, global, JS_NULL)) || !(raw parent(@p.heap, b.evaluator, JS_NULL))
+                || !(raw parent(@p.heap, b.function_constructor, JS_NULL))
+                || (raw own_count(@p.heap, b.evaluator)) != 0i64
+                || (raw own_count(@p.heap, b.function_constructor)) != 0i64) { pass 54i32; }
+        } else if (!(raw graph(@p))) { pass 55i32; }
+        d = raw no_error();
+        v = raw execute_program(@p, second, "", @d);
+    }
+    if (d.code != OK || v.kind != ValueKind.Boolean || !v.boolean || !(raw graph(@p))
+        || !(raw same(@p.heap, global, p.receiver)) || !(raw same(@p.heap, b.evaluator, p.builtins.evaluator))
+        || !(raw same(@p.heap, b.function_constructor, p.builtins.function_constructor))
+        || !(raw clean(@p))) { pass 56i32; }
+    pass 0i32;
+};
+
 func:session_retry = int32(bool:stress) never fails {
     Session:s = (raw new_session(65536i64)) ??! Unreachable;
     s.program.heap.alloc.stress = stress;
@@ -261,6 +311,18 @@ pub func:check_realms = int32() never fails {
         int64:used = cost.work;
         for (int64:j in 0i64...used) {
             r = raw retry(stress, 0i64, j, @cost);
+            if (r != 0i32) { pass r; }
+        }
+        r = raw warm_retry(stress, 0i64, DEFAULT_WORK_LIMIT, @cost);
+        if (r != 0i32) { pass r; }
+        n = cost.requests;
+        for (int64:j in 1i64...(n + 1i64)) {
+            r = raw warm_retry(stress, j, DEFAULT_WORK_LIMIT, @cost);
+            if (r != 0i32) { pass r; }
+        }
+        used = cost.work;
+        for (int64:j in 0i64...used) {
+            r = raw warm_retry(stress, 0i64, j, @cost);
             if (r != 0i32) { pass r; }
         }
     }

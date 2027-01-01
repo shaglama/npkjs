@@ -7,11 +7,13 @@
 
 **Status** · The [shell](roadmap/runtime.md) runs small JavaScript programs with `var`, `let` and `const` declarations, nested blocks, assignments, `typeof`, `++` and `--`. You can calculate with Numbers and BigInts, compare values, use bitwise operators, build strings and choose a result with `?:`, `&&`, `||` or `??`. It executes `if`, `while`, `do…while`, classic `for`, `switch`, labels, `break` and `continue`. You can [throw and catch values](tests/cli/exceptions.py), [run cleanup with `finally`](tests/cli/finalizers.py), [call functions](tests/cli/functions.py), write [arrows](tests/cli/arrows.py), pass callbacks, recurse and return closures. [Strict tail calls](roadmap/runtime.md#strict-tail-calls) reuse a stack frame. Non-strict `with` works on [rest arrays and arguments objects](tests/cli/with_scope.py). You can [evaluate JavaScript strings](roadmap/runtime.md#eval-calls) that read and update live variables, or [build a function](roadmap/runtime.md#function-constructor) from parameters and a body. The engine parses the whole script, verifies its bytecode and executes it without another JavaScript runtime.
 
+Use `Object()` to create an ordinary object. You can [read and write properties](tests/cli/members.py), inherit data from a prototype and call methods with their original receiver.
+
 The shell accepts a leading hashbang, comments, Unicode whitespace and escaped identifiers. For example, `\u0063onsole.l\u{6f}g(42)` prints `42`. The shell supplies a single-argument `console.log` intrinsic. Declaring a local `console` hides it.
 
 The scanner also recognizes [punctuators and regular expression boundaries](tests/unit/lexical.npk). The syntax checker handles [quoted strings and templates](tests/unit/strings.npk), including nested substitutions. It also checks [expression precedence](tests/unit/expressions.npk), assignment targets, calls, `new`, optional chains and spread in calls, arrays and data objects.
 
-`--check` parses [statements](tests/unit/statements.npk) including blocks, declarations with simple names, conditionals, loops, switches and exception handling. It accepts ordinary function declarations and [named and anonymous function expressions](tests/cli/functions.py) with [default values](tests/cli/parameters.py) and a final [rest parameter](tests/cli/rest.py). It checks labels, strict directives and conflicting bindings. `for…in`, `for…of` and general property access are syntax-only. Destructuring, async arrows, classes, regular expression validation, modules and async I/O are ahead. See [progress](roadmap/STATUS.md) and the [implementation plan](roadmap/README.md). Both npkjs and its compiler are experimental. Use trusted inputs.
+`--check` parses [statements](tests/unit/statements.npk) including blocks, declarations with simple names, conditionals, loops, switches and exception handling. It accepts ordinary function declarations and [named and anonymous function expressions](tests/cli/functions.py) with [default values](tests/cli/parameters.py) and a final [rest parameter](tests/cli/rest.py). It checks labels, strict directives and conflicting bindings. `for…in`, `for…of`, optional chains and object literals are syntax-only. Destructuring, async arrows, classes, regular expression validation, modules and async I/O are ahead. See [progress](roadmap/STATUS.md) and the [implementation plan](roadmap/README.md). Both npkjs and its compiler are experimental. Use trusted inputs.
 
 ## Build and run
 
@@ -204,7 +206,19 @@ function run(...items) {
 run(function () { return this[1] + this[2] }, 19, 23)
 ```
 
-The result is `42`. Parenthesizing `(items[0])()` keeps the receiver. Assigning `items[0]` to a local and calling that local makes a plain call. General object properties and object-to-primitive conversion are pending.
+The result is `42`. Parenthesizing `(items[0])()` keeps the receiver. Assigning `items[0]` to a local and calling that local makes a plain call.
+
+You can also call a method by name. This counter prints `42`. Its method updates the original object even though the caller uses a computed key.
+
+```js
+const counter = Object()
+counter.total = 40
+counter.add = function (n) { return this.total += n }
+const operation = "add"
+console.log((counter[operation])(2))
+```
+
+`new Object()` and `Object(null)` also create fresh objects. Passing an existing object returns it unchanged. The shell displays ordinary objects as `[Object]`. Primitive boxing, guest accessors, properties on user-defined functions and object-to-primitive conversion are pending. Global variables and properties on `this` still use separate storage.
 
 An [arrow](tests/cli/arrows.py) keeps `this` and `arguments` from its enclosing scope. Here the outer function returns before the addition runs.
 
@@ -310,9 +324,9 @@ The suite checks [byte I/O](tests/seed.npk), [identifier properties for every co
 
 The [heap tests](tests/unit/heap.npk) keep 4,097 references alive while storage grows, then release and reuse alternating slots. They check that stale handles fail and that a refused allocation leaves the byte counts intact. The [string tests](tests/unit/guest_strings.npk) cover slicing, joining, interning and stale constants. A separate CLI check sends all 65,536 UTF-16 units through the output encoder.
 
-The [collector tests](tests/unit/collection.npk) check every directed graph and root set on three objects. They also build a chain 32,768 links deep and a group of 8,192 objects with cycles. These tests use internal objects. General object literals and constructors remain pending.
+The [collector tests](tests/unit/collection.npk) check every directed graph and root set on three objects. They also build a chain 32,768 links deep and a group of 8,192 objects with cycles. These tests use internal objects. Object literals and user-defined constructors remain pending.
 
-The global receiver and built-in functions use [ordinary object storage](src/object/ordinary.npk). The [read](tests/unit/ordinary_tests.npk) and [write](tests/unit/property_sets.npk) tests check key order, shadowing and prototype cycles. They simulate inherited accessors that detach their prototypes and trigger collection before returning. The [realm tests](tests/unit/realms.npk) change a built-in’s properties, call it through an alias and check that another live session keeps its original properties. The shell still lacks general property access and the `Object` and `Reflect` APIs.
+The global receiver and built-in functions use [ordinary object storage](src/object/ordinary.npk). The [read](tests/unit/ordinary_tests.npk) and [write](tests/unit/property_sets.npk) tests check key order, shadowing and prototype cycles. They simulate inherited accessors that detach their prototypes and trigger collection before returning. The [realm tests](tests/unit/realms.npk) change a built-in’s properties, call it through an alias and check that another live session keeps its original properties. The static `Object` methods and `Reflect` API are pending.
 
 With Node.js installed, run `python3 -B tests/unit/property_model.py` to compare 6,075 cases per build against `Reflect.has`, `Reflect.get`, `Reflect.set` and `Reflect.deleteProperty`. The [probe](tests/unit/propertyprobe.npk) checks the selected receiver and arguments, then inspects the properties left on each object.
 
@@ -326,7 +340,7 @@ The [allocation tests](tests/unit/allocation.npk) force collection before every 
 
 Run `python3 -B tests/unit/bigint_model.py` for an optional [comparison with Python integers](tests/unit/bigint_model.py). It checks both builds on 15,667 cases, including signed division, shifts, powers, bitwise operations, width truncation and output in bases 2 through 36.
 
-For an optional [session comparison](tests/cli/session_matrix.py) with a local Node.js that supports `vm.constants.DONT_CONTEXTIFY`, run `python3 -B tests/cli/session_matrix.py`. It checks 1,216 sequences of seven scripts on each build, with collection between scripts and before guest reservations.
+For an optional [session comparison](tests/cli/session_matrix.py) with a local Node.js that supports `vm.constants.DONT_CONTEXTIFY`, run `python3 -B tests/cli/session_matrix.py`. It checks 2,112 sequences of seven scripts on each build. These include 768 property assignments and updates and 128 calls that test which object becomes the receiver. The probe collects between scripts and before guest reservations.
 
 The [trace model](tests/cli/trace_model.py) independently evaluates 1,200 generated programs in the CLI suite. It checks each result or throw, every branch decision and the order of handler entries and resumptions. To replay a seed, run `python3 -B tests/cli/trace_model.py build/O2/npkjs 411000`. See [trace verification](roadmap/verification.md#execution-traces) for the failure files.
 

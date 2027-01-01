@@ -106,12 +106,8 @@ struct:Emission = {
     List<Destination>:destinations;
 };
 
-// The only executable named property so far is length. Keep optional
-// chains and unrelated members on the lowering diagnostic path.
-func:indexed_access = bool(Script->:p, SourceView->:s, Node:n) never fails {
-    if (n.chain) { pass false; }
-    if (n.kind == Expr.Index) { pass true; }
-    pass n.kind == Expr.Member && string_equals(raw name_value(s, p.nodes[n.right].token), "length");
+func:member_access = bool(Node:n) never fails {
+    pass !n.chain && (n.kind == Expr.Index || n.kind == Expr.Member);
 };
 
 // Parent nodes determine whether an identifier yields a value or a
@@ -150,7 +146,7 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
             Node:base = p.nodes[id];
             // Grouping preserves a property reference. Sequence,
             // conditional and assignment expressions yield just a value.
-            if (raw indexed_access(p, s, base)) {
+            if (raw member_access(base)) {
                 e.roles[id] = Role.Method;
                 e.roles[i] = Role.Method;
             } else if (base.kind == Expr.Reference) {
@@ -169,7 +165,7 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
                     e.roles[i] = Role.Method;
                 }
             }
-        } else if (raw indexed_access(p, s, n)) {
+        } else if (raw member_access(n)) {
             Node:base = p.nodes[n.left];
             if (!p.plan.eval_code && base.kind == Expr.Reference && base.right == UNRESOLVED
                 && !p.plan.scopes[GLOBAL_OBJECT].eval_visible
@@ -182,7 +178,7 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
             || (n.kind == Expr.Unary && raw is_word(s, n.token, "typeof"))) {
             int64:id = n.left;
             while (p.nodes[id].kind == Expr.Group) decreases id { id = p.nodes[id].left; }
-            if (p.nodes[id].kind != Expr.Reference && !(raw indexed_access(p, s, p.nodes[id]))) { continue; }
+            if (p.nodes[id].kind != Expr.Reference && !(raw member_access(p.nodes[id]))) { continue; }
             if (n.kind == Expr.Unary) { e.roles[id] = Role.Query; }
             else { e.roles[id] = is (n.token.kind == Kind.Assign) : Role.Assign : Role.Modify; }
         }
@@ -192,6 +188,7 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
 
 func:global_kind = BindingKind(string:w) never fails {
     if (string_equals(w, "eval")) { pass BindingKind.Eval; }
+    if (string_equals(w, "Object")) { pass BindingKind.ObjectConstructor; }
     if (string_equals(w, "Function")) { pass BindingKind.Constructor; }
     if (string_equals(w, "globalThis")) { pass BindingKind.GlobalThis; }
     if (string_equals(w, "undefined")) { pass BindingKind.Undefined; }
@@ -230,6 +227,8 @@ func:copy_layouts = NIL(Script->:p, Chunk->:c, SourceView->:s) never fails {
             // declarations shadow it and a hoisted function replaces it.
             if (k == BindingKind.Constructor && b.owner == GLOBAL_OBJECT && b.kind == BindingKind.Var) {
                 b.kind = BindingKind.ConstructorVar;
+            } else if (k == BindingKind.ObjectConstructor && b.owner == GLOBAL_OBJECT && b.kind == BindingKind.Var) {
+                b.kind = BindingKind.ObjectVar;
             } else if (k == BindingKind.GlobalThis && b.owner == GLOBAL_OBJECT && b.kind == BindingKind.Var) {
                 b.kind = k;
             } else if (raw fixed_global(k)) {
@@ -398,8 +397,29 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission-
             drop emit_name(p, c, s, t, n.left, n.right, role);
             if (p.diag.code != OK) { pass NIL; }
             output = false;
-        } else if (raw indexed_access(p, s, n)) {
-            arg = is (n.kind == Expr.Member) : 1i64 : 2i64;
+        } else if (raw member_access(n)) {
+            // Named length retains the allocation-free indexed path.
+            // Other names share the verified two-slot computed form.
+            arg = 2i64;
+            if (n.kind == Expr.Member) {
+                Token:key = p.nodes[n.right].token;
+                string:name = raw name_value(s, key);
+                if (string_equals(name, "length")) { arg = 1i64; }
+                else {
+                    HeapHandle:ref;
+                    {
+                        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                            operands: e.live.operands, realms: e.live.realms };
+                        ref = (raw intern_utf8(h, views, name)) ?? NO_HANDLE;
+                    }
+                    if (ref.slot.index == 0u32) {
+                        if (h.alloc.invalid) { pass raw diagnose(@p.diag, INTERNAL, key.lo, "invalid heap reference"); }
+                        pass raw diagnose_limit(h, @p.diag, key.lo, "property name exceeds budget");
+                    }
+                    drop emit(c, Op.Const, c.constants.count, key.lo, key.hi);
+                    drop list_push(@c.constants, (raw reference_value(ValueKind.String, ref)) ??! Unreachable);
+                }
+            }
             if (role == Role.Assign || role == Role.Modify) {
                 drop emit(c, Op.ElementTarget, arg, t.lo, t.hi);
                 if (role == Role.Modify) { drop emit(c, Op.Read, 0i64, t.lo, t.hi); }

@@ -47,6 +47,36 @@ def dynamic_programs():
         yield [setup, first, entry, "read()", "var x;0", "let x=19;0", "read()"]
 
 
+def member_programs():
+    # Keep an alias to the original receiver while a call rebinds both
+    # operands and overwrites the property. Read all effects in later
+    # scripts, after collection and a fresh compilation.
+    keys = ("-0", "7n", "true", "null", "'length'", "'雪'")
+    states = ("", "a[k]=0;", "a[k]=3;", "Object.prototype[k]=5;")
+    operations = ("a[k]=rhs()", "a[k]+=rhs()", "a[k]*=rhs()", "a[k]&&=rhs()",
+                  "a[k]||=rhs()", "a[k]??=rhs()", "a[k]++", "--a[k]")
+    for key, initial, op, strict, dynamic in product(keys, states, operations, ("", "'use strict';"), (False, True)):
+        setup = (f"let a=Object(),old=a,k={key},saved=k,calls=0;"
+                 "function rhs(){calls++;a=Object();k='other';old[saved]=99;return 2}"
+                 + initial + "0")
+        run = strict + op
+        if dynamic:
+            run = "eval(" + json.dumps(run) + ")"
+        yield [setup, run, "calls", "old[saved]", "a[k]", "a[saved]", "Object.prototype[saved]"]
+
+    # Grouping keeps a reference, while comma, conditional and logical
+    # expressions pass just the function. Evaluate the argument after
+    # selecting a method and before entering its body.
+    callees = ("o.m", "o[key]", "(o.m)", "((o[key]))", "(0,o.m)", "(1?o.m:0)", "(o.m||0)", "(o.m??0)")
+    effects = ("0", "o=Object()", "key='other'", "holder.m=other")
+    for callee, effect, strict, holder in product(callees, effects, ("", "'use strict';"), ("o", "Object.prototype")):
+        setup = (f"let o=Object(),old=o,holder={holder},key='m',calls=0;"
+                 "function other(){return 99}"
+                 "holder.m=function(){" + strict + "calls++;"
+                 "return this===old?1:this===undefined?2:this===globalThis?3:4};0")
+        yield [setup, f"{callee}({effect})", "calls", "old.m()", "o[key]()", "o===old?1:0", "calls"]
+
+
 REFERENCE = """
 const fs = require('node:fs'), vm = require('node:vm');
 if (!vm.constants?.DONT_CONTEXTIFY) throw Error('Node.js with vm.constants.DONT_CONTEXTIFY required');
@@ -71,9 +101,9 @@ process.stdout.write(JSON.stringify(results));
 
 
 def main():
-    cases = [*programs(), *dynamic_programs()]
-    if len(cases) != 1216 or len({tuple(case) for case in cases}) != 1216:
-        raise AssertionError("expected 1,216 distinct sessions")
+    cases = [*programs(), *dynamic_programs(), *member_programs()]
+    if len(cases) != 2112 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 2,112 distinct sessions")
     oracle = subprocess.run(["node", "-e", REFERENCE], input=json.dumps(cases), text=True,
                             stdout=subprocess.PIPE, check=True, timeout=30)
     expected = json.loads(oracle.stdout)
