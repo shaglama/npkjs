@@ -1,0 +1,98 @@
+mod:literals;
+
+use "./compile.npk".*;
+use "./accessors.npk".*;
+use "../../src/contracts.npk".*;
+use "../../src/code/chunk.npk".*;
+use "../../src/code/program.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/utf16.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/object/ordinary.npk".*;
+use "../../src/object/descriptor.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/value/numeric_text.npk".*;
+use "../../src/value/symbol.npk".*;
+use "../../src/vm/run.npk".*;
+use "../../src/vm/session.npk".*;
+use "../../src/work.npk".*;
+
+// A converted key and a fresh object have different stack contracts.
+// None of the malformed sequences may reach dispatch.
+func:maps = int32() never fails {
+    string:s = "({[1]:42})";
+    Heap:h = (raw new_heap(65536i64)) ??! Unreachable;
+    Chunk:c = raw compile(@h, s);
+    List<StackMap>:m = raw list_init::<StackMap>(c.instructions.count);
+    if (c.instructions.count != 7i64 || c.instructions[0i64].op != Op.NewObject
+        || c.instructions[2i64].op != Op.LiteralKey || c.instructions[4i64].op != Op.DefineData
+        || c.instructions[5i64].op != Op.EndObject || (raw verify_maps(@c, @h, s.len, @m)) != 3i64
+        || m[1i64].target != 0i64 || m[3i64].target != 2i64 || m[4i64].height != 3i64
+        || m[5i64].target != 0i64 || m[5i64].height != 1i64 || m[6i64].target != -1i64) { pass 1i32; }
+    int64[8]:sites = [0i64, 1i64, 2i64, 2i64, 4i64, 4i64, 5i64, 5i64];
+    Op[8]:bad = [Op.Undefined, Op.Pop, Op.EndObject, Op.Store,
+        Op.Store, Op.SetPrototype, Op.DefineData, Op.Void];
+    for (int64:i in 0i64...sites.len) {
+        int64:pc = sites[i];
+        Op:saved = c.instructions[pc].op;
+        c.instructions[pc].op = bad[i];
+        if ((raw verify(@c, @h, s.len)) != 0i64) { pass 2i32; }
+        c.instructions[pc].op = saved;
+    }
+    c.instructions[2i64].operand = 1i64;
+    h.work = raw new_work(DEFAULT_WORK_LIMIT);
+    Diagnostic:d = raw no_error();
+    discard(raw execute(@c, @h, s.len, false, @d));
+    if (d.code != INTERNAL || h.work.instructions != 0i64) { pass 3i32; }
+    pass 0i32;
+};
+
+// Numeric indices sort first. Overwriting a key keeps its position.
+// Defining x must bypass the inherited setter, even in strict mode.
+func:properties = int32(bool:stress) never fails {
+    Session:s = (raw new_session(131072i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    if (!(raw install_endpoint(@s, "x", "(function(){throw 1})", false))) { pass 4i32; }
+    Diagnostic:d = raw no_error();
+    Value:o = raw execute_script_with_compilation(@s, "literal",
+        "'use strict';let k=Symbol.iterator,x=1,a={x,[k]:5,9:3,b:4,2:2,x:eval('42')};a", @d);
+    if (d.code != OK || !(raw program_ready(@s.program))) { pass 5i32; }
+    int32:status = raw inspect_properties(@s.program.heap, o);
+    if (status != 0i32) { pass status; }
+    if (!(raw close_session(@s)) || !(raw collect_heap(@s.program.heap, NO_ROOTS))
+        || s.program.heap.live != 0i64 || s.program.heap.aux_bytes != 0i64
+        || !(raw verify_heap(@s.program.heap))) { pass 11i32; }
+    pass 0i32;
+};
+
+func:inspect_properties = int32(Heap->:h, Value:o) never fails {
+    if (!(raw collect_heap(h, NO_ROOTS))
+        || !(raw verify_heap(h)) || (raw own_count(h, o)) != 5i64) { pass 5i32; }
+    string[4]:names = ["2", "9", "x", "b"];
+    flt64[5]:expected = [2.0f64, 3.0f64, 42.0f64, 4.0f64, 5.0f64];
+    for (int64:i in 0i64...5i64) {
+        ValueResult:k = raw own_key(h, NO_ROOTS, o, i);
+        if (k.status != ValueStatus.Ok) { pass 6i32; }
+        if (i < names.len) {
+            if (k.value.kind != ValueKind.String
+                || !(raw ascii_matches(h, k.value.handle, 0i64, raw unit_count(h, k.value.handle), names[i]))) { pass 7i32; }
+        } else if (!(raw same_symbol(h, k.value, (raw well_known_symbol(h, NO_ROOTS, WellKnown.Iterator)).value))) {
+            pass 8i32;
+        }
+        OwnResult:r = raw get_own(h, NO_ROOTS, o, k.value);
+        if (r.status != ValueStatus.Ok || r.property == NIL) { pass 9i32; }
+        Descriptor:desc = raw describe_property(r.property ??! Unreachable);
+        if (!(desc.configurable ?? false) || !(desc.enumerable ?? false) || !(desc.writable ?? false)
+            || desc.value.kind != ValueKind.Number || desc.value.number != expected[i]) { pass 10i32; }
+    }
+    pass 0i32;
+};
+
+pub func:check_literals = int32() never fails {
+    int32:r = raw maps();
+    if (r != 0i32) { pass r; }
+    r = raw properties(false);
+    if (r != 0i32) { pass r; }
+    pass raw properties(true);
+};

@@ -712,6 +712,27 @@ for method in ("function read(...a){return a[0]()}", "function read(){return arg
                              f"Object.prototype[Symbol.toStringTag]={tag};{action}")
 compare_effects("object tag", tag_cases)
 
+# Read the same key through a different spelling after definition.
+# Repeat in strict code and include computed "__proto__" as ordinary data.
+literal_cases = []
+for name, access in (("x", "'x'"), ("default", "'default'"), (r"\u0078", "'x'"), ("0x2A", "42n"),
+                     ("1e-7", "'1e-7'"), ("0b11n", "3"), ("'🌍'", "'🌍'"), ("[s]", "s"),
+                     ("[Object(s)]", "s"), ("['__proto__']", "'__proto__'")):
+    for value in ("42", "n++", "null", "void 0", "eval('n+2')", "{x:42}.x", "1n", "'x'"):
+        for action in ("a[k]", "a[k]=2", "k in a", "delete a[k]", "a[k]??n", "a[k]===42"):
+            for strict in ("", "'use strict';"):
+                literal_cases.append(strict + f"let n=40,s=Symbol(),k={access},a={{[k]:0,{name}:{value}}};"
+                                     f"console.log(n);{action}")
+for key in ("'x'", "s", "42", "null", "true", "''", "1n", "undefined"):
+    for body in ("return key", "return eval('key')", "throw 1", "return this"):
+        for rhs in ("n", "++n", "eval('n+2')", "missing"):
+            for proto in ("", "__proto__:{x:40},", "__proto__:null,", "__proto__:false,"):
+                literal_cases.append("let s=Symbol(),n=0,key=" + key + ",k={[Symbol.toPrimitive]:"
+                                     "function(h){console.log(h);n++;console.log(n);" + body + "}};"
+                                     "let a={" + proto + "[k]:(console.log(n)," + rhs + "),n};"
+                                     "console.log(a.n);a[key]")
+compare_effects("object literal", literal_cases)
+
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
     for expr in ("x++", "--x", "++(x)", "(x)--", "x+=x++", "x*=(x=3)", "x+=(x=5n)", "x=(x++,x)"):

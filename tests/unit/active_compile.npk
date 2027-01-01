@@ -157,7 +157,7 @@ func:refuse = int32(bool:stress) never fails {
     Program:p = (raw new_program(65536i64)) ??! Unreachable;
     p.heap.alloc.stress = stress;
     Diagnostic:d = raw no_error();
-    string:s = "var run;function f(){try{run('({})')}catch(e){return 1}finally{return 2}}f()";
+    string:s = "var run;function f(){try{run('(/x/)')}catch(e){return 1}finally{return 2}}f()";
     int64:a = raw add_script(@p, "entry.js", s, @d);
     Value:v = raw execute_with_runner(@p, a, "run", @d);
     if (v.kind != ValueKind.Empty || d.code != UNSUPPORTED || d.source != p.sources[0i64].id

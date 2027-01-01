@@ -584,6 +584,22 @@ Both variants carry the prototype handle, extensibility flag and immutable-proto
 
 [Prototype changes](https://262.ecma-international.org/17.0/#sec-ordinarysetprototypeof) accept an unchanged link before checking extensibility or immutability. The prototype of [Object.prototype](https://262.ecma-international.org/17.0/#sec-properties-of-the-object-prototype-object) stays null even while it accepts new properties. Refuse a chain that reaches the owner. Bound walks by the number of live cells. The [verifier](../src/heap/verify.npk) checks keys, descriptors and charges, then reuses the pin counters to detect prototype cycles in linear time. Cycles through data values are legal.
 
+### Object literals
+
+[PropertyDefinitionEvaluation](https://262.ecma-international.org/17.0/#sec-object-initializer) runs one definition at a time. [Parsing](../src/syntax/expression.npk) inserts `Expr.ObjectStart` before any key and retains the closing `Expr.Object` and linked entries. This keeps [lowering](../src/code/lower.npk) iterative. Only references directly in this object's item list stand for shorthand. Call arguments can use identical item nodes.
+
+| Instruction | Stack before | Stack after | Effect |
+| --- | --- | --- | --- |
+| `NewObject` | — | object | Allocate with the realm's intrinsic object prototype, independent of the global binding. |
+| `LiteralKey` | object, raw key | object, key | Run ToPropertyKey with a string hint before the initializer. Preserve Symbols. |
+| `DefineData` | object, key, value | object | Define a writable, enumerable, configurable own property. Overwriting keeps the original position. |
+| `SetPrototype` | object, value | object | Use the object or null as the prototype. Ignore other primitives. |
+| `EndObject` | object | result | Release the verifier's restriction on using the object as an operand. |
+
+[Stack maps](../src/code/chunk.npk) use the target chain to protect the receiver and then its prepared key. Each join must agree on the opening instruction, the pending key and the stack height. A store cannot consume either marker. These markers exist only in verification. At runtime the slots themselves keep the objects live. A branch within a literal therefore changes the trace height without adding a saved assignment or method target.
+
+For a [computed key](../src/vm/primitive.npk), suspend and resume conversion at `LiteralKey`. The [VM](../src/vm/elements.npk) keeps the key rooted during the initializer and both operands through [define_own](../src/object/ordinary.npk). This bypasses inherited setters and inherited read-only properties. A throwing conversion skips the initializer. Normal unwinding drops the unfinished literal. Use the parser's [prototype key check](../src/syntax/early.npk) for decoded, non-computed colon names. Computed and shorthand properties with that spelling remain data properties.
+
 ### Property lookup and assignment
 
 [OrdinaryHasProperty](https://262.ecma-international.org/17.0/#sec-ordinaryhasproperty), [OrdinaryGet](https://262.ecma-international.org/17.0/#sec-ordinaryget) and [OrdinarySet](https://262.ecma-international.org/17.0/#sec-ordinaryset) share a [bounded search](../src/object/ordinary.npk). Stop at the first descriptor, including an explicit `undefined` or an accessor with neither endpoint. A presence check never requests a call. An absent property or missing getter reads as `undefined`. Only the owner's own lookup can supply a table position for an edit. Never edit the receiver using a position found on its prototype.

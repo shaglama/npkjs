@@ -59,6 +59,9 @@ func:key_slot = int64(VmRoots->:vm, int64:owner, int64:key) never fails {
 pub func:conversion_slot = int64(VmRoots->:vm, List<Target>->:targets, Instruction:ins) never fails {
     Op:op = ins.op;
     int64:last = vm.operands.count - 1i64;
+    if (op == Op.LiteralKey) {
+        pass is (vm.operands[last].kind == ValueKind.Object) : last : -1i64;
+    }
     if (op == Op.Has) {
         // Reject a primitive right operand before converting the key.
         if (vm.operands[last].kind != ValueKind.Object) { pass -1i64; }
@@ -116,7 +119,7 @@ pub func:array_length_target = bool(Heap->:h, VmRoots->:vm, Target:target) never
 pub func:preferred = Hint(Op:op) never fails {
     if (op == Op.Add || op == Op.Equal || op == Op.NotEqual) { pass Hint.Default; }
     if (op == Op.Read || op == Op.Store || op == Op.GetElement || op == Op.GetMethod
-        || op == Op.GetPair || op == Op.DeleteElement || op == Op.Has) { pass Hint.String; }
+        || op == Op.GetPair || op == Op.DeleteElement || op == Op.Has || op == Op.LiteralKey) { pass Hint.String; }
     pass Hint.Number;
 };
 

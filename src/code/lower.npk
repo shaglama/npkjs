@@ -14,6 +14,7 @@ use "../heap/utf16.npk".*;
 use "../syntax/text.npk".*;
 use "../syntax/tokens.npk".*;
 use "../syntax/tree.npk".*;
+use "../syntax/early.npk".*;
 use "../syntax/scan.npk".*;
 use "./chunk.npk".*;
 use "./labels.npk".*;
@@ -81,7 +82,7 @@ func:logical_code = Op?(Kind:k) never fails {
 };
 
 #[derive(Copy)]
-enum:Role = { Value; Assign; Modify; Query; Delete; Method; Pair; Branch; };
+enum:Role = { Value; Assign; Modify; Query; Delete; Method; Pair; Branch; LiteralKey; Shorthand; Prototype; };
 
 struct:Emission = {
     RootViews:live;
@@ -124,7 +125,24 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
             e.after[n.left] = i;
             e.roles[i] = Role.Branch;
         }
-        if (n.kind == Expr.Call) {
+        if (n.kind == Expr.Pair) {
+            // Only a non-computed colon definition sets the prototype.
+            if (raw prototype_key(p, s, p.nodes[n.left])) {
+                e.roles[n.left] = Role.Prototype;
+                e.roles[i] = Role.Prototype;
+            } else { e.roles[n.left] = Role.LiteralKey; }
+        } else if (n.kind == Expr.Object) {
+            // Calls and arrays also use Item. Only a bare reference in
+            // this object's own list supplies both a name and a value.
+            int64:item = n.right;
+            while (item >= 0i64) decreases item {
+                Node:entry = p.nodes[item];
+                if (entry.kind == Expr.Item && p.nodes[entry.right].kind == Expr.Reference) {
+                    e.roles[entry.right] = Role.Shorthand;
+                }
+                item = entry.left;
+            }
+        } else if (n.kind == Expr.Call) {
             int64:id = n.left;
             while (p.nodes[id].kind == Expr.Group) decreases id { id = p.nodes[id].left; }
             Node:base = p.nodes[id];
@@ -316,6 +334,23 @@ func:end_chain = NIL(Script->:p, Chunk->:c, Emission->:e, int64:last) never fail
     pass NIL;
 };
 
+// Share the decoded spelling between dotted members and literal keys.
+func:property_name = NIL(Script->:p, Chunk->:c, Heap->:h, Emission->:e, Token:key, string:name) never fails {
+    HeapHandle:ref;
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: e.live.operands, realms: e.live.realms };
+        ref = (raw intern_utf8(h, views, name)) ?? NO_HANDLE;
+    }
+    if (ref.slot.index == 0u32) {
+        if (h.alloc.invalid) { pass raw diagnose(@p.diag, INTERNAL, key.lo, "invalid heap reference"); }
+        pass raw diagnose_limit(h, @p.diag, key.lo, "property name exceeds budget");
+    }
+    drop emit(c, Op.Const, c.constants.count, key.lo, key.hi);
+    drop list_push(@c.constants, (raw reference_value(ValueKind.String, ref)) ??! Unreachable);
+    pass NIL;
+};
+
 // Each root carries its own range. Emit a parent independently of every
 // nested function and of the order chosen for a loop or switch.
 func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission->:e,
@@ -326,14 +361,25 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission-
         Node:n = p.nodes[i];
         cursor = raw next_node(n, i);
         Role:role = e.roles[i];
-        if (n.kind == Expr.Property || n.kind == Expr.Branches || n.kind == Expr.Item) {
-            continue;
-        }
+        if (n.kind == Expr.Branches || n.kind == Expr.Item) { continue; }
+        if (role == Role.Prototype && n.kind != Expr.Pair) { continue; }
         Token:t = n.token;
+        if (n.kind == Expr.Property || role == Role.Shorthand) {
+            if (role != Role.LiteralKey && role != Role.Shorthand) { continue; }
+            drop property_name(p, c, h, e, t, raw name_value(s, t));
+            if (p.diag.code != OK) { pass NIL; }
+            drop emit(c, Op.LiteralKey, 0i64, t.lo, t.hi);
+            if (n.kind == Expr.Property) { continue; }
+        }
         Op:op = Op.Const;
         int64:arg = 0i64;
         bool:output = true;
-        if (n.kind == Expr.Keyword && raw is_word(s, t, "this")) {
+        if (n.kind == Expr.ObjectStart) { op = Op.NewObject; }
+        else if (n.kind == Expr.Object) { op = Op.EndObject; }
+        else if (n.kind == Expr.Pair) {
+            op = is (role == Role.Prototype) : Op.SetPrototype : Op.DefineData;
+        } else if (n.kind == Expr.Computed) { output = false; }
+        else if (n.kind == Expr.Keyword && raw is_word(s, t, "this")) {
             if (n.right >= 0i64) {
                 op = Op.Load;
                 arg = n.right;
@@ -412,18 +458,8 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission-
                 string:name = raw name_value(s, key);
                 if (string_equals(name, "length")) { arg = 1i64; }
                 else {
-                    HeapHandle:ref;
-                    {
-                        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
-                            operands: e.live.operands, realms: e.live.realms };
-                        ref = (raw intern_utf8(h, views, name)) ?? NO_HANDLE;
-                    }
-                    if (ref.slot.index == 0u32) {
-                        if (h.alloc.invalid) { pass raw diagnose(@p.diag, INTERNAL, key.lo, "invalid heap reference"); }
-                        pass raw diagnose_limit(h, @p.diag, key.lo, "property name exceeds budget");
-                    }
-                    drop emit(c, Op.Const, c.constants.count, key.lo, key.hi);
-                    drop list_push(@c.constants, (raw reference_value(ValueKind.String, ref)) ??! Unreachable);
+                    drop property_name(p, c, h, e, key, name);
+                    if (p.diag.code != OK) { pass NIL; }
                 }
             }
             if (role == Role.Assign || role == Role.Modify) {
@@ -475,6 +511,10 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission-
             output = false;
         } else { pass raw diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token"); }
         if (output) { drop emit(c, op, arg, t.lo, t.hi); }
+        // Quoted, numeric and computed names are now on the stack.
+        // Finish ToPropertyKey before any part of the value runs.
+        if (role == Role.LiteralKey) { drop emit(c, Op.LiteralKey, 0i64, t.lo, t.hi); }
+        if (role == Role.Shorthand) { drop emit(c, Op.DefineData, 0i64, t.lo, t.hi); }
         int64:parent = e.after[i];
         if (n.chain && (parent < 0i64 || !p.nodes[parent].chain)) { drop end_chain(p, c, e, i); }
         if (parent >= 0i64) { drop between(c, e, p.nodes[parent], e.roles[parent], t); }

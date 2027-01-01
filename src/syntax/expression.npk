@@ -163,6 +163,9 @@ func:object_literal = int64(Script->:p, SourceView->:s, int64:depth, Goal:after)
     Token:open = p.look;
     int64:last = -1i64;
     bool:proto = false;
+    // Allocation precedes even the first computed key. Preserve that
+    // position in the linear evaluation order, including empty objects.
+    int64:begin = raw node(p, Expr.ObjectStart, open, -1i64, -1i64);
     drop advance(p, s, Goal.Div);
     while (p.diag.code == OK && p.look.kind != Kind.RBrace) decreases s.len - p.look.lo {
         Token:t = p.look;
@@ -187,7 +190,7 @@ func:object_literal = int64(Script->:p, SourceView->:s, int64:depth, Goal:after)
         drop advance(p, s, Goal.Div);
     }
     if (!(raw expect(p, s, Kind.RBrace, after, "expected '}'"))) { pass -1i64; }
-    pass raw node(p, Expr.Object, open, -1i64, last);
+    pass raw node(p, Expr.Object, open, begin, last);
 };
 
 func:primary = int64(Script->:p, SourceView->:s, int64:depth, Goal:after) never fails {

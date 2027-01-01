@@ -50,6 +50,7 @@ use "./accessors.npk".*;
 use "./presence.npk".*;
 use "./deletions.npk".*;
 use "./chains.npk".*;
+use "./literals.npk".*;
 use "../limits/budgets.npk".*;
 use "../../src/syntax/tokens.npk".*;
 use "../../src/syntax/scan.npk".*;
@@ -156,6 +157,8 @@ func:main = int32(cstring[]:argv) {
     if (presence_status != 0i32) { exit (raw report(presence_status, "property presence fixture failed")); }
     int32:deletion_status = raw check_deletions();
     if (deletion_status != 0i32) { exit (raw report(deletion_status, "name deletion fixture failed")); }
+    int32:literal_status = raw check_literals();
+    if (literal_status != 0i32) { exit (raw report(literal_status, "object literal fixture failed")); }
     int32:chain_status = raw check_chains();
     if (chain_status != 0i32) { exit (raw report(chain_status, "optional chain fixture failed")); }
     int32:ordinary_status = raw check_ordinary();
