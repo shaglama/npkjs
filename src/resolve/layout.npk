@@ -212,6 +212,14 @@ pub func:writable_global = bool(BindingKind:k) never fails {
         || k == BindingKind.ObjectConstructor || k == BindingKind.GlobalThis;
 };
 
+// A new script var is permanent. A var redeclaring a writable
+// intrinsic keeps that property's initial configurable attribute.
+// A session can override this default when it links to a prior entry.
+pub func:configurable_global = bool(Binding:b) never fails {
+    pass b.owner == GLOBAL_OBJECT && (raw writable_global(b.kind) || raw eval_binding(b)
+        || b.kind == BindingKind.ConstructorVar || b.kind == BindingKind.ObjectVar);
+};
+
 // Return the matching bucket or the first free bucket. Inputs are the
 // original source and a decoded identifier. A hash hit is never identity.
 pub func:binding_bucket = int64(Plan->:q, SourceView->:s, int64:owner, string:w, int64:h) never fails {

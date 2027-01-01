@@ -54,7 +54,8 @@ pub func:added_index = int64(Heap->:h, List<Source>->:sources, List<AddedName>->
 };
 
 func:global_location = Located(GlobalSlot:entry, bool:strict) never fails {
-    Reference:r = Reference{ record: -1i64, binding: entry.binding, strict: strict, context: entry.cell.handle };
+    Reference:r = Reference{ record: -1i64, binding: entry.binding, strict: strict,
+        deletable: !entry.lexical && !entry.restricted, context: entry.cell.handle };
     pass Located{ code_index: entry.code_index, ref: r };
 };
 
@@ -76,7 +77,10 @@ func:global_target = Target(Heap->:h, List<Source>->:sources, VmRoots->:vm, Glob
     if (d.code != OK) { pass Target.Name(local); }
     // Resolve the target once, before evaluating the RHS. An implicit
     // slot remains absent until a successful sloppy assignment.
-    if (ins.op == Op.Target && (!local.ref.strict || b.kind != BindingKind.Implicit)) {
+    // A dynamically discovered intrinsic also needs a stable slot when
+    // deleted. Otherwise the next generated script would recreate it.
+    bool:intrinsic = b.kind != BindingKind.Implicit;
+    if ((ins.op == Op.Target && (!local.ref.strict || intrinsic)) || (ins.op == Op.DeleteName && intrinsic)) {
         Value:ctx = (raw reference_value(ValueKind.Context, local.ref.context)) ?? EMPTY_COMPLETION;
         Value:cell = raw context_link(h, ctx, b.cell + 1i64);
         if (cell.kind != ValueKind.Captured || vm.realms.count != vm.added.count + 1i64) {
@@ -155,7 +159,7 @@ pub func:extension_name = Located?(Fields:fields, Work->:meter, Dispatch->:code,
                 string:name = raw lookup_spelling(code, e.owner, b, meter, at, d);
                 if (d.code != OK) { pass NIL; }
                 if (string_equals(name, w)) {
-                    Reference:r = Reference{ record: -1i64, binding: id, strict: strict, context: e.cell.handle };
+                    Reference:r = Reference{ record: -1i64, binding: id, strict: strict, deletable: true, context: e.cell.handle };
                     pass Located{ code_index: index, ref: r };
                 }
             }
@@ -163,6 +167,21 @@ pub func:extension_name = Located?(Fields:fields, Work->:meter, Dispatch->:code,
         (*) {}
     }
     pass NIL;
+};
+
+// Declaration instantiation can reuse an empty extension cell. Normal
+// resolution must instead keep looking for an outer binding.
+func:active_extension = Located?(Heap->:h, int64:slot, Dispatch->:code, string:w, int64:hash,
+    bool:strict, int64:at, Diagnostic->:d) never fails {
+    Located?:hit = raw extension_name(h.cells[slot].fields, @h.work, code, w, hash, strict, at, d);
+    if (hit == NIL) { pass NIL; }
+    int64:cell = raw slot_index(h, (hit ??! Unreachable).ref.context, ValueKind.Captured);
+    if (cell < 0i64) {
+        drop diagnose(d, INTERNAL, at, "invalid eval binding");
+        pass NIL;
+    }
+    if ((raw field_at(h.cells[cell].fields, 0i64)).kind == ValueKind.Uninitialized) { pass NIL; }
+    pass hit;
 };
 
 // Within one plan, walk only scopes above the resolved static binding.
@@ -196,7 +215,7 @@ func:intervening = Target?(Heap->:h, Dispatch->:code, Plan->:q, int64:id, int64:
                     if (d.code != OK) { pass NIL; }
                     hash = raw name_hash(w);
                 }
-                Located?:hit = raw extension_name(h.cells[slot].fields, @h.work, code, w, hash, site.strict, at, d);
+                Located?:hit = raw active_extension(h, slot, code, w, hash, site.strict, at, d);
                 if (d.code != OK) { pass NIL; }
                 if (hit != NIL) { pass Target.Name(hit ??! Unreachable); }
             }
@@ -267,13 +286,14 @@ func:outer_target = Target(Heap->:h, Dispatch->:code, Located:local, Binding:b, 
             }
             int64:id = q.index[k];
             if (id >= 0i64) {
-                Reference:r = Reference{ record: -1i64, binding: id, strict: local.ref.strict, context: ctx.handle };
+                Reference:r = Reference{ record: -1i64, binding: id, strict: local.ref.strict,
+                    deletable: raw configurable_global(q.bindings[id]), context: ctx.handle };
                 pass Target.Name(Located{ code_index: code_index, ref: r });
             }
             if (q.scopes[layout].extensible) {
                 int64:slot = raw extension_slot(h, ctx, q.scopes[layout]);
                 if (slot < 0i64) { break; }
-                Located?:hit = raw extension_name(h.cells[slot].fields, @h.work, code, w, hash, local.ref.strict, at, d);
+                Located?:hit = raw active_extension(h, slot, code, w, hash, local.ref.strict, at, d);
                 if (d.code != OK) { pass miss; }
                 if (hit != NIL) { pass Target.Name(hit ??! Unreachable); }
             }
@@ -326,12 +346,11 @@ pub func:name_target = Target(Heap->:h, Dispatch->:code, int64:active, Plan->:q,
     if (raw free_eval_name(q, b)) { target = raw outer_target(h, code, local, b, d, ins, vm, globals); }
     // A nested call on the RHS may create a missing global. A strict
     // assignment must still fail when it puts the value, after the RHS.
-    if (d.code == OK && ins.op == Op.Target && local.ref.strict && b.kind == BindingKind.Implicit) {
+    if (d.code == OK && ins.op == Op.Target && local.ref.strict) {
         pick (target) {
             (Target.Name(name)) {
                 Chunk->:owner = (raw view_code(code, name.code_index)).chunk;
-                if (owner.plan.bindings[name.ref.binding].kind == BindingKind.Implicit
-                    && (raw read_reference(h, @owner.plan, name.ref, false)).status == ValueStatus.ReferenceError) {
+                if (name.ref.deletable && (raw read_reference(h, @owner.plan, name.ref, false)).status == ValueStatus.ReferenceError) {
                     pass Target.Unresolvable;
                 }
             },

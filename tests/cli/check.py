@@ -11,6 +11,7 @@ from arrows import check_arrows
 from branches import check_branches
 from constructors import check_constructors
 from control import check_control
+from delete_names import check_delete_names
 from diagnostics import check_diagnostics
 from eval_calls import check_eval
 from exceptions import check_exceptions
@@ -74,6 +75,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check_arrows(check, fail)
     check_receivers(check, fail)
     check_members(check, fail)
+    check_delete_names(check, fail)
     check_arguments(check, fail)
     check_functions(check, fail)
     check_constructors(check, fail)

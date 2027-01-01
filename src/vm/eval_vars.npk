@@ -131,15 +131,16 @@ pub func:prepare_vars = NIL(Heap->:h, Dispatch->:code, int64:index, Plan->:q, Va
                 if (b.kind == BindingKind.Function) { restricted = at; }
                 continue;
             }
-            if (dest.cell.kind == ValueKind.Undefined) {
-                if (b.kind == BindingKind.Var && (string_equals(w, "globalThis")
-                    || string_equals(w, "eval") || string_equals(w, "Function") || string_equals(w, "Object"))) { continue; }
-                if (globals == NIL) {
-                    int64:prior = raw added_index(h, table.sources, @vm.added, w, dest.hash, at, d);
-                    if (d.code != OK) { pass NIL; }
-                    if (prior >= 0i64) { dest.cell = vm.realms[prior + 1i64]; }
-                }
+            if (dest.cell.kind == ValueKind.Undefined && globals == NIL) {
+                int64:prior = raw added_index(h, table.sources, @vm.added, w, dest.hash, at, d);
+                if (d.code != OK) { pass NIL; }
+                if (prior >= 0i64) { dest.cell = vm.realms[prior + 1i64]; }
             }
+            // Skip only untouched intrinsics. A deleted one has a slot
+            // which a new eval var must initialize to undefined.
+            if (dest.cell.kind == ValueKind.Undefined && b.kind == BindingKind.Var
+                && (string_equals(w, "globalThis") || string_equals(w, "eval")
+                    || string_equals(w, "Function") || string_equals(w, "Object"))) { continue; }
         }
         drop list_push(pending, dest);
     }

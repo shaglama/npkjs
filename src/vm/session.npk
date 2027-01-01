@@ -150,7 +150,7 @@ pub func:link_script = NIL(Heap->:h, Dispatch->:code, int64:code_index, GlobalTa
             // Script functions and newly created var properties are
             // non-configurable. A var for a writable intrinsic
             // reuses a configurable intrinsic even on the first entry.
-            bool:restricted = b.kind == BindingKind.Function || (b.kind == BindingKind.Var && !b.eval_name);
+            bool:restricted = !lexical && !(raw configurable_global(b));
             GlobalSlot:entry = GlobalSlot{ code_index: code_index, binding: binding, cell: cell, restricted: restricted,
                 lexical: lexical, source: source, token: b.token, hash: hash, next: -1i64 };
             drop list_push(@changes, Change{ entry: entry, prior: prior });
@@ -180,10 +180,15 @@ pub func:link_script = NIL(Heap->:h, Dispatch->:code, int64:code_index, GlobalTa
                 int64:dest = raw slot_index(h, prior.cell.handle, ValueKind.Captured);
                 // Plain var preserves an existing value. A hoisted
                 // function replaces it before any initializer runs.
-                if (b.kind == BindingKind.Function || (raw field_at(h.cells[dest].fields, 0i64)).kind == ValueKind.Uninitialized) {
+                if (b.kind == BindingKind.Function) {
                     int64:from = raw slot_index(h, entry.cell.handle, ValueKind.Captured);
                     Value:v = raw field_at(h.cells[from].fields, 0i64);
                     h.cells[dest].fields = Fields.Captured(v);
+                } else if ((raw field_at(h.cells[dest].fields, 0i64)).kind == ValueKind.Uninitialized) {
+                    // A var after deletion creates a new property. Even
+                    // a former intrinsic starts as undefined in this case.
+                    entry.restricted = true;
+                    h.cells[dest].fields = Fields.Captured(UNDEFINED);
                 } else {
                     // Redeclaring an existing property with var keeps
                     // its attributes, including configurability.

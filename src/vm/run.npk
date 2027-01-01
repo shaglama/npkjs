@@ -203,10 +203,10 @@ func:show = NIL(Heap->:h, RootViews:views, Value:v, Instruction:ins, Diagnostic-
     pass NIL;
 };
 
-func:binding_error = NIL(Plan->:q, Diagnostic->:d, int64:at, int64:id, ValueStatus:status) never fails {
+func:binding_error = NIL(Plan->:q, Diagnostic->:d, int64:at, int64:id, bool:deletable, ValueStatus:status) never fails {
     BindingKind:kind = q.bindings[id].kind;
     if (status == ValueStatus.ReferenceError) {
-        if (kind == BindingKind.Implicit) { pass raw uncaught(d, GuestError.Reference, at, "name is not defined"); }
+        if (deletable) { pass raw uncaught(d, GuestError.Reference, at, "name is not defined"); }
         pass raw uncaught(d, GuestError.Reference, at, "cannot access binding before initialization");
     }
     if (status == ValueStatus.TypeError) {
@@ -811,7 +811,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     Chunk->:owner = (raw view_code(code, name.code_index)).chunk;
                     ValueResult:r = raw read_reference(h, @owner.plan, name.ref, op == Op.LoadType);
                     if (r.status != ValueStatus.Ok) {
-                        drop binding_error(@owner.plan, d, ins.lo, name.ref.binding, r.status);
+                        drop binding_error(@owner.plan, d, ins.lo, name.ref.binding, name.ref.deletable, r.status);
                         continue;
                     }
                     value = r.value;
@@ -835,7 +835,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             Value:v = raw list_pop(@vm.operands);
             ValueStatus:status = raw write_binding(h, @c.plan, ins.operand, v, true);
             if (status != ValueStatus.Ok) {
-                drop binding_error(@c.plan, d, ins.lo, ins.operand, status);
+                drop binding_error(@c.plan, d, ins.lo, ins.operand, false, status);
                 continue;
             }
             continue;
@@ -847,6 +847,28 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         if (compound != NIL) {
             access = raw read_member(h, c, @vm, compound ??! Unreachable, op, d);
             if (d.code != OK) { continue; }
+        } else if (op == Op.DeleteName) {
+            Target:target = raw name_target(h, code, active, @c.plan, ins, @vm, globals, d);
+            if (d.code != OK) { continue; }
+            ValueResult:r;
+            pick (target) {
+                (Target.Name(name)) {
+                    Chunk->:owner = (raw view_code(code, name.code_index)).chunk;
+                    r = raw delete_reference(h, @owner.plan, name.ref);
+                },
+                (Target.WithLength(owner)) {
+                    RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                        operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                    r = raw indexed_delete(h, views, owner, LENGTH_KEY);
+                },
+                (Target.Unresolvable) { r = raw value_ok(raw boolean_value(true)); },
+                (Target.Element(_)) { r = INVALID_VALUE; }
+            }
+            if (r.status != ValueStatus.Ok) {
+                drop failure(h, d, ins, r.status);
+                continue;
+            }
+            drop list_push(@vm.operands, r.value);
         } else if (op == Op.This) {
             // Direct eval may have inherited a lexical receiver.
             ValueResult:r;
@@ -1017,7 +1039,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     Chunk->:owner = (raw view_code(code, name.code_index)).chunk;
                     ValueStatus:status = raw write_reference(h, @owner.plan, name.ref, v, false);
                     if (status != ValueStatus.Ok) {
-                        drop binding_error(@owner.plan, d, ins.lo, name.ref.binding, status);
+                        drop binding_error(@owner.plan, d, ins.lo, name.ref.binding, name.ref.deletable, status);
                         continue;
                     }
                 },

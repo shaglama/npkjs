@@ -48,6 +48,7 @@ use "./property_sets.npk".*;
 use "./realms.npk".*;
 use "./accessors.npk".*;
 use "./presence.npk".*;
+use "./deletions.npk".*;
 use "../limits/budgets.npk".*;
 use "../../src/syntax/tokens.npk".*;
 use "../../src/syntax/scan.npk".*;
@@ -134,6 +135,8 @@ func:main = int32(cstring[]:argv) {
     if (accessor_status != 0i32) { exit (raw report(accessor_status, "accessor fixture failed")); }
     int32:presence_status = raw check_presence();
     if (presence_status != 0i32) { exit (raw report(presence_status, "property presence fixture failed")); }
+    int32:deletion_status = raw check_deletions();
+    if (deletion_status != 0i32) { exit (raw report(deletion_status, "name deletion fixture failed")); }
     int32:ordinary_status = raw check_ordinary();
     if (ordinary_status != 0i32) { exit (raw report(ordinary_status, "ordinary object fixture failed")); }
     int32:set_status = raw check_property_sets();

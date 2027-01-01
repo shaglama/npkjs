@@ -183,8 +183,8 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
             while (p.nodes[id].kind == Expr.Group) decreases id { id = p.nodes[id].left; }
             if (p.nodes[id].kind != Expr.Reference && !(raw member_access(p.nodes[id]))) { continue; }
             if (n.kind == Expr.Unary && raw is_word(s, n.token, "delete")) {
-                if (p.nodes[id].kind == Expr.Reference) { e.roles[i] = Role.Unsupported; }
-                else { e.roles[id] = Role.Delete; e.roles[i] = Role.Delete; }
+                e.roles[id] = Role.Delete;
+                e.roles[i] = Role.Delete;
             } else if (n.kind == Expr.Unary) { e.roles[id] = Role.Query; }
             else { e.roles[id] = is (n.token.kind == Kind.Assign) : Role.Assign : Role.Modify; }
         }
@@ -283,7 +283,9 @@ func:emit_name = NIL(Script->:p, Chunk->:c, SourceView->:s, Token:t, int64:scope
     if (raw crosses_with(@c.plan, scope, id) || raw free_eval_name(@c.plan, c.plan.bindings[id])) {
         c.plan.bindings[id].with_key = raw with_key(w);
     }
-    if (role == Role.Method) {
+    if (role == Role.Delete) {
+        drop emit(c, Op.DeleteName, id, t.lo, t.hi);
+    } else if (role == Role.Method) {
         drop emit(c, Op.LoadMethod, id, t.lo, t.hi);
     } else if (role == Role.Assign || role == Role.Modify) {
         drop emit(c, Op.Target, id, t.lo, t.hi);
@@ -448,10 +450,10 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission-
         } else if (n.kind == Expr.Postfix) {
             op = is (t.kind == Kind.Increment) : Op.PostInc : Op.PostDec;
         } else if (role == Role.Delete) {
-            // DeleteElement already produced the Boolean result. Keep
+            // The reference already produced a Boolean. Keep
             // the parent's branch patching below, even for a group.
             output = false;
-        } else if (n.kind == Expr.Unary && raw is_word(s, t, "delete") && role == Role.Value) {
+        } else if (n.kind == Expr.Unary && raw is_word(s, t, "delete")) {
             drop emit(c, Op.Pop, 0i64, t.lo, t.hi);
             arg = c.constants.count;
             drop list_push(@c.constants, raw boolean_value(true));
