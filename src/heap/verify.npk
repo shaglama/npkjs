@@ -103,6 +103,12 @@ func:check_prototypes = bool(Heap->:h, List<int64>->:marks) never fails {
             pick (h.cells[i].fields) {
                 (Fields.EmptyObject(header)) { state = header; },
                 (Fields.Ordinary(table)) { state = table.header; },
+                // Only arrays may end an explicit prototype chain here.
+                // Their remaining parents are fixed realm intrinsics.
+                (Fields.Indexed(a)) {
+                    if (i != start && a.kind != IndexedKind.Array) { pass false; }
+                    state = EMPTY_OBJECT;
+                },
                 (*) { if (i != start) { pass false; } state = EMPTY_OBJECT; }
             }
             HeapHandle:parent = state.prototype;

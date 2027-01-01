@@ -11,14 +11,6 @@ use "../value/value.npk".*;
 use "../value/numeric_text.npk".*;
 use "../value/symbol.npk".*;
 
-// Array internal methods take already converted property keys. The
-// length sentinel is never a valid array index or a user-visible key.
-func:slot_key = int64?(Heap->:h, Value:key) never fails {
-    if (key.kind == ValueKind.String && raw ascii_matches(h, key.handle, 0i64,
-        raw unit_count(h, key.handle), "length")) { pass LENGTH_KEY; }
-    pass raw array_index(h, key);
-};
-
 pub func:array_own_count = int64(Heap->:h, Value:owner) never fails {
     if ((raw indexed_kind(h, owner)) != IndexedKind.Array) { pass -1i64; }
     int64:n = (raw element_count(h, owner)) + 1i64;
@@ -44,17 +36,8 @@ pub func:array_own_key = ValueResult(Heap->:h, RootViews:views, Value:owner, int
     pass raw value_ok((raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable);
 };
 
-pub func:array_get_own = Definition(Heap->:h, RootViews:views, Value:owner, Value:key) never fails {
-    if ((raw indexed_kind(h, owner)) != IndexedKind.Array || !(raw is_property_key(h, key))) {
-        pass Definition{ status: ValueStatus.Invalid, property: NIL };
-    }
-    int64?:index = raw slot_key(h, key);
-    if (index != NIL) {
-        pass Definition{ status: ValueStatus.Ok, property: raw array_property(h, owner, index ??! Unreachable) };
-    }
-    Value:table = raw array_names(h, owner);
-    if (table.kind == ValueKind.Missing) { pass Definition{ status: ValueStatus.Ok, property: NIL }; }
-    OwnResult:r = raw get_own(h, views, table, key);
+pub func:array_get_own = Definition(Heap->:h, Value:owner, Value:key) never fails {
+    OwnResult:r = raw array_entry(h, owner, key);
     pass Definition{ status: r.status, property: r.property };
 };
 
@@ -64,7 +47,7 @@ pub func:array_get_own = Definition(Heap->:h, RootViews:views, Value:owner, Valu
 func:apply_array = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:proto, Value:key,
     Descriptor:d, bool:assignment) never fails {
     if ((raw indexed_kind(h, owner)) != IndexedKind.Array || !(raw is_property_key(h, key))) { pass INVALID_VALUE; }
-    int64?:index = raw slot_key(h, key);
+    int64?:index = raw array_slot_key(h, key);
     if (index != NIL) {
         if (assignment) { pass raw indexed_set(h, views, owner, index ??! Unreachable, d.value); }
         pass raw array_define(h, views, owner, index ??! Unreachable, d);

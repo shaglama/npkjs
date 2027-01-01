@@ -468,13 +468,27 @@ func:check_depth = int32() never fails {
     if ((raw ordinary_has(@h, top, k)).status != ValueStatus.Limit) { pass 77i32; }
     h.work = raw new_work(4097i64);
     if (!(raw answer(raw ordinary_has(@h, top, k), false)) || h.work.used != 4097i64) { pass 78i32; }
+    // Only the ordinary chain now keeps the array alive. Its implicit
+    // parents cannot reach the child, even after a rejected cycle.
+    h.work = raw new_work(DEFAULT_WORK_LIMIT);
+    Value[1]:items = [raw number_value(42.0f64)];
+    Value:a = (raw rest_array(@h, NO_ROOTS, items[0i64...1i64])).value;
+    if (!(raw answer(raw set_prototype(@h, NO_ROOTS, base, a), true))
+        || !(raw answer(raw set_prototype(@h, NO_ROOTS, base, top), false))) { pass 80i32; }
+    Value[2]:roots = [top, k];
+    RootViews:views = RootViews{ constants: NIL, operands: roots[0i64...2i64], realms: NIL };
+    if (!(raw collect_heap(@h, views)) || !(raw verify_heap(@h)) || (raw array_length(@h, a)) != 1i64
+        || !(raw answer(raw ordinary_has(@h, top, k), false))) { pass 81i32; }
+    Value:index = raw key(@h, "0");
+    ValueResult:r = raw done(raw ordinary_get(@h, views, top, index, top));
+    if (r.status != ValueStatus.Ok || r.value.number != 42.0f64) { pass 82i32; }
     int64:i = raw slot_index(@h, base.handle, ValueKind.Object);
     ObjectHeader:cycle = EMPTY_OBJECT;
     cycle.prototype = top.handle;
     h.cells[i].fields = Fields.EmptyObject(cycle);
     h.work = raw new_work(DEFAULT_WORK_LIMIT);
     pick (raw ordinary_set(@h, NO_ROOTS, top, k, JS_NULL, top)) {
-        (WriteStep.Done(r)) { if (r.status != ValueStatus.Invalid) { pass 79i32; } },
+        (WriteStep.Done(bad)) { if (bad.status != ValueStatus.Invalid) { pass 79i32; } },
         (*) { pass 79i32; }
     }
     if (raw verify_heap(@h) || (raw ordinary_has(@h, top, k)).status != ValueStatus.Invalid

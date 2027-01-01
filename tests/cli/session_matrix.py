@@ -385,6 +385,35 @@ def array_prototype_programs():
                "a.length", "a[k]", "p[k]", "let b={...a};k in b?1:0"]
 
 
+def array_child_programs():
+    # Publish a shared property after saving a child. Check the parent,
+    # the child's own copy and the result after removing any override.
+    for parent, key, edit, dynamic in product(
+            ("[]", "[,40]", "new Array(2)", "((...xs)=>xs)(40)"),
+            ("0", "1", "4294967294", "'length'", "'x'", "'01'", "4294967295", "Symbol('s')"),
+            ("o[k]+=2", "delete o[k];0", "o[k]=undefined", "o.length=-1", "p[k]=42",
+             "delete p[k];0", "o[k]=(delete p[k],42)", "o[k]=missing"), (False, True)):
+        setup = f"let p={parent},k={key},o={{__proto__:{{__proto__:p}}}};p[k]=40"
+        action = "eval(" + json.dumps(edit) + ")" if dynamic else edit
+        yield [setup, "Array.prototype[k]=2", action, "o[k]", "p[k]",
+               "let b={...o};k in b?1:0", "delete o[k];o[k]"]
+
+
+def array_child_descriptor_programs():
+    # The getter and setter use this[0]. Make the child's starting value
+    # different from its parent's and observe both after the operation.
+    for mode, edit, strict, dynamic in product(
+            ("locked", "frozen", "hidden", "fixed", "closed", "read", "pair", "empty"),
+            ("o.length=0", "o.length=-1", "o.length++", "delete o.length;0",
+             "o[1]=4", "o[1]++", "o[1]+=2", "o[1]??=2", "delete o[1];0", "o[1]=undefined",
+             "o[1]=3;delete o[1];0", "o[1]", "1 in o?1:0", "o[4]=2", "o[0]=1", "o[4294967294]=2"),
+            ("", "'use strict';"), (False, True)):
+        action = "eval(" + json.dumps(edit) + ")" if dynamic else edit
+        source = strict + "let o={__proto__:a,0:5};" + action
+        yield ["--array", mode, source, "o.length", "o[0]", "a[0]",
+               "let b={...o};(1 in b?1:0)+('length' in b?2:0)", "o[1]", "hits"]
+
+
 def array_descriptor_programs():
     # Separate scripts observe partial shrink, the result of a rejected
     # write and the getter calls made by copying and then reading index 1.
@@ -476,9 +505,10 @@ def main():
              *console_programs(), *optional_programs(), *presence_programs(), *accessor_programs(),
              *length_programs(), *wrapper_programs(), *string_programs(), *primitive_programs(), *symbol_programs(),
              *tag_programs(), *literal_programs(), *method_programs(), *spread_programs(), *array_programs(),
-             *array_property_programs(), *array_descriptor_programs(), *array_prototype_programs()]
-    if len(cases) != 10084 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 10,084 distinct sessions")
+             *array_property_programs(), *array_descriptor_programs(), *array_prototype_programs(),
+             *array_child_programs(), *array_child_descriptor_programs()]
+    if len(cases) != 11108 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 11,108 distinct sessions")
     oracle = subprocess.run(["node", "-e", REFERENCE], input=json.dumps(cases), text=True,
                             stdout=subprocess.PIPE, check=True, timeout=30)
     expected = json.loads(oracle.stdout)

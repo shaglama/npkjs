@@ -109,7 +109,7 @@ func:attributes = int32(Heap->:h, Value:a, Value:proto) never fails {
     if ((raw array_own_count(h, a)) != 6i64) { pass 15i32; }
     for (int64:j in 0i64...6i64) {
         ValueResult:k = raw array_own_key(h, NO_ROOTS, a, j);
-        if (k.status != ValueStatus.Ok || (raw array_get_own(h, NO_ROOTS, a, k.value)).property == NIL) { pass 16i32; }
+        if (k.status != ValueStatus.Ok || (raw array_get_own(h, a, k.value)).property == NIL) { pass 16i32; }
         if (j < keys.len) {
             if (!(raw ascii_matches(h, k.value.handle, 0i64, raw unit_count(h, k.value.handle), keys[j]))) { pass 17i32; }
         } else if (!(raw same_symbol(h, k.value, symbol.value))) { pass 18i32; }
@@ -129,7 +129,7 @@ func:native_owner = bool(Heap->:h, Value:proto) never fails {
     if (!(raw answer(raw array_define_own(h, NO_ROOTS, a.value, proto, key.value, d), true))) { pass false; }
     d.value = raw number_value(42.0f64);
     if (!(raw answer(raw array_define_own(h, NO_ROOTS, a.value, proto, key.value, d), true))) { pass false; }
-    Definition:r = raw array_get_own(h, NO_ROOTS, a.value, key.value);
+    Definition:r = raw array_get_own(h, a.value, key.value);
     pass r.status == ValueStatus.Ok && r.property != NIL
         && (raw describe_property(r.property ??! Unreachable)).value.number == 42.0f64 && raw live(h);
 };
@@ -280,6 +280,39 @@ func:inherited = int32(Session->:s) never fails {
     pass 0i32;
 };
 
+// Get and Set must preserve the ordinary receiver through an indexed
+// parent, even if a callback removes the selected property during eval.
+func:ordinary_child = int32(Session->:s) never fails {
+    Diagnostic:d = raw no_error();
+    Value:p = raw execute_script(s, "base", "let base=[40],leaf={__proto__:{__proto__:base},x:2};base", @d);
+    if (d.code != OK) { pass 70i32; }
+    Descriptor:desc = EMPTY_DESCRIPTOR;
+    desc.configurable = true;
+    desc.getter = raw execute_script(s, "getter", "(function(){return eval('this[0]+this.x')})", @d);
+    if (d.code != OK || !(raw answer(raw array_define(@s.program.heap, NO_ROOTS, p, 2i64, desc), true))
+        || !(raw number(s, "2 in leaf?leaf[2]:0", 42.0f64))) { pass 71i32; }
+    desc = EMPTY_DESCRIPTOR;
+    desc.setter = raw execute_script(s, "setter", "(function(v){delete base[2];this.x=eval('v')})", @d);
+    if (d.code != OK || !(raw answer(raw array_define(@s.program.heap, NO_ROOTS, p, 2i64, desc), true))
+        || !(raw number(s, "leaf[2]+=1;2 in leaf||'x' in base?0:leaf.x-1", 42.0f64))) { pass 72i32; }
+    desc = EMPTY_DESCRIPTOR;
+    desc.writable = false;
+    if (!(raw answer(raw array_define(@s.program.heap, NO_ROOTS, p, 0i64, desc), true))
+        || !(raw answer(raw array_define(@s.program.heap, NO_ROOTS, p, LENGTH_KEY, desc), true))
+        || !(raw number(s, "leaf[0]=9;leaf.length=0;leaf[0]+leaf.length-1", 42.0f64))
+        || !(raw number(s, "'use strict';try{leaf[0]=42;0}catch{42}", 42.0f64))
+        || !(raw number(s, "'use strict';try{leaf.length=1;0}catch{42}", 42.0f64))) { pass 73i32; }
+    desc = EMPTY_DESCRIPTOR;
+    desc.getter = raw execute_script(s, "tag", "(function(){throw this.x})", @d);
+    if (d.code != OK) { pass 74i32; }
+    ValueResult:key = raw well_known_symbol(@s.program.heap, NO_ROOTS, WellKnown.ToStringTag);
+    if (key.status != ValueStatus.Ok || !(raw answer(raw array_define_own(@s.program.heap, NO_ROOTS, p,
+            s.program.builtins.object_prototype, key.value, desc), true))
+        || !(raw number(s, "Array.isArray(base)&&!Array.isArray(leaf)?42:0", 42.0f64))
+        || !(raw number(s, "leaf.t=Object.prototype.toString;try{leaf.t()}catch(e){e-1}", 42.0f64))) { pass 75i32; }
+    pass 0i32;
+};
+
 pub func:check_array_descriptors = int32() never fails {
     for (int64:mode in 0i64...2i64) {
         Session:s = (raw new_session(262144i64)) ??! Unreachable;
@@ -287,6 +320,8 @@ pub func:check_array_descriptors = int32() never fails {
         int32:status = raw basic(@s);
         if (status != 0i32) { pass status; }
         status = raw accessors(@s);
+        if (status != 0i32) { pass status; }
+        status = raw ordinary_child(@s);
         if (status != 0i32) { pass status; }
         status = raw inherited(@s);
         if (status != 0i32) { pass status; }
