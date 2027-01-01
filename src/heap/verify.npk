@@ -64,7 +64,7 @@ func:check_table = bool(Heap->:h, PropertyTable:table, int64:bytes) never fails 
         OwnEntry:item = table.items[j];
         if (!(raw is_property_key(h, item.key)) || !(raw valid_property(h, item.property))) { pass false; }
         int64:rank = raw key_rank(h, item.key);
-        if (rank < previous) { pass false; }
+        if (rank < previous || (table.header.inline_length >= 0i32 && raw length_name(h, item.key))) { pass false; }
         if (wrapped) {
             // The virtual prefix can never also have stored entries.
             if ((raw string_index(h, item.key, length)) != NIL) { pass false; }
@@ -111,7 +111,7 @@ func:check_prototypes = bool(Heap->:h, List<int64>->:marks) never fails {
                 },
                 (*) { if (i != start) { pass false; } state = EMPTY_OBJECT; }
             }
-            HeapHandle:parent = state.prototype;
+            HeapHandle:parent = (raw prototype_value(state)).handle;
             if (raw absent_handle(parent)) { break; }
             if (state.immutable_prototype) { pass false; }
             (<-marks)[i] = -1i64 - start;
@@ -125,8 +125,9 @@ func:check_prototypes = bool(Heap->:h, List<int64>->:marks) never fails {
 
 func:check_header = bool(Heap->:h, int64:i, ObjectHeader:header) never fails {
     if (h.cells[i].kind != ValueKind.Object) { pass false; }
+    if (header.inline_length < -1i32 || (header.inline_length => int64) > MAX_SOURCE) { pass false; }
     Value:v = raw object_payload(header.data);
-    if (v.kind == ValueKind.Missing) { pass true; }
+    if (v.kind == ValueKind.Missing) { pass header.inline_length == -1i32; }
     if (h.cells[i].native != Builtin.None || header.immutable_prototype || !(raw valid_value(h, v))) { pass false; }
     pick (header.data) {
         (ObjectData.Closure(fn)) {
@@ -135,6 +136,7 @@ func:check_header = bool(Heap->:h, int64:i, ObjectHeader:header) never fails {
         },
         (*) {}
     }
+    if (header.inline_length >= 0i32) { pass false; }
     if (v.kind != ValueKind.Object) { pass true; }
     pick (h.cells[raw slot_index(h, v.handle, ValueKind.Object)].fields) {
         (Fields.Cursor(_)) { pass true; },

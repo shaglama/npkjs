@@ -1012,7 +1012,7 @@ For a negative control, run `let a=[...'🌍'];a.length===1&&a[0]==='🌍'?42:0`
 
 Run `scripts/test.sh`. The [member checks](../tests/cli/members.py) cover named and computed edits, aliasing, self-references, access through literal children, shadowing, tags, conversion and iteration. Test a non-callable member and a strict write through the inherited `Symbol.hasInstance`. The [accessor fixture](../tests/unit/accessors.npk) installs a getter and setter on Function.prototype after the receiver exists. Collect before the compound update. Its getter must call both the original closure and the second closure held only by a property.
 
-The [storage checks](../tests/unit/ordinary_tests.npk) inject failure at the first property reservation under forced collection. Check the original byte charge, zero own entries and intact call target. Retry on the same object, delete the last entry, then make the verifier reject an invalid code owner and a context pointing to the function. The [ownership checks](../tests/unit/ownership.npk) also substitute a missing owner ID inside the issued range. Dispatch must reject it before entering the body.
+The [storage checks](../tests/unit/ordinary_tests.npk) inject failure at the first property reservation under forced collection. Check the original byte charge, the single inline length and intact call target. Retry on the same object, delete the last entry, then make the verifier reject an invalid code owner and a context pointing to the function. The [ownership checks](../tests/unit/ownership.npk) also substitute a missing owner ID inside the issued range. Dispatch must reject it before entering the body.
 
 Run `python3 -B tests/cli/differential.py` for 1,024 property edits and 256 conversion programs. Compare the original caller, an inheriting object and a spread copy. Run `python3 -B tests/cli/session_matrix.py` for 512 seven-script sequences with captured state. Replace or delete a property after saving the copy. Check both calls and the original counter across collections. Repeat the [descriptor](../tests/unit/descriptor_model.py) and [property](../tests/unit/property_model.py) models after changes to storage.
 
@@ -1038,6 +1038,27 @@ assert.sameValue([..."🌍"].length,1)
 ```
 
 The unmodified adapter reported Unsupported at harness index 1 for all 306 variants across 157 files on both builds. That helper, `sta.js`, uses `instanceof` at line 14. Run each include separately as well. The same operator occurs in `propertyHelper.js` at line 174 and `resizableArrayBufferUtils.js` at line 95. The first missing global in `testTypedArray.js` is `Float64Array` at line 23. Keep the scored baseline unchanged until the full harness and test bodies run.
+
+### Function length
+
+Run `scripts/test.sh`. The [member cases](../tests/cli/members.py) cover duplicates, defaults, rest, arrows, methods, evaluated and generated functions, strict and sloppy writes, inherited properties and deletion during key conversion or a compound assignment. The [literal fixture](../tests/unit/literals.npk) checks getter and setter lengths directly. The [call](../tests/unit/calls.npk) and [parameter](../tests/unit/parameters.npk) fixtures corrupt ordinary and split layouts. Demand rejection even when the proposed count points to another default.
+
+The [native order test](../tests/unit/ordinary_tests.npk) checks that allocation creates no atom or property vector. Put an index, a name and a Symbol on the closure. Check the four descriptors by position and the spread snapshot after collection. Refuse the reservation that would replace the inline length. Require the old value and order, retry successfully, then delete and recreate it. Recreation puts the length after the other name and before the Symbol.
+
+Run `python3 -B tests/cli/differential.py` for 1,920 programs combining eight parameter lists, five creation paths, four deletion states, six edits and both strictness modes. Run `python3 -B tests/cli/session_matrix.py` for 512 sequences that retain a function and its child across changes to the shared parent. Compare another closure from the same body after those edits.
+
+Repeat the [resource checks](#array-constructor-and-prototype) at both optimization levels. Each program returns `42` at its limits. The four programs gave 2,993 clean refusals per build below the limits. The [native sweeps](../tests/unit/eval_source.npk) also retry the second program after each failed reservation.
+
+| Source | Work | Peak bytes | Requests |
+| --- | ---: | ---: | ---: |
+| `function f(a,b=1,...r){}f.length===1?42:0` | 251 | 6,762 | 42 |
+| `let f=eval('((x,y,...r)=>x)');f[0]=40;f.x=f;let b={...f};let n=b.x.length;delete f.length;b[0]+n+f.length` | 398 | 7,724 | 60 |
+| `let f=(x,y)=>x;delete Function.prototype.length;f.length+=(delete f.length,40);f.length` | 317 | 7,050 | 49 |
+| `let f=Function("x","y=2","return x+y");f.length+f(39)` | 333 | 7,174 | 54 |
+
+For a wide count, pipe `function f(`, a comma-separated list repeating `a` and `){}console.log(f.length)` to `--gc-stress --stats -`. Both builds printed 65,535, 65,536, 65,537 and 524,260 for those respective counts. The largest source used 1,048,554 bytes. Each run made 52 requests and peaked at 7,136 guest bytes.
+
+For a negative control, run `function f(a){}delete f.length;f.length===0?42:0` with `--gc-stress -p`. In a disposable copy of [delete_own](../src/object/ordinary.npk) leave the inline length at one during deletion. Both builds changed from `42` to `0`.
 
 ## Values and heap checkpoint
 

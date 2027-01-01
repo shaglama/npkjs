@@ -328,7 +328,7 @@ pub func:make_closure = ValueResult(Heap->:h, RootViews:views, Plan->:q, int64:b
         q.owner = raw issue_code(h);
         if (q.owner == 0i32) { pass VALUE_LIMIT; }
     }
-    ValueResult:r = raw allocate_closure(h, views, q.owner, body, ctx);
+    ValueResult:r = raw allocate_closure(h, views, q.owner, body, q.scopes[fn].arity, ctx);
     if (named && r.status == ValueStatus.Ok) {
         if ((raw write_binding(h, q, l.first, r.value, true)) != ValueStatus.Ok) { pass INVALID_VALUE; }
     }

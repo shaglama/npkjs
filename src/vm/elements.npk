@@ -103,11 +103,6 @@ func:nullish_base = bool(Value:v) never fails {
     pass v.kind == ValueKind.Undefined || v.kind == ValueKind.Null;
 };
 
-pub func:length_name = bool(Heap->:h, Value:key) never fails {
-    pass key.kind == ValueKind.String && raw ascii_matches(h, key.handle, 0i64,
-        raw unit_count(h, key.handle), "length");
-};
-
 func:element_key = int64?(Heap->:h, Value:key) never fails {
     if (key.kind == ValueKind.Number) {
         flt64:n = key.number;
@@ -140,9 +135,9 @@ func:resolve_key = MemberKey(Heap->:h, RootViews:views, Value:owner, ElementRef:
     }
     if (ref.width == 1i64) {
         if (indexed) { pass k; }
-        HeapHandle?:length = raw intern_utf8(h, views, "length");
-        if (length == NIL) { drop diagnose_limit(h, d, ref.at, "property key exceeds budget"); }
-        else { k.name = (raw reference_value(ValueKind.String, length ??! Unreachable)) ??! Unreachable; }
+        ValueResult:length = raw length_key(h, views);
+        if (length.status != ValueStatus.Ok) { drop diagnose_limit(h, d, ref.at, "property key exceeds budget"); }
+        else { k.name = length.value; }
         pass k;
     }
     fixed Value[]:values = views.operands ??! Unreachable;
@@ -270,7 +265,7 @@ pub func:property_test = Value(Heap->:h, RootViews:views, Intrinsics->:b, Value:
             if (raw callable(h, owner)) {
                 bool:guest = (raw closure_of(h, owner)) != NIL;
                 PendingMember:member = raw function_member(h, k.name, guest);
-                if (member == PendingMember.Metadata || member == PendingMember.Prototype
+                if (member == PendingMember.Name || member == PendingMember.Prototype
                     || ((raw builtin_of(h, owner)) == Builtin.FunctionPrototype && member != PendingMember.None)) {
                     drop diagnose(d, UNSUPPORTED, ref.at, "unsupported property access");
                     pass EMPTY_COMPLETION;
@@ -392,7 +387,7 @@ func:set_element = WriteStep(Heap->:h, RootViews:views, Intrinsics->:b, Value:ow
         drop diagnose(d, UNSUPPORTED, ref.at, "unsupported property access");
         pass WriteStep.Done(INVALID_VALUE);
     }
-    if (pending == PendingMember.Metadata || pending == PendingMember.HasInstance) {
+    if (pending == PendingMember.Name || pending == PendingMember.HasInstance) {
         pass WriteStep.Done(raw value_ok(raw boolean_value(false)));
     }
     pick (found) {

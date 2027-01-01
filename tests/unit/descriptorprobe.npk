@@ -96,7 +96,7 @@ func:main = int32(cstring[]:_~argv) {
     Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
     Value:f = (raw allocate_builtin(@h, NO_ROOTS, Builtin.Eval)).value;
     int32:owner = raw issue_code(@h);
-    Value:g = (raw allocate_closure(@h, NO_ROOTS, owner, 0i64, UNDEFINED)).value;
+    Value:g = (raw allocate_closure(@h, NO_ROOTS, owner, 0i64, 0i32, UNDEFINED)).value;
     fixed Value[10]:values = [ABSENT_FIELD, raw boolean_value(false), raw boolean_value(true),
         UNDEFINED, JS_NULL, f, g, raw number_value(0.0f64), raw number_value(-0.0f64),
         raw number_value(0.0f64 / 0.0f64)];

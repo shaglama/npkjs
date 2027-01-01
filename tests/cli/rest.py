@@ -173,7 +173,7 @@ def check_rest(check, fail):
     fail(prefix + "[collect()]", len(prefix) + 1, "unsupported object conversion", 4, "Unsupported")
     check(["-p", prefix + ".other"], b"undefined\n")
     check(["-e", "console.log(7);function f(...a){return a.other}"], b"7\n")
-    fail("let f=function(){}; f.length", 22, "unsupported property access", 4, "Unsupported")
+    check(["-p", "let f=function(){}; f.length"], b"0\n")
     fail("function f(...x){return +x} f()", 25, "unsupported object conversion", 4, "Unsupported")
 
     seq = ",".join(map(str, range(4096)))

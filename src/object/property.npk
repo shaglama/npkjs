@@ -24,6 +24,14 @@ pub struct:OwnEntry = { Value:key; Property:property; };
 #[derive(Copy)]
 pub struct:ObjectRef = { HeapSlot:slot; Generation:generation; };
 
+pub func:object_ref = ObjectRef(HeapHandle:h) never fails {
+    pass ObjectRef{ slot: h.slot, generation: h.generation };
+};
+
+pub func:null_ref = bool(ObjectRef:ref) never fails {
+    pass ref.slot.index == 0u32 && ref.generation.serial == 0u32;
+};
+
 #[derive(Copy)]
 pub struct:ClosureInfo = { int32:owner; int32:body; ObjectRef:outer; };
 
@@ -44,7 +52,7 @@ pub func:object_payload = Value(ObjectData:data) never fails {
     pick (data) {
         (ObjectData.None) { pass MISSING; },
         (ObjectData.Closure(info)) {
-            if (info.outer.slot.index == 0u32 && info.outer.generation.serial == 0u32) { pass UNDEFINED; }
+            if (raw null_ref(info.outer)) { pass UNDEFINED; }
             pass raw payload_reference(ValueKind.Context, info.outer);
         },
         (ObjectData.Boolean(b)) { pass raw boolean_value(b); },
@@ -66,19 +74,23 @@ pub func:primitive_value = Value(ObjectData:data) never fails {
     pass is (v.kind == ValueKind.Object) : MISSING : v;
 };
 
-// The prototype handle is NO_HANDLE for null. Empty objects keep just
-// this header, avoiding a minimum-capacity vector per empty object.
+// A prototype is always an object or null. Its implicit kind leaves
+// space for an unmodified function length without growing every cell.
+// -1 means there is no inline descriptor. The table may own it instead.
 #[derive(Copy)]
-pub struct:ObjectHeader = { HeapHandle:prototype; bool:extensible; bool:immutable_prototype; ObjectData:data; };
+pub struct:ObjectHeader = {
+    ObjectRef:prototype; int32:inline_length; bool:extensible; bool:immutable_prototype; ObjectData:data;
+};
 pub fixed ObjectHeader:EMPTY_OBJECT = ObjectHeader{
-    prototype: NO_HANDLE, extensible: true, immutable_prototype: false, data: ObjectData.None
+    prototype: ObjectRef{ slot: HeapSlot{ index: 0u32 }, generation: Generation{ serial: 0u32 } },
+    inline_length: -1i32, extensible: true, immutable_prototype: false, data: ObjectData.None
 };
 
 pub struct:PropertyTable = { ObjectHeader:header; List<OwnEntry>:items; };
 
 pub func:prototype_value = Value(ObjectHeader:header) never fails {
-    if (raw absent_handle(header.prototype)) { pass JS_NULL; }
-    pass Value{ kind: ValueKind.Object, handle: header.prototype, number: 0.0f64, boolean: false };
+    if (raw null_ref(header.prototype)) { pass JS_NULL; }
+    pass raw payload_reference(ValueKind.Object, header.prototype);
 };
 
 // Use the same edges for a published entry and a pending reservation.

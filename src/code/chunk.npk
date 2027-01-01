@@ -214,6 +214,7 @@ func:valid_layout = bool(Plan->:q, int64:i) never fails {
     Layout:l = q.scopes[i];
     if (l.extensible && (l.strict || !l.eval_visible
         || (l.kind != RecordKind.Function && l.kind != RecordKind.Variables))) { pass false; }
+    if (l.arity < 0i32 || (l.arity != 0i32 && l.kind != RecordKind.Function)) { pass false; }
     if (l.method && (l.kind != RecordKind.Function || l.arrow)) { pass false; }
     if (l.arrow && (l.kind != RecordKind.Function || l.arguments != -1i64)) { pass false; }
     if (l.receiver != -1i64) {
@@ -349,6 +350,12 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
                 || code.parameters > source_len || code.parameters > remaining) { pass false; }
             remaining -= code.parameters;
             if (l.rest >= 0i64 && (l.rest >= l.count || l.rest != code.parameters - 1i64)) { pass false; }
+            int64:positional = is (l.rest >= 0i64) : l.rest : code.parameters;
+            // Split entries must have a default before any rest. The
+            // instruction walk verifies its exact position below.
+            if (split) {
+                if ((l.arity => int64) >= positional) { pass false; }
+            } else if ((l.arity => int64) != positional) { pass false; }
             parameters = code.parameters;
         }
         if (c.bodies.count > 0i64 && (i <= SCRIPT_SCOPE || l.kind != RecordKind.Declarative)
@@ -636,6 +643,9 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             Op:next = c.instructions[pc + 1i64].op;
             if (next != Op.Init && (next != Op.IfDefined
                 || c.plan.scopes[scope].rest == c.plan.bindings[formal].argument)) { pass false; }
+            int64:index = c.plan.bindings[formal].argument;
+            int64:arity = c.plan.scopes[scope].arity => int64;
+            if ((index < arity && next == Op.IfDefined) || (index == arity && next != Op.IfDefined)) { pass false; }
             loading = true;
             region += 1i64;
         } else if (op == Op.StartBody) {

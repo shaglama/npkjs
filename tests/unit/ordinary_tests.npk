@@ -325,7 +325,7 @@ func:check_relink = int32() never fails {
 
 func:original = bool(Heap->:h, Value:o, Value:a, Value:b, int64:bytes) never fails {
     ObjectHeader:header = (raw object_header(h, o)) ??! Unreachable;
-    if (!header.extensible || !(raw absent_handle(header.prototype)) || (raw heap_bytes(h)) != bytes) { pass false; }
+    if (!header.extensible || !(raw null_ref(header.prototype)) || (raw heap_bytes(h)) != bytes) { pass false; }
     fixed Value[2]:keys = [a, b];
     if (!(raw ordered(h, o, keys[0i64...2i64]))) { pass false; }
     for (int64:j in 0i64...2i64) {
@@ -528,7 +528,7 @@ func:check_depth = int32() never fails {
     if (r.status != ValueStatus.Ok || r.value.number != 42.0f64) { pass 82i32; }
     int64:i = raw slot_index(@h, base.handle, ValueKind.Object);
     ObjectHeader:cycle = EMPTY_OBJECT;
-    cycle.prototype = top.handle;
+    cycle.prototype = raw object_ref(top.handle);
     h.cells[i].fields = Fields.EmptyObject(cycle);
     h.work = raw new_work(DEFAULT_WORK_LIMIT);
     pick (raw ordinary_set(@h, NO_ROOTS, top, k, JS_NULL, top)) {
@@ -546,18 +546,18 @@ func:check_depth = int32() never fails {
 func:check_function = int32() never fails {
     Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
     int32:id = raw issue_code(@h);
-    Value:f = (raw allocate_closure(@h, NO_ROOTS, id, 7i64, UNDEFINED)).value;
+    Value:f = (raw allocate_closure(@h, NO_ROOTS, id, 7i64, 0i32, UNDEFINED)).value;
     Value:k = raw key(@h, "self");
     int64:slot = raw slot_index(@h, f.handle, ValueKind.Object);
     int64:bytes = raw heap_bytes(@h);
     h.alloc.stress = true;
     h.alloc.fail_at = h.alloc.requests + 1i64;
     if ((raw write_own_data(@h, NO_ROOTS, f, k, f)).status != ValueStatus.Limit
-        || (raw heap_bytes(@h)) != bytes || (raw own_count(@h, f)) != 0i64
+        || (raw heap_bytes(@h)) != bytes || (raw own_count(@h, f)) != 1i64
         || !(raw callable(@h, f)) || !(raw verify_heap(@h))) { pass 121i32; }
     h.alloc.fail_at = 0i64;
     if (!(raw answer(raw write_own_data(@h, NO_ROOTS, f, k, f), true))
-        || (raw own_count(@h, f)) != 1i64 || !(raw verify_heap(@h))
+        || (raw own_count(@h, f)) != 2i64 || !(raw verify_heap(@h))
         || (raw boxed_value(@h, f)).kind != ValueKind.Missing) { pass 122i32; }
     Closure:fn = (raw closure_of(@h, f)) ??! Unreachable;
     if (fn.owner != id || fn.body != 7i32 || fn.outer.kind != ValueKind.Undefined
@@ -574,6 +574,56 @@ func:check_function = int32() never fails {
         outer: ObjectRef{ slot: f.handle.slot, generation: f.handle.generation } });
     h.cells[slot].fields = Fields.EmptyObject(header);
     if (raw verify_heap(@h)) { pass 125i32; }
+    pass 0i32;
+};
+
+// A fresh closure pays for no table or string. In-place redefinition
+// keeps the original position, while deletion and creation move the key.
+func:check_function_length = int32() never fails {
+    Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
+    int32:id = raw issue_code(@h);
+    Value:f = (raw allocate_closure(@h, NO_ROOTS, id, 1i64, 3i32, UNDEFINED)).value;
+    if (h.atoms != 0i64 || h.aux_bytes != 0i64 || (raw own_count(@h, f)) != 1i64) { pass 126i32; }
+    Value:k = raw key(@h, "length");
+    Value:x = raw key(@h, "x");
+    Value:index = raw key(@h, "4294967294");
+    Value:s = (raw new_symbol(@h, NO_ROOTS, x)).value;
+    fixed Value[4]:keys = [index, k, x, s];
+    if (!(raw answer(raw write_own_data(@h, NO_ROOTS, f, s, f), true))
+        || !(raw answer(raw write_own_data(@h, NO_ROOTS, f, x, f), true))
+        || !(raw answer(raw write_own_data(@h, NO_ROOTS, f, index, f), true))
+        || !(raw ordered(@h, f, keys[0i64...4i64]))) { pass 127i32; }
+    for (int64:j in 0i64...keys.len) {
+        OwnResult:r = raw get_own(@h, NO_ROOTS, f, keys[j]);
+        if (r.status != ValueStatus.Ok || r.at != j || r.property == NIL) { pass 128i32; }
+    }
+    Descriptor:d = raw describe_property((raw get_own(@h, NO_ROOTS, f, k)).property ??! Unreachable);
+    if ((d.enumerable ??! Unreachable) || (d.writable ??! Unreachable) || !(d.configurable ??! Unreachable)
+        || !(raw has_number(@h, f, k, 3.0f64))) { pass 129i32; }
+    int64:prefix = -1i64;
+    int64:count = -1i64;
+    Value[1]:live = [f];
+    RootViews:views = RootViews{ constants: NIL, operands: live[0i64...1i64], realms: NIL };
+    h.alloc.stress = true;
+    ValueResult:copy = raw snapshot_keys(@h, views, f, @prefix, @count);
+    if (copy.status != ValueStatus.Ok || prefix != 0i64 || count != keys.len) { pass 130i32; }
+    int64:i = raw slot_index(@h, copy.value.handle, ValueKind.Object);
+    for (int64:j in 0i64...count) {
+        if (!(raw same_property_key(@h, raw field_at(h.cells[i].fields, j), keys[j]))) { pass 131i32; }
+    }
+    d = raw literal_data(raw number_value(42.0f64));
+    h.alloc.fail_at = h.alloc.requests + 1i64;
+    if ((raw define_own(@h, views, f, k, d)).status != ValueStatus.Limit
+        || !(raw has_number(@h, f, k, 3.0f64)) || !(raw ordered(@h, f, keys[0i64...4i64]))) { pass 132i32; }
+    h.alloc.fail_at = 0i64;
+    if (!(raw answer(raw define_own(@h, views, f, k, d), true)) || !(raw has_number(@h, f, k, 42.0f64))
+        || !(raw ordered(@h, f, keys[0i64...4i64]))) { pass 133i32; }
+    fixed Value[4]:again = [index, x, k, s];
+    h.alloc.stress = false;
+    if (!(raw answer(raw delete_own(@h, views, f, k), true))
+        || !(raw answer(raw ordinary_has(@h, f, k), false))
+        || !(raw answer(raw write_own_data(@h, views, f, k, f), true))
+        || !(raw ordered(@h, f, again[0i64...4i64])) || !(raw callable(@h, f))) { pass 134i32; }
     pass 0i32;
 };
 
@@ -601,6 +651,8 @@ pub func:check_ordinary = int32() never fails {
     status = raw check_cursor();
     if (status != 0i32) { pass status; }
     status = raw check_function();
+    if (status != 0i32) { pass status; }
+    status = raw check_function_length();
     if (status != 0i32) { pass status; }
     pass raw check_depth();
 };
