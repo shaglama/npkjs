@@ -15,7 +15,7 @@ pub enum:Op = {
     Try; Catch; Throw; Finally; Resume;
     Jump; JumpFalse; And; Or; Coalesce; AndAssign; OrAssign; CoalesceAssign;
     Begin; Clear; Complete; Mark; Clause; Go; Unless; Transfer; Case; NoMatch;
-    EnterSwitch; EnterWith; Enter; Leave; Init; Load; LoadType; LoadMethod; Target; Read; Store;
+    EnterSwitch; EnterWith; Enter; Leave; Init; Load; LoadType; LoadMethod; DeleteName; Target; Read; Store;
     GetElement; ElementTarget; GetMethod; CallMethod; DeleteElement; Has;
     PreInc; PreDec; PostInc; PostDec;
     Pos; Neg; Not; BitNot; Void; TypeOf;
@@ -72,6 +72,7 @@ pub func:opcode_name = string(Op:op) never fails {
         (Op.Init) { pass "Init"; },
         (Op.Load) { pass "Load"; },
         (Op.LoadType) { pass "LoadType"; },
+        (Op.DeleteName) { pass "DeleteName"; },
         (Op.LoadMethod) { pass "LoadMethod"; },
         (Op.Target) { pass "Target"; },
         (Op.Read) { pass "Read"; },
@@ -658,8 +659,10 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
                 scope = c.plan.scopes[arg].parent;
             }
             region += 1i64;
-        } else if (op == Op.Load || op == Op.LoadType || op == Op.LoadMethod || op == Op.Target || op == Op.Init) {
+        } else if (op == Op.Load || op == Op.LoadType || op == Op.LoadMethod || op == Op.DeleteName
+            || op == Op.Target || op == Op.Init) {
             if (!(raw visible(@c.plan, scope, arg))) { pass false; }
+            if (op == Op.DeleteName && c.plan.scopes[scope].strict) { pass false; }
             // Staged declarations have no bytecode uses. A generated
             // reference must search its enclosing variable environment.
             if (c.plan.bindings[arg].kind == BindingKind.WithBase
@@ -856,7 +859,7 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
             height = base - 1i64;
             target = (<-maps)[target].target;
         } else if (op == Op.Const || op == Op.Undefined || op == Op.This || op == Op.Load
-            || op == Op.LoadType || op == Op.Closure) {
+            || op == Op.LoadType || op == Op.DeleteName || op == Op.Closure) {
             height += 1i64;
         } else if (op == Op.GetElement || op == Op.ElementTarget || op == Op.GetMethod || op == Op.DeleteElement) {
             if (height - base < ins.operand) { pass 0i64; }

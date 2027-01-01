@@ -47,6 +47,39 @@ def dynamic_programs():
         yield [setup, first, entry, "read()", "var x;0", "let x=19;0", "read()"]
 
 
+def deletion_programs():
+    # The deleting closure predates the declaration. Its next lookup
+    # must see both the new value and the new binding's attributes.
+    firsts = (*INITIAL, "eval('var x=8');0", "(0,eval)('function x(){return 9}');0")
+    changes = ("x=11", "var x;0", "function x(){return 12}0", "let x=13;0",
+               "eval('var x=14');0", "'use strict';x=15")
+    for first, change, name, site in product(firsts, changes, ("x", r"\u0078"), range(4)):
+        expr = f"delete (({name}))?1:0"
+        setup = ("function read(){return typeof x==='function'?x():x}"
+                 f"function remove(){{return {expr}}}0")
+        call = ("remove()", "eval(" + json.dumps(expr) + ")", "(0,eval)(" + json.dumps(expr) + ")",
+                "Function(" + json.dumps("return " + expr) + ")()")[site]
+        yield [setup, first, call, "read()", change, "remove()", "read()"]
+
+    # Deleting an intrinsic from generated code can be its very first
+    # use in this session. A later var must not reinstall the intrinsic.
+    for name, site, change in product(("Object", "Function", "globalThis", "eval"), range(3),
+                                      ("var N;0", "E('var N');0", "N=42", "let N=42;0")):
+        expr = f"delete {name}?1:0"
+        call = (expr, f"E('{expr}')", f"F('return {expr}')()")[site]
+        yield ["let E=eval,F=Function;0", call, name, change.replace("N", name), name, expr, name]
+
+    # Reuse the same activation for both calls to eval. The captured
+    # reader survives entry, deletion, redeclaration and collection.
+    for first, remove, restore in product(("0", "x=1", "var x=2;0", "let x=3;0"),
+                                           ("delete x", "eval('delete x')", "(()=>delete x)()"),
+                                           ("var x", "var x=7", "function x(){return 8}", "x=9")):
+        setup = ("let read,del,prior,after;function f(){read=()=>typeof x==='function'?x():x;"
+                 f"eval('var x=4');del=()=>{remove}?1:0;prior=read();del();"
+                 f"after=typeof x==='undefined'?-1:read();eval('{restore};0')}}f();0")
+        yield [first, setup, "prior", "after", "read()", "del()", "read()"]
+
+
 def member_programs():
     # Keep an alias to the original receiver while a call rebinds both
     # operands and overwrites the property. Read all effects in later
@@ -151,9 +184,10 @@ process.stdout.write(JSON.stringify(results));
 
 
 def main():
-    cases = [*programs(), *dynamic_programs(), *member_programs(), *presence_programs(), *accessor_programs()]
-    if len(cases) != 3376 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 3,376 distinct sessions")
+    cases = [*programs(), *dynamic_programs(), *deletion_programs(), *member_programs(),
+             *presence_programs(), *accessor_programs()]
+    if len(cases) != 3952 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 3,952 distinct sessions")
     oracle = subprocess.run(["node", "-e", REFERENCE], input=json.dumps(cases), text=True,
                             stdout=subprocess.PIPE, check=True, timeout=30)
     expected = json.loads(oracle.stdout)

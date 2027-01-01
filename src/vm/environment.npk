@@ -138,17 +138,18 @@ pub func:enter_linked_body = ValueStatus(Heap->:h, RootViews:views, Plan->:q, in
 // A saved target holds a handle or an active record index. The current
 // frame roots its context until all its outstanding targets are consumed.
 #[derive(Copy)]
-pub struct:Reference = { int64:record; int64:binding; bool:strict; HeapHandle:context; };
+pub struct:Reference = { int64:record; int64:binding; bool:strict; bool:deletable; HeapHandle:context; };
 
 pub func:resolve_binding = Reference(Heap->:h, Plan->:q, int64:id) never fails {
     drop note_resolution(@h.work);
-    Reference:r = Reference{ record: -1i64, binding: id, strict: false, context: NO_HANDLE };
+    Reference:r = Reference{ record: -1i64, binding: id, strict: false, deletable: false, context: NO_HANDLE };
     int64:i = h.records.count;
     if (id < 0i64 || id >= q.bindings.count || i == 0i64) { pass r; }
     int64:site = h.records[i - 1i64].layout;
     if (site < 0i64 || site >= q.scopes.count) { pass r; }
     r.strict = q.scopes[site].strict;
     Binding:b = q.bindings[id];
+    r.deletable = raw configurable_global(b);
     if (b.cell >= 0i64) {
         Value:ctx = raw current_context(h, q);
         int64:layout = raw context_layout(h, ctx);
@@ -203,6 +204,18 @@ func:slot_value = Value(Heap->:h, int64:record, int64:slot, int64:cell) never fa
     pass h.records[record].slots[slot];
 };
 
+// Remove the value but preserve the slot. Older closures and pending
+// stores use this location. A fresh lookup skips an absent local eval
+// declaration and can select a binding in an outer record.
+pub func:delete_reference = ValueResult(Heap->:h, Plan->:q, Reference:r) never fails {
+    if (r.strict) { pass INVALID_VALUE; }
+    int64:cell = raw storage(h, q, r);
+    if (cell < -1i64) { pass INVALID_VALUE; }
+    if (!r.deletable) { pass raw value_ok(raw boolean_value(false)); }
+    drop store_slot(h, r.record, q.bindings[r.binding].slot, cell, UNINITIALIZED);
+    pass raw value_ok(raw boolean_value(true));
+};
+
 pub func:read_reference = ValueResult(Heap->:h, Plan->:q, Reference:r, bool:for_typeof) never fails {
     if (r.binding == UNRESOLVED) {
         if (for_typeof) { pass raw value_ok(UNDEFINED); }
@@ -213,7 +226,7 @@ pub func:read_reference = ValueResult(Heap->:h, Plan->:q, Reference:r, bool:for_
     Binding:b = q.bindings[r.binding];
     Value:v = raw slot_value(h, r.record, b.slot, cell);
     if (v.kind == ValueKind.Uninitialized) {
-        if (for_typeof && b.kind == BindingKind.Implicit) { pass raw value_ok(UNDEFINED); }
+        if (for_typeof && r.deletable) { pass raw value_ok(UNDEFINED); }
         pass REFERENCE_ERROR;
     }
     if (!(raw ready_value(h, v))) { pass INVALID_VALUE; }
@@ -230,9 +243,9 @@ pub func:write_reference = ValueStatus(Heap->:h, Plan->:q, Reference:r, Value:v,
             || ((b.kind == BindingKind.Function || b.kind == BindingKind.FunctionName)
                 && v.kind != ValueKind.Object)) { pass ValueStatus.Invalid; }
     } else {
-        // An implicit slot is absent until the first successful sloppy
-        // write. In particular, resolving an assignment never creates it.
-        if (pending && (b.kind != BindingKind.Implicit || r.strict)) { pass ValueStatus.ReferenceError; }
+        // Sloppy writes create absent globals or recreate a deleted
+        // binding in the record selected before evaluating the RHS.
+        if (pending && (!r.deletable || r.strict)) { pass ValueStatus.ReferenceError; }
         if (b.kind == BindingKind.Const) { pass ValueStatus.TypeError; }
         // A named expression's private binding ignores a sloppy write.
         // Strictness comes from the reference, including a nested body.

@@ -1,0 +1,105 @@
+mod:deletions;
+
+use "./compile.npk".*;
+use "../../src/contracts.npk".*;
+use "../../src/code/chunk.npk".*;
+use "../../src/code/program.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/vm/session.npk".*;
+use "../../src/vm/run.npk".*;
+use "../../src/work.npk".*;
+
+func:check_maps = int32() never fails {
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    string:s = "delete ((x))";
+    Chunk:c = raw compile(@h, s);
+    if (c.instructions.count != 2i64 || c.instructions[0i64].op != Op.DeleteName
+        || c.instructions[0i64].lo != 9i64 || (raw verify(@c, @h, s.len)) != 1i64) { pass 1i32; }
+    c.instructions[0i64].operand = c.plan.bindings.count;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 2i32; }
+    string:t = "'use strict';undefined";
+    Chunk:strict = raw compile(@h, t);
+    if (strict.instructions[2i64].op != Op.Load || (raw verify(@strict, @h, t.len)) == 0i64) { pass 3i32; }
+    strict.instructions[2i64].op = Op.DeleteName;
+    Diagnostic:d = raw no_error();
+    discard(raw execute(@strict, @h, t.len, false, @d));
+    if (d.code != INTERNAL || h.work.instructions != 0i64) { pass 4i32; }
+    pass 0i32;
+};
+
+// Each cell is still reachable from an earlier closure or a global
+// link. Clearing it must drop the only edge to the object it held.
+func:release_values = int32(bool:stress) never fails {
+    Session:s = (raw new_session(131072i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    Value:local = raw execute_script_with_compilation(@s, "local",
+        "let x=42,read,del;function f(){read=()=>x;eval('var x=Object()');del=()=>delete x;return x}f()", @d);
+    if (d.code != OK || local.kind != ValueKind.Object || !(raw collect_heap(@s.program.heap, NO_ROOTS))
+        || !(raw valid_value(@s.program.heap, local))) { pass 11i32; }
+    Value:v = raw execute_script(@s, "remove", "del()?read():0", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64
+        || !(raw collect_heap(@s.program.heap, NO_ROOTS)) || raw valid_value(@s.program.heap, local)) { pass 12i32; }
+    Value:previous = raw execute_script(@s, "global", "function get(){return y}function remove(){return delete y}y=Object()", @d);
+    if (d.code != OK || previous.kind != ValueKind.Object || !(raw collect_heap(@s.program.heap, NO_ROOTS))
+        || !(raw valid_value(@s.program.heap, previous))) { pass 13i32; }
+    v = raw execute_script(@s, "reuse", "var y;remove()&&typeof y==='undefined'", @d);
+    if (d.code != OK || v.kind != ValueKind.Boolean || !v.boolean || !(raw collect_heap(@s.program.heap, NO_ROOTS))
+        || raw valid_value(@s.program.heap, previous)) { pass 14i32; }
+    v = raw execute_script(@s, "declare", "var y=42;remove()?0:get()", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64 || !(raw program_ready(@s.program))
+        || !(raw verify_heap(@s.program.heap)) || !(raw close_session(@s)) || !(raw collect_heap(@s.program.heap, NO_ROOTS))
+        || s.program.heap.live != 0i64 || s.program.heap.aux_bytes != 0i64) { pass 15i32; }
+    pass 0i32;
+};
+
+func:clean = bool(Heap->:h) never fails {
+    pass h.records.count == 0i64 && h.roots.count == 0i64 && !(raw scope_active(h))
+        && raw verify_heap(h) && raw collect_heap(h, NO_ROOTS) && h.live == 0i64 && h.aux_bytes == 0i64;
+};
+
+// Deleting the with binding copies the mapped arguments storage.
+// Its parameter must survive the allocation and each refused attempt.
+func:retry = int32(bool:stress, int64:budget, int64:refusal) never fails {
+    string:s = "function f(x){with(arguments){return delete length?length+x:0}}let length=40;f(2)";
+    Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
+    h.alloc.stress = stress;
+    Chunk:c = raw compile(@h, s);
+    if (h.alloc.requests != 0i64 || h.work.used != 4i64) { pass 21i32; }
+    h.work = raw new_work(budget);
+    h.alloc.fail_at = refusal;
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute(@c, @h, s.len, false, @d);
+    if (budget < 42i64 || refusal != 0i64) {
+        if (v.kind != ValueKind.Empty || d.code != LIMIT_ERROR || !(raw clean(@h))
+            || (is (refusal > 0i64) : h.alloc.requests != refusal : !h.work.denied)) { pass 22i32; }
+        h.work = raw new_work(42i64);
+        h.alloc.fail_at = 0i64;
+        d = raw no_error();
+        v = raw execute(@c, @h, s.len, false, @d);
+    } else if (h.alloc.requests != 15i64) { pass 23i32; }
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64
+        || h.work.used != 42i64 || h.work.instructions != 20i64 || h.work.resolutions != 10i64 || !(raw clean(@h))) { pass 24i32; }
+    pass 0i32;
+};
+
+pub func:check_deletions = int32() never fails {
+    int32:status = raw check_maps();
+    if (status != 0i32) { pass status; }
+    for (int64:mode in 0i64...2i64) {
+        status = raw release_values(mode != 0i64);
+        if (status != 0i32) { pass status; }
+        for (int64:i in 0i64...43i64) {
+            status = raw retry(mode != 0i64, i, 0i64);
+            if (status != 0i32) { pass status; }
+        }
+        for (int64:i in 1i64...16i64) {
+            status = raw retry(mode != 0i64, 42i64, i);
+            if (status != 0i32) { pass status; }
+        }
+    }
+    pass 0i32;
+};

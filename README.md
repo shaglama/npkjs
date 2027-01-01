@@ -233,7 +233,21 @@ delete Object.prototype.cost
 console.log("cost" in item)  // false
 ```
 
-Deleting a non-configurable property returns `false` in sloppy code and throws a `TypeError` in strict code. Deleting a bare name in sloppy code is still pending.
+Deleting a non-configurable property returns `false` in sloppy code and throws a `TypeError` in strict code. In sloppy code, [`delete name`](tests/cli/delete_names.py) succeeds for a missing name or a configurable binding. A local declaration or a new script `var` stays in place and returns `false`. Strict code rejects this syntax.
+
+```js
+let price = 42
+function quote() {
+    const read = () => price
+    eval("var price = 7")
+    console.log(read())        // 7
+    console.log(delete price)  // true
+    console.log(read())        // 42
+}
+quote()
+```
+
+The direct `eval` creates a temporary local binding. Once deleted, the same closure sees the outer price again.
 
 An [arrow](tests/cli/arrows.py) keeps `this` and `arguments` from its enclosing scope. Here the outer function returns before the addition runs.
 
@@ -355,7 +369,7 @@ The [allocation tests](tests/unit/allocation.npk) force collection before every 
 
 Run `python3 -B tests/unit/bigint_model.py` for an optional [comparison with Python integers](tests/unit/bigint_model.py). It checks both builds on 15,667 cases, including signed division, shifts, powers, bitwise operations, width truncation and output in bases 2 through 36.
 
-For an optional [session comparison](tests/cli/session_matrix.py) with a local Node.js that supports `vm.constants.DONT_CONTEXTIFY`, run `python3 -B tests/cli/session_matrix.py`. It checks 3,376 sequences of seven scripts on each build. These include 768 assignments and updates on data properties, 128 method calls, 1,008 accessor cases and 256 more sequences for property presence and deletion. The probe collects between scripts and before guest reservations.
+For an optional [session comparison](tests/cli/session_matrix.py) with a local Node.js that supports `vm.constants.DONT_CONTEXTIFY`, run `python3 -B tests/cli/session_matrix.py`. It checks 3,952 sequences of seven scripts on each build. These include 768 assignments and updates on data properties, 128 method calls, 1,008 accessor cases, 256 sequences for property presence and deletion and 576 for name deletion. The probe collects between scripts and before guest reservations.
 
 The [trace model](tests/cli/trace_model.py) independently evaluates 1,200 generated programs in the CLI suite. It checks each result or throw, every branch decision and the order of handler entries and resumptions. To replay a seed, run `python3 -B tests/cli/trace_model.py build/O2/npkjs 411000`. See [trace verification](roadmap/verification.md#execution-traces) for the failure files.
 

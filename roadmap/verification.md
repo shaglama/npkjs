@@ -165,7 +165,7 @@ Each of these changes in a disposable copy failed the [fixture](../tests/unit/se
 * In [dispatch](../src/vm/run.npk) change the test that selects `child.outer` to `goal.kind == SourceKind.Direct || globals != NIL`. Indirect eval and the constructor see the caller's 7 in place of the global 40. The sum changes from 87 to 21 and `compilation` returns 53.
 * In [global_target](../src/vm/lookup.npk) pass `operands: NIL` when pinning a new global. The last call in `generated_scopes` relies on the operand stack to keep its callee alive through 64 new names. The fixture returns 70.
 
-Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Node.js v22.22.1 agreed on 23,632 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors and 256 more with presence and deletion. Host errors and unexpected values fail the comparison.
+Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Node.js v22.22.1 agreed on 27,664 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion and 576 with name deletion. Host errors and unexpected values fail the comparison.
 
 ### Guest source
 
@@ -400,6 +400,47 @@ function f(x){let a=arguments,o=Object();o.n=42;o[7]=x;delete a[0];delete o[7n];
 Both builds returned 42 with 254 work units and 6,840 peak bytes. Run with each `--work-limit` from 0 through 254. For `--heap-bytes` start at 0, advance by 37 below the peak and include 6,839 and 6,840. Check that smaller allowances exit 6 with no stdout and both exact limits succeed. Require zero live cells after the final collection.
 
 In disposable copies run `check_presence` at both optimization levels. Replace the prototype walk in `ordinary_has` with `get_own` and require exit 22. Separately, in `edit_elements` advance the source past a removed entry only when a replacement is present. Retaining the old mapping must give exit 13.
+
+### Name deletion
+
+Run `scripts/test.sh`. The [shell cases](../tests/cli/delete_names.py) cover grouped and escaped names, uninitialized bindings, catch and parameter records, repeated deletion, saved assignments and the ordering of `with` and direct eval. The [native tests](../tests/unit/deletions.npk) reject an out-of-range operand and a forged strict deletion before dispatch. Keep an earlier closure alive across collection. Check that deleting the binding releases its object and that the same closure sees an outer binding or a later declaration.
+
+For `with(arguments)`, delete `length` and read the outer `length` plus the mapped parameter. After lowering, expect 42 work units, 20 instructions, 10 resolutions and 15 reservations. Refuse each reservation and each smaller work budget in both collection modes. Check that each failure releases all roots, records, cells and auxiliary storage. Retry on the same heap and require 42. In a disposable copy, make `active_extension` return the hit for an empty cell. Expect `check_deletions` to exit 12 at both optimization levels.
+
+Run `python3 -B tests/cli/session_matrix.py`. Of the 576 new sequences, 480 vary the original binding, its spelling, the deletion site and the next declaration or assignment. Another 48 delete writable intrinsics and 48 exercise eval locals with a captured reader. Each sequence checks seven observations with collection between entries.
+
+To exercise the same lookup under memory pressure, run this source with `--gc-stress --stats -p` at both optimization levels.
+
+```js
+let x=42;function f(){let g=()=>x;eval('var x=Object()');return delete x?g():0}f()
+```
+
+Check each `--work-limit` from 0 through 282. Separately, run `--heap-bytes` from 0 in steps of 37 below 11,312, then 11,311 and 11,312. Both exact limits give 42 with 28 instructions and 58 collections. All smaller allowances tested give exit 6, a limit diagnostic and empty stdout. Require zero live cells after the final collection in every case.
+
+Check the following two cases independently of the matrix. These test [assignment evaluation](https://tc39.es/ecma262/multipage/ecmascript-language-expressions.html#sec-assignment-operators-runtime-semantics-evaluation) when the right side changes which binding a fresh lookup would select.
+
+```js
+let x = 40
+function f() {
+    eval("var x=1")
+    x = (delete x, 2)
+    return x
+}
+f() + x
+```
+
+The [saved local reference](engine.md#deleting-names) recreates the eval binding. The sum is 42. Node.js v22.22.1 changes the outer binding too and returns 4.
+
+```js
+delete Object
+function f() {
+    "use strict"
+    Object = ((0, eval)("Object=2"), 9)
+}
+try { f() } catch { Object }
+```
+
+The target was already missing when the assignment began. [PutValue](https://tc39.es/ecma262/multipage/ecmascript-data-types-and-values.html#sec-putvalue) throws for the saved strict reference and the catch reads 2. Node.js v22.22.1 stores 9 and completes the script with `undefined`. This is the same distinction as the earlier [eval lookup case](#eval-name-lookup).
 
 ## Values and heap checkpoint
 
