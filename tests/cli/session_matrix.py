@@ -623,6 +623,23 @@ def function_call_programs():
                call, "n", saved, "n*100+('call' in f?10:0)+(f.call===f.saved?1:0)"]
 
 
+def function_bind_programs():
+    # The target, bound this and prefix must survive collections between
+    # scripts, including changes to the target's public properties.
+    for body, prefix, edit, call, dynamic in product(
+            ("function(x,y){return take(this,x,y)}", "function(x,y){'use strict';return take(this,x,y)}",
+             "function(x,y=3){return take(this,x,y)}", "(x,y)=>take(this,x,y)"),
+            ("f.bind(null,v)", "f.bind(42,v)", "f.bind(o,v)", "f.bind(o).bind(null,v)"),
+            ("delete p.bind", "p.bind=()=>17", "delete f.length;delete f.name", "delete g.name;delete g.length"),
+            ("g(2)", "g.call(null,3)", "g.apply({n:0},[4])", "g.bind(null)()"), (False, True)):
+        init = ("let n=0,o={n:1},v={n:2},p=Function.prototype,f=" + body + ";function take(t,x,y){n++;"
+                "return (t===globalThis?1:t===null?2:t&&t.n===1?3:typeof t==='number'?4:5)*100+x.n*10+(y||0)}0")
+        if dynamic:
+            call = "eval(" + json.dumps(call) + ")"
+        yield [init, "let g=" + prefix + ";g.length", edit + ";0", call,
+               "v.n=4;f=o=v=null;n", call, "100*n+10*g.length+(g.name==='bound f'?1:0)"]
+
+
 def forwarding_accessors():
     # Use the intrinsic itself as an accessor. Setter forwarding consumes
     # the assigned value as thisArg. A tag read nests inside a native call.
@@ -639,6 +656,11 @@ def forwarding_accessors():
             edit = "delete " + name + ";0"
             yield ["--accessor", name, name, init, getter, setter, "n", edit, getter, "n"]
             yield ["--tag", name, init, tag, "n", edit, tag, "n", "Object.prototype.toString()"]
+
+        bound = "(function(){" + strict + "n++;" + body + "}).bind(null)"
+        yield ["--accessor", bound, bound, init, getter, setter, "n", "delete Function.prototype.bind;0", getter, "n"]
+        yield ["--tag", bound, init, tag, "n", "delete Function.prototype.bind;0", tag, "n",
+               "Object.prototype.toString()==='[object tag]'?1:0"]
 
 
 def function_apply_programs():
@@ -811,9 +833,9 @@ def main():
              *function_length_programs(), *function_name_programs(), *constructor_prototype_programs(),
              *guest_construction_programs(), *new_target_programs(), *instance_programs(), *argument_member_programs(),
              *argument_descriptor_programs(), *callee_programs(), *argument_iterator_programs(), *function_call_programs(),
-             *function_apply_programs(), *forwarding_accessors()]
-    if len(cases) != 20388 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 20,388 distinct sessions")
+             *function_apply_programs(), *function_bind_programs(), *forwarding_accessors()]
+    if len(cases) != 20932 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 20,932 distinct sessions")
     # Bound the number of VM contexts in a single reference process as
     # the matrix grows. Each sequence still runs in one shared realm.
     expected = []

@@ -526,6 +526,53 @@ func:function_members = int32(bool:stress) never fails {
     pass 0i32;
 };
 
+// Install accessors through the descriptor API before the JS reflection
+// methods are available. Length runs before name, once per binding.
+// Neither metadata value should be coerced when its type is wrong.
+func:bound_members = int32(bool:stress) never fails {
+    Session:s = (raw new_session(262144i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    Value:f = raw execute_script(@s, "target", "let log=0,len=3.9,label='f';function f(x){return this.n+x}f", @d);
+    Value:get = raw execute_script(@s, "length",
+        "(function(){if(this!==f)throw 1;log=log*10+1;if(len===null)throw 42;return eval('len')})", @d);
+    if (d.code != OK || !(raw install(@s.program.heap, f, "length", get, true))) { pass 105i32; }
+    get = raw execute_script(@s, "name",
+        "(function(){if(this!==f)throw 2;log=log*10+2;if(label===null)throw 42;return label})", @d);
+    if (d.code != OK || !(raw install(@s.program.heap, f, "name", get, true))
+        || !(raw number(@s, "let g=f.bind({n:40},2);log===12&&g.name==='bound f'&&g.length===2?g():0", 42.0f64))
+        || !(raw number(@s, "len=Infinity;f.bind(0,1).length===Infinity?42:0", 42.0f64))
+        || !(raw number(@s, "len=-Infinity;f.bind(0,1).length", 0.0f64))
+        || !(raw number(@s, "len=NaN;f.bind().length", 0.0f64))
+        || !(raw number(@s, "len=label={valueOf(){throw 0},toString(){throw 0}};"
+            + "let b=f.bind();b.length===0&&b.name==='bound '?42:0", 42.0f64))
+        || !(raw number(@s, "log=0;len=null;try{f.bind()}catch(e){log===1?e:0}", 42.0f64))
+        || !(raw number(@s, "log=0;len=3;label=null;try{f.bind()}catch(e){log===12?e:0}", 42.0f64))) { pass 106i32; }
+    // A bound instance check delegates even on a primitive. The getter
+    // and the hook both receive the original target, and only the final
+    // boolean may escape the intrinsic when called as a function.
+    ValueResult:k = raw well_known_symbol(@s.program.heap, NO_ROOTS, WellKnown.HasInstance);
+    if (k.status != ValueStatus.Ok) { pass 107i32; }
+    Descriptor:desc = EMPTY_DESCRIPTOR;
+    desc.getter = raw execute_script(@s, "hook", "(function(){if(this!==f)throw 1;return hook})", @d);
+    ValueResult:r = raw define_own(@s.program.heap, NO_ROOTS, f, k.value, desc);
+    if (d.code != OK || r.status != ValueStatus.Ok || !r.value.boolean
+        || !(raw number(@s, "let hook=function(x){return this===f&&x===42?{}:0},h=g.bind(null);"
+            + "42 instanceof h&&!(0 instanceof h)?42:0", 42.0f64))
+        || !(raw number(@s, "let test=Function.prototype[Symbol.hasInstance];test.call(h,42)===true?42:0", 42.0f64))
+        || !(raw number(@s, "hook=(function(x){return this.n+x}).bind({n:2});test.apply(h,[-2])===false?42:0", 42.0f64))
+        || !(raw number(@s, "hook=()=>{throw 42};try{1 instanceof h}catch(e){e}", 42.0f64))
+        || !(raw number(@s, "hook=0;try{1 instanceof h}catch{42}", 42.0f64))
+        || !(raw number(@s, "hook=null;new f(1) instanceof h?42:0", 42.0f64))) { pass 108i32; }
+    get = raw execute_script(@s, "intrinsic", "Function.prototype.bind", @d);
+    if (d.code != OK || !(raw install(@s.program.heap, f, "length", get, true))) { pass 109i32; }
+    discard(raw execute_script(@s, "recursive", "f.bind()", @d));
+    if (d.code != LIMIT_ERROR || !string_equals(d.message, "call depth limit exceeded")
+        || !(raw ready(@s.program)) || !(raw number(@s, "delete f.length;g()", 42.0f64))
+        || !(raw clean(@s))) { pass 110i32; }
+    pass 0i32;
+};
+
 // Getters must see the public receiver. A recreated length follows
 // earlier strings and precedes Symbols, even with an escaped mapping.
 func:argument_members = int32(bool:stress) never fails {
@@ -563,6 +610,8 @@ pub func:check_accessors = int32() never fails {
     for (int64:i in 0i64...2i64) {
         bool:stress = i == 1i64;
         int32:r = raw function_members(stress);
+        if (r != 0i32) { pass r; }
+        r = raw bound_members(stress);
         if (r != 0i32) { pass r; }
         r = raw argument_members(stress);
         if (r != 0i32) { pass r; }

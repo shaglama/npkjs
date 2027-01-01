@@ -12,49 +12,31 @@ use "./primitive.npk".*;
 use "./roots.npk".*;
 
 #[derive(Copy)]
-enum:Phase = { Start; Length; Number; Element; Argument; };
+enum:Phase = { Start; Length; Number; Element; };
 
-// Each suspended apply owns its caller's method marker. A nested
-// list can only start in a deeper guest frame. Forwarding to apply
-// again at the same depth replaces the completed list.
 // Operands hold [receiver, target, collected arguments..., source] and
 // any pending read. A getter may compile code or replace the whole list.
 #[derive(Copy)]
 pub struct:ApplyCall = {
-    int64:depth;
     hidden int64:slot;
-    int64:site;
-    int64:trace_step;
-    hidden int64:constructors;
-    hidden int64:iterators;
     hidden Phase:phase;
     hidden int64:length;
     hidden int64:index;
 };
 
-pub func:begin_apply = NIL(VmRoots->:vm, List<ApplyCall>->:jobs, int64:depth, int64:site, int64:slot,
-    int64:trace_step, int64:constructors, int64:iterators, Value:target, Value:receiver, Value:source) never fails {
+pub func:begin_apply = ApplyCall(VmRoots->:vm, int64:slot, Value:target, Value:receiver, Value:source) never fails {
     vm.operands[slot - 1i64] = receiver;
     vm.operands[slot] = target;
     vm.operands[slot + 1i64] = source;
     drop list_truncate(@vm.operands, slot + 2i64);
-    drop list_push(jobs, ApplyCall{ depth: depth, site: site, slot: slot, trace_step: trace_step,
-        constructors: constructors,
-        iterators: iterators, phase: Phase.Start, length: 0i64, index: 0i64 });
-    pass NIL;
-};
-
-// A getter can tail-call Function or a conversion can invoke an
-// iterator. Finish that inner work before consuming its result.
-pub func:resume_apply = bool(ApplyCall:job, int64:depth, int64:constructors, int64:iterators) never fails {
-    pass job.depth == depth && job.constructors == constructors && job.iterators == iterators;
+    pass ApplyCall{ slot: slot, phase: Phase.Start, length: 0i64, index: 0i64 };
 };
 
 // A negative count leaves the call suspended. Each visit runs one
 // charged step. Only the final target may consume the method reference.
 pub func:advance_apply = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, ApplyCall->:job,
-    List<Coercion>->:conversions, int64:targets, int64->:count, bool->:converted, Diagnostic->:d) never fails {
-    int64:at = c.instructions[job.site].lo;
+    List<Coercion>->:conversions, int64:depth, int64:site, int64:targets, int64->:count, Diagnostic->:d) never fails {
+    int64:at = c.instructions[site].lo;
     int64:source = job.slot + 1i64 + job.index;
     ElementRef:ref = ElementRef{ slot: source + 1i64, width: 1i64, at: at, strict: false };
     if (job.phase == Phase.Start) {
@@ -67,17 +49,10 @@ pub func:advance_apply = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:
         drop list_push(@vm.operands, list);
         pass raw read_member(h, c, vm, b, ref, Op.GetElement, d);
     }
-    if (job.phase == Phase.Number || job.phase == Phase.Argument) {
+    if (job.phase == Phase.Number) {
         Value:ignored = MISSING;
         Access:access = raw resume_operand(h, c, vm, conversions, b, d, @ignored);
         if (d.code != OK || access != Access.None) { pass access; }
-        if (job.phase == Phase.Argument) {
-            // The wrapper's argument is now primitive. Do not read
-            // length or repeat an index lookup on resumption.
-            <-count = job.length;
-            <-converted = true;
-            pass Access.None;
-        }
     }
     if (job.phase == Phase.Element) {
         // Slide the source one place right after a successful Get.
@@ -89,7 +64,7 @@ pub func:advance_apply = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:
     } else {
         if (vm.operands[ref.slot].kind == ValueKind.Object) {
             job.phase = Phase.Number;
-            drop begin_operand(h, c, vm, conversions, b, job.depth, ref.slot, job.site, Hint.Number, OperandAction.Replace, d);
+            drop begin_operand(h, c, vm, conversions, b, depth, ref.slot, site, Hint.Number, OperandAction.Replace, d);
             pass Access.Conversion;
         }
         Value:length;
@@ -110,7 +85,6 @@ pub func:advance_apply = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:
     }
     if (job.index == job.length) {
         discard(raw list_pop(@vm.operands));
-        job.phase = Phase.Argument;
         <-count = job.length;
         pass Access.None;
     }

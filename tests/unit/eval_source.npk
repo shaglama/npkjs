@@ -402,6 +402,14 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     status = raw sweep(shard, "let a={length:1,get 0(){return {valueOf(){return eval('42')}}}};"
         + "(1).constructor.apply(null,a)");
     if (status != 0i32) { pass status; }
+    // Bound edges survive metadata allocation, ordinary property edits,
+    // nested calls, construction and the instance check on the result.
+    status = raw sweep(shard, "function f(x,y){return this.n+x.n+y}let g=f.bind({n:38},{n:2}).bind(0);"
+        + "g.self=g;f=0;g.apply(null,[eval('2')])");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "function F(x){this.n=new.target===F?x:0}let G=F.bind({},42);"
+        + "let x=new G;F.name==='F'&&x instanceof G?eval('x.n'):0");
+    if (status != 0i32) { pass status; }
     // Exercise lazy installation without Symbol, then reenter through
     // an inherited getter while both original operands are live.
     status = raw sweep(shard, "function F(){}let o=eval('new F');o instanceof F&&o instanceof Object?42:0");

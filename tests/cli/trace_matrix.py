@@ -25,6 +25,7 @@ def chain(depth, error, cleanup, period, style):
     """Generate innermost first so each caller occupies the next line."""
     failure, token, category, message = error
     method, argument = {"call": (".call", "null"), "apply": (".apply", "null,[1]")}.get(style, ("", ""))
+    target = "b" if style == "bind" else "f"
     lines = []
     frames = []
     start = 0
@@ -45,6 +46,8 @@ def chain(depth, error, cleanup, period, style):
         if cleanup:
             head += "try{"
         tail = ("}" + cleanup if cleanup else "") + "}"
+        if style == "bind":
+            tail += f"let b{i}=f{i}.bind(null,1);"
         if i == 0:
             before, after = failure.split(token, 1)
             append("f0", head + before, token, after + tail)
@@ -61,18 +64,18 @@ def chain(depth, error, cleanup, period, style):
                     head += '"use strict";return '
                 append(f"f{i}", head, "new", f" f{i - 1}()" + tail)
             else:
-                append(f"f{i}", head + f"f{i - 1}" + method, "(", argument + ")" + tail, retained=not replace)
+                append(f"f{i}", head + f"{target}{i - 1}" + method, "(", argument + ")" + tail, retained=not replace)
     if style == "construct":
         append("<script>", "", "new", f" f{depth - 1}")
     else:
-        append("<script>", f"f{depth - 1}" + method, "(", argument + ")")
+        append("<script>", f"{target}{depth - 1}" + method, "(", argument + ")")
     return "\r\n".join(lines), record(category, message, frames[:16], truncated=len(frames) > 16)
 
 
 def compare():
     count = 0
     variants = [(cleanup, 0) for cleanup in CLEANUPS] + [("", 1), ("", 2)]
-    styles = ("plain", "construct", "call", "apply")
+    styles = ("plain", "construct", "call", "apply", "bind")
     for depth, error, (cleanup, period), style in product(DEPTHS, ERRORS, variants, styles):
         source, expected = chain(depth, error, cleanup, period, style)
         for mode, flags in product(("O0", "O2"), ([], ["--gc-stress"])):

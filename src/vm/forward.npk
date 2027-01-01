@@ -1,0 +1,206 @@
+mod:forward;
+
+use "../contracts.npk".*;
+use "../code/chunk.npk".*;
+use "../code/program.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/collect.npk".*;
+use "../object/property_read.npk".*;
+use "../value/value.npk".*;
+use "../value/coerce.npk".*;
+use "./elements.npk".*;
+use "./primitive.npk".*;
+use "./realm.npk".*;
+use "./roots.npk".*;
+use "./apply.npk".*;
+use "./bound.npk".*;
+
+// Original keeps the original apply method marker until dispatch.
+// All other calls have already consumed their reference, if any.
+#[derive(Copy)]
+pub enum:CallMode = { Original; Explicit; Implicit; Setter; Construct; };
+
+#[derive(Copy)]
+pub enum:ForwardStep = {
+    ListRead(ApplyCall); Ready; Argument;
+    BindLength; BindName; FinishBind;
+    Instance; Hook; HookResult;
+};
+
+// Only stack positions and counters survive guest execution. A getter
+// may tail-call Function or start an iterator at the same frame depth.
+#[derive(Copy)]
+pub struct:ForwardCall = {
+    int64:depth; int64:site; int64:trace_step;
+    int64:constructors; int64:iterators;
+    CallMode:mode; ForwardStep:step;
+    int64:destination; int64:count;
+};
+
+pub func:resume_forward = bool(ForwardCall:job, int64:depth, int64:constructors, int64:iterators) never fails {
+    pass job.depth == depth && job.constructors == constructors && job.iterators == iterators;
+};
+
+// Begin a bind, delegate the intrinsic instance test or prepare a
+// bound invocation. A native metadata getter can itself be bind, so
+// suspended jobs need their own depth limit even without guest frames.
+pub func:begin_bound = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, List<ForwardCall>->:jobs,
+    ForwardCall:job, int64:slot, Builtin:native, int64:targets, int64:at, Diagnostic->:d) never fails {
+    if (jobs.count >= MAX_CALLS) { pass raw diagnose(d, LIMIT_ERROR, at, "call depth limit exceeded"); }
+    int64:dest = job.destination;
+    if (native == Builtin.FunctionBind || native == Builtin.HasInstance) {
+        Value:receiver = is (dest < slot) : vm.operands[dest] : UNDEFINED;
+        if (!(raw callable(h, receiver))) { pass raw uncaught(d, GuestError.Type, at, "value is not callable"); }
+        if (dest + targets + 4i64 > MAX_STACK_SLOTS) { pass raw diagnose(d, LIMIT_ERROR, at, "stack limit exceeded"); }
+        if (native == Builtin.FunctionBind) {
+            ValueResult:r;
+            {
+                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                r = raw make_bound(h, views, b, receiver, vm.operands[slot + 1i64...vm.operands.count]);
+            }
+            if (r.status != ValueStatus.Ok) { pass raw property_error(h, d, at, r.status); }
+            vm.operands[slot] = r.value;
+            job.step = ForwardStep.BindLength;
+        } else {
+            int64:index = raw bound_slot(h, receiver);
+            if (index < 0i64) { pass raw diagnose(d, INTERNAL, at, "invalid bound function"); }
+            vm.operands[dest] = is (job.count == 0i64) : UNDEFINED : vm.operands[slot + 1i64];
+            vm.operands[slot] = raw field_at(h.cells[index].fields, 0i64);
+            job.step = ForwardStep.Instance;
+        }
+        drop list_truncate(@vm.operands, slot + 1i64);
+    } else {
+        bool:construct = job.mode == CallMode.Construct;
+        drop expand_bound(h, vm, slot, dest, construct, targets, d, at);
+        if (d.code != OK) { pass NIL; }
+        job.count = vm.operands.count - dest - (is (construct) : 1i64 : 2i64);
+    }
+    drop list_push(jobs, job);
+    pass NIL;
+};
+
+func:finish = Access(VmRoots->:vm, List<ForwardCall>->:jobs, Value:value) never fails {
+    ForwardCall:job = raw list_pop(jobs);
+    vm.operands[job.destination] = value;
+    drop list_truncate(@vm.operands, job.destination + (is (job.mode == CallMode.Setter) : 0i64 : 1i64));
+    pass Access.None;
+};
+
+// The top two operands retain the target and unpublished bound function.
+// Install length before requesting name, even if either read calls a getter.
+func:metadata = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, List<ForwardCall>->:jobs,
+    bool:length, int64:at, Diagnostic->:d) never fails {
+    int64:last = jobs.count - 1i64;
+    int64:dest = (<-jobs)[last].destination;
+    ReadStep:step;
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        if (!length) {
+            ValueStatus:s = raw bound_length(h, views, vm.operands[dest + 1i64], vm.operands[dest + 2i64]);
+            if (s != ValueStatus.Ok) { drop property_error(h, d, at, s); pass Access.None; }
+        }
+        step = raw read_metadata(h, views, b, vm.operands[dest], length);
+    }
+    if (!length) { discard(raw list_pop(@vm.operands)); }
+    (<-jobs)[last].step = is (length) : ForwardStep.BindName : ForwardStep.FinishBind;
+    pass raw push_read(h, vm, step, at, d);
+};
+
+// Invoke the target's actual @@hasInstance method, including on
+// primitive candidates. Only custom hooks need a ToBoolean continuation.
+func:hook_call = Access(Heap->:h, VmRoots->:vm, Intrinsics->:b, List<ForwardCall>->:jobs,
+    int64:at, Diagnostic->:d) never fails {
+    int64:last = jobs.count - 1i64;
+    ForwardCall:job = (<-jobs)[last];
+    int64:slot = job.destination;
+    Value:item = vm.operands[slot];
+    Value:target = vm.operands[slot + 1i64];
+    Value:hook = vm.operands[slot + 2i64];
+    if (hook.kind == ValueKind.Null || hook.kind == ValueKind.Undefined) { hook = b.has_instance; }
+    if (!(raw callable(h, hook))) {
+        drop uncaught(d, GuestError.Type, at, "Symbol.hasInstance is not callable");
+        pass Access.None;
+    }
+    job.step = ForwardStep.Ready;
+    job.count = 1i64;
+    if ((raw builtin_of(h, hook)) == Builtin.HasInstance) {
+        // Delegate another bound link without growing the job stack.
+        vm.operands[slot] = target;
+        vm.operands[slot + 1i64] = hook;
+        vm.operands[slot + 2i64] = item;
+        (<-jobs)[last] = job;
+    } else {
+        (<-jobs)[last].step = ForwardStep.HookResult;
+        job.destination += 1i64;
+        job.mode = CallMode.Implicit;
+        drop list_push(@vm.operands, item);
+        drop list_push(jobs, job);
+    }
+    pass Access.None;
+};
+
+// Each visit is charged by dispatch. A negative count means the
+// operation completed locally or needs another read or conversion.
+pub func:advance_forward = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, List<ForwardCall>->:jobs,
+    List<Coercion>->:conversions, int64:targets, int64->:count, bool->:converted, Diagnostic->:d) never fails {
+    int64:last = jobs.count - 1i64;
+    ForwardCall:job = (<-jobs)[last];
+    int64:at = c.instructions[job.site].lo;
+    int64:dest = job.destination;
+    ForwardStep:phase = job.step;
+    pick (phase) {
+        (ForwardStep.ListRead(list)) {
+            ApplyCall:pending = list;
+            Access:a = raw advance_apply(h, c, vm, b, @pending, conversions, job.depth, job.site, targets, count, d);
+            if (d.code != OK || (<-count) < 0i64) {
+                (<-jobs)[last].step = ForwardStep.ListRead(pending);
+                pass a;
+            }
+            job.count = <-count;
+        },
+        (ForwardStep.Ready) {},
+        (ForwardStep.Argument) {
+            Value:ignored = MISSING;
+            Access:a = raw resume_operand(h, c, vm, conversions, b, d, @ignored);
+            if (d.code != OK || a != Access.None) { pass a; }
+            <-converted = true;
+        },
+        (ForwardStep.BindLength) { pass raw metadata(h, c, vm, b, jobs, true, at, d); },
+        (ForwardStep.BindName) { pass raw metadata(h, c, vm, b, jobs, false, at, d); },
+        (ForwardStep.FinishBind) {
+            Value:fn = vm.operands[dest + 1i64];
+            ValueStatus:s;
+            {
+                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                s = raw bound_name(h, views, fn, vm.operands[dest + 2i64]);
+            }
+            if (s != ValueStatus.Ok) { drop property_error(h, d, at, s); pass Access.None; }
+            pass raw finish(vm, jobs, fn);
+        },
+        (ForwardStep.Instance) {
+            ReadStep:step;
+            {
+                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                ValueResult:key = raw has_instance_key(h, views, b);
+                if (key.status != ValueStatus.Ok) { drop property_error(h, d, at, key.status); pass Access.None; }
+                step = raw read_symbol(h, views, b, vm.operands[dest + 1i64], key.value);
+            }
+            (<-jobs)[last].step = ForwardStep.Hook;
+            pass raw push_read(h, vm, step, at, d);
+        },
+        (ForwardStep.Hook) { pass raw hook_call(h, vm, b, jobs, at, d); },
+        (ForwardStep.HookResult) {
+            ValueResult:r = raw convert_primitive(h, NO_ROOTS, Conversion.Boolean, vm.operands[dest + 1i64]);
+            if (r.status != ValueStatus.Ok) { drop property_error(h, d, at, r.status); pass Access.None; }
+            pass raw finish(vm, jobs, r.value);
+        }
+    }
+    job.step = ForwardStep.Argument;
+    (<-jobs)[last] = job;
+    <-count = job.count;
+    pass Access.None;
+};

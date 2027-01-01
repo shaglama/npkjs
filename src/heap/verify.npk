@@ -1,6 +1,7 @@
 mod:verify;
 
 use "../value/value.npk".*;
+use "../value/coerce.npk".*;
 use "../contracts.npk".*;
 use "../value/limbs.npk".*;
 use "../value/symbol.npk".*;
@@ -130,6 +131,13 @@ func:check_header = bool(Heap->:h, int64:i, ObjectHeader:header) never fails {
     if (v.kind == ValueKind.Missing) { pass header.inline_length == -1i32 && !header.initial_prototype; }
     if (h.cells[i].native != Builtin.None || header.immutable_prototype || !(raw valid_value(h, v))) { pass false; }
     pick (header.data) {
+        (ObjectData.Bound(_)) {
+            if (header.inline_length >= 0i32 || header.initial_prototype) { pass false; }
+            pick (h.cells[raw slot_index(h, v.handle, ValueKind.Object)].fields) {
+                (Fields.Bound(_)) { pass true; },
+                (*) { pass false; }
+            }
+        },
         (ObjectData.Closure(fn)) {
             pass fn.owner > 0i32 && fn.owner <= h.last_code && fn.body >= 0i32
                 && (raw context_layout(h, v)) >= -1i64;
@@ -334,6 +342,14 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
                     || (raw slot_index(h, found.value.handle, ValueKind.Symbol)) != i) { pass false; }
             }
             pass true;
+        },
+        (Fields.Bound(values)) {
+            if (h.cells[i].kind != ValueKind.Object || values.count < 2i64 || values.count != values.cap
+                || h.cells[i].aux_bytes != values.cap * #size_of<Value>()) { pass false; }
+            for (int64:j in 0i64...values.count) {
+                if (!(raw ready_value(h, values[j]))) { pass false; }
+            }
+            pass raw callable(h, values[0i64]);
         },
         (Fields.Strong(values)) {
             if (h.cells[i].kind != ValueKind.Object || values.count == 0i64 || values.count != values.cap

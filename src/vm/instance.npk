@@ -14,7 +14,7 @@ use "./realm.npk".*;
 
 // Follow the same implicit links as realm_lookup. An Array prototype
 // that has never been exposed cannot be the object we are looking for.
-func:parent_of = Value(Heap->:h, Intrinsics->:b, Value:owner) never fails {
+pub func:parent_of = Value(Heap->:h, Intrinsics->:b, Value:owner) never fails {
     if ((raw indexed_kind(h, owner)) == IndexedKind.Array) {
         Value:proto = b.arrays.prototype;
         if (proto.kind == ValueKind.Object && proto.handle.slot.index != owner.handle.slot.index) { pass proto; }

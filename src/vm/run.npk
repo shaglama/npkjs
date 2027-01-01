@@ -25,6 +25,8 @@ use "./spread.npk".*;
 use "./array_spread.npk".*;
 use "./iteration.npk".*;
 use "./apply.npk".*;
+use "./bound.npk".*;
+use "./forward.npk".*;
 use "../heap/indexed.npk".*;
 use "../heap/array_build.npk".*;
 use "./environment.npk".*;
@@ -519,6 +521,8 @@ func:begin_read = bool(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, List<B
         int64:slot = frame.callee;
         Value:owner = is (frame.destination < slot) : vm.operands[frame.destination] : UNDEFINED;
         bool:instance = (raw builtin_of(h, vm.operands[slot])) == Builtin.HasInstance;
+        // A getter can itself be the intrinsic on a bound receiver.
+        if (instance && (raw bound_slot(h, owner)) >= 0i64) { <-next = frame; pass true; }
         Value:item = is (slot + 1i64 < vm.operands.count) : vm.operands[slot + 1i64] : UNDEFINED;
         ObjectTag:fallback = ObjectTag.Object;
         ReadStep:step;
@@ -877,7 +881,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
     List<Target>:targets = raw list_init::<Target>(4i64);
     List<Frame>:frames = raw list_init::<Frame>(4i64);
     List<Coercion>:conversions = raw list_init::<Coercion>(0i64);
-    List<ApplyCall>:applications = raw list_init::<ApplyCall>(0i64);
+    List<ForwardCall>:forwards = raw list_init::<ForwardCall>(0i64);
     List<IteratorCall>:iterators = raw list_init::<IteratorCall>(0i64);
     List<BuiltinRead>:reads = raw list_init::<BuiltinRead>(0i64);
     List<Spread>:spreads = raw list_init::<Spread>(0i64);
@@ -978,9 +982,9 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             if (pc < 0i64) { pass EMPTY_COMPLETION; }
             if (flow.kind == CompletionKind.Throw) {
                 drop discard_conversions(@conversions, frames.count);
-                while (applications.count > 0i64 && applications[applications.count - 1i64].depth >= frames.count)
-                    decreases applications.count {
-                    discard(raw list_pop(@applications));
+                while (forwards.count > 0i64 && forwards[forwards.count - 1i64].depth >= frames.count)
+                    decreases forwards.count {
+                    discard(raw list_pop(@forwards));
                 }
                 while (iterators.count > 0i64 && iterators[iterators.count - 1i64].depth >= frames.count)
                     decreases iterators.count {
@@ -1017,12 +1021,12 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         }
         // Calls made by the conversion return to the paid instruction.
         // A nested call at a greater depth continues normal dispatch.
-        bool:applying = applications.count > 0i64
-            && raw resume_apply(applications[applications.count - 1i64], frames.count, constructors.count, iterators.count);
-        bool:iterating = !applying && iterators.count > 0i64
+        bool:forwarding = forwards.count > 0i64
+            && raw resume_forward(forwards[forwards.count - 1i64], frames.count, constructors.count, iterators.count);
+        bool:iterating = !forwarding && iterators.count > 0i64
             && raw resume_iteration(iterators[iterators.count - 1i64], frames.count, conversions.count, constructors.count);
-        bool:source_call = !applying && !iterating && constructors.count > 0i64 && constructors[constructors.count - 1i64].depth == frames.count;
-        bool:resuming = applying || iterating || source_call
+        bool:source_call = !forwarding && !iterating && constructors.count > 0i64 && constructors[constructors.count - 1i64].depth == frames.count;
+        bool:resuming = forwarding || iterating || source_call
             || (conversions.count > 0i64 && conversions[conversions.count - 1i64].depth == frames.count);
         // A getter may tail-call Function. Finish its argument
         // conversions before giving the result to the suspended copy.
@@ -1034,10 +1038,10 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         flow = NORMAL;
         int64:call_site = pc;
         Instruction:ins = c.instructions[pc];
-        if (applying) {
-            // The original method reference stays live across list
-            // reads. Only the final target dispatch consumes it.
-            call_site = applications[applications.count - 1i64].site;
+        if (forwarding) {
+            // Borrow only the call site for implicit reads. Each job
+            // records whether its original marker is still live.
+            call_site = forwards[forwards.count - 1i64].site;
             ins = c.instructions[call_site];
             ins.op = Op.Call;
         } else if (iterating) {
@@ -1269,7 +1273,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             continue;
         }
         Access:access = Access.None;
-        bool:invoke = !applying && !iterating && !source_call && (op == Op.Call || op == Op.CallMethod || op == Op.Construct);
+        bool:invoke = !forwarding && !iterating && !source_call && (op == Op.Call || op == Op.CallMethod || op == Op.Construct);
         int64:before = h.gc.cycles;
         int64:requests = h.alloc.requests;
         Value:length = MISSING;
@@ -1277,15 +1281,17 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         // A getter can append steps or fill the trace before the
         // original call performs its tail replacement.
         int64:call_step = trace.instructions - 1i64;
-        if (applying) {
-            call_step = applications[applications.count - 1i64].trace_step;
+        CallMode:mode = CallMode.Original;
+        if (forwarding) {
+            mode = forwards[forwards.count - 1i64].mode;
+            call_step = forwards[forwards.count - 1i64].trace_step;
             int64:count = -1i64;
-            access = raw advance_apply(h, c, @vm, builtins, @applications[applications.count - 1i64],
+            access = raw advance_forward(h, c, @vm, builtins, @forwards,
                 @conversions, targets.count, @count, @converted_argument, d);
             if (d.code != OK || (count < 0i64 && access == Access.None)) { continue; }
             if (count >= 0i64) {
                 invoke = true;
-                op = Op.CallMethod;
+                op = is (mode == CallMode.Construct) : Op.Construct : Op.CallMethod;
                 ins.op = op;
                 ins.operand = count;
             }
@@ -1314,10 +1320,12 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 if (f.expand) {
                     // A completed list may itself invoke apply. Reuse
                     // the original site and marker for the next list.
-                    if (applying) { discard(raw list_pop(@applications)); }
+                    if (forwarding) { discard(raw list_pop(@forwards)); }
                     Value:source = vm.operands[f.first];
-                    drop begin_apply(@vm, @applications, frames.count, call_site, slot, call_step,
-                        constructors.count, iterators.count, f.callee, f.receiver, source);
+                    ApplyCall:list = raw begin_apply(@vm, slot, f.callee, f.receiver, source);
+                    drop list_push(@forwards, ForwardCall{ depth: frames.count, site: call_site, trace_step: call_step,
+                        constructors: constructors.count, iterators: iterators.count, mode: mode,
+                        step: ForwardStep.ListRead(list), destination: slot - 1i64, count: 0i64 });
                     continue;
                 }
                 forwarded = f;
@@ -1709,7 +1717,13 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 }
             }
             int64:slot = vm.operands.count - ins.operand - 1i64;
+            bool:prepared = forwarding && invoke && mode != CallMode.Original;
+            if (prepared && op == Op.CallMethod) { op = Op.Call; }
             Frame:frame = raw call_frame(active, pc, slot, base, @targets, h.records.count, op, access, call_site);
+            if (prepared && mode != CallMode.Construct) {
+                frame.destination = slot - 1i64;
+                frame.setter = mode == CallMode.Setter;
+            }
             if (access != Access.None) {
                 // A conversion may itself call the intrinsic while an
                 // outer invocation is suspended on the stack below.
@@ -1725,15 +1739,16 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 drop place_call(h, @vm, slot, forwarded ??! Unreachable, ins.lo, d);
                 if (d.code != OK) { continue; }
             }
-            if (applying && invoke) { discard(raw list_pop(@applications)); }
-            if (forwarded != NIL || (applying && invoke)) {
+            if (forwarding && invoke) { discard(raw list_pop(@forwards)); }
+            if (forwarded != NIL || (forwarding && invoke && op != Op.Construct)) {
                 // A forwarded eval is always indirect.
                 op = Op.Call;
                 ins.op = op;
                 ins.operand = vm.operands.count - slot - 1i64;
             }
             Value:callee = vm.operands[slot];
-            bool:tail = invoke && (<-view.maps)[at].tail;
+            bool:explicit = invoke && (mode == CallMode.Original || mode == CallMode.Explicit);
+            bool:tail = explicit && (<-view.maps)[at].tail;
             Builtin:native = raw builtin_of(h, callee);
             bool:reading = op != Op.Construct && raw read_builtin(native);
             if (reading) {
@@ -1746,7 +1761,20 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 native = raw builtin_of(h, callee);
                 op = Op.Call;
                 ins.op = op;
-                ins.operand = 0i64;
+                ins.operand = vm.operands.count - slot - 1i64;
+            }
+            if ((op != Op.Construct && (native == Builtin.FunctionBind || native == Builtin.HasInstance))
+                || (raw bound_slot(h, callee)) >= 0i64) {
+                // The original frame has consumed any method marker.
+                // Preserve setter delivery and tail eligibility separately.
+                CallMode:next = is (explicit && !reading) : CallMode.Explicit : CallMode.Implicit;
+                if (frame.setter) { next = CallMode.Setter; }
+                if (op == Op.Construct) { next = CallMode.Construct; }
+                ForwardCall:job = ForwardCall{ depth: frames.count, site: frame.site, trace_step: call_step,
+                    constructors: constructors.count, iterators: iterators.count, mode: next,
+                    step: ForwardStep.Ready, destination: frame.destination, count: ins.operand };
+                drop begin_bound(h, c, @vm, builtins, @forwards, job, slot, native, targets.count, ins.lo, d);
+                continue;
             }
             Closure?:fn = raw closure_of(h, callee);
             Compilation:goal = RUNNER_INPUT;
