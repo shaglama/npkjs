@@ -122,7 +122,7 @@ The [native fixture](../tests/unit/diagnostic_tests.npk) rejects out-of-range na
 
 The [CLI cases](../tests/cli/diagnostics.py) compare exact JSON bytes at both optimization levels, including CRLF, U+2028, astral columns, escaped identifiers, invalid filename bytes, normal and overriding finalizers, earlier stdout, and stats order. A script plus 15 calls fits. One more call sets `truncated`. Check the deepest permitted recursion too. A host refusal during thrown-value display must leave no guest frames. The [driver tests](../tests/cli/check.py) send diagnostics to `/dev/full` and require exit 3.
 
-Run `python3 -B tests/cli/trace_matrix.py` after `scripts/test.sh` for an optional [cross-build comparison](../tests/cli/trace_matrix.py). It generates 360 call chains with distinct names, CRLF separators and an astral character on each function line. The generator computes offsets and columns while assembling each source. In 144 chains, all or alternating callers use strict tail calls. Omit replaced frames before applying the 16-frame limit. It checks the entire diagnostic against those locations and requires zero live cells after collection for every build and collection mode.
+Run `python3 -B tests/cli/trace_matrix.py` after `scripts/test.sh` for an optional [cross-build comparison](../tests/cli/trace_matrix.py). It generates 720 call chains with distinct names, CRLF separators and an astral character on each function line. Half start with `new` and use constructors for the calls that retain a frame. The generator computes offsets and columns while assembling each source. For 288 chains the generator selects all or alternating function callers for strict tail calls. Omit replaced frames before applying the 16-frame limit. It checks the entire diagnostic against those locations and requires zero live cells after collection for every build and collection mode.
 
 The native conversion test exercises an abrupt `Conversion.String` request. The [diagnostic tests](../tests/cli/diagnostics.py) install a function called `toString` at array index zero and as a named method on an ordinary object. Calling it explicitly must print 91 and throw 92. Throwing the container must produce `[Array]` or `[Object]` with no stdout. For the 04.08 fault in a disposable copy, change [dispatch](../src/vm/run.npk) immediately before the `Throw` case to replace a thrown array with its first element and execute `Call` with zero arguments. Require the unexpected 91 and the changed exception on both builds. The [accessor fixture](../tests/unit/accessors.npk) also installs a throwing `toString` getter. An explicit read throws 91. Reporting the object must still produce `[Object]` and a single script frame.
 
@@ -770,7 +770,7 @@ Hold one limit at its boundary and try every smaller work limit or each smaller 
 
 Run `python3 -B tests/cli/differential.py` for 768 [method signatures and 2,688 evaluation cases](../tests/cli/differential.py). The null prototype isolates deletion of an own `__proto__` from Node.js's inherited legacy accessor. Node.js v22.22.1 accepts `set x(v,){}`. [PropertySetParameterList](https://262.ecma-international.org/17.0/#sec-method-definitions) permits a single formal parameter. Keep the trailing comma rejection in the independent [CLI checks](../tests/cli/literals.py). Run `python3 -B tests/cli/session_matrix.py` for 384 [seven-script sequences](../tests/cli/session_matrix.py) with both endpoint orders, direct or evaluated definitions, own and inherited properties, string, numeric and Symbol keys.
 
-Check the following controls under forced collection at O0 and O2. Each returns `42`. In separate disposable copies, change the [setter definition](../src/vm/elements.npk) to pass an explicit undefined getter as well, then remove the method check from [construction](../src/vm/run.npk). The first fault changes the first result to `undefined`. The second makes the second script exit 4 with `unsupported object construction` instead of catching TypeError.
+Check the following controls under forced collection at O0 and O2. Each returns `42`. In separate disposable copies, change the [setter definition](../src/vm/elements.npk) to pass an explicit undefined getter as well, then remove `&& !l.method` from [constructor_layout](../src/resolve/layout.npk). The first fault changes the first result to `undefined`. The second allows construction with the method and changes the second result to `[Object]` on both builds.
 
 ```js
 let o={get x(){return this.n},set x(v){this.n=v}};o.x=42;o.x
@@ -1105,6 +1105,34 @@ let i=0;while(i<10000){let f=function(){};if(f.prototype.constructor!==f)throw i
 For a negative control, run `function F(){}F.prototype.constructor===F?42:0` with `--gc-stress -p`. In a disposable copy of [default_prototype](../src/object/constructor.npk), replace the owner in the `constructor` data property with `UNDEFINED`. Both builds changed from `42` to `0`.
 
 Extend the [unscored Test262 selection](#function-names) with `arrow-function/prototype-rules.js` and `object/method-definition/name-prototype{,-prop}.js` under `test/language/expressions/`. Add `S15.3.5.2_A1_T1.js` and `S15.3.5.2_A1_T2.js` under `test/built-ins/Function/prototype/`. Both builds accepted all ten variants in syntax mode. The unmodified harness stopped at `instanceof` in `sta.js` at index 1 for all 370 variants across 189 files. Leave the scored selections unchanged.
+
+### Guest construction
+
+Run `scripts/test.sh`. The [constructor cases](../tests/cli/constructors.py) exercise both forms of `new`, member targets, argument effects, inherited accessors, mapped arguments, parameter defaults, arrows capturing `this` and generated functions. Check explicit returns of objects, arrays and closures, every primitive kind, throws and `finally` overrides. A non-constructor still evaluates the arguments. Recursion through `return new F()` must hit the depth limit. A strict tail call in the constructor body can go beyond that depth.
+
+The [realm fixture](../tests/unit/realms.npk) keeps a constructor with a captured default across scripts and collects between calls. Replace the parent with null. Check the first receiver’s old parent by identity and the second receiver’s intrinsic Object prototype. Run the [session comparison](../tests/cli/session_matrix.py) for 512 sequences that construct before and after a direct or evaluated property edit. Drop the constructor and compare both results. The [differential checks](../tests/cli/differential.py) add 1,024 programs combining eight bodies, four parent choices, four arguments, four helper outcomes and both strictness modes. Record the getter, constructor and helper effects, the original receiver and the result. Include the [stack trace comparison](../tests/cli/trace_matrix.py) after any frame layout change.
+
+Repeat the [work and heap checks](#array-constructor-and-prototype). Both builds returned `42` at the listed limits with a collection per request. Each build produced 3,558 clean refusals at lower limits. The [native tests](../tests/unit/eval_source.npk) also sweep the first two programs across allocation, work and code limits. Retry after each work or allocation refusal on the same heap.
+
+| Source | Work | Peak bytes | Requests |
+| --- | ---: | ---: | ---: |
+| `function F(x=eval('40'),...a){this.x=x+a[0]}new F(undefined,2).x` | 337 | 12,178 | 64 |
+| `'use strict';function F(){this.x=42;return g()}function g(){return eval('0')}new F().x` | 327 | 11,756 | 63 |
+| `function F(){return {x:42}}new F().x` | 285 | 7,310 | 54 |
+| `function F(x){this.x=x;return 0}F.prototype={n:2};let a=new F(40);a.x+a.n` | 328 | 7,440 | 55 |
+
+Run each line below with `--gc-stress --stats --heap-bytes 16384 -p`. Repeat with every 10000 replaced by 100. Both builds returned `42` with zero live bytes after collection. Peak guest bytes stayed at 7,828 for alternating tail calls and 7,630 for repeated construction at both sizes.
+
+```js
+'use strict';function F(n){this.x=42;return g(n)}function g(n){return n?(n%2?h.m(n-1):g(n-1)):0}let h={m:g};new F(10000).x
+function F(x){this.x=x}let n=0;while(n<10000){let a=new F(n);if(a.x!==n||a.constructor!==F)throw n;n++}n===10000?42:0
+```
+
+For wide calls, pipe `function F(x){this.x=x}console.log(new F(42`, enough copies of `,0` to reach the desired argument count, and `).x)` to `--gc-stress --stats -`. Both builds printed `42` for 65,535, 65,536 and 65,537 arguments. Each run used 59 reservations and peaked at 7,748 guest bytes. Each extra argument added three units of work.
+
+For a negative control, run `'use strict';function g(){return 1}function F(){this.x=42;return g()}let a=new F;typeof a==='object'?a.x:0` with `--gc-stress -p`. In a disposable copy of [publish_result](../src/vm/run.npk), overwrite the constructed receiver with every return value, including primitives. Both builds changed from `42` to `0`.
+
+Extend the [unscored Test262 selection](#constructor-prototypes) with the 18 direct children of `test/language/expressions/new/` whose filenames do not start with `spread-`. All 36 syntax variants parsed on both builds. The unmodified harness stopped at `instanceof` in `sta.js` at index 1 for all 406 variants across 207 files on both builds. Keep the scored selections unchanged.
 
 ## Values and heap checkpoint
 

@@ -12,6 +12,7 @@ use "../heap/slots.npk".*;
 use "../heap/allocate.npk".*;
 use "../heap/collect.npk".*;
 use "../object/ordinary.npk".*;
+use "../object/constructor.npk".*;
 use "../object/property.npk".*;
 use "../object/property_read.npk".*;
 use "./tags.npk".*;
@@ -54,6 +55,9 @@ struct:Frame = {
     // A saved call reference leaves its receiver below the callee.
     // Both plain and method calls replace their first slot on return.
     int64:destination;
+    // A constructor keeps its original receiver below any subsequent
+    // tail call. A non-constructor has no saved result slot.
+    int64:constructed;
     // The assignment result lives one slot below a setter receiver.
     // This continuation survives replacement by a strict tail call.
     bool:setter;
@@ -317,7 +321,51 @@ func:call_frame = Frame(int64:active, int64:pc, int64:slot, int64:base, List<Tar
     }
     if (op == Op.CallMethod || access != Access.None) { destination -= 1i64; }
     pass Frame{ code_index: active, resume: pc, site: site, callee: slot, destination: destination, base: base,
-        setter: access == Access.Setter, targets: targets.count, records: records };
+        constructed: -1i64, setter: access == Access.Setter, targets: targets.count, records: records };
+};
+
+// The constructor and its actuals are already rooted. An ordinary
+// constructor always owns a non-configurable data property, so this
+// read cannot run a getter. Select the parent after arguments have run.
+func:prepare_construct = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
+    int64:slot, int64:targets, Instruction:ins, Diagnostic->:d) never fails {
+    int64:top = vm.operands.count;
+    if (top + targets >= MAX_STACK_SLOTS) { pass raw diagnose(d, LIMIT_ERROR, ins.lo, "stack limit exceeded"); }
+    if (!(raw charge_work(@h.work, top - slot))) { pass raw failure(h, d, ins, ValueStatus.Limit); }
+    ValueStatus:s = raw ensure_realm(h, c, vm, b);
+    if (s != ValueStatus.Ok) { pass raw failure(h, d, ins, s); }
+    ValueResult:r;
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...top], realms: vm.realms[0i64...vm.realms.count] };
+        ValueResult:key = raw public_prototype_key(h, views);
+        if (key.status != ValueStatus.Ok) { pass raw failure(h, d, ins, key.status); }
+        OwnResult:entry = raw get_own(h, views, vm.operands[slot], key.value);
+        if (entry.status != ValueStatus.Ok) { pass raw failure(h, d, ins, entry.status); }
+        if (entry.property == NIL) { pass raw failure(h, d, ins, ValueStatus.Invalid); }
+        Value:proto = b.object_prototype;
+        pick ((entry.property ??! Unreachable).body) {
+            (PropertyBody.Data(data)) {
+                if (data.value.kind == ValueKind.Object) { proto = data.value; }
+            },
+            (PropertyBody.Accessor(_)) { pass raw failure(h, d, ins, ValueStatus.Invalid); }
+        }
+        if (!(raw valid_prototype(h, proto))) {
+            pass raw diagnose(d, UNSUPPORTED, ins.lo, "unsupported constructor prototype");
+        }
+        r = raw ordinary_object(h, views, proto);
+    }
+    if (r.status != ValueStatus.Ok) { pass raw failure(h, d, ins, r.status); }
+    // Use the existing method layout for this, including split parameter
+    // scopes. No guest allocation can intervene during the move.
+    drop list_push(@vm.operands, UNDEFINED);
+    int64:i = top;
+    while (i > slot) decreases i {
+        vm.operands[i] = vm.operands[i - 1i64];
+        i -= 1i64;
+    }
+    vm.operands[slot] = r.value;
+    pass NIL;
 };
 
 // Save the caller before allowing a compilation to move the registry.
@@ -349,6 +397,9 @@ func:replace_frame = Frame?(Heap->:h, VmRoots->:vm, List<Frame>->:frames,
     // receiver where the old call had none, or remove an old receiver.
     // Keep the original result destination in either case. No guest
     // allocation can intervene before the new roots are visible.
+    // Preserve a constructed receiver until the ultimate return, even
+    // when the next function needs a different receiver of its own.
+    if (caller.constructed >= 0i64) { caller.destination = caller.constructed + 1i64; }
     int64:count = vm.operands.count - call.destination;
     for (int64:i in 0i64...count) {
         vm.operands[caller.destination + i] = vm.operands[call.destination + i];
@@ -362,7 +413,11 @@ func:replace_frame = Frame?(Heap->:h, VmRoots->:vm, List<Frame>->:frames,
 // setter only signals success. Its return value is never the result.
 func:publish_result = NIL(VmRoots->:vm, Frame:frame, Value:v) never fails {
     int64:top = frame.destination;
-    if (!frame.setter) {
+    if (frame.constructed >= 0i64) {
+        top = frame.constructed;
+        if (v.kind == ValueKind.Object) { vm.operands[top] = v; }
+        top += 1i64;
+    } else if (!frame.setter) {
         vm.operands[top] = v;
         top += 1i64;
     }
@@ -1638,6 +1693,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     tags[tags.count - 1i64].caller = frame;
                     tags[tags.count - 1i64].depth = frames.count;
                     frame.setter = false;
+                    frame.constructed = -1i64;
                 }
                 slot = frame.callee;
                 if (trace.full && !trace.truncated) { trace.steps[trace.steps.count - 1i64].tail = true; }
@@ -1668,8 +1724,13 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             if (op == Op.Construct) {
                 if (!(raw constructor_layout(dest.plan.scopes[entry]))) {
                     drop uncaught(d, GuestError.Type, ins.lo, "value is not a constructor");
-                } else { drop diagnose(d, UNSUPPORTED, ins.lo, "unsupported object construction"); }
-                continue;
+                    continue;
+                }
+                drop prepare_construct(h, c, @vm, builtins, slot, targets.count, ins, d);
+                if (d.code != OK) { continue; }
+                frame.constructed = slot;
+                slot += 1i64;
+                frame.callee = slot;
             }
             // OrdinaryCallBindThis boxes once per non-strict invocation.
             // Replace only this frame's receiver after tail relocation.

@@ -20,7 +20,7 @@ ERRORS = (
 CLEANUPS = ("", "finally{try{other}catch{}}", "finally{try{throw 2}catch{}}")
 
 
-def chain(depth, error, cleanup, period):
+def chain(depth, error, cleanup, period, construct):
     """Generate innermost first so each caller occupies the next line."""
     failure, token, category, message = error
     lines = []
@@ -52,16 +52,26 @@ def chain(depth, error, cleanup, period):
             replace = period > 0 and i % period == 0
             if replace:
                 head += '"use strict";return '
-            append(f"f{i}", head + f"f{i - 1}", "(", ")" + tail, retained=not replace)
-    append("<script>", f"f{depth - 1}", "(", ")")
+            if construct and not replace:
+                # Even a strict return of a new expression retains the
+                # caller. The marker spans the full new keyword.
+                if not cleanup:
+                    head += '"use strict";return '
+                append(f"f{i}", head, "new", f" f{i - 1}()" + tail)
+            else:
+                append(f"f{i}", head + f"f{i - 1}", "(", ")" + tail, retained=not replace)
+    if construct:
+        append("<script>", "", "new", f" f{depth - 1}")
+    else:
+        append("<script>", f"f{depth - 1}", "(", ")")
     return "\r\n".join(lines), record(category, message, frames[:16], truncated=len(frames) > 16)
 
 
 def compare():
     count = 0
     variants = [(cleanup, 0) for cleanup in CLEANUPS] + [("", 1), ("", 2)]
-    for depth, error, (cleanup, period) in product(DEPTHS, ERRORS, variants):
-        source, expected = chain(depth, error, cleanup, period)
+    for depth, error, (cleanup, period), construct in product(DEPTHS, ERRORS, variants, (False, True)):
+        source, expected = chain(depth, error, cleanup, period, construct)
         for mode, flags in product(("O0", "O2"), ([], ["--gc-stress"])):
             binary = Path("build") / mode / "npkjs"
             command = [binary, "--diagnostic-json", "--stats", *flags, "-p", source]
@@ -69,7 +79,7 @@ def compare():
             diagnostic, _, stats = result.stderr.partition(b"\n")
             if (result.returncode != 1 or result.stdout or diagnostic + b"\n" != expected
                     or json.loads(stats)["liveAfterGC"] != 0):
-                raise AssertionError((mode, flags, depth, error, cleanup, period, expected, result.stderr))
+                raise AssertionError((mode, flags, depth, error, cleanup, period, construct, expected, result.stderr))
         count += 1
     print(count, "stack traces matched at both optimization levels and collection modes")
 

@@ -1,9 +1,69 @@
-"""Construction, conversion, parsing and scope of generated functions."""
+"""Guest construction and the creation, conversion and scope of generated functions."""
 
 from pathlib import Path
 
 
 def check_constructors(check, fail):
+    # Resolve the target only once. Evaluate arguments before reading
+    # its prototype and before rejecting a non-constructor.
+    for source, result in (
+        ("function F(){}let a=new F,b=new F();a!==b&&a.constructor===F&&b.constructor===F", "true"),
+        ("function F(x){this.x=x}new F(42).x", "42"),
+        ("let o={x:40,F:function(x){this.x=x}};let a=new o.F(2);o.x+a.x", "42"),
+        ("let n=0,F=function A(x){this.x=x};let o={get k(){n++;return F}};"
+         "new o.k((F.prototype={n:40},++n)).n+n", "42"),
+        ("function F(x){this.x=x}let f=F;let a=new f((f=()=>0,42));a.constructor===F?a.x:0", "42"),
+        ("function F(){}let n=0;try{new F((F.prototype=0,missing))}catch{n=42}n", "42"),
+        ("let n=0;try{new ({m(){}}).m(n=42)}catch{}n", "42"),
+        ("function F(){this.x=42}F.prototype=null;let a=new F();a.constructor===Object?a.x:0", "42"),
+        ("function F(){}let p=Object.prototype;Object=42;F.prototype=0;let a=new F;p.x=42;a.x", "42"),
+        ("function F(){this.x=40}let old=F.prototype;old.n=2;let a=new F;F.prototype={n:7};a.x+a.n", "42"),
+        ("function F(x){this.x=x;return 0}F.prototype={n:2};let a=new F(40);a.x+a.n", "42"),
+        ("function F(){}F.prototype=[40,0];let a=new F;a[0]+a.length", "42"),
+        ("function F(){}function G(){}G.x=42;F.prototype=G;let a=new F;typeof a==='object'?a.x:0", "42"),
+        ("function F(){}F.prototype={get n(){return this.x},set n(x){this.x=x}};let a=new F;a.n=42;a.n", "42"),
+        ("function F(){this.n=42}F.prototype={set n(v){this.x=v}};new F().x", "42"),
+        ("function F(){this.x=40;return {x:42}}new F().x", "42"),
+        ("function F(){return [42]}new F()[0]", "42"),
+        ("function F(){return function(){return 42}}new F()()", "42"),
+        ("function F(){return Object(42)}new F().valueOf()", "42"),
+        ("function F(){return arguments}new F(42)[0]", "42"),
+        ("function F(x){arguments[0]=42;this.x=x}new F(0).x", "42"),
+        ("function F(x=this,...r){x.n=r[0]+r.length}new F(undefined,41).n", "42"),
+        ("function F(x=()=>this){this.x=42;return x}let read=new F();read().x", "42"),
+        ("function F(a=eval('this')){a.x=42}new F().x", "42"),
+        ("function F(){this.x=40;return ()=>eval('this.x+2')}new F()()", "42"),
+        ("function F(a){if(a)return new F();this.x=42}new F(true).x", "42"),
+        ("function F(){return function G(x){this.x=x}}new new F()(42).x", "42"),
+        ("let F=eval('(function(x){this.x=x})');new F(42).x", "42"),
+        ("let F=Function('x','this.x=x');new F(42).x", "42"),
+        ("let p;function F(){p=this;throw this}try{new F}catch(e){p===e}", "true"),
+        ("let n=0;function F(){n++}try{new F(missing)}catch{n}", "0"),
+        ("function F(a=missing){}try{new F()}catch{42}", "42"),
+        ("function F(){try{return {x:0}}finally{this.x=42;return 1}}new F().x", "42"),
+        ("function F(){try{throw 1}finally{return {x:42}}}new F().x", "42"),
+        ("function F(){try{return {}}finally{throw 42}}try{new F()}catch(e){e}", "42"),
+        ("'use strict';function F(){this.x=42;return g(512)}function g(n){return n?g(n-1):0}new F().x", "42"),
+        ("'use strict';let o={g(){return this}};function F(){return o.g()}new F()===o", "true"),
+        ("'use strict';let o={x:0,m(){return this.x}};function F(){this.x=42;return o.m()}new F().x", "42"),
+        ("'use strict';function F(){this.x=42;try{throw 0}finally{return g()}}function g(){return 0}new F().x", "42"),
+        ("'use strict';function F(){this.x=42;return (0,eval)('1')}new F().x", "42"),
+        ("'use strict';function F(){return Function('return 42')}new F()()", "42"),
+        ("'use strict';function F(){return g()}function g(){throw 42}try{new F()}catch(e){e}", "42"),
+        ("'use strict';let o={get [Symbol.toStringTag](){return 'tag'}};"
+         "function F(){this.x=42;return o.toString()}new F().x", "42"),
+    ):
+        for flags in (["--stats"], ["--stats", "--gc-stress"]):
+            check([*flags, "-p", source], (result + "\n").encode(), stats={})
+    for value in ("undefined", "null", "false", "42", "'value'", "42n", "Symbol()"):
+        source = f"function F(){{this.x=42;return {value}}}new F().x"
+        check(["--stats", "--gc-stress", "-p", source], b"42\n", stats={})
+
+    source = "function F(){return new F()}new F()"
+    fail(source, source.index("new F") + 1, "call depth limit exceeded", 6, "LimitError")
+    source = "function F(){}function g(){F.prototype=arguments;return new F()}g()"
+    fail(source, source.index("new F") + 1, "unsupported constructor prototype", 4, "Unsupported")
+
     for source, result in (
         ('Function("x","return x+1")(5)', "6"),
         ('new Function("x","return x+1")(41)', "42"),
@@ -132,7 +192,6 @@ def check_constructors(check, fail):
     fail(source, source.index("Function(a)") + 9, "cannot convert object to primitive value", 1, "TypeError")
     # Function objects still lack their own source representation.
     fail('Function(")",Function,console.log(1))', 9, "unsupported object conversion", 4, "Unsupported", b"1\n")
-    fail("function f(){} new f()", 16, "unsupported object construction", 4, "Unsupported")
     for args, message in (
         ('"/*","*/ ) {"', "unterminated block comment"),
         ('"x) {return 1} //","return 3"', "expected end of parameter list"),

@@ -257,6 +257,27 @@ func:constructor_links = int32(bool:stress) never fails {
     pass 0i32;
 };
 
+// Construct through a saved reference in a later script. Only the
+// instance retains the old parent after the forward link changes.
+func:guest_construction = int32(bool:stress) never fails {
+    Session:s = (raw new_session(131072i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    Value:p = raw execute_script(@s, "create",
+        "let F=(n=>function(x=n){this.x=x})(40);F.prototype={y:2}", @d);
+    if (d.code != OK || !(raw collect_heap(@s.program.heap, NO_ROOTS))) { pass 115i32; }
+    Value:a = raw execute_script(@s, "construct", "let a=new F;F.prototype=null;a", @d);
+    if (d.code != OK || !(raw collect_heap(@s.program.heap, NO_ROOTS))
+        || !(raw parent(@s.program.heap, a, p)) || (raw own_count(@s.program.heap, a)) != 1i64) { pass 116i32; }
+    Value:b = raw execute_script(@s, "fallback", "let b=new F(2);F=null;b", @d);
+    if (d.code != OK || !(raw collect_heap(@s.program.heap, NO_ROOTS))
+        || !(raw parent(@s.program.heap, b, s.program.builtins.object_prototype))
+        || !(raw verify_heap(@s.program.heap))) { pass 117i32; }
+    Value:v = raw execute_script(@s, "read", "b.x===a.y?a.x+b.x:0", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64 || !(raw finish(@s))) { pass 118i32; }
+    pass 0i32;
+};
+
 // The wrapper is the only owner of a BigInt or a local Symbol and its
 // description. Follow each header shape, then leave a stale generation.
 func:wrapper_edges = int32(bool:stress, bool:symbol) never fails {
@@ -635,6 +656,8 @@ pub func:check_realms = int32() never fails {
     for (int64:i in 0i64...2i64) {
         bool:stress = i == 1i64;
         int32:r = raw call_after_edit(stress);
+        if (r != 0i32) { pass r; }
+        r = raw guest_construction(stress);
         if (r != 0i32) { pass r; }
         r = raw constructor_links(stress);
         if (r != 0i32) { pass r; }
