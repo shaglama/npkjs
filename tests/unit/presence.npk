@@ -1,0 +1,118 @@
+mod:presence;
+
+use "./compile.npk".*;
+use "./accessors.npk".*;
+use "../../src/contracts.npk".*;
+use "../../src/code/chunk.npk".*;
+use "../../src/code/program.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/indexed.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/vm/session.npk".*;
+use "../../src/vm/run.npk".*;
+use "../../src/work.npk".*;
+
+func:check_maps = int32() never fails {
+    string:s = "this.x=('x' in this)||delete (this.x)";
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    Chunk:c = raw compile(@h, s);
+    List<StackMap>:maps = raw list_init::<StackMap>(c.instructions.count);
+    if (c.instructions.count != 12i64 || c.instructions[5i64].op != Op.Has
+        || c.instructions[9i64].op != Op.DeleteElement || c.instructions[9i64].operand != 2i64
+        || (raw verify_maps(@c, @h, s.len, @maps)) != 4i64) { pass 1i32; }
+    if (maps[5i64].height != 4i64 || maps[6i64].height != 3i64 || maps[9i64].height != 4i64
+        || maps[10i64].height != 3i64 || maps[10i64].target != 2i64) { pass 2i32; }
+    c.instructions[9i64].operand = 0i64;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 3i32; }
+    c.instructions[9i64].operand = 1i64;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 4i32; }
+    c.instructions[9i64].operand = 2i64;
+    c.instructions[5i64].operand = 1i64;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 5i32; }
+    c.instructions[5i64].operand = 0i64;
+    // Replacing the receiver with a second Has would consume part
+    // of the enclosing assignment target. Reject before execution.
+    c.instructions[4i64].op = Op.Has;
+    Diagnostic:d = raw no_error();
+    discard(raw execute(@c, @h, s.len, false, @d));
+    if (d.code != INTERNAL || h.work.instructions != 0i64) { pass 6i32; }
+    pass 0i32;
+};
+
+// The escaped arguments object owns the last reference to the mapped
+// cell. A failed delete keeps the map and an accepted one drops it.
+func:check_delete = int32(bool:stress) never fails {
+    string:s = "function f(x){return arguments}f(42,undefined)";
+    Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
+    h.alloc.stress = stress;
+    Chunk:c = raw compile(@h, s);
+    Diagnostic:d = raw no_error();
+    Value:a = raw execute(@c, @h, s.len, false, @d);
+    Value[1]:keep = [a];
+    RootViews:views = RootViews{ constants: NIL, operands: keep[0i64...1i64], realms: NIL };
+    if (d.code != OK || !(raw collect_heap(@h, views)) || h.live != 2i64 || !(raw verify_heap(@h))) { pass 11i32; }
+    int64:start = h.alloc.requests;
+    int64:bytes = h.aux_bytes;
+    for (int64:i in 0i64...3i64) {
+        h.work = raw new_work(i);
+        h.alloc.fail_at = start + 1i64;
+        if ((raw indexed_delete(@h, NO_ROOTS, a, 0i64)).status != ValueStatus.Limit
+            || h.alloc.requests != start + (is (i == 2i64) : 1i64 : 0i64)
+            || h.aux_bytes != bytes || !(raw collect_heap(@h, views)) || h.live != 2i64
+            || (raw indexed_get(@h, a, 0i64)).number != 42.0f64 || !(raw verify_heap(@h))) { pass 12i32; }
+    }
+    h.alloc.fail_at = 0i64;
+    h.work = raw new_work(2i64);
+    ValueResult:r = raw indexed_delete(@h, NO_ROOTS, a, 0i64);
+    if (r.status != ValueStatus.Ok || !r.value.boolean || h.work.used != 2i64
+        || !(raw collect_heap(@h, views)) || h.live != 1i64 || !(raw verify_heap(@h))) { pass 13i32; }
+    start = h.alloc.requests;
+    if ((raw indexed_has(@h, a, 0i64)).value.boolean || !(raw indexed_has(@h, a, 1i64)).value.boolean
+        || (raw indexed_get(@h, a, 1i64)).kind != ValueKind.Undefined
+        || !(raw indexed_delete(@h, NO_ROOTS, a, 0i64)).value.boolean || h.alloc.requests != start) { pass 14i32; }
+    h.work = raw new_work(DEFAULT_WORK_LIMIT);
+    if (!(raw indexed_delete(@h, NO_ROOTS, a, LENGTH_KEY)).value.boolean
+        || (raw indexed_has(@h, a, LENGTH_KEY)).value.boolean || !(raw verify_heap(@h))
+        || !(raw indexed_delete(@h, NO_ROOTS, a, 1i64)).value.boolean || !(raw verify_heap(@h))
+        || (raw indexed_set(@h, NO_ROOTS, a, 0i64, a)) != ValueStatus.Ok
+        || !(raw verify_heap(@h)) || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64
+        || h.aux_bytes != 0i64) { pass 15i32; }
+    pass 0i32;
+};
+
+func:access = int32(bool:stress) never fails {
+    Session:s = (raw new_session(131072i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    if (!(raw install_endpoint(@s, "x", "(function(){throw 91})", true))) { pass 21i32; }
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute_script(@s, "presence", "let a=Object();'x' in a&&delete ((a.x))&&'x' in a", @d);
+    if (d.code != OK || v.kind != ValueKind.Boolean || !v.boolean) { pass 22i32; }
+    v = raw execute_script(@s, "read", "try{delete (0,a.x)}catch(v){v}", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 91.0f64) { pass 23i32; }
+    v = raw execute_script(@s, "remove", "delete Object.prototype.x&&!('x' in a)", @d);
+    if (d.code != OK || v.kind != ValueKind.Boolean || !v.boolean) { pass 24i32; }
+    // Release the descriptor during its own call. Evaluation must keep
+    // the selected closure live, then look up the store afresh.
+    if (!(raw install_endpoint(@s, "x", "(function(){delete Object.prototype.x;return Object().constructor===Object?40:0})", true))) {
+        pass 25i32;
+    }
+    v = raw execute_script(@s, "compound", "a.x+=2;a.x===42&& !('x' in Object.prototype)", @d);
+    if (d.code != OK || v.kind != ValueKind.Boolean || !v.boolean || !(raw program_ready(@s.program))
+        || !(raw verify_heap(@s.program.heap)) || !(raw close_session(@s)) || !(raw collect_heap(@s.program.heap, NO_ROOTS))
+        || s.program.heap.live != 0i64 || s.program.heap.aux_bytes != 0i64) { pass 26i32; }
+    pass 0i32;
+};
+
+pub func:check_presence = int32() never fails {
+    int32:status = raw check_maps();
+    if (status != 0i32) { pass status; }
+    for (int64:i in 0i64...2i64) {
+        status = raw check_delete(i == 1i64);
+        if (status != 0i32) { pass status; }
+        status = raw access(i == 1i64);
+        if (status != 0i32) { pass status; }
+    }
+    pass 0i32;
+};

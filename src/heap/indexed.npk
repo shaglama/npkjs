@@ -141,19 +141,71 @@ pub func:indexed_set = ValueStatus(Heap->:h, RootViews:views, Value:owner, int64
         h.cells[cell].fields = Fields.Captured(v);
         pass ValueStatus.Ok;
     }
+    int64:removed = is (insert) : 0i64 : 1i64;
+    pass raw edit_elements(h, views, owner, kind, length, count, at, removed, Element{ index: key, value: v });
+};
+
+// Presence depends on the entry, even when its value is undefined or
+// a mapped parameter. Neither operation needs to follow a captured cell.
+pub func:indexed_has = ValueResult(Heap->:h, Value:owner, int64:key) never fails {
+    int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
+    if (owner.kind != ValueKind.Object || i < 0i64 || key < LENGTH_KEY || key >= MAX_LENGTH) { pass INVALID_VALUE; }
+    pick (h.cells[i].fields) {
+        (Fields.Indexed(a)) {
+            if (a.kind == IndexedKind.Array && key == LENGTH_KEY) { pass raw value_ok(raw boolean_value(true)); }
+            int64:j = raw position(a, key);
+            pass raw value_ok(raw boolean_value(j < a.items.count && a.items[j].index == key));
+        },
+        (*) { pass INVALID_VALUE; }
+    }
+};
+
+pub func:indexed_delete = ValueResult(Heap->:h, RootViews:views, Value:owner, int64:key) never fails {
+    int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
+    if (owner.kind != ValueKind.Object || i < 0i64 || key < LENGTH_KEY || key >= MAX_LENGTH) { pass INVALID_VALUE; }
+    IndexedKind:kind;
+    int64:length;
+    int64:count;
+    int64:at;
+    pick (h.cells[i].fields) {
+        (Fields.Indexed(a)) {
+            kind = a.kind;
+            if (kind == IndexedKind.Array && key == LENGTH_KEY) { pass raw value_ok(raw boolean_value(false)); }
+            at = raw position(a, key);
+            if (at == a.items.count || a.items[at].index != key) { pass raw value_ok(raw boolean_value(true)); }
+            count = a.items.count - 1i64;
+            length = a.length;
+        },
+        (*) { pass INVALID_VALUE; }
+    }
+    ValueStatus:s = raw edit_elements(h, views, owner, kind, length, count, at, 1i64, NIL);
+    if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
+    pass raw value_ok(raw boolean_value(true));
+};
+
+// Array resizing copies a prefix (at == -1). Removing an entry keeps
+// length unchanged and drops any map edge without writing its cell.
+func:edit_elements = ValueStatus(Heap->:h, RootViews:views, Value:owner, IndexedKind:kind, int64:length,
+    int64:count, int64:at, int64:removed, Element?:item) never fails {
     if (!(raw charge_work(@h.work, count))) { pass ValueStatus.Limit; }
     int64:bytes = raw element_bytes(count);
-    Value[1]:incoming = [v];
+    Value[1]:incoming = [UNDEFINED];
+    if (item != NIL) { incoming[0i64] = (item ??! Unreachable).value; }
     if (!(raw reserve_table_edit(h, views, owner.handle, incoming[0i64...1i64], bytes))) {
         pass (raw allocation_refusal(h)).status;
     }
-    i = raw slot_index(h, owner.handle, ValueKind.Object);
+    int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
     List<Element>:items = raw list_init::<Element>(count);
     pick (h.cells[i].fields) {
         (Fields.Indexed(a)) {
+            int64:source = 0i64;
             for (int64:j in 0i64...count) {
-                if (j == at) { drop list_push(@items, Element{ index: key, value: v }); }
-                else { drop list_push(@items, a.items[is (insert && j > at) : j - 1i64 : j]); }
+                if (j == at) {
+                    source += removed;
+                    if (item != NIL) { drop list_push(@items, item ??! Unreachable); continue; }
+                }
+                drop list_push(@items, a.items[source]);
+                source += 1i64;
             }
         },
         (*) { !!! Unreachable; }

@@ -1,4 +1,4 @@
-"""Ordinary data properties and saved member references."""
+"""Member references, presence and deletion on ordinary and indexed objects."""
 
 
 def check_members(check, fail):
@@ -44,6 +44,44 @@ def check_members(check, fail):
         ("let o=Object();o[1n]=7;let k=1n;o[k]*=(k=4n,eval('6'));o[1]", "42"),
         ("let a=Object(),b=a,k='x';a.x=40;function change(){a=Object();k='y';b.x=0;return 2}"
          "a[k]+=change();b.x", "42"),
+        ("let a=Object();a.x=undefined;'x' in a&&delete ((a.x))&& !('x' in a)", "true"),
+        ("let a=Object();Object.prototype.x=42;a.x=1;"
+         "delete a['x']&&delete a.x&&'x' in a&&a.x===42&&delete Object.prototype.x&&!('x' in a)", "true"),
+        ("let a=Object();a[0]=1;a[4294967295]=2;0n in a&&-0 in a&&4294967295n in a&&"
+         "delete a[-0]&&delete a[4294967295n]&&!(0 in a)", "true"),
+        ("let a=Object();a.length=0;'length' in a&&delete a.length&& !('length' in a)", "true"),
+        ("let a=Object(),n=0;a.x=1;let k='x';(n++,k) in (n*=2,a)&&delete (n++,a.x)&&n===3&&a.x===1", "true"),
+        ("let a=Object();a.x=1;delete (a.x=42)&&a.x===42&&delete this&&delete void 0", "true"),
+        ("let a=Object(),b=a;a.x=1;delete a[(a=Object(),a.x=2,'x')]&&!('x' in b)&&a.x===2", "true"),
+        ("let a=Object();a.x=1;a.x+=delete a.x?41:0;a.x", "42"),
+        ("let a=Object();a.m=function(v){return this.x+v};a.x=40;"
+         "a.m(delete a.m&&!('m' in a)?2:0)", "42"),
+        ("delete Object.prototype", "false"),
+        ("let a=Object();a.x=1;delete (true?a.x:0)&&'x' in a", "true"),
+        ("let a=Object();a.x=42;function f(){return 1}delete f()&&a.x===42", "true"),
+        ("let a=Object();a[1]=1;delete a[1]||missing", "true"),
+        ("let a=Object();delete a[false?missing:42]?'absent':'error'", "absent"),
+        ("'use strict';function f(...a){try{delete a.length}catch(e){return a.length}}f(1,2)", "2"),
+        ("let n=0;function f(...a){try{return delete a[0]}finally{n=0 in a?1:42}}f(1)&&n", "42"),
+        ("let a=Object();a[0]=1;let n=0;try{delete a[(n++,missing)]}catch{}n===1&&0 in a", "true"),
+        ("let a=Object();a.x=1;let n=0;('x' in (n++,a))&&(delete a.x)&&n===1", "true"),
+        ("false&&(this in 0)", "false"),
+        ("delete Function.name&&Function.name===''", "true"),
+        ("'use strict';try{delete Object.prototype}catch(e){e}", "TypeError: cannot delete non-configurable property"),
+        ("let a=Object();a.x=1;eval('delete a.x')&&!('x' in a)", "true"),
+        ("let a=Object();a.x=1;Function('return delete a.x')()&&!('x' in a)", "true"),
+        ("let a=Object();a.x=1;('x' in a?delete a.x:false)&&!('x' in a)", "true"),
+        ("function f(...a){return 0 in a&&delete a[0]&&!(0 in a)&&a.length===1&&'length' in a"
+         "&&!(delete a.length)}f(undefined)", "true"),
+        ("function f(...a){a[4294967294]=undefined;return 4294967294n in a&&delete a[4294967294]"
+         "&&!(4294967294 in a)&&a.length===4294967295}f()", "true"),
+        ("function f(x){let a=arguments;delete a[0];x=99;let absent=!(0 in a);a[0]=42;"
+         "return absent&&0 in a&&x===99&&a[0]===42}f(7)", "true"),
+        ("function f(x){'use strict';let a=arguments;delete a.length;delete a[0];"
+         "return !('length' in a)&&a.length===undefined&&!(0 in a)&&x===1}f(1)", "true"),
+        ("function f(length){let a=arguments;with(a){delete a.length;return length}}f(42)", "42"),
+        ("function f(...a){return delete a[0]&&a[1]===42&&delete a[0]}f(0,42)", "true"),
+        ("function f(a){return delete arguments[0]&&arguments.length===1&&a===42}f(42)", "true"),
         ("this.constructor()", "[Object]"),
         ("this.constructor.prototype.missing", "undefined"),
         ("function f(){return this.x}f()", "undefined"),
@@ -58,6 +96,13 @@ def check_members(check, fail):
           stats={"requests": 1, "liveAfterGC": 0})
     check(["--gc-stress", "--stats", "--heap-bytes", "1024", "-p", "this.x"], code=6,
           error=b"<eval>:1:5: LimitError: heap byte limit exceeded\n", stats={"liveAfterGC": 0})
+    fail("console.log(1) in null", 16, "right operand of in is not an object", 1, "TypeError", b"1\n")
+    fail("console.log(1) in console.log(2)", 16, "right operand of in is not an object", 1, "TypeError", b"1\n2\n")
+    fail("this in 1", 6, "right operand of in is not an object", 1, "TypeError")
+    fail("delete null[console.log(2)]", 12, "cannot delete property of null or undefined", 1, "TypeError", b"2\n")
+    fail("'use strict';delete Object.prototype", 27, "cannot delete non-configurable property", 1, "TypeError")
+    fail("this in Object()", 6, "unsupported object conversion", 4, "Unsupported")
+    fail("delete this[this]", 12, "unsupported object conversion", 4, "Unsupported")
     fail("Object(3)", 7, "unsupported primitive boxing", 4, "Unsupported")
     fail("this[this]=console.log(1)", 5, "unsupported object conversion", 4, "Unsupported", b"1\n")
     fail("this[this]+=console.log(1)", 5, "unsupported object conversion", 4, "Unsupported")

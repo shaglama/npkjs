@@ -43,6 +43,7 @@ func:operator_code = Op?(SourceView->:s, Node:n) never fails {
         if (raw is_word(s, n.token, "void")) { pass Op.Void; }
         pass NIL;
     }
+    if (k == Kind.Name && raw is_word(s, n.token, "in")) { pass Op.Has; }
     pick (k) {
         (Kind.Plus) { pass Op.Add; },
         (Kind.PlusAssign) { pass Op.Add; },
@@ -93,7 +94,7 @@ func:logical_code = Op?(Kind:k) never fails {
 };
 
 #[derive(Copy)]
-enum:Role = { Value; Assign; Modify; Query; Method; Console; Hidden; Log; Branch; Unsupported; };
+enum:Role = { Value; Assign; Modify; Query; Delete; Method; Console; Hidden; Log; Branch; Unsupported; };
 
 struct:Emission = {
     RootViews:live;
@@ -175,11 +176,16 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
         } else if (n.kind == Expr.Member || n.kind == Expr.Index || n.kind == Expr.Call) {
             if (p.nodes[n.left].kind == Expr.Reference) { e.roles[n.left] = Role.Unsupported; }
         } else if (n.kind == Expr.Assignment || n.kind == Expr.Prefix || n.kind == Expr.Postfix
-            || (n.kind == Expr.Unary && raw is_word(s, n.token, "typeof"))) {
+            || (n.kind == Expr.Unary && (raw is_word(s, n.token, "typeof") || raw is_word(s, n.token, "delete")))) {
+            // Grouping preserves a reference. A comma or conditional
+            // first reads its operand and leaves only a value to discard.
             int64:id = n.left;
             while (p.nodes[id].kind == Expr.Group) decreases id { id = p.nodes[id].left; }
             if (p.nodes[id].kind != Expr.Reference && !(raw member_access(p.nodes[id]))) { continue; }
-            if (n.kind == Expr.Unary) { e.roles[id] = Role.Query; }
+            if (n.kind == Expr.Unary && raw is_word(s, n.token, "delete")) {
+                if (p.nodes[id].kind == Expr.Reference) { e.roles[i] = Role.Unsupported; }
+                else { e.roles[id] = Role.Delete; e.roles[i] = Role.Delete; }
+            } else if (n.kind == Expr.Unary) { e.roles[id] = Role.Query; }
             else { e.roles[id] = is (n.token.kind == Kind.Assign) : Role.Assign : Role.Modify; }
         }
     }
@@ -424,7 +430,8 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission-
                 drop emit(c, Op.ElementTarget, arg, t.lo, t.hi);
                 if (role == Role.Modify) { drop emit(c, Op.Read, 0i64, t.lo, t.hi); }
                 output = false;
-            } else { op = is (role == Role.Method) : Op.GetMethod : Op.GetElement; }
+            } else if (role == Role.Delete) { op = Op.DeleteElement; }
+            else { op = is (role == Role.Method) : Op.GetMethod : Op.GetElement; }
         } else if (role == Role.Branch) {
             if (n.kind == Expr.Assignment) { drop emit(c, Op.Store, 0i64, t.lo, t.hi); }
             drop patch_end(c, e);
@@ -440,6 +447,14 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission-
             op = is (t.kind == Kind.Increment) : Op.PreInc : Op.PreDec;
         } else if (n.kind == Expr.Postfix) {
             op = is (t.kind == Kind.Increment) : Op.PostInc : Op.PostDec;
+        } else if (role == Role.Delete) {
+            // DeleteElement already produced the Boolean result. Keep
+            // the parent's branch patching below, even for a group.
+            output = false;
+        } else if (n.kind == Expr.Unary && raw is_word(s, t, "delete") && role == Role.Value) {
+            drop emit(c, Op.Pop, 0i64, t.lo, t.hi);
+            arg = c.constants.count;
+            drop list_push(@c.constants, raw boolean_value(true));
         } else if (n.kind == Expr.Unary || n.kind == Expr.Binary) {
             Op?:code = raw operator_code(s, n);
             if (code == NIL) { pass raw diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token"); }

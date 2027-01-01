@@ -83,6 +83,35 @@ func:property_error = NIL(Heap->:h, Diagnostic->:d, int64:at, ValueStatus:s) nev
     pass raw diagnose(d, INTERNAL, at, "invalid property operation");
 };
 
+// Neither operation reads the property's value. Presence walks the
+// prototype chain, while deletion only touches the receiver's own key.
+pub func:property_test = Value(Heap->:h, RootViews:views, Value:owner, ElementRef:ref, Op:op,
+    Diagnostic->:d) never fails {
+    if (op == Op.Has && owner.kind != ValueKind.Object) {
+        drop uncaught(d, GuestError.Type, ref.at, "right operand of in is not an object");
+        pass EMPTY_COMPLETION;
+    }
+    if (raw nullish_base(owner)) {
+        drop uncaught(d, GuestError.Type, ref.at, "cannot delete property of null or undefined");
+        pass EMPTY_COMPLETION;
+    }
+    MemberKey:k = raw resolve_key(h, views, owner, ref, d);
+    if (d.code != OK) { pass EMPTY_COMPLETION; }
+    ValueResult:r;
+    if (op == Op.Has) {
+        if (k.name.kind == ValueKind.Missing) { r = raw indexed_has(h, owner, k.index); }
+        else { r = raw ordinary_has(h, owner, k.name); }
+    } else {
+        if (k.name.kind == ValueKind.Missing) { r = raw indexed_delete(h, views, owner, k.index); }
+        else { r = raw delete_own(h, views, owner, k.name); }
+        if (r.status == ValueStatus.Ok && !r.value.boolean && ref.strict) {
+            drop uncaught(d, GuestError.Type, ref.at, "cannot delete non-configurable property");
+        }
+    }
+    if (r.status != ValueStatus.Ok) { drop property_error(h, d, ref.at, r.status); }
+    pass r.value;
+};
+
 // An implicit call has its own receiver but consumes no method target.
 // The caller's remaining operands already describe the result position.
 #[derive(Copy)]

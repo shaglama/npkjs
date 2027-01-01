@@ -165,7 +165,7 @@ Each of these changes in a disposable copy failed the [fixture](../tests/unit/se
 * In [dispatch](../src/vm/run.npk) change the test that selects `child.outer` to `goal.kind == SourceKind.Direct || globals != NIL`. Indirect eval and the constructor see the caller's 7 in place of the global 40. The sum changes from 87 to 21 and `compilation` returns 53.
 * In [global_target](../src/vm/lookup.npk) pass `operands: NIL` when pinning a new global. The last call in `generated_scopes` relies on the operand stack to keep its callee alive through 64 new names. The fixture returns 70.
 
-Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Node.js v22.22.1 agreed on 19,824 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls and 720 with accessors. Host errors and unexpected values fail the comparison.
+Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Node.js v22.22.1 agreed on 23,632 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors and 256 more with presence and deletion. Host errors and unexpected values fail the comparison.
 
 ### Guest source
 
@@ -366,7 +366,7 @@ Run `scripts/test.sh`. The [accessor fixtures](../tests/unit/accessors.npk) inst
 
 At the handoff to call dispatch, detach the prototype and collect using only the VM operands. Check that the holder and key die while the receiver, callee and any argument survive. For a BigInt postfix update, refuse each allocation in turn and replay every smaller work allowance. After each failure check the roots, collect and retry on the same program. Run with normal and forced collection.
 
-Run `python3 -B tests/cli/session_matrix.py`. The probe and Node.js install identical functions on `Object.prototype`. Vary absent, returning and throwing getters and setters across ten expressions, two starting values, both strictness modes and direct or evaluated source. Compare the result or exception category, the order of reads, right-hand side effects and writes, both objects and the final base and key.
+Run `python3 -B tests/cli/session_matrix.py`. The probe and Node.js install identical functions on `Object.prototype`. Vary absent, returning and throwing getters and setters across fourteen expressions, two starting values, both strictness modes and direct or evaluated source. Compare the result or exception category, the order of reads, right-hand side effects and writes, both objects and the final base and key.
 
 For an exact depth check after building the session probe, run this command at each optimization level.
 
@@ -380,6 +380,26 @@ build/O0/sessionprobe --accessor \
 Expect five lines containing 0, 41, 42, 0 and 0 in order. Setting either counter to 256 and the other to zero must give only the first line and exit 6 with `call depth limit exceeded`.
 
 In disposable copies repeat the [wrong receiver checks](#receiver-and-assignment-checks) with `check_accessors` at both optimization levels. Substituting the prototype in the getter request must give exit 2. Changing only the setter request must give exit 3. Separately, make `publish_result` publish the return value for every call, including setters. The assignment test must give exit 3.
+
+### Property presence and deletion
+
+Run `scripts/test.sh`. The [member cases](../tests/cli/members.py) distinguish grouped references from comma expressions, inherited data from own properties, holes from `undefined` and strict from sloppy deletion. The [diagnostic tests](../tests/cli/diagnostics.py) check that a rethrow preserves the `in` or member span. The [native fixtures](../tests/unit/presence.npk) reject malformed instruction widths and an operation that would consume a saved target. They also exercise a throwing getter and a getter that deletes itself during a compound assignment.
+
+For an escaped mapped arguments object, refuse the copy at work limits 0 and 1 and then refuse the reservation at 2. The old cell must remain reachable. Retry with exactly 2 units. After collection only the arguments object survives. Delete its length, remove the last remaining index and insert a self-reference. Verify the heap after each change.
+
+Run `python3 -B tests/cli/session_matrix.py` with Node.js. Compare eight keys, three own states, two prototype states, both strictness modes and direct or evaluated deletion. Check 64 more sequences with mapped, strict, default-parameter and rest storage. The accessor cases also test `in`, deleting inherited and own properties and evaluating a comma expression before deletion.
+
+The indexed edit group in `python3 -B tests/cli/differential.py` runs the same 32 seeds against four layouts. Compare the result, property presence, indexed value, parameter and length after each of 32 actions per seed. Run with forced collection.
+
+For a local budget replay run the following source with `--gc-stress --stats -p` at both optimization levels.
+
+```js
+function f(x){let a=arguments,o=Object();o.n=42;o[7]=x;delete a[0];delete o[7n];return 0 in a||7 in o?0:o.n}f(1)
+```
+
+Both builds returned 42 with 254 work units and 6,840 peak bytes. Run with each `--work-limit` from 0 through 254. For `--heap-bytes` start at 0, advance by 37 below the peak and include 6,839 and 6,840. Check that smaller allowances exit 6 with no stdout and both exact limits succeed. Require zero live cells after the final collection.
+
+In disposable copies run `check_presence` at both optimization levels. Replace the prototype walk in `ordinary_has` with `get_own` and require exit 22. Separately, in `edit_elements` advance the source past a removed entry only when a replacement is present. Retaining the old mapping must give exit 13.
 
 ## Values and heap checkpoint
 

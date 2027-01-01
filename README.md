@@ -7,7 +7,7 @@
 
 **Status** · The [shell](roadmap/runtime.md) runs small JavaScript programs with `var`, `let` and `const` declarations, nested blocks, assignments, `typeof`, `++` and `--`. You can calculate with Numbers and BigInts, compare values, use bitwise operators, build strings and choose a result with `?:`, `&&`, `||` or `??`. It executes `if`, `while`, `do…while`, classic `for`, `switch`, labels, `break` and `continue`. You can [throw and catch values](tests/cli/exceptions.py), [run cleanup with `finally`](tests/cli/finalizers.py), [call functions](tests/cli/functions.py), write [arrows](tests/cli/arrows.py), pass callbacks, recurse and return closures. [Strict tail calls](roadmap/runtime.md#strict-tail-calls) reuse a stack frame. Non-strict `with` works on [rest arrays and arguments objects](tests/cli/with_scope.py). You can [evaluate JavaScript strings](roadmap/runtime.md#eval-calls) that read and update live variables, or [build a function](roadmap/runtime.md#function-constructor) from parameters and a body. The engine parses the whole script, verifies its bytecode and executes it without another JavaScript runtime.
 
-Use `Object()` to create an ordinary object. You can [read and write properties](tests/cli/members.py), inherit data from a prototype and call methods with their original receiver.
+Use `Object()` to create an ordinary object. You can [read, write and delete properties](tests/cli/members.py), check for inherited properties with `in` and call methods with their original receiver.
 
 The shell accepts a leading hashbang, comments, Unicode whitespace and escaped identifiers. For example, `\u0063onsole.l\u{6f}g(42)` prints `42`. The shell supplies a single-argument `console.log` intrinsic. Declaring a local `console` hides it.
 
@@ -191,9 +191,9 @@ The shell accepts primitive arguments to `Function`. Object conversion and using
 
 A missing argument supplies `undefined`. [Default parameters](tests/cli/parameters.py) run from left to right whenever an argument is missing or explicitly `undefined`. For example, `area(7)` above uses the width for both dimensions, while `area(7, 0)` gives zero. A default can use an earlier parameter. Reading a later one throws `ReferenceError`, even when the caller supplied its value.
 
-A final `...xs` gathers the remaining arguments into a fresh array. For example, `function tail(first, ...xs) { return xs.length } tail(1, 2, 3)` returns 2. The [median demo](examples/median.js) sorts each call's samples using a loop and indexed writes. Rest arrays support reading and updating indices and `length`. The shell prints them as `[Array]`. Array literals, prototype methods and spread at call sites are still pending.
+A final `...xs` gathers the remaining arguments into a fresh array. For example, `function tail(first, ...xs) { return xs.length } tail(1, 2, 3)` returns 2. The [median demo](examples/median.js) sorts each call's samples using a loop and indexed writes. Rest arrays support reading and updating indices and `length`. Deleting an entry leaves a hole. The array keeps its length and `index in xs` becomes false for that index. The shell prints them as `[Array]`. Array literals, prototype methods and spread at call sites are still pending.
 
-Ordinary functions can read the values supplied by the caller through the [`arguments` object](tests/cli/arguments.py). In `function f(x) { arguments[0] = 7; return x } f(1)` the result is 7. The same call returns 1 if the body starts with `"use strict"` or the parameter has a default. Indexed writes leave `arguments.length` alone. The shell displays the object as `[Arguments]`.
+Ordinary functions can read the values supplied by the caller through the [`arguments` object](tests/cli/arguments.py). In `function f(x) { arguments[0] = 7; return x } f(1)` the result is 7. The same call returns 1 if the body starts with `"use strict"` or the parameter has a default. Indexed writes leave `arguments.length` alone. Deleting a mapped index breaks its link to the parameter, even if you write to that index again. Both rest arrays and arguments objects currently support only array indices and `length` as keys. The shell displays the object as `[Arguments]`.
 
 A bare `return` and reaching the end of the body both return `undefined`. The shell displays a function as `[Function]`. A plain call to an ordinary function sets `this` to the global object in non-strict functions and to `undefined` in strict functions. At script level, `this` is the global object even in strict mode. The writable name `globalThis` initially refers to that object.
 
@@ -219,6 +219,21 @@ console.log((counter[operation])(2))
 ```
 
 `new Object()` and `Object(null)` also create fresh objects. Passing an existing object returns it unchanged. The shell displays ordinary objects as `[Object]`. The VM can run JavaScript getters and setters installed through native descriptors. Defining accessors from JavaScript, primitive boxing, properties on user-defined functions and object-to-primitive conversion are pending. Global variables and properties on `this` still use separate storage.
+
+The `in` operator checks the prototype chain. A property counts as present even when its value is `undefined`. The `delete` operator removes an own property, which can reveal an inherited value.
+
+```js
+const item = Object()
+Object.prototype.cost = 42
+item.cost = undefined
+console.log("cost" in item)  // true
+delete item.cost
+console.log(item.cost)       // 42
+delete Object.prototype.cost
+console.log("cost" in item)  // false
+```
+
+Deleting a non-configurable property returns `false` in sloppy code and throws a `TypeError` in strict code. Deleting a bare name in sloppy code is still pending.
 
 An [arrow](tests/cli/arrows.py) keeps `this` and `arguments` from its enclosing scope. Here the outer function returns before the addition runs.
 
@@ -340,7 +355,7 @@ The [allocation tests](tests/unit/allocation.npk) force collection before every 
 
 Run `python3 -B tests/unit/bigint_model.py` for an optional [comparison with Python integers](tests/unit/bigint_model.py). It checks both builds on 15,667 cases, including signed division, shifts, powers, bitwise operations, width truncation and output in bases 2 through 36.
 
-For an optional [session comparison](tests/cli/session_matrix.py) with a local Node.js that supports `vm.constants.DONT_CONTEXTIFY`, run `python3 -B tests/cli/session_matrix.py`. It checks 2,832 sequences of seven scripts on each build. These include 768 assignments and updates on data properties, 128 method calls and 720 cases that compare accessor results, exceptions and side effects. The probe collects between scripts and before guest reservations.
+For an optional [session comparison](tests/cli/session_matrix.py) with a local Node.js that supports `vm.constants.DONT_CONTEXTIFY`, run `python3 -B tests/cli/session_matrix.py`. It checks 3,376 sequences of seven scripts on each build. These include 768 assignments and updates on data properties, 128 method calls, 1,008 accessor cases and 256 more sequences for property presence and deletion. The probe collects between scripts and before guest reservations.
 
 The [trace model](tests/cli/trace_model.py) independently evaluates 1,200 generated programs in the CLI suite. It checks each result or throw, every branch decision and the order of handler entries and resumptions. To replay a seed, run `python3 -B tests/cli/trace_model.py build/O2/npkjs 411000`. See [trace verification](roadmap/verification.md#execution-traces) for the failure files.
 

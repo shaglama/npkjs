@@ -873,20 +873,39 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 continue;
             }
             drop list_push(@vm.operands, r.value);
-        } else if (op == Op.GetElement || op == Op.ElementTarget || op == Op.GetMethod) {
-            int64:slot = vm.operands.count - ins.operand;
+        } else if (op == Op.GetElement || op == Op.ElementTarget || op == Op.GetMethod
+            || op == Op.DeleteElement || op == Op.Has) {
+            int64:width = is (op == Op.Has) : 2i64 : ins.operand;
+            int64:slot = vm.operands.count - width;
+            if (op == Op.Has) {
+                // Both expressions ran in source order. Normalize key,
+                // object to the receiver, key layout used by members.
+                Value:key = vm.operands[slot];
+                vm.operands[slot] = vm.operands[slot + 1i64];
+                vm.operands[slot + 1i64] = key;
+            }
             if (builtins.object_prototype.kind == ValueKind.Undefined
                 && (raw object_header(h, vm.operands[slot])) != NIL) {
                 ValueStatus:s = raw ensure_realm(h, c, @vm, builtins);
                 if (s != ValueStatus.Ok) { drop failure(h, d, ins, s); continue; }
             }
             int64:body = (<-view.maps)[at].body;
-            ElementRef:ref = ElementRef{ slot: slot, width: ins.operand, at: ins.lo,
+            ElementRef:ref = ElementRef{ slot: slot, width: width, at: ins.lo,
                 strict: body < c.plan.scopes.count && c.plan.scopes[body].strict };
             // Keep each pending member reference on the same stack as
             // assignments, so trace depths agree with the verifier.
-            if (op != Op.GetElement) { drop list_push(@targets, Target.Element(ref)); }
-            if (op != Op.ElementTarget) {
+            if (op == Op.ElementTarget || op == Op.GetMethod) { drop list_push(@targets, Target.Element(ref)); }
+            if (op == Op.DeleteElement || op == Op.Has) {
+                Value:tested;
+                {
+                    RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                        operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                    tested = raw property_test(h, views, vm.operands[slot], ref, op, d);
+                }
+                if (d.code != OK) { continue; }
+                vm.operands[slot] = tested;
+                drop list_truncate(@vm.operands, slot + 1i64);
+            } else if (op != Op.ElementTarget) {
                 // Load before evaluating arguments, even when they will
                 // replace the property or reassign the original base.
                 access = raw read_member(h, c, @vm, ref, op, d);

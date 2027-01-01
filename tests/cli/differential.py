@@ -761,6 +761,24 @@ for _ in range(500):
     rest_calls.append("".join(parts))
 compare_effects("rest parameter", rest_calls)
 
+# Use the same edit sequence on arrays and three arguments layouts.
+# Check both sides of any surviving parameter alias after every action.
+indexed_edits = []
+for start in ("function f(...a){let x=1;", "function f(x){let a=arguments;",
+              "function f(x){'use strict';let a=arguments;", "function f(x=2){let a=arguments;"):
+    for seed in range(32):
+        rng = random.Random(seed)
+        parts = [start]
+        for _ in range(32):
+            key = rng.choice(("0", "1", "2", "4", "7n", "'length'", "4294967294", "-0"))
+            value = rng.randrange(10)
+            remove, write = f"delete a[{key}]", f"a[{key}]={value}"
+            op = rng.choice((remove, remove, write, write, f"a.length={value}", f"x={value}"))
+            parts.append(f"console.log({op});console.log({key} in a);console.log(a[{key}]);"
+                         "console.log(x);console.log(a.length);")
+        indexed_edits.append("".join(parts) + "}f(1,undefined,3)")
+compare_effects("indexed edit", indexed_edits)
+
 # A nested target may refer to the same array or replace the binding
 # while either reference is live. Check short circuits on both sides.
 nested_rng = random.Random(43)

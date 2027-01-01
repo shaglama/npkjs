@@ -70,6 +70,15 @@ def check_diagnostics(check, fail, work):
     uncaught("try{null[1]=2}catch(e){throw e}", "TypeError", "cannot set property of null or undefined",
              [(script, 8, 9, 1, 9)])
 
+    for operation, token, message in (
+        ("delete Object.prototype", ".", "cannot delete non-configurable property"),
+        ("delete null[0]", "[", "cannot delete property of null or undefined"),
+        ("'x' in null", "in", "right operand of in is not an object"),
+    ):
+        source = "'use strict';try{" + operation + "}catch(e){throw e}"
+        lo = source.index(token)
+        uncaught(source, "TypeError", message, [(script, lo, lo + len(token), 1, lo + 1)])
+
     for operation in ("Object.length++", "++Object['length']", "Object.length+=1", "Object.name&&='x'"):
         source = "'use strict';try{" + operation + "}catch(e){throw e}"
         lo = source.index("Object") + len("Object")
