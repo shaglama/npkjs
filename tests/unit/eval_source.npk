@@ -294,6 +294,14 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     status = raw sweep(shard, "let p={get x(){return this.n},set x(v){this.n=eval('v')}},"
         + "o={__proto__:p,n:40};o.x+=2;o.x");
     if (status != 0i32) { pass status; }
+    // A suspended spread pins the unfinished target and the key list.
+    // Only the snapshot retains the removed key when eval collects.
+    status = raw sweep(shard, "let k='y'+'z',a={get x(){delete this[k];k=null;return eval('40')},[k]:1,z:2};"
+        + "let b={...a};b.x+b.z");
+    if (status != 0i32) { pass status; }
+    // A String copy allocates both the index key and its single code unit.
+    status = raw sweep(shard, "let a={...eval(\"'42'\")};+(a[0]+a[1])");
+    if (status != 0i32) { pass status; }
     // Recompile during the second length conversion, then allocate
     // the truncated vector while the original object is still live.
     status = raw sweep(shard, "function f(...a){let k=Object(),n=0;k.valueOf=()=>++n===1?1:eval('1');"

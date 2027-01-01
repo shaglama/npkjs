@@ -57,6 +57,8 @@ def check_diagnostics(check, fail, work):
     uncaught(named + "o.toString()", "Uncaught", "92",
              [("toString", 64, 69, 1, 65), (script, call, call + 1, 1, call + 1)], output=b"91\n")
     uncaught(source, "ReferenceError", ref, frames)
+    uncaught("let a={get x(){throw 42}};({...a})", "Uncaught", "42",
+             [("x", 15, 20, 1, 16), (script, 28, 31, 1, 29)])
     uncaught("({m(){missing}}).m()", "ReferenceError", ref,
              [("m", 6, 13, 1, 7), (script, 18, 19, 1, 19)])
     uncaught(r"({get \u0078(){throw 42}}).x", "Uncaught", "42",

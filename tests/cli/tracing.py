@@ -58,6 +58,15 @@ def check_traces(check, binary, work):
         "Const", "LiteralKey", "Closure", "DefineSetter",
         "Const", "LiteralKey", "Closure", "DefineMethod", "EndObject", "Complete", "End"]
 
+    # A getter returns to the paid spread instruction. Its continuation
+    # must not count or trace a second spread before the next definition.
+    source = "({...{get x(){return 42}}}).x"
+    code, out, error, steps, _, _ = observe(binary, work, source, flags=["--gc-stress"])
+    assert (code, out, error) == (0, b"42\n", None)
+    assert [s["op"] for s in steps] == [
+        "NewObject", "NewObject", "Const", "LiteralKey", "Closure", "DefineGetter", "EndObject",
+        "SpreadObject", "Body", "Const", "Return", "EndObject", "Const", "GetElement", "End"]
+
     # A limit is a bound on retained instructions only. In particular,
     # a later transfer must never annotate an earlier retained step.
     source = "outer:{try{try{7;break outer}finally{3}}finally{1}}"

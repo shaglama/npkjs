@@ -36,7 +36,7 @@ pub func:initial_elements = Elements(fixed Value[]:values, IndexedKind:kind) nev
     for (int64:j in 0i64...values.len) {
         drop list_push(@items, Element{ index: j, value: values[j] });
     }
-    pass Elements{ kind: kind, length: values.len, items: move(items) };
+    pass Elements{ kind: kind, enumerable_length: false, length: values.len, items: move(items) };
 };
 
 pub func:rest_array = ValueResult(Heap->:h, RootViews:views, fixed Value[]:values) never fails {
@@ -196,8 +196,15 @@ func:edit_elements = ValueStatus(Heap->:h, RootViews:views, Value:owner, Indexed
     }
     int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
     List<Element>:items = raw list_init::<Element>(count);
+    bool:enumerable = false;
     pick (h.cells[i].fields) {
         (Fields.Indexed(a)) {
+            enumerable = a.enumerable_length;
+            if (kind != IndexedKind.Array && at == 0i64) {
+                if (item != NIL && (item ??! Unreachable).index == LENGTH_KEY) {
+                    if (removed == 0i64) { enumerable = true; }
+                } else if (removed > 0i64 && a.items[0i64].index == LENGTH_KEY) { enumerable = false; }
+            }
             int64:source = 0i64;
             for (int64:j in 0i64...count) {
                 if (j == at) {
@@ -210,7 +217,7 @@ func:edit_elements = ValueStatus(Heap->:h, RootViews:views, Value:owner, Indexed
         },
         (*) { !!! Unreachable; }
     }
-    h.cells[i].fields = Fields.Indexed(Elements{ kind: kind, length: length, items: move(items) });
+    h.cells[i].fields = Fields.Indexed(Elements{ kind: kind, enumerable_length: enumerable, length: length, items: move(items) });
     if (!(raw try_table_bytes(h, owner.handle, bytes))) { !!! Unreachable; }
     pass ValueStatus.Ok;
 };

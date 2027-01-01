@@ -11,7 +11,7 @@ use "../heap/utf16.npk".*;
 #[derive(Copy)]
 pub enum:Op = {
     Const; Undefined; This; Pop; End;
-    NewObject; LiteralKey; DefineData; DefineMethod; DefineGetter; DefineSetter; SetPrototype; EndObject;
+    NewObject; LiteralKey; DefineData; DefineMethod; DefineGetter; DefineSetter; SetPrototype; SpreadObject; EndObject;
     Body; Argument; IfDefined; StartBody; Closure; Call; Construct; Return; NextIteration;
     Try; Catch; Throw; Finally; Resume;
     Jump; JumpFalse; OptionalBase; OptionalMethod; And; Or; Coalesce; AndAssign; OrAssign; CoalesceAssign;
@@ -44,6 +44,7 @@ pub func:opcode_name = string(Op:op) never fails {
         (Op.DefineGetter) { pass "DefineGetter"; },
         (Op.DefineSetter) { pass "DefineSetter"; },
         (Op.SetPrototype) { pass "SetPrototype"; },
+        (Op.SpreadObject) { pass "SpreadObject"; },
         (Op.EndObject) { pass "EndObject"; },
         (Op.Body) { pass "Body"; },
         (Op.Argument) { pass "Argument"; },
@@ -963,7 +964,7 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
             if (!key || height != base + 1i64) { pass 0i64; }
             height -= 2i64;
             target = (<-maps)[target].target;
-        } else if (op == Op.SetPrototype) {
+        } else if (op == Op.SetPrototype || op == Op.SpreadObject) {
             if (!literal || height != base + 1i64) { pass 0i64; }
             height -= 1i64;
         } else if (op == Op.EndObject) {

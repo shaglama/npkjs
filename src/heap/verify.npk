@@ -163,6 +163,7 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
                 || h.cells[i].aux_bytes != a.items.cap * #size_of<Element>()) { pass false; }
             if (a.kind == IndexedKind.None) { pass false; }
             bool:args = a.kind != IndexedKind.Array;
+            if (a.enumerable_length && (!args || a.items.count == 0i64 || a.items[0i64].index != -1i64)) { pass false; }
             // Arguments indices and their length property are deletable.
             // The original count still bounds the surviving parameter map.
             int64:previous = is (args) : -2i64 : -1i64;

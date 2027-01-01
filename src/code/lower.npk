@@ -82,7 +82,7 @@ func:logical_code = Op?(Kind:k) never fails {
 };
 
 #[derive(Copy)]
-enum:Role = { Value; Assign; Modify; Query; Delete; Method; Pair; Branch; LiteralKey; Shorthand; Prototype; };
+enum:Role = { Value; Assign; Modify; Query; Delete; Method; Pair; Branch; LiteralKey; Shorthand; Prototype; ObjectSpread; };
 
 struct:Emission = {
     RootViews:live;
@@ -137,7 +137,8 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
             int64:item = n.right;
             while (item >= 0i64) decreases item {
                 Node:entry = p.nodes[item];
-                if (entry.kind == Expr.Item && p.nodes[entry.right].kind == Expr.Reference) {
+                if (entry.kind == Expr.Spread) { e.roles[item] = Role.ObjectSpread; }
+                else if (entry.kind == Expr.Item && p.nodes[entry.right].kind == Expr.Reference) {
                     e.roles[entry.right] = Role.Shorthand;
                 }
                 item = entry.left;
@@ -376,6 +377,7 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission-
         bool:output = true;
         if (n.kind == Expr.ObjectStart) { op = Op.NewObject; }
         else if (n.kind == Expr.Object) { op = Op.EndObject; }
+        else if (role == Role.ObjectSpread) { op = Op.SpreadObject; }
         else if (n.kind == Expr.Pair) {
             op = is (role == Role.Prototype) : Op.SetPrototype : Op.DefineData;
         } else if (n.kind == Expr.Method) { op = Op.DefineMethod; }
