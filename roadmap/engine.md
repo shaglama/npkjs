@@ -477,6 +477,16 @@ The VM stack holds target, properties object, saved keys and a sequence of propo
 
 After the final read, release the source and key vector and apply the proposals in order using [single-property definition](#defining-a-property). Both array length conversions can call out while later proposals remain rooted. Rejection or an exception ends application without rolling back earlier changes. [Verification](verification.md#defining-multiple-properties) covers both failure points.
 
+### Reflect property access
+
+The [Reflect call](../src/vm/reflect_access.npk) uses four traced operands for target, key, assigned value and receiver. Validate the target before starting [ToPropertyKey](../src/vm/primitive.npk). Preserve a supplied `undefined` by testing the argument count. After conversion, consult the current prototype chain. The [forwarded call](../src/vm/forward.npk) records only the method and phase in addition to the usual stack positions and call state.
+
+[Reflect.get](https://262.ecma-international.org/17.0/#sec-reflect.get) uses [member lookup](../src/vm/elements.npk) with a separate receiver for accessor calls. This includes sparse indexed descriptors. [Reflect.has](https://262.ecma-international.org/17.0/#sec-reflect.has) and [Reflect.deleteProperty](https://262.ecma-international.org/17.0/#sec-reflect.deleteproperty) use the same presence and deletion operations as `in` and non-strict `delete`. Check for unavailable intrinsic descriptors before reporting successful deletion. Successful deletion of a lazy method retires its initial position.
+
+[Reflect.set](https://262.ecma-international.org/17.0/#sec-reflect.set) shares [descriptor selection and receiver writes](../src/object/property_write.npk) with ordinary assignment. A setter takes precedence over any receiver descriptor. Forward it as a one-argument implicit call so a bound or native setter can finish its own conversions. Resume the outer job with `true` only on normal return. A selected data write checks the receiver's own descriptor without invoking a receiver setter.
+
+Only a write to a writable array length on the receiver can start the two numeric conversions. After conversion, apply the value to the array's current length descriptor without searching the original target again. This preserves changes made by both conversion hooks. [Verification](verification.md#reflect-property-access) exercises receiver replacement, deletion refusal and reentry.
+
 ### Eval identity and references
 
 The [declaration pass](../src/syntax/declarations.npk) records whether each decoded name is `eval`. The [lowerer](../src/code/lower.npk) records the same bit on an implicit global. Grouping preserves the reference. A call through that identifier uses `LoadMethod` and `CallMethod`, including for an escaped spelling or a local parameter. The [verifier](../src/code/chunk.npk) allows this pair for a name crossing a `with` scope, a binding named `eval` or a free name in eval that might select an outer object environment. It rejects a second global eval binding, a synthetic receiver marked as eval, and a plain call that would consume the pair.

@@ -56,6 +56,15 @@ pub func:ordinary_set = WriteStep(Heap->:h, RootViews:views, Value:owner, Value:
 // A writable inherited property creates data on the original receiver.
 pub func:set_result = WriteStep(Heap->:h, RootViews:views, Value:owner, Value:key, Value:v,
     Value:receiver, OwnResult:r) never fails {
+    WriteStep?:step = raw select_write(h, views, v, receiver, r);
+    if (step != NIL) { pass step ??! Unreachable; }
+    pass raw write_receiver(h, views, owner, key, v, receiver);
+};
+
+// A missing step means that the receiver's own data property must be
+// checked next. An accessor on the lookup path takes precedence even
+// when the receiver is primitive or has a conflicting own descriptor.
+pub func:select_write = WriteStep?(Heap->:h, RootViews:views, Value:v, Value:receiver, OwnResult:r) never fails {
     if (r.status != ValueStatus.Ok) { pass WriteStep.Done(ValueResult{ status: r.status, value: EMPTY_COMPLETION }); }
     if (r.property != NIL) {
         pick ((r.property ??! Unreachable).body) {
@@ -64,6 +73,10 @@ pub func:set_result = WriteStep(Heap->:h, RootViews:views, Value:owner, Value:ke
         }
     }
     if (receiver.kind != ValueKind.Object) { pass raw refused(); }
+    pass NIL;
+};
+
+pub func:write_receiver = WriteStep(Heap->:h, RootViews:views, Value:owner, Value:key, Value:v, Value:receiver) never fails {
     if ((raw indexed_kind(h, receiver)) != IndexedKind.None) {
         pass WriteStep.Done(raw write_indexed_data(h, views, receiver, owner, key, v));
     }

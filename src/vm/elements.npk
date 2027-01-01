@@ -232,6 +232,21 @@ func:resolve_member = MemberKey(Heap->:h, RootViews:views, Intrinsics->:b, Value
     pass raw resolve_key(h, views, r.value, ref, d);
 };
 
+// Mutations cannot report success for an intrinsic whose initial
+// descriptor is unavailable. A real own property still takes priority.
+pub func:check_intrinsic_descriptor = ValueStatus(Heap->:h, Intrinsics->:b, Value:target, Value:key,
+    Diagnostic->:d, int64:at) never fails {
+    if (raw pending_descriptor(h, b, target, key)) {
+        ValueResult:own = raw query_own(h, target, key, false);
+        if (own.status != ValueStatus.Ok) { pass own.status; }
+        if (!own.value.boolean) {
+            drop diagnose(d, UNSUPPORTED, at, "unsupported intrinsic descriptor");
+            pass ValueStatus.Invalid;
+        }
+    }
+    pass ValueStatus.Ok;
+};
+
 // Neither operation reads the property's value. Presence walks the
 // prototype chain, while deletion only touches the receiver's own key.
 pub func:property_test = Value(Heap->:h, RootViews:views, Intrinsics->:b, Value:owner, ElementRef:ref, Op:op,
@@ -291,7 +306,8 @@ pub func:property_test = Value(Heap->:h, RootViews:views, Intrinsics->:b, Value:
 #[derive(Copy)]
 pub enum:Access = { None; Getter; Setter; Conversion; };
 
-func:read_element = ReadStep(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, ElementRef:ref, Diagnostic->:d) never fails {
+pub func:read_element = ReadStep(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, ElementRef:ref,
+    Value:receiver, Diagnostic->:d) never fails {
     Value:owner = vm.operands[ref.slot];
     if (raw nullish_base(owner)) {
         drop uncaught(d, GuestError.Type, ref.at, "cannot read property of null or undefined");
@@ -315,7 +331,7 @@ func:read_element = ReadStep(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, 
             if (p != NIL) {
                 RootViews:live = RootViews{ constants: c.constants[0i64...c.constants.count],
                     operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-                pass raw read_property(h, live, p ??! Unreachable, owner);
+                pass raw read_property(h, live, p ??! Unreachable, receiver);
             }
         }
         Value:v = raw indexed_get(h, k.holder, k.index);
@@ -331,13 +347,13 @@ func:read_element = ReadStep(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, 
         drop diagnose(d, UNSUPPORTED, ref.at, why);
         pass ReadStep.Done(INVALID_VALUE);
     }
-    pass raw read_result(h, views, raw read_lookup(h, views, found), owner);
+    pass raw read_result(h, views, raw read_lookup(h, views, found), receiver);
 };
 
 // Transfer pending roots to the operand stack before reentry. A guest
 // can compile another script, whose pins must outlive the accessor.
 pub func:read_member = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, ElementRef:ref, Op:op, Diagnostic->:d) never fails {
-    ReadStep:step = raw read_element(h, c, vm, b, ref, d);
+    ReadStep:step = raw read_element(h, c, vm, b, ref, vm.operands[ref.slot], d);
     if (d.code != OK) { pass Access.None; }
     // Read retains both operands for a later store. GetMethod keeps
     // the original receiver even if the getter replaces the property.

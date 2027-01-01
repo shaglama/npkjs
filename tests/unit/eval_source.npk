@@ -487,6 +487,20 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     status = raw sweep(shard, "this.x={value:{n:40}};let o=Object.defineProperties({},this);"
         + "delete this.x;Reflect.getPrototypeOf(o)===Object.prototype?o.x.n+eval('2'):0");
     if (status != 0i32) { pass status; }
+    // Reflect retains a distinct receiver and value through key coercion,
+    // accessor calls, and the second conversion of an array length.
+    status = raw sweep(shard, "let k=Symbol(),p={get [k](){return eval('this.n+2')}};"
+        + "Reflect.get(p,{[Symbol.toPrimitive](){return k}},{n:40})");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let o={},p={set x(v){delete p.x;this.n=eval('v.n')}};"
+        + "Reflect.set(p,'x',{n:42},o)&&!Reflect.has(p,'x')?o.n:0");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let a=[40,0],n=0,v={valueOf(){return ++n===1?1:eval('1')}};"
+        + "Reflect.set({},'length',v,a)&&a.length===1?a[0]+n:0");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let o={x:42},k={toString(){return eval(\"'x'\")}},n=o.x;"
+        + "Reflect.deleteProperty(o,k)&&!Reflect.has(o,'x')?n:0");
+    if (status != 0i32) { pass status; }
     // Bound edges survive metadata allocation, ordinary property edits,
     // nested calls, construction and the instance check on the result.
     status = raw sweep(shard, "function f(x,y){return this.n+x.n+y}let g=f.bind({n:38},{n:2}).bind(0);"

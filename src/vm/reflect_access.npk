@@ -1,0 +1,188 @@
+mod:reflect_access;
+
+use "../contracts.npk".*;
+use "../code/chunk.npk".*;
+use "../code/program.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/indexed.npk".*;
+use "../heap/slots.npk".*;
+use "../object/descriptor.npk".*;
+use "../object/ordinary.npk".*;
+use "../object/property.npk".*;
+use "../object/property_read.npk".*;
+use "../object/property_write.npk".*;
+use "../value/coerce.npk".*;
+use "../value/value.npk".*;
+use "./elements.npk".*;
+use "./primitive.npk".*;
+use "./realm.npk".*;
+use "./roots.npk".*;
+
+#[derive(Copy)]
+enum:Phase = { Start; Key; Getter; Setter; Length; };
+#[derive(Copy)]
+pub struct:ReflectCall = {
+    hidden Builtin:method;
+    hidden Phase:phase;
+};
+
+pub func:is_reflect_access = bool(Builtin:fn) never fails {
+    pass fn == Builtin.ReflectGet || fn == Builtin.ReflectSet
+        || fn == Builtin.ReflectHas || fn == Builtin.ReflectDeleteProperty;
+};
+
+pub func:start_reflect = ReflectCall(Builtin:fn) never fails {
+    pass ReflectCall{ method: fn, phase: Phase.Start };
+};
+
+// Lookup uses target. Only after finding writable data or a miss do
+// we consult the receiver's own descriptor. NIL requests the two
+// observable conversions of an array length on that receiver.
+func:reflect_write = WriteStep?(Heap->:h, RootViews:views, Intrinsics->:b, Value:target, Value:key,
+    Value:v, Value:receiver, Diagnostic->:d, int64:at) never fails {
+    PendingMember:pending = PendingMember.None;
+    PropertyLookup:found = raw realm_lookup(h, views, b, target, key, false, @pending);
+    if (pending == PendingMember.Restricted) {
+        drop diagnose(d, UNSUPPORTED, at, "unsupported property access");
+        pass WriteStep.Done(INVALID_VALUE);
+    }
+    OwnResult:entry;
+    pick (found) {
+        (PropertyLookup.Prototype(_)) { entry = raw writable_target(); },
+        (PropertyLookup.Name(_)) { pass WriteStep.Done(raw value_ok(raw boolean_value(false))); },
+        (PropertyLookup.Unit(_)) { pass WriteStep.Done(raw value_ok(raw boolean_value(false))); },
+        (PropertyLookup.Table(r)) { entry = r; }
+    }
+    WriteStep?:step = raw select_write(h, views, v, receiver, entry);
+    if (step != NIL) { pass step; }
+    if (!(raw valid_prototype(h, receiver))) {
+        drop diagnose(d, UNSUPPORTED, at, "unsupported property access");
+        pass WriteStep.Done(INVALID_VALUE);
+    }
+    ValueStatus:s = raw ensure_own_method(h, views, b, receiver, key);
+    if (s != ValueStatus.Ok) { pass WriteStep.Done(ValueResult{ status: s, value: EMPTY_COMPLETION }); }
+    s = raw check_intrinsic_descriptor(h, b, receiver, key, d, at);
+    if (s != ValueStatus.Ok) { pass WriteStep.Done(ValueResult{ status: s, value: EMPTY_COMPLETION }); }
+    if (v.kind == ValueKind.Object && (raw indexed_kind(h, receiver)) == IndexedKind.Array
+        && raw length_name(h, key) && (raw indexed_state(h, receiver)).writable) { pass NIL; }
+    pass raw write_receiver(h, views, b.object_prototype, key, v, receiver);
+};
+
+func:write_result = NIL(Heap->:h, ValueResult:r, Value->:out, Diagnostic->:d, int64:at) never fails {
+    if (r.status == ValueStatus.Ok) { <-out = r.value; pass NIL; }
+    if (r.status == ValueStatus.RangeError) { pass raw uncaught(d, GuestError.Range, at, "invalid array length"); }
+    if (r.status == ValueStatus.TypeError) {
+        pass raw uncaught(d, GuestError.Type, at, "cannot convert array length to Number");
+    }
+    pass raw property_error(h, d, at, r.status);
+};
+
+// Keep [target, key, value, receiver] rooted through key conversion,
+// nested calls and ArraySetLength. A supplied undefined receiver is
+// distinct from a missing argument.
+pub func:advance_reflect = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
+    ReflectCall->:job, List<Coercion>->:conversions, int64:depth, int64:site, int64:dest, int64:count,
+    int64:targets, Value->:out, Diagnostic->:d) never fails {
+    int64:at = c.instructions[site].lo;
+    if (job.phase == Phase.Getter) { <-out = vm.operands[dest + 4i64]; pass Access.None; }
+    if (job.phase == Phase.Setter) { <-out = raw boolean_value(true); pass Access.None; }
+    if (job.phase == Phase.Start) {
+        int64:slot = vm.operands.count - count - 1i64;
+        if (count < 1i64 || vm.operands[slot + 1i64].kind != ValueKind.Object) {
+            drop uncaught(d, GuestError.Type, at, "Reflect target must be an object");
+            pass Access.None;
+        }
+        if (dest + 4i64 + targets > MAX_STACK_SLOTS) {
+            drop diagnose(d, LIMIT_ERROR, at, "stack limit exceeded");
+            pass Access.None;
+        }
+        Value:target = vm.operands[slot + 1i64];
+        Value:key = is (count > 1i64) : vm.operands[slot + 2i64] : UNDEFINED;
+        bool:set = job.method == Builtin.ReflectSet;
+        Value:v = is (set && count > 2i64) : vm.operands[slot + 3i64] : UNDEFINED;
+        int64:index = is (set) : 4i64 : 3i64;
+        Value:receiver = is (count >= index) : vm.operands[slot + index] : target;
+        drop list_truncate(@vm.operands, dest);
+        drop list_push(@vm.operands, target);
+        drop list_push(@vm.operands, key);
+        drop list_push(@vm.operands, v);
+        drop list_push(@vm.operands, receiver);
+        job.phase = Phase.Key;
+        if (key.kind == ValueKind.Object) {
+            drop begin_operand(h, c, vm, conversions, b, depth, dest + 1i64, site, Hint.String, OperandAction.Replace, d);
+            pass Access.Conversion;
+        }
+    } else {
+        Value:length = MISSING;
+        Access:a = raw resume_operand(h, c, vm, conversions, b, d, @length);
+        if (d.code != OK || a != Access.None) { pass a; }
+        if (job.phase == Phase.Length) {
+            // The setter decision is final. Only the current array
+            // descriptor matters after the two conversions.
+            Descriptor:desc = EMPTY_DESCRIPTOR;
+            desc.value = length;
+            RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+            ValueResult:r = raw indexed_define(h, views, vm.operands[dest + 3i64], LENGTH_KEY, desc);
+            drop write_result(h, r, out, d, at);
+            pass Access.None;
+        }
+    }
+    Value:target = vm.operands[dest];
+    Value:key = vm.operands[dest + 1i64];
+    Value:receiver = vm.operands[dest + 3i64];
+    if (key.kind != ValueKind.String && key.kind != ValueKind.Symbol) {
+        ValueResult:r;
+        {
+            RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+            r = raw convert_primitive(h, views, Conversion.PropertyKey, key);
+        }
+        if (r.status != ValueStatus.Ok) { drop property_error(h, d, at, r.status); pass Access.None; }
+        key = r.value;
+        vm.operands[dest + 1i64] = key;
+    }
+    ElementRef:ref = ElementRef{ slot: dest, width: 2i64, at: at, strict: false };
+    if (job.method == Builtin.ReflectGet) {
+        ReadStep:step = raw read_element(h, c, vm, b, ref, receiver, d);
+        if (d.code != OK) { pass Access.None; }
+        job.phase = Phase.Getter;
+        pass raw push_read(h, vm, step, at, d);
+    }
+    if (job.method != Builtin.ReflectSet) {
+        Op:op = is (job.method == Builtin.ReflectHas) : Op.Has : Op.DeleteElement;
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        if (op == Op.DeleteElement) {
+            ValueStatus:s = raw check_intrinsic_descriptor(h, b, target, key, d, at);
+            if (d.code != OK) { pass Access.None; }
+            if (s != ValueStatus.Ok) { drop property_error(h, d, at, s); pass Access.None; }
+        }
+        <-out = raw property_test(h, views, b, target, ref, op, d);
+        pass Access.None;
+    }
+    if (!(raw valid_prototype(h, target))) {
+        drop diagnose(d, UNSUPPORTED, at, "unsupported property access");
+        pass Access.None;
+    }
+    WriteStep?:step;
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        step = raw reflect_write(h, views, b, target, key, vm.operands[dest + 2i64], receiver, d, at);
+    }
+    if (d.code != OK) { pass Access.None; }
+    if (step == NIL) {
+        job.phase = Phase.Length;
+        drop begin_operand(h, c, vm, conversions, b, depth, dest + 2i64, site, Hint.Number, OperandAction.Uint32, d);
+        pass Access.Conversion;
+    }
+    WriteStep:write = step ??! Unreachable;
+    pick (write) {
+        (WriteStep.Done(r)) { drop write_result(h, r, out, d, at); pass Access.None; },
+        (WriteStep.Call(_)) {
+            job.phase = Phase.Setter;
+            pass raw push_write(h, vm, write, false, at, d);
+        }
+    }
+};

@@ -87,14 +87,8 @@ func:apply_definition = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b,
     }
     ValueStatus:s = raw ensure_own_method(h, views, b, target, key);
     if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
-    if (raw pending_descriptor(h, b, target, key)) {
-        ValueResult:own = raw query_own(h, target, key, false);
-        if (own.status != ValueStatus.Ok) { pass own; }
-        if (!own.value.boolean) {
-            drop diagnose(d, UNSUPPORTED, at, "unsupported intrinsic descriptor");
-            pass INVALID_VALUE;
-        }
-    }
+    s = raw check_intrinsic_descriptor(h, b, target, key, d, at);
+    if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
     if ((raw indexed_kind(h, target)) != IndexedKind.None) {
         pass raw indexed_define_own(h, views, target, b.object_prototype, key, desc);
     }

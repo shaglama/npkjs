@@ -103,6 +103,7 @@ func:check_function = bool(Heap->:h, Value:fn, Builtin:target, string:name, Valu
     if (target == Builtin.FunctionCall || target == Builtin.FunctionBind) { count = 2i64; }
     if (target == Builtin.FunctionApply || target == Builtin.ObjectIs || target == Builtin.ObjectHasOwn
         || target == Builtin.ObjectGetOwnPropertyDescriptor || target == Builtin.ReflectGetOwnPropertyDescriptor
+        || target == Builtin.ReflectGet || target == Builtin.ReflectHas || target == Builtin.ReflectDeleteProperty
         || target == Builtin.ObjectCreate || target == Builtin.ObjectDefineProperties
         || target == Builtin.ObjectSetPrototypeOf
         || target == Builtin.ReflectSetPrototypeOf) {
@@ -114,7 +115,7 @@ func:check_function = bool(Heap->:h, Value:fn, Builtin:target, string:name, Valu
         || target == Builtin.ObjectGetPrototypeOf || target == Builtin.ReflectGetPrototypeOf) {
         count = 2i64;
     }
-    if (target == Builtin.ObjectDefineProperty || target == Builtin.ReflectDefineProperty) {
+    if (target == Builtin.ObjectDefineProperty || target == Builtin.ReflectDefineProperty || target == Builtin.ReflectSet) {
         count = 2i64;
         length = 3.0f64;
     }
@@ -867,8 +868,9 @@ func:bulk_descriptors = int32(bool:stress) never fails {
     if (d.code != OK || !(raw bag_order(@s.program.heap, v, ctor[0i64...15i64]))) { pass 85i32; }
     v = raw execute_script(@s, "reflect", "Reflect.extra=0;Reflect.setPrototypeOf;"
         + "delete Reflect.getPrototypeOf;Reflect.getPrototypeOf=2;let r=all(Reflect);r", @d);
-    fixed string[6]:names = ["defineProperty","getOwnPropertyDescriptor","setPrototypeOf","extra","getPrototypeOf","@"];
-    if (d.code != OK || !(raw bag_order(@s.program.heap, v, names[0i64...6i64]))
+    fixed string[10]:names = ["defineProperty","deleteProperty","get","getOwnPropertyDescriptor",
+        "has","set","setPrototypeOf","extra","getPrototypeOf","@"];
+    if (d.code != OK || !(raw bag_order(@s.program.heap, v, names[0i64...10i64]))
         || !(raw collect_heap(@s.program.heap, NO_ROOTS)) || !(raw verify_heap(@s.program.heap))) { pass 86i32; }
     v = raw execute_script(@s, "retain", "fn.prototype.value.constructor===F&&data[k].value===3"
         + "&&c.is.value===2&&r.extra.value===0?c.hasOwn.value:0", @d);
@@ -914,10 +916,36 @@ func:definition_collection = int32(bool:stress) never fails {
     pass 0i32;
 };
 
+func:reflect_access = int32(bool:stress) never fails {
+    Session:s = (raw new_session(262144i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute_script_with_compilation(@s, "reflect", "let g=Reflect.get,w=Reflect.set,"
+        + "has=Reflect.has,del=Reflect.deleteProperty,k=Symbol(),p={get [k](){return this.n+2},"
+        + "set [k](v){this.n=eval('v.n')}},o={};w(p,k,{n:40},o);o.n", @d);
+    Intrinsics:b = s.program.builtins;
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 40.0f64
+        || !(raw method_at(@s.program.heap, b, b.reflect, 1i64, "get", Builtin.ReflectGet))
+        || !(raw method_at(@s.program.heap, b, b.reflect, 2i64, "set", Builtin.ReflectSet))
+        || !(raw method_at(@s.program.heap, b, b.reflect, 3i64, "has", Builtin.ReflectHas))
+        || !(raw method_at(@s.program.heap, b, b.reflect, 4i64, "deleteProperty", Builtin.ReflectDeleteProperty))) {
+        pass 92i32;
+    }
+    v = raw execute_script(@s, "detach", "del(Reflect,'get')&&del(Reflect,'set')&&del(Reflect,'has')"
+        + "&&del(Reflect,'deleteProperty')&&!has(Reflect,'get')", @d);
+    if (d.code != OK || v.kind != ValueKind.Boolean || !v.boolean
+        || !(raw collect_heap(@s.program.heap, NO_ROOTS)) || !(raw verify_heap(@s.program.heap))) { pass 93i32; }
+    v = raw execute_script(@s, "reuse", "let n=g(p,k,o);has(p,k)&&del(p,k)&&!has(p,k)&&w(o,k,n)?g(o,k):0", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64 || !(raw finish(@s))) { pass 94i32; }
+    pass 0i32;
+};
+
 pub func:check_realms = int32() never fails {
     for (int64:i in 0i64...2i64) {
         bool:stress = i == 1i64;
-        int32:r = raw definition_collection(stress);
+        int32:r = raw reflect_access(stress);
+        if (r != 0i32) { pass r; }
+        r = raw definition_collection(stress);
         if (r != 0i32) { pass r; }
         r = raw definition_methods(stress);
         if (r != 0i32) { pass r; }
