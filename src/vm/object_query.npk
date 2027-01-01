@@ -19,6 +19,7 @@ use "./roots.npk".*;
 use "./instance.npk".*;
 use "./primitive.npk".*;
 use "./realm.npk".*;
+use "./own_keys.npk".*;
 
 func:descriptor_query = bool(Builtin:fn) never fails {
     pass fn == Builtin.ObjectGetOwnPropertyDescriptor || fn == Builtin.ReflectGetOwnPropertyDescriptor;
@@ -27,7 +28,8 @@ func:descriptor_query = bool(Builtin:fn) never fails {
 pub func:is_query = bool(Builtin:fn) never fails {
     pass fn == Builtin.ObjectIs || fn == Builtin.ObjectHasOwn || fn == Builtin.HasOwnProperty
         || fn == Builtin.PropertyIsEnumerable || fn == Builtin.IsPrototypeOf
-        || raw descriptor_query(fn) || fn == Builtin.ObjectSetPrototypeOf || fn == Builtin.ReflectSetPrototypeOf
+        || raw descriptor_query(fn) || fn == Builtin.ObjectGetOwnPropertyDescriptors
+        || fn == Builtin.ObjectSetPrototypeOf || fn == Builtin.ReflectSetPrototypeOf
         || fn == Builtin.ObjectGetPrototypeOf || fn == Builtin.ReflectGetPrototypeOf || fn == Builtin.ObjectCreate;
 };
 
@@ -67,7 +69,8 @@ pub func:start_query = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics
         drop uncaught(d, GuestError.Type, at, "cannot set prototype");
         pass TYPE_ERROR;
     }
-    if (fn == Builtin.ObjectGetPrototypeOf || fn == Builtin.ReflectGetPrototypeOf || fn == Builtin.ObjectCreate) {
+    if (fn == Builtin.ObjectGetPrototypeOf || fn == Builtin.ReflectGetPrototypeOf
+        || fn == Builtin.ObjectCreate || fn == Builtin.ObjectGetOwnPropertyDescriptors) {
         RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
             operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
         if (fn == Builtin.ObjectCreate) {
@@ -91,6 +94,9 @@ pub func:start_query = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics
         }
         ValueResult:r = raw object_value(h, views, x, b);
         if (r.status != ValueStatus.Ok) { pass r; }
+        if (fn == Builtin.ObjectGetOwnPropertyDescriptors) {
+            pass raw all_descriptors(h, views, b, r.value, d, at);
+        }
         if (!(raw valid_prototype(h, r.value))) {
             drop diagnose(d, UNSUPPORTED, at, "unsupported prototype");
             pass INVALID_VALUE;
@@ -163,6 +169,58 @@ func:from_property_descriptor = ValueResult(Heap->:h, RootViews:views, Value:pro
     pass r;
 };
 
+func:own_descriptor = Definition(Heap->:h, RootViews:views, Value:base, Value:key) never fails {
+    if ((raw indexed_kind(h, base)) != IndexedKind.None) { pass raw indexed_get_own(h, base, key); }
+    OwnResult:own = raw get_own(h, views, base, key);
+    pass Definition{ status: own.status, property: own.property };
+};
+
+// A bulk read includes non-enumerable names and Symbols. No Get is
+// performed on the source. Reconsult each descriptor by its saved key
+// because a function prototype read can replace the underlying table.
+func:all_descriptors = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b,
+    Value:base, Diagnostic->:d, int64:at) never fails {
+    if ((raw object_header(h, base)) == NIL && (raw indexed_kind(h, base)) == IndexedKind.None) {
+        drop diagnose(d, UNSUPPORTED, at, "unsupported property access");
+        pass INVALID_VALUE;
+    }
+    if (base.handle.slot.index == b.function_prototype.handle.slot.index
+        || base.handle.slot.index == b.arrays.prototype.handle.slot.index) {
+        drop diagnose(d, UNSUPPORTED, at, "unsupported intrinsic descriptor");
+        pass INVALID_VALUE;
+    }
+    // The global namespace's persistent pins belong to the realm, not
+    // to the temporary scope used for the result and key snapshot.
+    if (base.handle.slot.index == b.global_object.handle.slot.index && b.reflect.kind == ValueKind.Undefined) {
+        ValueResult:r = raw reflect_object(h, views, b);
+        if (r.status != ValueStatus.Ok) { pass r; }
+    }
+    RootScope:scope = raw begin_roots(h);
+    defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
+    Value[1]:pin = [base];
+    if (!(raw root_values(h, views, pin[0i64...1i64]))) { pass raw allocation_refusal(h); }
+    ValueResult:out = raw ordinary_object(h, views, b.object_prototype);
+    if (out.status != ValueStatus.Ok) { pass out; }
+    pin[0i64] = out.value;
+    if (!(raw root_values(h, views, pin[0i64...1i64]))) { pass raw allocation_refusal(h); }
+    KeySnapshot:keys = KeySnapshot{ start: 0i64, count: 0i64 };
+    ValueStatus:s = raw snapshot_own_keys(h, views, b, base, @keys);
+    if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
+    for (int64:i in 0i64...keys.count) {
+        Value:key = raw snapshot_key(h, keys, i);
+        Definition:entry = raw own_descriptor(h, views, base, key);
+        if (entry.status != ValueStatus.Ok) { pass ValueResult{ status: entry.status, value: EMPTY_COMPLETION }; }
+        if (entry.property == NIL) { continue; }
+        ValueResult:desc = raw from_property_descriptor(h, views, b.object_prototype, entry.property ??! Unreachable);
+        if (desc.status != ValueStatus.Ok) { pass desc; }
+        // define_own protects the incoming data value during reservation.
+        ValueResult:r = raw define_own(h, views, out.value, key, raw literal_data(desc.value));
+        if (r.status != ValueStatus.Ok) { pass r; }
+        if (!r.value.boolean) { pass INVALID_VALUE; }
+    }
+    pass out;
+};
+
 // Consult the current descriptor only once all user code has run.
 // Publishing the converted key in its current slot keeps it alive across
 // boxing and lazy method installation without retaining a table view.
@@ -196,11 +254,7 @@ pub func:finish_query = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsic
     if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
     bool:inspect = raw descriptor_query(fn);
     if (inspect) {
-        Definition:entry;
-        if ((raw indexed_kind(h, base)) == IndexedKind.None) {
-            OwnResult:own = raw get_own(h, views, base, key);
-            entry = Definition{ status: own.status, property: own.property };
-        } else { entry = raw indexed_get_own(h, base, key); }
+        Definition:entry = raw own_descriptor(h, views, base, key);
         if (entry.status != ValueStatus.Ok) { pass ValueResult{ status: entry.status, value: EMPTY_COMPLETION }; }
         if (entry.property != NIL) {
             pass raw from_property_descriptor(h, views, b.object_prototype, entry.property ??! Unreachable);

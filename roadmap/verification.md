@@ -1699,6 +1699,62 @@ Compare the [optional object probe](../tests/test262/README.md#optional-object-a
 | Reflect.getOwnPropertyDescriptor | 26 | 6 | 14 | 0 | 6 | 0 | 0 |
 | Full object probe | 3,173 | 851 | 1,333 | 554 | 311 | 2 | 122 |
 
+### Bulk property descriptors
+
+Run `scripts/test.sh`. The [CLI tests](../tests/cli/bulk_descriptors.py) begin with all 22 [handoff examples from #111](https://github.com/shaglama/npkjs/blob/17b84e34ce132e758dcfedb882967e6b948d279c/roadmap/STATUS.md#next-for-0506). Before this change the last example returned `0` and the rest threw `TypeError`. All 48 positive cases now return `42` in fresh Node.js v22.22.1 Script contexts and in both npkjs builds with or without `--gc-stress`. Two more forced-collection runs snapshot one indexed entry at lengths 1 and 4,294,967,295. Both returned `42` with identical counters, including 876 work units and 16,070 peak bytes. The six diagnostic cases cover two nullish calls, construction, two guarded prototypes and an engine error. The [realm test](../tests/unit/realms.npk) checks outer field flags, key order on sparse arrays, guest functions, Object and Reflect, plus references retained across collection. The [source sweeps](../tests/unit/eval_source.npk) interrupt indexed, function and deferred method snapshots.
+
+Run each program with `--stats --gc-stress -p`. Repeat with the exact `--work-limit` and `--heap-bytes` below, then with both raised by one. The two builds returned `42` with matching counters, a collection per request and no live cells after teardown. Holding one limit exact, try every lower work limit, then heap sizes from zero in steps of 17 below peak and one byte below peak. Both builds produced 11,462 clean refusals each with exit 6, `LimitError`, empty stdout and zero live cells after teardown.
+
+| Program | Work | Peak bytes | Requests |
+| --- | ---: | ---: | ---: |
+| `let d=Object.getOwnPropertyDescriptors('ab');d[1].value==='b'&&!d.length.writable?42:0` | 906 | 16,164 | 116 |
+| `function F(){}let d=Object.getOwnPropertyDescriptors(F);d.prototype.value===F.prototype?42:0` | 623 | 13,876 | 79 |
+| `let a=[,40],k=Symbol();a[k]=2;let d=Object.getOwnPropertyDescriptors(a);d[1].value+d[k].value` | 1,729 | 27,400 | 177 |
+| `let o={get x(){return this.n},set x(v){this.n=v}},d=Object.getOwnPropertyDescriptors(o);d.x.set.call(o,42);d.x.get.call(o)` | 584 | 13,088 | 78 |
+| `function f(x){let d=Object.getOwnPropertyDescriptors(arguments);x=0;return d[0].value}f(42)` | 692 | 14,826 | 94 |
+| `let d=Object.getOwnPropertyDescriptors(Reflect);d.getPrototypeOf.value===Reflect.getPrototypeOf?42:0` | 977 | 15,660 | 102 |
+
+Run these loops with `--stats --heap-bytes 32768 -p` at 100 and 10,000 iterations, with and without `--gc-stress`. Both builds returned `42` with identical counters and zero live cells after teardown. Forced collection held the peaks at 12,948 bytes for a data property, 12,646 for a getter and 16,356 for a String at both iteration counts.
+
+```js
+let f=Object.getOwnPropertyDescriptors,o={x:42};for(let i=0;i<10000;i++){let d=f(o);if(d.x.value!==42)throw 1;d.x.value=i}o.x
+let f=Object.getOwnPropertyDescriptors,o={get x(){return 42}};for(let i=0;i<10000;i++){let d=f(o);if(d.x.get()!==42)throw 1}42
+let f=Object.getOwnPropertyDescriptors;for(let i=0;i<10000;i++){let d=f('ab');if(d[1].value!=='b'||d.length.value!==2)throw 1}42
+```
+
+For inherited accessors, copy [sessionprobe](../tests/unit/sessionprobe.npk) under `build/`, adjust imports and repeat its `--accessor` installation for `value`, `writable`, `get`, `set`, `enumerable`, `configurable`, `x`, `0` and `__proto__` on Object.prototype. Pass `(function(){throw 7})` as both endpoints and these three scripts as separate arguments. Both builds returned `42` three times. In Node.js install the same properties with `Object.defineProperty` using null-prototype descriptors. All three results matched.
+
+```js
+let d=Object.getOwnPropertyDescriptors({x:42});d.x.writable&&d.x.enumerable?d.x.value:0
+let g=Object.getOwnPropertyDescriptors({get x(){return 42}});g.x.set===undefined?g.x.get():0
+let o=Object.create(null);o.__proto__=40;o[0]=2;let b=Object.getOwnPropertyDescriptors(o);b.__proto__.value+b[0].value
+```
+
+In a disposable copy of [all_descriptors](../src/vm/object_query.npk), skip every non-enumerable property after the absence check. Run `let d=Object.getOwnPropertyDescriptors([,42]);d.length&&d.length.value===2?d[1].value:0` with `--gc-stress -p`. Omitting the hidden length changed `42` to `0` in both faulty builds.
+
+The [differential group](../tests/cli/differential.py) observes eight keys on 32 targets in four call forms, both directly and through eval. The 2,048 cases compare completions, effects and errors with forced collection. The [session matrix](../tests/cli/session_matrix.py) adds 512 sequences that retain the result after dropping the target and 512 that compare two snapshots across edits to arrays and arguments objects. Each sequence runs seven scripts with collections between them.
+
+For a separate check on deferred installation, run each of the 20 [initial names](../src/vm/realm.npk) with its owner in a fresh [session](../tests/unit/sessionprobe.npk). Save both Object inspection methods. Before editing, use no lookup, a member read, a single descriptor or a full snapshot. Add `extra=17`, then assign `42` to the selected key, delete it, delete and assign, or assign and delete. Take a fresh snapshot directly or through eval. Compare presence, value identity against the single descriptor, the three flags and whether the value is `42`. Delete `extra` and discard the owner variable before checking the retained value `17`. Both builds matched Node.js across 640 sequences of seven scripts.
+
+In 16 mapped arguments sessions check 44 observations independently. [Arguments exotic objects](https://262.ecma-international.org/17.0/#sec-arguments-exotic-objects) use [OrdinaryOwnPropertyKeys](https://262.ecma-international.org/17.0/#sec-ordinaryownpropertykeys). It includes every own index, including a non-enumerable one. Node.js v22.22.1 omits index 1 from the bulk result in the `hidden` and `empty` fixtures. For a reduced example run this in Node.js.
+
+```js
+function args(x, y) { return arguments }
+const a = args(40, 1)
+Object.defineProperty(a, 1, { enumerable: false })
+console.log(Object.getOwnPropertyDescriptor(a, 1).value) // 1
+console.log(Object.hasOwn(Object.getOwnPropertyDescriptors(a), 1)) // false on Node.js v22.22.1
+```
+
+In `hidden` the index is writable and configurable, remains present after an arguments length edit and disappears on deletion. Assignment changes its value to 9. In `empty` the index was deleted and recreated with an empty descriptor. Its value is undefined, all flags are false, and assignment and deletion leave it intact. To check the expected fields independently, run these 16 sequences with `all=o=>({1:Object.getOwnPropertyDescriptor(o,1)})` in place of `all=Object.getOwnPropertyDescriptors`. The single reads in Node.js and both npkjs builds agree with the specified fields and the npkjs bulk reads.
+
+Compare the [optional object probe](../tests/test262/README.md#optional-object-and-function-probe) by path and variant against [#111](https://github.com/shaglama/npkjs/pull/111). All 3,173 earlier verdicts stayed the same. Both builds agree on all 3,209 records. Both `normal-object.js` variants now pass. Of the 24 new runtime mismatches, 14 use missing Object methods such as `keys` or `defineProperty` and ten refer to `TypeError` or `Proxy`. Revisit the order test after syntax support expands and the global replacement case with global binding coherence. Six cases stop in a harness helper. This probe leaves both scored baselines unchanged.
+
+| Selection | Variants | Pass | Runtime mismatch | Unsupported in test | Unsupported in helper | Helper threw | Async skipped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Object.getOwnPropertyDescriptors | 36 | 2 | 24 | 4 | 6 | 0 | 0 |
+| Full object probe | 3,209 | 853 | 1,357 | 558 | 317 | 2 | 122 |
+
 ## Values and heap checkpoint
 
 Run `python3 -B tests/limits/replay.py` immediately after `scripts/test.sh` to capture the [milestone 03 results](../research/values.md). The [CLI cases](../tests/cli/limits.py) enforce exact counters, positions, exit codes and output around both boundaries. The [Nitpick checks](../tests/limits/budgets.npk) exercise each intermediate work cutoff, verify constant and result types, force reclamation during evaluation and check that a final collection removes every cell. Refusing one charge must leave the accepted total unchanged. The [allocation checks](../tests/unit/allocation.npk) ensure that a retry never repeats a work charge.

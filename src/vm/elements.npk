@@ -276,7 +276,7 @@ pub func:property_test = Value(Heap->:h, RootViews:views, Intrinsics->:b, Value:
             }
             ValueStatus:s = raw ensure_own_method(h, views, b, owner, k.name);
             if (s != ValueStatus.Ok) { drop property_error(h, d, ref.at, s); pass EMPTY_COMPLETION; }
-            r = raw delete_own(h, views, k.holder, k.name);
+            r = raw delete_realm_property(h, views, b, k.holder, k.name);
         }
         if (r.status == ValueStatus.Ok && !r.value.boolean && ref.strict) {
             drop uncaught(d, GuestError.Type, ref.at, "cannot delete non-configurable property");
