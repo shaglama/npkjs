@@ -124,7 +124,7 @@ A switch evaluates its discriminant once before entering the clause scope. It te
 
 [Script and call receivers](../tests/cli/receivers.py) have separate rules. The top-level `this` is always the global object. The shell displays it as `[globalThis]`. Reassigning `globalThis` or shadowing it with a lexical declaration leaves the receiver unchanged. A plain call to an ordinary function gets `undefined` for `this` in a strict function and the global object otherwise. The callee's strictness determines this choice.
 
-[Ordinary objects](../tests/cli/members.py) support data properties through dot and bracket notation. `Object()` and `new Object()` create a fresh object with `Object.prototype` as its prototype. A nullish argument also creates a new object. Passing an object returns it unchanged. Numbers, Booleans, BigInts, Strings and Symbols get fresh [wrappers](engine.md#primitive-boxing). The shell prints ordinary objects as `[Object]`. Global bindings and properties still use separate storage. A script can use `this.x` to store data but cannot yet use it to read a global `var x`.
+[Ordinary objects](../tests/cli/members.py) support data properties through dot and bracket notation. `Object()` and `new Object()` create a fresh object with `Object.prototype` as its prototype. A nullish argument also creates a new object. Passing an object returns it unchanged. Numbers, Booleans, BigInts, Strings and Symbols get fresh [wrappers](engine.md#primitive-boxing). The shell prints ordinary objects as `[Object]`. Most global bindings and properties still use separate storage. A script can use `this.x` to store data but cannot yet use it to read a global `var x`. The [Reflect binding](#prototype-reads-and-creation) shares its property with the global receiver.
 
 [Object literals](engine.md#object-literals) create fresh ordinary objects even when `Object` is shadowed. Names can be identifiers, quoted strings, numbers, BigInts or computed keys. Shorthand reads the current binding. A colon definition of `__proto__` can select an ordinary object, an array, an arguments object, a function or null as prototype. A saved error in this position gives `Unsupported`. [Methods and accessors](engine.md#object-literals) use the receiver of the call, read or assignment. A setter's return value is ignored. A throwing getter or setter propagates its exception. Inferred function names and `super` are pending.
 
@@ -231,6 +231,14 @@ A bound function starts without an own `prototype` property. Construction requir
 `Object.prototype.isPrototypeOf.call(parent,item)` returns false for a primitive item before examining the parent. For an object it searches the chain starting at the immediate prototype. The parent must be coercible to an object. The search ignores `Symbol.hasInstance`.
 
 Both static methods have length 2 and each prototype method has length 1. All five are writable, configurable, non-enumerable and reject construction. [Prototype changes and descriptor APIs](steps/05-objects.md) remain in 05.06.
+
+### Prototype reads and creation
+
+[`Object.getPrototypeOf(value)`](engine.md#prototype-reads-and-creation) returns the immediate prototype. It boxes primitive inputs, except `null` and `undefined` which throw `TypeError`. `Reflect.getPrototypeOf(value)` throws `TypeError` for every primitive. Both methods have length 1. They return the same parent for the same object and leave guest `constructor` and `__proto__` properties alone.
+
+`Object.create(parent)` makes an ordinary object, including when the parent is an array or a function. The parent must be an object or `null`. This method has length 2. Omit the second argument or supply `undefined`. Other descriptor arguments currently produce `Unsupported`. All three methods are writable, configurable, non-enumerable and reject construction.
+
+`Reflect` currently exposes `getPrototypeOf` and the configurable, read-only `Symbol.toStringTag` value `"Reflect"`. Its global property is writable, non-enumerable and configurable. Deletion and assignment through the identifier or the global object update the same property. A lexical binding can shadow it. Saving the namespace or method preserves its identity after replacement. Prototype mutation and the other Reflect methods remain in [05.06](steps/05-objects.md).
 
 ### Eval calls
 

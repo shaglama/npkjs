@@ -1262,6 +1262,39 @@ for left, right, call in product(
                            "a=" + left + ",b=" + right + ";" + call)
 compare_effects("object identity", object_identity)
 
+# Compare parent identities within the same realm. An argument can
+# delete the method already selected for this call. Neither the brand
+# nor a user hook should affect the parent of an ordinary object.
+parent_reads = []
+for base, callee, arg, dynamic in product(
+        ("null", "undefined", "0", "false", "'x'", "0n", "Symbol()", "Object(1)", "[]",
+         "function f(){}", "(()=>0).bind(0)", "(function(){return arguments})(1)",
+         "[].entries()", "'x'[Symbol.iterator]()", "Object.create(null)",
+         "{get constructor(){throw 1},get [Symbol.toPrimitive](){throw 2}}"),
+        ("Object.getPrototypeOf({arg})", "Reflect.getPrototypeOf({arg})", "get({arg})", "ref.call(1,{arg})",
+         "get.apply(null,[{arg}])", "ref.bind(null,{arg})()", "get.call.call(get,0,{arg})", "Reflect.getPrototypeOf?.({arg})"),
+        ("x", "(console.log(1),x)", "(delete Object.getPrototypeOf,x)", "(delete Reflect.getPrototypeOf,x)"),
+        (False, True)):
+    call = callee.format(arg=arg)
+    if dynamic:
+        call = "eval(" + json.dumps(call) + ")"
+    parent_reads.append("let x=" + base + ",get=Object.getPrototypeOf,ref=Reflect.getPrototypeOf,p=" + call
+                        + ";console.log(p===null);p===get(Object(x))")
+compare_effects("prototype reads", parent_reads)
+
+created_objects = []
+for parent, call, operation, dynamic in product(
+        ("null", "undefined", "42", "[]", "function f(){}", "{x:1}", "{get x(){console.log(1);return this.y}}",
+         "{set x(v){console.log(v);this.y=v}}"),
+        ("Object.create(p)", "make.call(0,p)", "make.bind(null,p)()", "make.apply(null,[p,undefined])"),
+        ("o.x", "o.x=2;o.y", "Object.getPrototypeOf(o)===p", "Reflect.getPrototypeOf(o)===p",
+         "'x' in o", "Object.hasOwn(o,'x')", "o.x=1;Object.hasOwn(o,'x')", "o.x=2;delete o.x;o.x"),
+        (False, True)):
+    if dynamic:
+        call = "eval(" + json.dumps(call) + ")"
+    created_objects.append("let make=Object.create,p=" + parent + ",o=" + call + ";o.y=42;" + operation)
+compare_effects("object creation", created_objects)
+
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
     for expr in ("x++", "--x", "++(x)", "(x)--", "x+=x++", "x*=(x=3)", "x+=(x=5n)", "x=(x++,x)"):

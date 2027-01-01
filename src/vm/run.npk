@@ -97,7 +97,8 @@ func:intrinsic = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Builtin:kind, Va
     pass r;
 };
 
-func:install_globals = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:builtins, Entry:init) never fails {
+func:install_globals = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:builtins, Entry:init,
+    int64->:declaration) never fails {
     int64:id = c.plan.scopes[GLOBAL_OBJECT].first;
     while (id >= 0i64) decreases c.plan.bindings.count - id {
         Binding:b = c.plan.bindings[id];
@@ -112,14 +113,18 @@ func:install_globals = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics
             r = raw global_receiver(h, c, vm);
         } else if (raw eval_binding(b)) {
             r = raw intrinsic(h, c, vm, Builtin.Eval, @builtins.evaluator);
-        } else if (raw object_binding(b) || raw console_binding(b) || raw symbol_binding(b) || raw array_binding(b)) {
+        } else if (b.reflect_name || raw object_binding(b) || raw console_binding(b) || raw symbol_binding(b) || raw array_binding(b)) {
             ValueStatus:s = raw ensure_realm(h, c, vm, builtins);
             if (s != ValueStatus.Ok) { pass s; }
             if (raw object_binding(b)) { r = raw value_ok(builtins.object_constructor); }
             else {
                 RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                     operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-                if (raw symbol_binding(b)) { r = raw symbol_constructor(h, views, builtins); }
+                if (b.reflect_name) {
+                    if (b.declared) { <-declaration = binding; }
+                    r = raw reflect_object(h, views, builtins);
+                    if (r.status == ValueStatus.Ok && b.kind == BindingKind.Function) { continue; }
+                } else if (raw symbol_binding(b)) { r = raw symbol_constructor(h, views, builtins); }
                 else if (raw array_binding(b)) { r = raw array_constructor(h, views, builtins); }
                 else { r = raw console_object(h, views, builtins); }
             }
@@ -291,7 +296,8 @@ struct:Entry = { int64:binding; Value:input; bool:runner; Value:inherited; Value
 fixed Entry:PLAIN_ENTRY = Entry{ binding: -1i64, input: UNDEFINED, runner: false, inherited: EMPTY_COMPLETION,
     new_target: EMPTY_COMPLETION, outer: UNDEFINED, outer_owner: 0i32 };
 
-func:start_script = bool(Heap->:h, Chunk->:script, VmRoots->:vm, Entry:init, Intrinsics->:builtins, Diagnostic->:d) never fails {
+func:start_script = bool(Heap->:h, Chunk->:script, VmRoots->:vm, Entry:init, Intrinsics->:builtins,
+    int64->:declaration, Diagnostic->:d) never fails {
     d.source = script.plan.owner;
     if (!(raw needs_records(@script.plan))) { pass true; }
     ValueStatus:status;
@@ -301,7 +307,7 @@ func:start_script = bool(Heap->:h, Chunk->:script, VmRoots->:vm, Entry:init, Int
         status = raw enter_linked_body(h, views, @script.plan, SCRIPT_SCOPE, init.outer, init.outer_owner);
         if (status == ValueStatus.Ok) { status = raw instantiate(h, views, @script.plan, GLOBAL_OBJECT, 0i64); }
     }
-    if (status == ValueStatus.Ok) { status = raw install_globals(h, script, vm, builtins, init); }
+    if (status == ValueStatus.Ok) { status = raw install_globals(h, script, vm, builtins, init, declaration); }
     if (status == ValueStatus.Ok && init.binding >= 0i64) {
         Value:v = init.input;
         if (init.runner) {
@@ -874,10 +880,16 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
     }
     VmRoots:vm = raw new_vm_roots(peak);
     if (receiver.kind != ValueKind.Undefined) { drop list_push(@vm.realms, receiver); }
-    if (!(raw start_script(h, (raw view_code(code, active)).chunk, @vm, init, builtins, d))) { pass EMPTY_COMPLETION; }
+    int64:declaration = -1i64;
+    if (!(raw start_script(h, (raw view_code(code, active)).chunk, @vm, init, builtins, @declaration, d))) { pass EMPTY_COMPLETION; }
     if (globals != NIL) {
         drop link_script(h, code, active, globals ??! Unreachable, d);
         if (d.code != OK) { pass EMPTY_COMPLETION; }
+    }
+    if (declaration >= 0i64) {
+        Chunk->:entry = (raw view_code(code, active)).chunk;
+        ValueStatus:s = raw declare_reflect(h, entry, @vm, builtins, declaration, init.binding == declaration);
+        if (s != ValueStatus.Ok) { drop property_error(h, d, 0i64, s); pass EMPTY_COMPLETION; }
     }
     List<Target>:targets = raw list_init::<Target>(4i64);
     List<Frame>:frames = raw list_init::<Frame>(4i64);
@@ -956,13 +968,14 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     base = slot;
                     active = index;
                     pc = 0i64;
-                    if (!(raw start_script(h, script, @vm, child, builtins, d))) {
+                    int64:staged = -1i64;
+                    if (!(raw start_script(h, script, @vm, child, builtins, @staged, d))) {
                         pass EMPTY_COMPLETION;
                     }
                     if (declarations.count > 0i64) {
                         Registry->:table = code.program ??! Unreachable;
                         int64:source = raw source_index(table.sources, script.plan.owner);
-                        ValueStatus:status = raw install_vars(h, script, index, source, @declarations, @vm, globals);
+                        ValueStatus:status = raw install_vars(h, script, index, source, @declarations, @vm, globals, builtins);
                         if (status != ValueStatus.Ok) {
                             if (status == ValueStatus.Limit) {
                                 drop diagnose_limit(h, d, 0i64, "eval bindings exceed budget");
@@ -1233,7 +1246,8 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 },
                 (Target.Name(name)) {
                     Chunk->:owner = (raw view_code(code, name.code_index)).chunk;
-                    ValueResult:r = raw read_reference(h, @owner.plan, name.ref, op == Op.LoadType);
+                    ValueResult:r = raw load_name(h, @owner.plan, name.ref, builtins, op == Op.LoadType);
+                    if (r.status == ValueStatus.Limit) { drop property_error(h, d, ins.lo, r.status); continue; }
                     if (r.status != ValueStatus.Ok) {
                         drop binding_error(@owner.plan, d, ins.lo, name.ref.binding, name.ref.deletable, r.status);
                         continue;
@@ -1384,7 +1398,9 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             pick (target) {
                 (Target.Name(name)) {
                     Chunk->:owner = (raw view_code(code, name.code_index)).chunk;
-                    r = raw delete_reference(h, @owner.plan, name.ref);
+                    if (owner.plan.bindings[name.ref.binding].reflect_name) {
+                        r = raw edit_reflect(h, c, @vm, builtins, MISSING, false);
+                    } else { r = raw delete_reference(h, @owner.plan, name.ref); }
                 },
                 (Target.WithLength(owner)) {
                     RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
@@ -1614,7 +1630,14 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 },
                 (Target.Name(name)) {
                     Chunk->:owner = (raw view_code(code, name.code_index)).chunk;
-                    ValueStatus:status = raw write_reference(h, @owner.plan, name.ref, v, false);
+                    ValueStatus:status;
+                    if (owner.plan.bindings[name.ref.binding].reflect_name) {
+                        bool:protect = op != Op.Store && v.kind == ValueKind.BigInt;
+                        if (protect) { drop list_push(@vm.operands, v); }
+                        status = (raw edit_reflect(h, c, @vm, builtins, v, name.ref.strict)).status;
+                        if (protect) { discard(raw list_pop(@vm.operands)); }
+                        if (status == ValueStatus.Limit) { drop property_error(h, d, ins.lo, status); continue; }
+                    } else { status = raw write_reference(h, @owner.plan, name.ref, v, false); }
                     if (status != ValueStatus.Ok) {
                         drop binding_error(@owner.plan, d, ins.lo, name.ref.binding, name.ref.deletable, status);
                         continue;

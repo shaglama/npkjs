@@ -17,6 +17,9 @@ GROUPS = {
     "apply": ("built-ins/Function/prototype/apply/",),
     "bind": ("built-ins/Function/prototype/bind/",),
     "call": ("built-ins/Function/prototype/call/",),
+    "create": ("built-ins/Object/create/",),
+    "object-parent": ("built-ins/Object/getPrototypeOf/",),
+    "reflect-parent": ("built-ins/Reflect/getPrototypeOf/",),
     "identity": ("built-ins/Object/is/",),
     "own": ("built-ins/Object/hasOwn/",),
     "property": ("built-ins/Object/prototype/hasOwnProperty/",),
@@ -59,6 +62,8 @@ def group(path):
         if path.startswith(folders):
             return name
     folder, _, file = path.rpartition("/")
+    if folder == "built-ins/Reflect":
+        return "reflect"
     if path in EXTRA or folder == "built-ins/Array":
         return "objects"
     if folder == "language/expressions/new" and not file.startswith("spread-"):
@@ -81,7 +86,8 @@ def selection():
             cases[path] = entry
     if Counter(map(group, cases)) != {
             "objects": 223, "instanceof": 56, "arguments": 263, "call": 49, "apply": 48, "bind": 100,
-            "identity": 21, "own": 62, "property": 63, "enumerable": 16, "prototype": 10}:
+            "identity": 21, "own": 62, "property": 63, "enumerable": 16, "prototype": 10,
+            "create": 320, "object-parent": 39, "reflect-parent": 10, "reflect": 3}:
         raise ValueError("unexpected object probe selection")
     return cases
 

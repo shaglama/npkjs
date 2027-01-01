@@ -29,6 +29,7 @@ from iterators import check_iterators
 from literals import check_literals
 from members import check_members
 from object_queries import check_object_queries
+from prototype_reads import check_prototype_reads
 from optional import check_optional
 from parameters import check_parameters
 from receivers import check_receivers
@@ -100,6 +101,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check_function_apply(check, fail)
     check_function_bind(check, fail)
     check_object_queries(check, fail)
+    check_prototype_reads(check, fail)
     check_console(check, fail)
     check_conversion(check, fail)
     check_constructors(check, fail)

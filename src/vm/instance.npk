@@ -30,6 +30,17 @@ pub func:parent_of = Value(Heap->:h, Intrinsics->:b, Value:owner) never fails {
     pass raw prototype_value(state);
 };
 
+// Membership tests can skip an unexposed Array prototype. A direct
+// read must return that identity even before the first Array binding.
+// An indexed owner is still rooted in the original argument slot.
+pub func:observable_parent = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b, Value:owner) never fails {
+    if ((raw indexed_kind(h, owner)) == IndexedKind.Array && b.arrays.prototype.kind == ValueKind.Undefined) {
+        ValueResult:r = raw array_constructor(h, views, b);
+        if (r.status != ValueStatus.Ok) { pass r; }
+    }
+    pass raw value_ok(raw parent_of(h, b, owner));
+};
+
 // OrdinaryHasInstance tests the argument before Get("prototype").
 // In particular, arrows with no prototype accept primitive arguments.
 pub func:ordinary_instance = ReadStep(Heap->:h, RootViews:views, Intrinsics->:b, Value:fn, Value:item) never fails {

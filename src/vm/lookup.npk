@@ -14,6 +14,7 @@ use "../heap/allocate.npk".*;
 use "../object/ordinary.npk".*;
 use "../object/array_own.npk".*;
 use "../object/property.npk".*;
+use "../object/descriptor.npk".*;
 use "../object/property_write.npk".*;
 use "../value/symbol.npk".*;
 use "../value/numeric_text.npk".*;
@@ -63,6 +64,75 @@ pub func:added_index = int64(Heap->:h, List<Source>->:sources, List<AddedName>->
     }
     if (h.work.denied) { drop diagnose(d, LIMIT_ERROR, at, "work limit exceeded"); }
     pass -1i64;
+};
+
+// Scope resolution still chooses the binding, including a lexical
+// shadow from another script. A resolved Reflect global uses the
+// receiver's descriptor so property and identifier edits agree.
+pub func:load_name = ValueResult(Heap->:h, Plan->:q, Reference:r, Intrinsics->:b, bool:query) never fails {
+    if (r.binding < 0i64 || !q.bindings[r.binding].reflect_name) { pass raw read_reference(h, q, r, query); }
+    OwnResult:entry = raw read_lookup(h, NO_ROOTS, raw find_property(h, b.global_object, b.reflect_key));
+    if (entry.status != ValueStatus.Ok) { pass ValueResult{ status: entry.status, value: EMPTY_COMPLETION }; }
+    if (entry.property == NIL) {
+        if (query) { pass raw value_ok(UNDEFINED); }
+        pass REFERENCE_ERROR;
+    }
+    pick ((entry.property ??! Unreachable).body) {
+        (PropertyBody.Data(data)) { pass raw value_ok(data.value); },
+        (PropertyBody.Accessor(_)) { pass INVALID_VALUE; }
+    }
+};
+
+// A host input or hoisted function replaces the initial property.
+// A var creates a permanent property only if an earlier script deleted it.
+pub func:declare_reflect = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
+    int64:id, bool:input) never fails {
+    if (id < 0i64) { pass ValueStatus.Ok; }
+    BindingKind:k = c.plan.bindings[id].kind;
+    if (k == BindingKind.Reflect) { pass ValueStatus.Ok; }
+    ValueStatus:s = raw ensure_realm(h, c, vm, b);
+    if (s != ValueStatus.Ok) { pass s; }
+    RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+        operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+    ValueResult:initial = raw reflect_object(h, views, b);
+    if (initial.status != ValueStatus.Ok) { pass initial.status; }
+    OwnResult:own = raw get_own(h, views, b.global_object, b.reflect_key);
+    if (own.status != ValueStatus.Ok) { pass own.status; }
+    if (k != BindingKind.Function && own.property != NIL && !input) { pass ValueStatus.Ok; }
+    Descriptor:desc = EMPTY_DESCRIPTOR;
+    if (own.property == NIL || k == BindingKind.Function) {
+        desc = raw literal_data(UNDEFINED);
+        desc.configurable = c.plan.eval_code && (own.property == NIL || (own.property ??! Unreachable).configurable);
+    }
+    if (k == BindingKind.Function || input) {
+        ValueResult:v = raw read_binding(h, @c.plan, id, false);
+        if (v.status != ValueStatus.Ok) { pass v.status; }
+        desc.value = v.value;
+    }
+    ValueResult:r = raw define_own(h, views, b.global_object, b.reflect_key, desc);
+    if (r.status == ValueStatus.Ok && !r.value.boolean) { pass ValueStatus.TypeError; }
+    pass r.status;
+};
+
+pub func:edit_reflect = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, Value:v, bool:strict) never fails {
+    RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+        operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+    if (v.kind == ValueKind.Missing) { pass raw delete_own(h, views, b.global_object, b.reflect_key); }
+    if (strict) {
+        ValueResult:present = raw ordinary_has(h, b.global_object, b.reflect_key);
+        if (present.status != ValueStatus.Ok) { pass present; }
+        if (!present.value.boolean) { pass REFERENCE_ERROR; }
+    }
+    pick (raw ordinary_set(h, views, b.global_object, b.reflect_key, v, b.global_object)) {
+        (WriteStep.Done(r)) {
+            if (strict && r.status == ValueStatus.Ok && !r.value.boolean) { pass TYPE_ERROR; }
+            pass r;
+        },
+        (WriteStep.Call(call)) {
+            discard(raw release_setter(h, call));
+            pass INVALID_VALUE;
+        }
+    }
 };
 
 func:global_location = Located(GlobalSlot:entry, bool:strict) never fails {
@@ -531,8 +601,10 @@ pub func:name_target = Target(Heap->:h, Dispatch->:code, int64:active, Chunk->:c
         pick (target) {
             (Target.Name(name)) {
                 Chunk->:owner = (raw view_code(code, name.code_index)).chunk;
-                if (name.ref.deletable && (raw read_reference(h, @owner.plan, name.ref, false)).status == ValueStatus.ReferenceError) {
-                    pass Target.Unresolvable;
+                if (name.ref.deletable) {
+                    ValueResult:current = raw load_name(h, @owner.plan, name.ref, builtins, false);
+                    if (current.status == ValueStatus.Limit) { drop property_error(h, d, ins.lo, current.status); }
+                    if (current.status == ValueStatus.ReferenceError) { pass Target.Unresolvable; }
                 }
             },
             (*) {}

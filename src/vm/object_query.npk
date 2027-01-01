@@ -17,18 +17,49 @@ use "./realm.npk".*;
 
 pub func:is_query = bool(Builtin:fn) never fails {
     pass fn == Builtin.ObjectIs || fn == Builtin.ObjectHasOwn || fn == Builtin.HasOwnProperty
-        || fn == Builtin.PropertyIsEnumerable || fn == Builtin.IsPrototypeOf;
+        || fn == Builtin.PropertyIsEnumerable || fn == Builtin.IsPrototypeOf
+        || fn == Builtin.ObjectGetPrototypeOf || fn == Builtin.ReflectGetPrototypeOf || fn == Builtin.ObjectCreate;
 };
 
 // The static method boxes its first argument before key conversion.
 // The prototype methods leave their receiver untouched until afterwards.
 // A missing result asks the caller to finish the rooted [base, key] pair.
 pub func:start_query = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, Builtin:fn,
-    int64:dest, int64:count, int64:targets) never fails {
+    int64:dest, int64:count, int64:targets, Diagnostic->:d, int64:at) never fails {
     int64:slot = vm.operands.count - count - 1i64;
     Value:x = is (count > 0i64) : vm.operands[slot + 1i64] : UNDEFINED;
     Value:y = is (count > 1i64) : vm.operands[slot + 2i64] : UNDEFINED;
     Value:base = is (dest < slot) : vm.operands[dest] : UNDEFINED;
+    if (fn == Builtin.ObjectGetPrototypeOf || fn == Builtin.ReflectGetPrototypeOf || fn == Builtin.ObjectCreate) {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        if (fn == Builtin.ObjectCreate) {
+            if (x.kind != ValueKind.Null && x.kind != ValueKind.Object) {
+                drop uncaught(d, GuestError.Type, at, "prototype must be an object or null");
+                pass TYPE_ERROR;
+            }
+            if (y.kind != ValueKind.Undefined) {
+                drop diagnose(d, UNSUPPORTED, at, "unsupported Object.create descriptors");
+                pass INVALID_VALUE;
+            }
+            if (!(raw valid_prototype(h, x))) {
+                drop diagnose(d, UNSUPPORTED, at, "unsupported prototype");
+                pass INVALID_VALUE;
+            }
+            pass raw ordinary_object(h, views, x);
+        }
+        if (fn == Builtin.ReflectGetPrototypeOf && x.kind != ValueKind.Object) {
+            drop uncaught(d, GuestError.Type, at, "Reflect.getPrototypeOf requires an object");
+            pass TYPE_ERROR;
+        }
+        ValueResult:r = raw object_value(h, views, x, b);
+        if (r.status != ValueStatus.Ok) { pass r; }
+        if (!(raw valid_prototype(h, r.value))) {
+            drop diagnose(d, UNSUPPORTED, at, "unsupported prototype");
+            pass INVALID_VALUE;
+        }
+        pass raw observable_parent(h, views, b, r.value);
+    }
     if (fn == Builtin.ObjectIs) { pass raw compare_values(h, NO_ROOTS, Comparison.SameValue, x, y); }
     if (fn == Builtin.IsPrototypeOf && x.kind != ValueKind.Object) { pass raw value_ok(raw boolean_value(false)); }
     if (fn == Builtin.ObjectHasOwn || fn == Builtin.IsPrototypeOf) {

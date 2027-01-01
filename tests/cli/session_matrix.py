@@ -640,6 +640,34 @@ def function_bind_programs():
                "v.n=4;f=o=v=null;n", call, "100*n+10*g.length+(g.name==='bound f'?1:0)"]
 
 
+def prototype_read_programs():
+    # The saved parent must survive replacement of the public method,
+    # the constructor or the entire namespace between script entries.
+    for base, edit, method, dynamic in product(
+            ("[]", "({})", "Object.create(null)", "(function(){return arguments})(1)",
+             "function f(){}", "(function(){}).bind(null)", "[].entries()", "'ab'[Symbol.iterator]()"),
+            ("delete Reflect", "Reflect=1", "delete Reflect.getPrototypeOf", "Object.getPrototypeOf=()=>null",
+             "delete Array", "Object=1", "delete Object.create", "let Reflect=0"),
+            ("Object.getPrototypeOf", "Reflect.getPrototypeOf", "this.Reflect.getPrototypeOf",
+             "Object.getPrototypeOf.bind(null)"), (False, True)):
+        read = "f(o)===p?42:0"
+        if dynamic:
+            read = "eval(" + json.dumps(read) + ")"
+        yield ["let o=" + base + ";0", "let f=" + method + ",p=f(o),make=Object.create;0",
+               edit + ";0", read, "let child=make(p);f(child)===p?42:0", "o=child;child=null;0", read]
+
+    # Revisit the same name through ordinary lookup, direct eval and
+    # another script after editing the property or the binding.
+    for start, change, read in product(
+            ("let r=Reflect", "let r=this.Reflect", "let r=globalThis['Re'+'flect']", "let r=eval('Reflect')"),
+            ("delete globalThis.Reflect", "delete Reflect", "Reflect=42", "this.Reflect=42",
+             "let Reflect=42", "var Reflect=42", "eval('var Reflect=42')", "function Reflect(){return 42}"),
+            ("Reflect", "globalThis.Reflect", "eval('Reflect')", "(0,eval)('Reflect')")):
+        yield [start + ";0", "let p=r.getPrototypeOf;0", change + ";0",
+               "(v=>v===r?1:typeof v==='function'?v():v)(" + read + ")",
+               "Object.hasOwn(this,'Reflect')?1:0", "this.Reflect=r;0", "p(r)===Object.prototype&&Reflect===r?1:0"]
+
+
 def object_query_programs():
     # Keep both a detached method and a bound call alive across edits
     # to the owner. A second key conversion can observe a different base.
@@ -882,9 +910,10 @@ def main():
              *function_length_programs(), *function_name_programs(), *constructor_prototype_programs(),
              *guest_construction_programs(), *new_target_programs(), *instance_programs(), *argument_member_programs(),
              *argument_descriptor_programs(), *callee_programs(), *argument_iterator_programs(), *function_call_programs(),
-             *function_apply_programs(), *function_bind_programs(), *forwarding_accessors(), *object_query_programs()]
-    if len(cases) != 21676 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 21,676 distinct sessions")
+             *function_apply_programs(), *function_bind_programs(), *forwarding_accessors(), *object_query_programs(),
+             *prototype_read_programs()]
+    if len(cases) != 22316 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 22,316 distinct sessions")
     # Bound the number of VM contexts in a single reference process as
     # the matrix grows. Each sequence still runs in one shared realm.
     expected = []

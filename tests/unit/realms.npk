@@ -101,11 +101,13 @@ func:check_function = bool(Heap->:h, Value:fn, Builtin:target, string:name, Valu
     flt64:length = is (target == Builtin.FunctionPrototype || method) : 0.0f64 : 1.0f64;
     int64:count = is (target == Builtin.Eval || target == Builtin.ArrayIsArray || target == Builtin.HasInstance || method) : 2i64 : 3i64;
     if (target == Builtin.FunctionCall || target == Builtin.FunctionBind) { count = 2i64; }
-    if (target == Builtin.FunctionApply || target == Builtin.ObjectIs || target == Builtin.ObjectHasOwn) {
+    if (target == Builtin.FunctionApply || target == Builtin.ObjectIs || target == Builtin.ObjectHasOwn
+        || target == Builtin.ObjectCreate) {
         count = 2i64;
         length = 2.0f64;
     }
-    if (target == Builtin.HasOwnProperty || target == Builtin.PropertyIsEnumerable || target == Builtin.IsPrototypeOf) {
+    if (target == Builtin.HasOwnProperty || target == Builtin.PropertyIsEnumerable || target == Builtin.IsPrototypeOf
+        || target == Builtin.ObjectGetPrototypeOf || target == Builtin.ReflectGetPrototypeOf) {
         count = 2i64;
     }
     if (target == Builtin.Array) { count = 4i64; }
@@ -721,10 +723,38 @@ func:query_methods = int32(bool:stress) never fails {
     pass 0i32;
 };
 
+// A property lookup alone must expose the namespace. Check the
+// descriptors and receiver before the first identifier reference.
+func:prototype_reads = int32(bool:stress) never fails {
+    Program:p = (raw new_program(131072i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    int64:first = raw add_script(@p, "reflect", "this.Reflect", @d);
+    int64:second = raw add_script(@p, "parents", "let a=[],p=Reflect.getPrototypeOf(a);"
+        + "Object.getPrototypeOf(Object.create(p))===p&&p.constructor.isArray(a)", @d);
+    Value:v = raw execute_program(@p, first, "", @d);
+    Intrinsics:b = p.builtins;
+    if (d.code != OK || v.kind != ValueKind.Object || !(raw same(@p.heap, v, b.reflect))
+        || !(raw same(@p.heap, b.global_object, p.receiver)) || !(raw parent(@p.heap, v, b.object_prototype))
+        || !(raw property_at(@p.heap, p.receiver, 0i64, "Reflect", v, true, true))
+        || !(raw tag_descriptor(@p.heap, v, "Reflect"))
+        || !(raw method_at(@p.heap, b, v, 0i64, "getPrototypeOf", Builtin.ReflectGetPrototypeOf))) { pass 72i32; }
+    v = raw execute_program(@p, second, "", @d);
+    b = p.builtins;
+    if (d.code != OK || v.kind != ValueKind.Boolean || !v.boolean || !(raw collect_heap(@p.heap, NO_ROOTS))
+        || !(raw verify_heap(@p.heap))
+        || !(raw method_at(@p.heap, b, b.object_constructor, 3i64, "getPrototypeOf", Builtin.ObjectGetPrototypeOf))
+        || !(raw method_at(@p.heap, b, b.object_constructor, 4i64, "create", Builtin.ObjectCreate))
+        || !(raw clean(@p))) { pass 73i32; }
+    pass 0i32;
+};
+
 pub func:check_realms = int32() never fails {
     for (int64:i in 0i64...2i64) {
         bool:stress = i == 1i64;
-        int32:r = raw query_methods(stress);
+        int32:r = raw prototype_reads(stress);
+        if (r != 0i32) { pass r; }
+        r = raw query_methods(stress);
         if (r != 0i32) { pass r; }
         r = raw call_after_edit(stress);
         if (r != 0i32) { pass r; }

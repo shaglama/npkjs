@@ -1547,6 +1547,55 @@ Run the [unscored object probe](../tests/test262/README.md#optional-object-and-f
 
 Of the 344 new variants, 104 passed. The 178 runtime `TypeError` outcomes involve missing `Object.defineProperty` (160), `Object.create` (16) and `Object.getPrototypeOf` (2). Recheck these during 05.06. The 34 `ReferenceError` outcomes use missing globals such as `TypeError`, `String`, `Number` and `Proxy`. Keep helper failures and these optional results separate from the scored baselines.
 
+### Prototype reads and creation
+
+Run `scripts/test.sh`. The [CLI checks](../tests/cli/prototype_reads.py) start with lines 1–6 and 14 from [the Object query handoff](https://github.com/shaglama/npkjs/blob/088fe8abf0c974f9ef38f75a45fef17b0f7cc3ca/roadmap/STATUS.md#next-for-0506). Before this change line 3 returned `0`, line 14 threw `ReferenceError` and the other five threw `TypeError`. All 42 positive cases now return `42` in fresh Node.js v22.22.1 Script contexts and in both builds with and without forced collection. The four negative cases check nullish boxing, a primitive Reflect target, an invalid parent and unsupported descriptors. The [realm checks](../tests/unit/realms.npk) cover first access through the global property, attributes and reachability. The [source sweeps](../tests/unit/eval_source.npk) include array initialization, a getter on a created object and a global eval declaration.
+
+Use `--stats --gc-stress -p` for each row. Compare both builds at default limits, at the work and heap limits shown, then with both limits raised by one. Each run returned `42` with identical counters, one collection per request and zero live cells after teardown. Hold one limit exact and try every smaller work budget or heap sizes from zero in steps of 17 below the peak, also testing the last byte below the peak. Each build reported 10,693 clean refusals with `LimitError`, exit 6, no stdout and an empty heap.
+
+| Program | Work | Peak bytes | Requests |
+| --- | ---: | ---: | ---: |
+| `let p=Object.getPrototypeOf([]);p.constructor.isArray(p)&&p===Reflect.getPrototypeOf([42])?42:0` | 784 | 15,254 | 110 |
+| `let p={get x(){return this.y}},o=Object.create(p);o.y=42;this.Reflect.getPrototypeOf(o)===p?eval('o.x'):0` | 507 | 12,942 | 77 |
+| `let f=Object.getPrototypeOf.bind(null);f('x')===f(Object('y'))&&f(true)!==f(1)?42:0` | 1,062 | 17,210 | 134 |
+| `let r=Reflect;delete globalThis.Reflect;Reflect=42;r.getPrototypeOf(r)===Object.prototype?this.Reflect:0` | 416 | 7,592 | 59 |
+| `let r=Reflect;eval('function Reflect(){return 42}');this.Reflect!==r?this.Reflect():0` | 453 | 12,018 | 66 |
+| `'use strict';Reflect=42;globalThis.Reflect` | 358 | 7,340 | 54 |
+| `let r=Reflect;delete Reflect;Reflect=40n;Reflect++;this.Reflect===41n?42:0` | 392 | 7,416 | 59 |
+| `let o={__proto__:this};o.Reflect.getPrototypeOf(o)===this?42:0` | 369 | 7,368 | 56 |
+| `let r=Reflect;try{(function(){'use strict';delete this.Reflect;Reflect=0}).call(this)}catch{r.getPrototypeOf(r)===Object.prototype?42:0}` | 482 | 12,420 | 68 |
+
+In the first row a limit of 764 work units interrupted the global property lookup. This originally produced an internal binding error. The [reduced check](../tests/cli/limits.py) uses `--stats --work-limit 316 -p Reflect` to require `LimitError` at column 1. Retain the original [compilation budget](../tests/unit/active_compile.npk) when adding global names.
+
+In a disposable copy disable the call to `array_constructor` in [observable_parent](../src/vm/instance.npk). With `--gc-stress -p`, `let p=Object.getPrototypeOf([]);p===eval('Array.prototype')?42:0` changed from `42` to `0` in both builds. This exercises the path where the first script contains no Array binding.
+
+Run each line separately with `--heap-bytes 32768 --stats -p`, then with `--gc-stress` as well. Repeat at 100 iterations. Both builds returned `42`, matched counters and released all cells. Forced collection ran once per request and peaked at 12,678, 14,128 and 14,966 bytes respectively at 10,000 iterations.
+
+```js
+let p={x:42},g=Reflect.getPrototypeOf;for(let i=0;i<10000;i++){let x=Object.create(p);if(g(x)!==p||x.x!==42)throw 1}42
+let p=Object.getPrototypeOf('x');for(let i=0;i<10000;i++){if(Object.getPrototypeOf('a')!==p)throw 1}42
+let r=Reflect,p=r.getPrototypeOf([]);for(let i=0;i<10000;i++){delete this.Reflect;Reflect=r;if(Reflect.getPrototypeOf([])!==p)throw 1}42
+```
+
+Use the default heap with `--stats --gc-stress -p` for these longer traversals. Both builds and Node.js returned `42`. The chain used 254,419 units of work including construction. Repeated eval and getter reentry used 34,443. Both heaps ended empty.
+
+```js
+let p={x:42},o=p;for(let i=0;i<4096;i++){o=Object.create(o)}let q=o;for(let j=0;j<4096;j++){q=Reflect.getPrototypeOf(q)}q===p?o.x:0
+let o=Object.create(null),p={get x(){return Object.getPrototypeOf(this)===p?42:0}};for(let i=0;i<400;i++){o=Object.create(p);if(eval('o.x')!==42)throw 1}42
+```
+
+The [effect comparison](../tests/cli/differential.py) adds 1,024 prototype reads across 16 bases, eight call forms, four argument expressions and direct or evaluated source. Another 512 compare creation, inheritance and edits. The [session matrix](../tests/cli/session_matrix.py) adds 512 sequences that save a method and parent before editing the constructor, namespace or public method, plus 128 that exercise the Reflect identifier, property and eval across entries.
+
+Run the [unscored object probe](../tests/test262/README.md#optional-object-and-function-probe). Compare by path and variant against [#108](https://github.com/shaglama/npkjs/pull/108). Of the earlier 1,731 observations, 50 more pass. Ten now reach missing `Reflect.apply` or `Reflect.construct` methods and four iterator cases now reach assertions that require the missing `TypeError` global. The other 1,667 verdicts match. The 744 newly selected variants add 44 passes. In 150 variants a call now reaches the unsupported descriptor form of `Object.create`. Keep these results separate from the scored baselines.
+
+| Selection | Variants | Pass | Runtime mismatch | Unsupported in test | Unsupported in helper | Helper threw | Async skipped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Object.getPrototypeOf | 78 | 24 | 52 | 0 | 2 | 0 | 0 |
+| Reflect.getPrototypeOf | 20 | 4 | 8 | 2 | 6 | 0 | 0 |
+| Reflect direct files | 6 | 2 | 0 | 0 | 4 | 0 | 0 |
+| Object.create | 640 | 14 | 296 | 256 | 74 | 0 | 0 |
+| Full object probe | 2,475 | 647 | 921 | 494 | 289 | 2 | 122 |
+
 ## Values and heap checkpoint
 
 Run `python3 -B tests/limits/replay.py` immediately after `scripts/test.sh` to capture the [milestone 03 results](../research/values.md). The [CLI cases](../tests/cli/limits.py) enforce exact counters, positions, exit codes and output around both boundaries. The [Nitpick checks](../tests/limits/budgets.npk) exercise each intermediate work cutoff, verify constant and result types, force reclamation during evaluation and check that a final collection removes every cell. Refusing one charge must leave the accepted total unchanged. The [allocation checks](../tests/unit/allocation.npk) ensure that a retry never repeats a work charge.

@@ -21,14 +21,14 @@ use "./session.npk".*;
 // realm globals if the anchor is undefined. These handles are rooted
 // by the caller's lexical context and the realm throughout entry.
 #[derive(Copy)]
-pub struct:VarTarget = { int64:id; int64:hash; Value:cell; Value:anchor; };
+pub struct:VarTarget = { int64:id; int64:hash; Value:cell; Value:anchor; bool:reflect; };
 
 func:destination = VarTarget?(Heap->:h, Dispatch->:code, int64:child, Value:ctx, int32:owner,
     int64:id, string:w, int64:at, bool:session, Diagnostic->:d) never fails {
     Registry->:table = code.program ??! Unreachable;
     List<Source>->:sources = table.sources;
     int64:hash = raw name_hash(w);
-    VarTarget:dest = VarTarget{ id: id, hash: hash, cell: UNDEFINED, anchor: UNDEFINED };
+    VarTarget:dest = VarTarget{ id: id, hash: hash, cell: UNDEFINED, anchor: UNDEFINED, reflect: false };
     // Non-strict eval's own global layout is only a staging record.
     // Nested calls pass through it to the same variable environment.
     while (child > 0i64) decreases child {
@@ -136,6 +136,9 @@ pub func:prepare_vars = NIL(Heap->:h, Dispatch->:code, int64:index, Plan->:q, Va
                 if (d.code != OK) { pass NIL; }
                 if (prior >= 0i64) { dest.cell = vm.realms[prior + 1i64]; }
             }
+            // This declaration targets a real global property. Never
+            // promote its staging cell into the fallback table.
+            dest.reflect = string_equals(w, "Reflect");
             // Skip only untouched intrinsics. A deleted one has a slot
             // which a new eval var must initialize to undefined.
             if (dest.cell.kind == ValueKind.Undefined && b.kind == BindingKind.Var
@@ -152,7 +155,7 @@ pub func:prepare_vars = NIL(Heap->:h, Dispatch->:code, int64:index, Plan->:q, Va
 // script's lexical context. Install each winner directly into the var
 // record. Initializers later use ordinary lookup, including with.
 pub func:install_vars = ValueStatus(Heap->:h, Chunk->:script, int64:index, int64:source, List<VarTarget>->:pending,
-    VmRoots->:vm, GlobalTable->?:globals) never fails {
+    VmRoots->:vm, GlobalTable->?:globals, Intrinsics->:builtins) never fails {
     Plan->:q = @script.plan;
     Value:ctx = raw record_context(h, q, h.records.count - 2i64);
     if (source < 0i64 || (raw context_layout(h, ctx)) != GLOBAL_OBJECT) { pass ValueStatus.Invalid; }
@@ -162,7 +165,7 @@ pub func:install_vars = ValueStatus(Heap->:h, Chunk->:script, int64:index, int64
         List<Value>:pins = raw list_init::<Value>(1i64);
         for (int64:i in 0i64...pending.count) {
             VarTarget:dest = (<-pending)[i];
-            if (dest.cell.kind != ValueKind.Undefined || dest.anchor.kind != ValueKind.Undefined) { continue; }
+            if (dest.reflect || dest.cell.kind != ValueKind.Undefined || dest.anchor.kind != ValueKind.Undefined) { continue; }
             Value:cell = raw context_link(h, ctx, q.bindings[dest.id].cell + 1i64);
             if (cell.kind != ValueKind.Captured) { pass ValueStatus.Invalid; }
             drop list_push(@pins, cell);
@@ -171,8 +174,18 @@ pub func:install_vars = ValueStatus(Heap->:h, Chunk->:script, int64:index, int64
             operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
         if (!(raw root_values(h, views, pins[0i64...pins.count]))) { pass (raw allocation_refusal(h)).status; }
     }
+    // Finish fallible property creation before overwriting existing
+    // cells. A global declaration cannot also extend a local record.
     for (int64:i in 0i64...pending.count) {
         VarTarget:dest = (<-pending)[i];
+        if (dest.reflect) {
+            ValueStatus:s = raw declare_reflect(h, script, vm, builtins, dest.id, false);
+            if (s != ValueStatus.Ok) { pass s; }
+        }
+    }
+    for (int64:i in 0i64...pending.count) {
+        VarTarget:dest = (<-pending)[i];
+        if (dest.reflect) { continue; }
         Binding:b = q.bindings[dest.id];
         Value:cell = raw context_link(h, ctx, b.cell + 1i64);
         if (cell.kind != ValueKind.Captured) { pass ValueStatus.Invalid; }
