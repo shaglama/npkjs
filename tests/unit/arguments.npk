@@ -69,10 +69,10 @@ func:check_escaped = int32(bool:mapped) never fails {
     // The exposed length can hold any guest value. A refused edit must
     // preserve the old length and the entry at zero, including its alias.
     h.alloc.fail_at = h.alloc.requests + 1i64;
-    if ((raw indexed_set(@h, NO_ROOTS, a, LENGTH_KEY, a)) != ValueStatus.Limit
+    if ((raw indexed_set(@h, NO_ROOTS, a, LENGTH_KEY, a)).status != ValueStatus.Limit
         || (raw indexed_get(@h, a, LENGTH_KEY)).number != 1.0f64 || !(raw verify_heap(@h))) { pass 9i32; }
-    if ((raw indexed_set(@h, NO_ROOTS, a, LENGTH_KEY, a)) != ValueStatus.Ok
-        || (raw indexed_set(@h, NO_ROOTS, a, 0i64, a)) != ValueStatus.Ok
+    if ((raw indexed_set(@h, NO_ROOTS, a, LENGTH_KEY, a)).status != ValueStatus.Ok
+        || (raw indexed_set(@h, NO_ROOTS, a, 0i64, a)).status != ValueStatus.Ok
         || (raw indexed_get(@h, a, 0i64)).kind != ValueKind.Object || !(raw reclaimed(@h))) { pass 10i32; }
     pass 0i32;
 };

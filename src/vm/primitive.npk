@@ -110,9 +110,9 @@ pub func:conversion_slot = int64(VmRoots->:vm, List<Target>->:targets, Instructi
 pub func:array_length_target = bool(Heap->:h, VmRoots->:vm, Target:target) never fails {
     if (vm.operands[vm.operands.count - 1i64].kind != ValueKind.Object) { pass false; }
     pick (target) {
-        (Target.WithLength(owner)) { pass (raw indexed_kind(h, owner)) == IndexedKind.Array; },
+        (Target.WithLength(owner)) { pass (raw array_state(h, owner)).writable; },
         (Target.Element(ref)) {
-            if ((raw indexed_kind(h, vm.operands[ref.slot])) != IndexedKind.Array) { pass false; }
+            if (!(raw array_state(h, vm.operands[ref.slot])).writable) { pass false; }
             pass ref.width == 1i64 || raw length_name(h, vm.operands[ref.slot + 1i64]);
         },
         (*) { pass false; }

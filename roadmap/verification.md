@@ -167,7 +167,7 @@ Each of these changes in a disposable copy failed the [fixture](../tests/unit/se
 * In [dispatch](../src/vm/run.npk) change the test that selects `child.outer` to `goal.kind == SourceKind.Direct || globals != NIL`. Indirect eval and the constructor see the caller's 7 in place of the global 40. The sum changes from 87 to 21 and `compilation` returns 53.
 * In [global_target](../src/vm/lookup.npk) pass `operands: NIL` when pinning a new global. The last call in `generated_scopes` relies on the operand stack to keep its callee alive through 64 new names. The fixture returns 70.
 
-Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Check 63,420 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion, 720 with optional chains, 256 with console changes, 128 with array length conversions, 96 with wrapper prototype edits, 240 with String wrappers, 512 with accessors on primitive receivers, 64 with Symbol registry and binding changes, 224 with conversion getters, 52 with well-known keys, 512 with tag getters, 512 with object data properties, 384 with literal methods and accessors, 384 with object spread, 512 with array literals and 512 with array properties. Compare 63,388 observations directly with Node.js v22.22.1 and check the [32 strict tag receivers](#object-tags) separately. Host errors and unexpected values fail the comparison.
+Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Check 67,004 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion, 720 with optional chains, 256 with console changes, 128 with array length conversions, 96 with wrapper prototype edits, 240 with String wrappers, 512 with accessors on primitive receivers, 64 with Symbol registry and binding changes, 224 with conversion getters, 52 with well-known keys, 512 with tag getters, 512 with object data properties, 384 with literal methods and accessors, 384 with object spread, 512 with array literals, 512 with array properties and 512 with array descriptors. Compare 66,972 observations directly with Node.js v22.22.1 and check the [32 strict tag receivers](#object-tags) separately. Host errors and unexpected values fail the comparison.
 
 ### Guest source
 
@@ -879,6 +879,28 @@ let a=[],x=8;a.x=40;with(a){x+=(delete a.x,2)}x===8?a.x:0
 let a=[],x=7;a.x=40;with(a){try{(function(){'use strict';x+=(delete a.x,2)})();0}catch(e){'x' in a?0:x+35}}
 
 let a=[],x=7;a.x=40;with(a){try{eval("'use strict';x+=(delete a.x,2)");0}catch(e){'x' in a?0:x+35}}
+```
+
+### Array descriptors
+
+Run `scripts/test.sh`. The [native fixture](../tests/unit/array_descriptors.npk) runs with normal collection and with collection before every reservation. It checks holes, default attributes, frozen values, key order, a non-extensible array with and without a named table, and the different results of assignment and definition. An array held only in a native local must survive replacing a Symbol property in an existing table. Removing the receiver from the roots for that edit made the stress test exit 28.
+
+Protect index 1 in `[40,1,2,3]`. Request length zero and `writable: false`. Three work units visit 3, 2 and 1. Two more copy the surviving entries. Refuse budgets zero through four and inject failure at the next reservation with budget five. After each refusal, verify and collect the original four entries, byte charge and writable length. With enough resources require a false result, entries 0 and 1 and a read-only length of two. Separate scripts check sloppy and strict assignments and a double conversion which reinserts an element while shrinking.
+
+As a negative control, in a disposable copy of [define_length](../src/heap/indexed.npk) replace `count = j + 1i64` with `count = j` in the protected-index branch. The standalone fixture returned 0 on both clean builds and 34 on both faulty builds. The faulty copy incorrectly finished with only four work units because it dropped the protected index. Skipping the cutoff loop in that disposable copy also gave exit 3 on both builds, at the separate check of the surviving prefix.
+
+Refuse the two reservations for an accessor separately. The old data value must survive. Check the getter receiver through direct eval, a method returned by a getter, a setter update, conversion back to data and an exception at index 4,294,967,294. During spread the first getter deletes itself, a later index, a string and a Symbol. It changes another value and adds two keys. Copy only the surviving original keys at their current values.
+
+Run `python3 -B tests/cli/session_matrix.py`. The [probe](../tests/unit/sessionprobe.npk) installs one of eight initial states. The [reference](../tests/cli/session_matrix.py) uses Object methods. Apply 16 edits with and without strict mode, directly and in eval. Across 512 sessions compare the result or exception, length, first value, presence of index 1 before and after copying, the value at index 1 and the number of calls to guest code.
+
+Replay these controls through JavaScript in 05.06. Each returns `42` in Node.js v22.22.1. The current shell still needs the Object methods.
+
+```sh
+build/O2/npkjs -p 'let a=[40,1,2,3];Object.defineProperty(a,"1",{configurable:false});a.length=0;2 in a||3 in a?0:a.length+a[0]'
+build/O2/npkjs -p 'let a=[40,,];Object.defineProperty(a,"length",{writable:false});a[1]=2;a[2]=99;a.length=0;a.length===2&&!(2 in a)?a[0]+a[1]:0'
+build/O2/npkjs -p 'let a=[0,1,2];Object.defineProperty(a,"1",{configurable:false});try{Object.defineProperty(a,"length",{value:0,writable:false})}catch(e){a[2]=0;a.length===2&&!(2 in a)?42:0}'
+build/O2/npkjs -p 'let a=[40];Object.defineProperty(a,"1",{get(){return this[0]},enumerable:true});let b={...a};b[1]+a.length'
+build/O2/npkjs -p 'let a=[40];Object.preventExtensions(a);a[0]=42;a[1]=2;a.x=1;1 in a||"x" in a?0:a[0]'
 ```
 
 ## Values and heap checkpoint

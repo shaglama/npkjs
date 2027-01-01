@@ -76,7 +76,7 @@ func:check_delete = int32(bool:stress) never fails {
     if (!(raw indexed_delete(@h, NO_ROOTS, a, LENGTH_KEY)).value.boolean
         || (raw indexed_has(@h, a, LENGTH_KEY)).value.boolean || !(raw verify_heap(@h))
         || !(raw indexed_delete(@h, NO_ROOTS, a, 1i64)).value.boolean || !(raw verify_heap(@h))
-        || (raw indexed_set(@h, NO_ROOTS, a, 0i64, a)) != ValueStatus.Ok
+        || (raw indexed_set(@h, NO_ROOTS, a, 0i64, a)).status != ValueStatus.Ok
         || !(raw verify_heap(@h)) || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64
         || h.aux_bytes != 0i64) { pass 15i32; }
     pass 0i32;

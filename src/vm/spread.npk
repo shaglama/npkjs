@@ -14,6 +14,7 @@ use "../heap/collect.npk".*;
 use "../heap/indexed.npk".*;
 use "../heap/utf16.npk".*;
 use "../object/ordinary.npk".*;
+use "../object/array_own.npk".*;
 use "../object/property_read.npk".*;
 use "../object/descriptor.npk".*;
 
@@ -31,7 +32,7 @@ func:copy_data = ValueStatus(Heap->:h, RootViews:views, Value:target, Value:key,
     pass r.status;
 };
 
-// Current rest arrays and arguments have no accessors. Visit only the
+// Plain arrays and arguments have only data entries. Visit only the
 // stored indices, even for a near-uint32 length. Read mapped arguments
 // through their live cells. No guest code can run during this walk.
 func:copy_indexed = ValueStatus(Heap->:h, RootViews:views, Value:target, Value:source) never fails {
@@ -45,14 +46,14 @@ func:copy_indexed = ValueStatus(Heap->:h, RootViews:views, Value:target, Value:s
                 // The optional length entry is physically first, but
                 // string keys follow the indices in enumeration order.
                 int64:at = j;
-                if (a.items[0i64].index == LENGTH_KEY) {
+                if (a.items[0i64].ordinal == 0u32) {
                     at = j + 1i64;
                     if (at == count) {
                         if (!a.enumerable_length) { pass ValueStatus.Ok; }
                         at = 0i64;
                     }
                 }
-                index = a.items[at].index;
+                index = raw element_index(a.items[at]);
             },
             (*) { pass ValueStatus.Invalid; }
         }
@@ -66,8 +67,40 @@ func:copy_indexed = ValueStatus(Heap->:h, RootViews:views, Value:target, Value:s
     pass ValueStatus.Ok;
 };
 
+// An indexed getter can change both the sparse vector and the named
+// table. Capture both before the first read. Keep indices as Numbers
+// until needed so building the snapshot requires only one allocation.
+// The permanent, non-enumerable length can never participate.
+func:snapshot_array = ValueResult(Heap->:h, RootViews:views, Value:source, Spread->:job) never fails {
+    int64:n = raw element_count(h, source);
+    int64:count = (raw array_own_count(h, source)) - 1i64;
+    if (n <= 0i64 || count < n) { pass INVALID_VALUE; }
+    if (count > MAX_LENGTH || !(raw charge_work(@h.work, count))) { pass VALUE_LIMIT; }
+    HeapHandle?:ref = raw allocate_slot(h, views, ValueKind.Object, count * #size_of<Value>());
+    if (ref == NIL) { pass raw allocation_refusal(h); }
+    int64:i = raw slot_index(h, source.handle, ValueKind.Object);
+    List<Value>:keys = raw list_init::<Value>(count);
+    for (int64:j in 0i64...n) {
+        int64:index = raw element_index(raw element_at(h.cells[i].fields, j));
+        drop list_push(@keys, raw number_value(index =>! flt64));
+    }
+    Value:table = raw array_names(h, source);
+    // The ordinary table has no virtual string indices. All keys are
+    // already interned or Symbols, so this loop cannot collect.
+    for (int64:j in n...count) {
+        ValueResult:key = raw own_key(h, views, table, j - n);
+        if (key.status != ValueStatus.Ok || key.value.kind == ValueKind.Missing) { !!! Unreachable; }
+        drop list_push(@keys, key.value);
+    }
+    HeapHandle:handle = ref ??! Unreachable;
+    h.cells[raw slot_index(h, handle, ValueKind.Object)].fields = Fields.Strong(move(keys));
+    job.count = count;
+    pass raw value_ok((raw reference_value(ValueKind.Object, handle)) ??! Unreachable);
+};
+
 func:begin_spread = ValueResult(Heap->:h, RootViews:views, Value:target, Value:source, Spread->:job) never fails {
     if ((raw indexed_kind(h, source)) != IndexedKind.None) {
+        if ((raw array_state(h, source)).custom) { pass raw snapshot_array(h, views, source, job); }
         ValueStatus:status = raw copy_indexed(h, views, target, source);
         if (status != ValueStatus.Ok) { pass ValueResult{ status: status, value: UNDEFINED }; }
         // Numeric entries are data-only, so nothing can mutate the key
@@ -142,6 +175,16 @@ pub func:spread_object = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:
         } else {
             int64:i = raw slot_index(h, vm.operands[job.slot + 2i64].handle, ValueKind.Object);
             key = raw field_at(h.cells[i].fields, job.next - job.prefix);
+            if (key.kind == ValueKind.Number) {
+                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                HeapHandle?:ref = raw intern_utf8(h, views, int_to_string(key.number =>! int64));
+                if (ref == NIL) {
+                    drop property_error(h, d, at, (raw allocation_refusal(h)).status);
+                    pass Access.None;
+                }
+                key = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
+            }
         }
         job.next += 1i64;
         drop list_push(@vm.operands, key);
@@ -149,9 +192,7 @@ pub func:spread_object = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:
         {
             RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                 operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-            Value:table = raw array_names(h, owner);
-            Value:holder = is (table.kind == ValueKind.Missing) : owner : table;
-            step = raw read_enumerable(h, views, holder, key, owner);
+            step = raw read_enumerable(h, views, owner, key);
         }
         if (step == NIL) { discard(raw list_pop(@vm.operands)); continue; }
         Access:access = raw push_read(h, vm, step ??! Unreachable, at, d);

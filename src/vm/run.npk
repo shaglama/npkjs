@@ -1335,7 +1335,10 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 (Target.WithLength(owner)) {
                     RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                         operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-                    drop write_element(h, views, owner, LENGTH_KEY, ins.lo, v, d, ins.lo);
+                    bool:ok = raw write_element(h, views, owner, LENGTH_KEY, ins.lo, v, d, ins.lo);
+                    if (d.code == OK && !ok && c.plan.scopes[h.records[h.records.count - 1i64].layout].strict) {
+                        drop uncaught(d, GuestError.Type, ins.lo, "assignment to read-only property");
+                    }
                     if (d.code != OK) { continue; }
                 },
                 (Target.Method) { !!! Unreachable; },
