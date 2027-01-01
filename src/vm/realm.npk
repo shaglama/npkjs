@@ -50,7 +50,7 @@ func:required = ValueStatus(ValueResult:r) never fails {
     pass ValueStatus.Ok;
 };
 
-func:define = ValueStatus(Heap->:h, RootViews:views, Value:owner, string:key, Value:value, bool:writable, bool:configurable) never fails {
+func:define = ValueStatus(Heap->:h, RootViews:views, Value:owner, string:key, Value:value, bool:writable, bool:enumerable, bool:configurable) never fails {
     // The name string may have no other owner yet. Once the key has
     // been interned, define_own protects both as pending edges.
     Value[1]:pending = [value];
@@ -63,7 +63,7 @@ func:define = ValueStatus(Heap->:h, RootViews:views, Value:owner, string:key, Va
     Descriptor:d = EMPTY_DESCRIPTOR;
     d.value = value;
     d.writable = writable;
-    d.enumerable = false;
+    d.enumerable = enumerable;
     d.configurable = configurable;
     pass raw required(raw define_own(h, views, owner, k, d));
 };
@@ -71,18 +71,44 @@ func:define = ValueStatus(Heap->:h, RootViews:views, Value:owner, string:key, Va
 func:install_function = ValueStatus(Heap->:h, RootViews:views, Value:fn, Value:parent, string:name, flt64:length) never fails {
     ValueStatus:s = raw required(raw set_prototype(h, views, fn, parent));
     if (s != ValueStatus.Ok) { pass s; }
-    s = raw define(h, views, fn, "length", raw number_value(length), false, true);
+    s = raw define(h, views, fn, "length", raw number_value(length), false, false, true);
     if (s != ValueStatus.Ok) { pass s; }
     HeapHandle?:ref = raw intern_utf8(h, views, name);
     if (ref == NIL) { pass (raw allocation_refusal(h)).status; }
     Value:v = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
-    pass raw define(h, views, fn, "name", v, false, true);
+    pass raw define(h, views, fn, "name", v, false, false, true);
 };
 
 func:pair = ValueStatus(Heap->:h, RootViews:views, Value:ctor, Value:proto) never fails {
-    ValueStatus:s = raw define(h, views, ctor, "prototype", proto, false, false);
+    ValueStatus:s = raw define(h, views, ctor, "prototype", proto, false, false, false);
     if (s != ValueStatus.Ok) { pass s; }
-    pass raw define(h, views, proto, "constructor", ctor, true, true);
+    pass raw define(h, views, proto, "constructor", ctor, true, false, true);
+};
+
+// Construct the host object on demand. Only the object itself stays
+// pinned after publication. Deleting or replacing log can release it.
+pub func:console_object = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b) never fails {
+    if (b.console.kind == ValueKind.Object) { pass raw value_ok(b.console); }
+    if (b.object_prototype.kind != ValueKind.Object || !(raw scope_active(h))) { pass INVALID_VALUE; }
+    RootScope:scope = raw begin_roots(h);
+    bool:published = false;
+    defer { if (!published && !(raw end_roots(h, scope))) { !!! Unreachable; } }
+    Value:obj = UNDEFINED;
+    ValueStatus:s = raw protect(h, views, raw ordinary_object(h, views, b.object_prototype), @obj);
+    if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: UNDEFINED }; }
+    {
+        RootScope:method = raw begin_roots(h);
+        defer { if (!(raw end_roots(h, method))) { !!! Unreachable; } }
+        Value:fn = UNDEFINED;
+        s = raw protect(h, views, raw allocate_builtin(h, views, Builtin.ConsoleLog), @fn);
+        if (s == ValueStatus.Ok) { s = raw install_function(h, views, fn, b.function_prototype, "log", 0.0f64); }
+        if (s == ValueStatus.Ok) { s = raw define(h, views, obj, "log", fn, true, true, true); }
+        if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: UNDEFINED }; }
+    }
+    if (!(raw commit_roots(h, scope))) { !!! Unreachable; }
+    published = true;
+    b.console = obj;
+    pass raw value_ok(obj);
 };
 
 // Pass two links the prototypes and installs properties in creation

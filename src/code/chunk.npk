@@ -10,7 +10,7 @@ use "../heap/utf16.npk".*;
 
 #[derive(Copy)]
 pub enum:Op = {
-    Const; Undefined; This; Log; Pop; End;
+    Const; Undefined; This; Pop; End;
     Body; Argument; IfDefined; StartBody; Closure; Call; Construct; Return; NextIteration;
     Try; Catch; Throw; Finally; Resume;
     Jump; JumpFalse; OptionalBase; OptionalMethod; And; Or; Coalesce; AndAssign; OrAssign; CoalesceAssign;
@@ -30,7 +30,6 @@ pub func:opcode_name = string(Op:op) never fails {
         (Op.Const) { pass "Const"; },
         (Op.Undefined) { pass "Undefined"; },
         (Op.This) { pass "This"; },
-        (Op.Log) { pass "Log"; },
         (Op.Pop) { pass "Pop"; },
         (Op.End) { pass "End"; },
         (Op.Body) { pass "Body"; },
@@ -277,7 +276,7 @@ func:valid_binding = bool(Plan->:q, Binding:b, Layout:l, int64:parameters) never
     }
     if (b.function != -1i64) { pass false; }
     if (b.kind == BindingKind.Var) { pass variable; }
-    if (b.kind == BindingKind.ConstructorVar || b.kind == BindingKind.ObjectVar) {
+    if (raw intrinsic_var(b.kind)) {
         pass b.owner == GLOBAL_OBJECT && !q.eval_code;
     }
     if (b.kind == BindingKind.Catch) { pass l.kind == RecordKind.Block && b.slot == 0i64; }
@@ -301,6 +300,7 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
     bool:evaluator = false;
     bool:constructor = false;
     bool:object_ctor = false;
+    bool:console = false;
     for (int64:i in 0i64...q.scopes.count) {
         Layout:l = q.scopes[i];
         if (!(raw valid_layout(q, i)) || l.count < 0i64 || l.count > q.bindings.count - total
@@ -349,13 +349,17 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
                 // explicitly redeclared. Only the latter is a var.
                 if (b.kind != BindingKind.GlobalThis && !(raw fixed_global(b.kind))) {
                     bool:declared = i == SCRIPT_SCOPE || b.kind == BindingKind.Var
-                        || b.kind == BindingKind.Function || b.kind == BindingKind.ConstructorVar || b.kind == BindingKind.ObjectVar;
+                        || b.kind == BindingKind.Function || raw intrinsic_var(b.kind);
                     if (b.declared != declared) { pass false; }
                 }
             }
             if (raw free_eval_name(q, b) && b.cell < 0i64) { pass false; }
             if (raw eval_declaration(q, b) && (b.cell < 0i64 || b.eval_name)) { pass false; }
             if (b.kind == BindingKind.Eval && !b.eval_name) { pass false; }
+            if (raw console_binding(b)) {
+                if (console || b.eval_name) { pass false; }
+                console = true;
+            }
             if (raw object_binding(b)) {
                 if (object_ctor || b.eval_name) { pass false; }
                 object_ctor = true;
@@ -632,8 +636,6 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             region += 1i64;
         } else if (op == Op.Const) {
             if (arg < 0i64 || arg >= c.constants.count) { pass false; }
-        } else if (op == Op.Log) {
-            if (arg != 1i64) { pass false; }
         } else if (op == Op.Enter || op == Op.EnterSwitch || op == Op.EnterWith || op == Op.Try || op == Op.Catch
             || op == Op.Finally || op == Op.Leave || op == Op.Resume) {
             if (arg < 2i64 || arg >= c.plan.scopes.count) { pass false; }
@@ -945,7 +947,7 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
             if (height <= base || (op == Op.Init && target >= 0i64)) { pass 0i64; }
             height -= 1i64;
         } else {
-            int64:arity = is (op == Op.Log) : 1i64 : raw operator_arity(op);
+            int64:arity = raw operator_arity(op);
             if (arity == 0i64 || height - base < arity) { pass 0i64; }
             height = height - arity + 1i64;
         }

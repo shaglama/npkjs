@@ -197,9 +197,8 @@ def check_eval(check, fail):
     check(["-p", 'eval("missing")'], code=1, error=b"<eval:1>:1:1: ReferenceError: name is not defined\n")
     check(["-p", 'function f(...a){with(a){return eval("map")}}f()'], code=4,
           error=b"<eval:1>:1:1: Unsupported: unsupported with property\n")
-    fail('eval("console.log(1)")', 5, "unsupported token", 4, "Unsupported")
-    check(["-p", 'eval("var console",console.log(7))'], b"7\n", code=4,
-          error=b"<eval>:1:5: Unsupported: unsupported token\n")
+    check(["-p", 'eval("console.log(1)")'], b"1\nundefined\n")
+    check(["-p", 'eval("var console",console.log(7))'], b"7\nundefined\n")
     check(["-p", 'eval("typeof x");let x'], code=1,
           error=b"<eval:1>:1:8: ReferenceError: cannot access binding before initialization\n")
     # Reuse the caller's live bindings, even when they only occur in

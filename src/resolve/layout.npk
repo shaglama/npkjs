@@ -18,7 +18,7 @@ pub enum:RecordKind = { GlobalObject; Function; Variables; FunctionName; Declara
 #[derive(Copy)]
 pub enum:BindingKind = {
     Var; Let; Const; Parameter; Arguments; Receiver; Function; FunctionName; Catch;
-    Implicit; GlobalThis; Eval; Constructor; ConstructorVar; ObjectConstructor; ObjectVar; Undefined; NaN; Infinity; WithBase;
+    Implicit; GlobalThis; Eval; Constructor; ConstructorVar; ObjectConstructor; ObjectVar; Console; ConsoleVar; Undefined; NaN; Infinity; WithBase;
 };
 
 // Distinguish the indexed objects' supported own property from names
@@ -96,6 +96,14 @@ pub func:constructor_binding = bool(Binding:b) never fails {
 
 pub func:object_binding = bool(Binding:b) never fails {
     pass b.kind == BindingKind.ObjectConstructor || b.kind == BindingKind.ObjectVar;
+};
+
+pub func:console_binding = bool(Binding:b) never fails {
+    pass b.kind == BindingKind.Console || b.kind == BindingKind.ConsoleVar;
+};
+
+pub func:intrinsic_var = bool(BindingKind:k) never fails {
+    pass k == BindingKind.ConstructorVar || k == BindingKind.ObjectVar || k == BindingKind.ConsoleVar;
 };
 
 pub struct:Plan = {
@@ -209,7 +217,7 @@ pub func:free_eval_name = bool(Plan->:q, Binding:b) never fails {
 
 pub func:writable_global = bool(BindingKind:k) never fails {
     pass k == BindingKind.Implicit || k == BindingKind.Eval || k == BindingKind.Constructor
-        || k == BindingKind.ObjectConstructor || k == BindingKind.GlobalThis;
+        || k == BindingKind.ObjectConstructor || k == BindingKind.Console || k == BindingKind.GlobalThis;
 };
 
 // A new script var is permanent. A var redeclaring a writable
@@ -217,7 +225,7 @@ pub func:writable_global = bool(BindingKind:k) never fails {
 // A session can override this default when it links to a prior entry.
 pub func:configurable_global = bool(Binding:b) never fails {
     pass b.owner == GLOBAL_OBJECT && (raw writable_global(b.kind) || raw eval_binding(b)
-        || b.kind == BindingKind.ConstructorVar || b.kind == BindingKind.ObjectVar);
+        || raw intrinsic_var(b.kind));
 };
 
 // Return the matching bucket or the first free bucket. Inputs are the

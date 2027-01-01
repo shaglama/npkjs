@@ -112,7 +112,7 @@ Seeds 411000 through 412199 yield 1,200 distinct programs. The generator uses Bo
 
 A mismatch saves the seed, source, expected completion, events, error and invocation in `build/trace-failure-<mode>-<seed>.json`. In a disposable copy, after `pc = ins.operand` in [dispatch](../src/vm/run.npk), advance `pc` by one when `op == Op.Jump` and the destination opcode is `Op.Neg`. With seed 411000 the program `-(true?1:2);` still has a valid result stack. Both faulty builds produced 1 instead of −1 and wrote the reproducer. Discard the copy.
 
-Check the [ticket demo](../examples/tickets.js) with and without tracing in both collection modes. It prints ticket 42 and four closed requests, returns 42 and leaves zero live cells after collection. Within each collection mode require the same seven statistics with tracing on and off. Across modes require identical traces with 181 instructions, 20 branches and five handler entries. For a transfer through two finalizers compare every prefix, including a zero-step budget, with the full run. At the CLI maximum, run `--trace 65536 --stats --work-limit 65536 -p 'while(true);'`. Raising the work limit by one must change `truncated` from false to true with exactly 65,536 retained steps in both runs. Both exit 6.
+Check the [ticket demo](../examples/tickets.js) with and without tracing in both collection modes. It prints ticket 42 and four closed requests, returns 42 and leaves zero live cells after collection. Within each collection mode require the same seven statistics with tracing on and off. Across modes require identical traces with 187 instructions, 20 branches and five handler entries. For a transfer through two finalizers compare every prefix, including a zero-step budget, with the full run. At the CLI maximum, run `--trace 65536 --stats --work-limit 65536 -p 'while(true);'`. Raising the work limit by one must change `truncated` from false to true with exactly 65,536 retained steps in both runs. Both exit 6.
 
 ### Diagnostic stacks
 
@@ -165,7 +165,7 @@ Each of these changes in a disposable copy failed the [fixture](../tests/unit/se
 * In [dispatch](../src/vm/run.npk) change the test that selects `child.outer` to `goal.kind == SourceKind.Direct || globals != NIL`. Indirect eval and the constructor see the caller's 7 in place of the global 40. The sum changes from 87 to 21 and `compilation` returns 53.
 * In [global_target](../src/vm/lookup.npk) pass `operands: NIL` when pinning a new global. The last call in `generated_scopes` relies on the operand stack to keep its callee alive through 64 new names. The fixture returns 70.
 
-Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Node.js v22.22.1 agreed on 32,704 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion and 720 with optional chains. Host errors and unexpected values fail the comparison.
+Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Node.js v22.22.1 agreed on 34,496 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion, 720 with optional chains and 256 with console changes. Host errors and unexpected values fail the comparison.
 
 ### Guest source
 
@@ -459,6 +459,24 @@ function pack(...a){return a}function f(){return this[1]}let a=pack(f,42);(a?.[0
 Run `--work-limit` from 0 through 60. Separately, run `--heap-bytes` from 0 in steps of 17 below 2,816, then 2,815 and 2,816. Both exact limits give 42 in 34 instructions with 20 collections. Smaller allowances tested give exit 6, a limit diagnostic and empty stdout. Require zero live cells in every run. The native retry fixture isolates dispatch on the existing chunk. Refuse each of its 12 reservations and all work allowances below 50, then retry on the same heap.
 
 With Node.js, run `python3 -B tests/cli/session_matrix.py`. The 720 optional cases vary five getter outcomes, three bases, twelve expressions, strictness and direct or generated code. Compare key, getter, argument and method order, receiver identity, rebinding and later property state. In `python3 -B tests/cli/differential.py`, the 640 optional chains vary indexed bases, grouped method calls, a second computed key after the call, nullish results and deletion. Compare output order, result and exception class under forced collection.
+
+### Console calls
+
+Run `scripts/test.sh`. The [console checks](../tests/cli/console.py) exercise ordinary, optional and detached calls, including a property change during argument evaluation. Verify zero arguments, 4,096 arguments, nested logging, UTF-16 replacement, embedded NULs, BigInts, construction errors and failures before the call. The [trace](../tests/cli/tracing.py) for `console.log(42)` must include `GetMethod` and `CallMethod`. Redirect single, multiple and zero arguments to `/dev/full` and require exit 3 even inside a guest handler. Run [the lap reporter](../examples/reporter.js) with Node.js and both npkjs builds under forced collection. The three splits are 58, 61 and 55 seconds. The restored method prints the total of 174.
+
+The [realm fixture](../tests/unit/realms.npk) refuses every reservation and each short work budget during console setup. Collect, check the original live count and retry on the same heap. Delete the method, collect and check that its handle has expired. Looking up the cached console must preserve the deletion. The [session tests](../tests/unit/sessions.npk) call a replacement and attempt to log through a detached original method during eval. Require an unsupported-operation diagnostic and preserve the argument's increment.
+
+For a CLI budget replay use `--gc-stress --stats -e` with the following source.
+
+```js
+let log=console.log;delete console.log;log('a',2n,3n)
+```
+
+Sweep `--work-limit` from 0 through 228. Separately, sweep `--heap-bytes` from 0 in steps of 17 below 6,483 and include 6,483 and 6,484. At the exact limits expect `a 2n 3n`, 14 instructions and 45 collections. Every smaller tested budget must exit 6 with no live cells. Work allowance 227 prints the complete line before failing at `End`. All other smaller allowances give empty stdout.
+
+Run `python3 -B tests/cli/session_matrix.py` for 256 console sequences. Earlier closures observe later global declarations, writes and deletions. Vary four edits, eight binding changes, four call forms and strictness. In `python3 -B tests/cli/differential.py`, compare 512 console programs with Node.js. Use its bound `Console.log` on a plain object so deletion removes the method as it does on the Node global console. Check primitive output, calls through aliases, errors and argument effects with and without eval.
+
+In disposable copies, repeat the [inherited getter check](#accessor-calls) at both levels. Passing the prototype in place of the receiver in `ordinary_get` must make `check_accessors` return 2. Separately, make `log` non-configurable in [realm setup](../src/vm/realm.npk). The descriptor check in `check_realms` must return 55.
 
 ## Values and heap checkpoint
 

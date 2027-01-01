@@ -245,7 +245,12 @@ func:policy = int32(bool:stress) never fails {
     if (d.code != UNSUPPORTED || !(raw number(@s, "x", 42.0f64))) { pass 46i32; }
     d = raw no_error();
     discard(raw execute_script(@s, "denied", "console.log(0)", @d));
-    if (d.code != UNSUPPORTED || !(raw finish(@s))) { pass 47i32; }
+    if (d.code != UNSUPPORTED || !string_equals(d.message, "console output unavailable in sessions")) { pass 47i32; }
+    if (!(raw number(@s, "let log=console.log;console.log=x=>x+1;console.log(41)", 42.0f64))) { pass 48i32; }
+    d = raw no_error();
+    discard(raw execute_script_with_compilation(@s, "indirect", "eval('log(x++)')", @d));
+    if (d.code != UNSUPPORTED || !string_equals(d.message, "console output unavailable in sessions")
+        || !(raw number(@s, "x", 43.0f64)) || !(raw finish(@s))) { pass 57i32; }
     pass 0i32;
 };
 

@@ -92,5 +92,5 @@ def check_tail_calls(check, fail):
         check(["--stats", *flags, "--work-limit", "5236", "-p", source], b"42\n",
               stats={"work": 5236, "instructions": 3211})
     demo = Path("examples/circle.js").resolve()
-    check(["--heap-bytes", "4096", "--stats", str(demo)],
+    check(["--heap-bytes", "8192", "--stats", str(demo)],
           b"Squares in a quarter circle = 78539847\nApproximate pi = 3.14159388\n", stats={})

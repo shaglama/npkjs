@@ -150,7 +150,6 @@ for _ in range(1000):
 print("1000 byte-input comparisons passed")
 
 # Separate syntactically valid unbound names from reserved identifiers.
-# Member access remains outside the execution subset.
 # Use characters shared across both UCD versions. The full, version-specific
 # comparison runs separately against the pinned Unicode data.
 reserved = """break case catch class const continue debugger default delete do else enum
@@ -184,8 +183,11 @@ for binary in BINARIES:
         code, out, err = run(binary, name.encode("utf-8"))
         expected_code, category = (1, b"SyntaxError:")
         if accepted:
-            expected_code, category = ((4, b"Unsupported: unsupported token") if name.startswith("console.")
-                                       else (1, b"ReferenceError:"))
+            if name.startswith("console."):
+                if (code, out, err) != (0, b"", b""):
+                    raise AssertionError((binary, name, code, out, err))
+                continue
+            expected_code, category = 1, b"ReferenceError:"
         if code != expected_code or out or category not in err:
             raise AssertionError((binary, name, accepted, code, out, err))
     print(binary, len(names), "identifier syntax classifications agree")
@@ -498,6 +500,15 @@ function show(v) { return typeof v === 'string' ? v : inspect(v); }
 console.log(JSON.stringify(inputs.map(source => {
     const out = [];
     const context = { console: { log(x) { out.push(show(x)); } } };
+    if (process.argv[1] === 'console') {
+        const { Console } = require('node:console');
+        const { Writable } = require('node:stream');
+        // A Console instance inherits a second log method. The Node
+        // global only has its own, so copy the bound method onto a plain object.
+        context.console.log = new Console(new Writable({
+            write(chunk, encoding, done) { out.push(chunk.toString().slice(0, -1)); done(); }
+        })).log;
+    }
     let error = null;
     try { out.push(show(new Script(source).runInNewContext(context))); }
     catch (e) { error = e?.name ?? 'Uncaught'; }
@@ -508,7 +519,7 @@ console.log(JSON.stringify(inputs.map(source => {
 
 def compare_effects(label, programs):
     answers = json.loads(subprocess.check_output(
-        ["node", "-e", effect_reference], input=json.dumps(programs).encode(), timeout=15))
+        ["node", "-e", effect_reference, label], input=json.dumps(programs).encode(), timeout=15))
     for binary in BINARIES:
         for source, (expected, error) in zip(programs, answers, strict=True):
             p = subprocess.run([binary, "--gc-stress", "-p", source], capture_output=True, timeout=5)
@@ -517,6 +528,23 @@ def compare_effects(label, programs):
                 raise AssertionError((binary, source, expected, error, p))
         print(binary, len(programs), label, "completions, effects and error classes agree under forced GC")
 
+
+# Exercise the real Node console for primitive output. A method read
+# precedes argument effects, even when the argument deletes the property.
+console_cases = []
+for callee in ("console.log", "console['log']", "(console?.log)", "console.log?.",
+               "(0,console.log)", "saved", "console?.log?.", "alias.log"):
+    for args in ("", "1,-0,2n", "'one',true,null,void 0", "i++,i++", "i++,missing",
+                 "(delete console.log,1),i++", "(console=Object(),2)", "(console.log=saved,3)"):
+        for edit in ("", "console.log=replacement;", "delete console.log;", "console.log=0;"):
+            for dynamic in (False, True):
+                call = f"{callee}({args})"
+                if dynamic:
+                    call = "eval(" + json.dumps(call) + ")"
+                console_cases.append("let i=0,alias=console,saved=console.log;"
+                                     "function replacement(x){'use strict';saved(this===alias,x);i+=10}"
+                                     + edit + call + ";i")
+compare_effects("console", console_cases)
 
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):

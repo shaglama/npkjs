@@ -19,19 +19,6 @@ use "./chunk.npk".*;
 use "./labels.npk".*;
 use "./with_names.npk".*;
 
-// Recognize only the original shell intrinsic. The parser sees a normal
-// call. Suppress its callee during postorder emission, leaving the
-// argument expression to emit its own instructions.
-func:console_call = bool(Script->:p, SourceView->:s, Node:n) never fails {
-    if (n.kind != Expr.Call || n.chain || n.right < 0i64) { pass false; }
-    Node:arg = p.nodes[n.right];
-    Node:member = p.nodes[n.left];
-    if (arg.kind != Expr.Item || arg.left >= 0i64 || member.kind != Expr.Member) { pass false; }
-    Node:base = p.nodes[member.left];
-    pass base.kind == Expr.Reference && string_equals(raw name_value(s, base.token), "console")
-        && string_equals(raw name_value(s, p.nodes[member.right].token), "log");
-};
-
 func:operator_code = Op?(SourceView->:s, Node:n) never fails {
     Kind:k = n.token.kind;
     if (n.kind == Expr.Unary) {
@@ -94,7 +81,7 @@ func:logical_code = Op?(Kind:k) never fails {
 };
 
 #[derive(Copy)]
-enum:Role = { Value; Assign; Modify; Query; Delete; Method; Pair; Console; Hidden; Log; Branch; Unsupported; };
+enum:Role = { Value; Assign; Modify; Query; Delete; Method; Pair; Branch; Unsupported; };
 
 struct:Emission = {
     RootViews:live;
@@ -137,11 +124,7 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
             e.after[n.left] = i;
             e.roles[i] = Role.Branch;
         }
-        if (raw console_call(p, s, n)) {
-            e.roles[p.nodes[n.left].left] = Role.Console;
-            e.roles[n.left] = Role.Hidden;
-            e.roles[i] = Role.Log;
-        } else if (n.kind == Expr.Call) {
+        if (n.kind == Expr.Call) {
             int64:id = n.left;
             while (p.nodes[id].kind == Expr.Group) decreases id { id = p.nodes[id].left; }
             Node:base = p.nodes[id];
@@ -197,6 +180,7 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
 
 func:global_kind = BindingKind(string:w) never fails {
     if (string_equals(w, "eval")) { pass BindingKind.Eval; }
+    if (string_equals(w, "console")) { pass BindingKind.Console; }
     if (string_equals(w, "Object")) { pass BindingKind.ObjectConstructor; }
     if (string_equals(w, "Function")) { pass BindingKind.Constructor; }
     if (string_equals(w, "globalThis")) { pass BindingKind.GlobalThis; }
@@ -221,11 +205,6 @@ func:copy_layouts = NIL(Script->:p, Chunk->:c, SourceView->:s) never fails {
         // The name flag on the load's fallback identifies calls to
         // eval. Staging slots must never install the intrinsic.
         if (raw eval_declaration(@p.plan, b)) {
-            // The shell compiles console.log directly. A new binding
-            // could otherwise be ignored by already compiled callers.
-            if (string_equals(raw name_value(s, b.token), "console")) {
-                pass raw diagnose(@p.diag, UNSUPPORTED, b.token.lo, "unsupported token");
-            }
             b.eval_name = false;
         }
         // Lexical declarations and strict var declarations in eval
@@ -238,6 +217,8 @@ func:copy_layouts = NIL(Script->:p, Chunk->:c, SourceView->:s) never fails {
                 b.kind = BindingKind.ConstructorVar;
             } else if (k == BindingKind.ObjectConstructor && b.owner == GLOBAL_OBJECT && b.kind == BindingKind.Var) {
                 b.kind = BindingKind.ObjectVar;
+            } else if (k == BindingKind.Console && b.owner == GLOBAL_OBJECT && b.kind == BindingKind.Var) {
+                b.kind = BindingKind.ConsoleVar;
             } else if (k == BindingKind.GlobalThis && b.owner == GLOBAL_OBJECT && b.kind == BindingKind.Var) {
                 b.kind = k;
             } else if (raw fixed_global(k)) {
@@ -275,9 +256,7 @@ func:global_slot = int64(Plan->:q, SourceView->:s, Token:t, string:w, int64:node
 
 func:emit_name = NIL(Script->:p, Chunk->:c, SourceView->:s, Token:t, int64:scope, int64:id, Role:role) never fails {
     string:w = raw name_value(s, t);
-    if (role == Role.Console && id == UNRESOLVED && !p.plan.eval_code && !p.plan.session) { pass NIL; }
-    if (role == Role.Console || role == Role.Unsupported
-        || (id == UNRESOLVED && string_equals(w, "console"))) {
+    if (role == Role.Unsupported) {
         pass raw diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token");
     }
     if (id == UNRESOLVED || raw eval_declaration(@c.plan, c.plan.bindings[id])) {
@@ -359,7 +338,7 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission-
         Node:n = p.nodes[i];
         cursor = raw next_node(n, i);
         Role:role = e.roles[i];
-        if (n.kind == Expr.Property || n.kind == Expr.Branches || n.kind == Expr.Item || role == Role.Hidden) {
+        if (n.kind == Expr.Property || n.kind == Expr.Branches || n.kind == Expr.Item) {
             continue;
         }
         Token:t = n.token;
@@ -493,9 +472,6 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission-
             Op?:code = raw operator_code(s, n);
             if (code == NIL) { pass raw diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token"); }
             op = code ??! Unreachable;
-        } else if (role == Role.Log) {
-            op = Op.Log;
-            arg = 1i64;
         } else if (n.kind == Expr.Function) {
             op = Op.Closure;
             arg = p.statements[p.statements[n.left].c].scope;

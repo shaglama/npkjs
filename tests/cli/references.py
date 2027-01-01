@@ -52,12 +52,14 @@ def check_references(check, fail):
     check(["-p", "let x=1; " + "x+" * 10000 + "x"], b"10001\n")
     check(["-p", "let x = 1\nx++\n++x"], b"3\n")
     # Grow the slot lists and resolve every spelling again after growth.
+    # Use -p to exercise flat slots. A method call can expose Function
+    # and therefore requires the compiler to capture global cells.
     count = 4096
     total = "+".join(f"a{i}" for i in range(count))
     for decl in ("", "var ", "let "):
         init = ";".join(f"{decl}a{i}={i}" for i in range(count))
-        check(["--gc-stress", "--stats", "-"], f"{sum(range(count))}\n".encode(),
-              data=f"{init};console.log({total})".encode(), stats={"requests": 2, "collections": 2})
+        check(["--gc-stress", "--stats", "-p", f"{init};{total}"], f"{sum(range(count))}\n".encode(),
+              stats={"requests": 2, "collections": 2})
 
     for source, col in (("let x=x", 7), ("let x=1; { let x=x }", 18), ("x; const x=1", 1),
                         ("var x=3; {typeof (x); let x}", 19), ("let a=b,b=1", 7), ("x++; let x", 1)):
@@ -75,13 +77,14 @@ def check_references(check, fail):
     for name in ("undefined", "NaN", "Infinity"):
         check(["--check", "-"], data=f"let {name}".encode())
         fail(f"let {name}", 5, "restricted global binding")
-    for source in ("console.log(3); let console=0", "console.log(3); {var console;}",
+    for source in ("console.log(3); let console=0",
                    r"\u0063onsole.log(4); const console=1"):
-        fail(source, 1, "unsupported token", 4, "Unsupported")
+        fail(source, 1, "cannot access binding before initialization", 1, "ReferenceError")
+    check(["-p", "console.log(3); {var console;}"], b"3\nundefined\n")
     fail("console.log(7); f?.()", 17, "name is not defined", 1, "ReferenceError", b"7\n")
     for suffix in ("x.y += 2", "x[0]++"):
         fail("console.log(7); " + suffix, 17, "name is not defined", 1, "ReferenceError", b"7\n")
-    fail("console.log(7); console = 1", 17, "unsupported token", 4, "Unsupported")
+    check(["-p", "console.log(7); console = 1"], b"7\n1\n")
     for op in ("||=", "&&=", "??="):
         fail(f"console.log(7); x {op} 2", 17, "name is not defined", 1, "ReferenceError", b"7\n")
 
@@ -89,7 +92,7 @@ def check_references(check, fail):
     output = (b"1. Deposit 125 cents\n2. Withdrawal 50 cents\n"
               b"Net change = 75 cents\nClosing balance = 9007199254741068 cents\n")
     check([demo], output)
-    check(["--gc-stress", "--stats", demo], output, stats={"requests": 33, "collections": 33})
+    check(["--gc-stress", "--stats", demo], output, stats={"requests": 71, "collections": 71})
     source = "let x=3n; { let y=x++; x += (x = y + 1n); } x"
     flags = ["--stats", "--gc-stress"]
     exact = check([*flags, "-p", source], b"8n\n", stats={"work": 52, "instructions": 20, "requests": 11})

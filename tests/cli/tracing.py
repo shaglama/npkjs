@@ -95,6 +95,11 @@ def check_traces(check, binary, work):
     assert [s["op"] for s in steps if s.get("tail")] == ["Call", "Call"]
     assert sum(s["op"] == "Return" for s in steps) == 1 and all(s["op"] != "Jump" for s in steps)
 
+    # A native console call follows the same reference path as a guest method.
+    code, out, error, steps, _, _ = observe(binary, work, "console.log(42)")
+    assert (code, out, error) == (0, b"42\nundefined\n", None)
+    assert [s["op"] for s in steps] == ["Load", "Const", "GetMethod", "Const", "CallMethod", "End"]
+
     # Observe labelled break and continue with a live closure. Compare
     # all seven counters against the same untraced run in each GC mode.
     demo = Path("examples/tickets.js").read_text(encoding="utf-8")
@@ -103,5 +108,5 @@ def check_traces(check, binary, work):
         plain = check(["--stats", *flags, "-p", demo], output, stats={})
         code, out, error, steps, summary, stats = observe(binary, work, demo, flags=flags)
         assert (code, out, error, stats) == (0, output, None, plain)
-        assert (len(steps), summary["branches"], summary["handlers"]) == (181, 20, 5)
+        assert (len(steps), summary["branches"], summary["handlers"]) == (187, 20, 5)
         assert [s["flow"] for s in steps if s["op"] == "Finally"] == ["normal", "transfer"] * 2
