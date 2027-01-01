@@ -797,6 +797,41 @@ def bulk_definition_programs():
                call + "===a?1:0", "p=null;a[1]", "+a.length", "a.x", "a[0]", "hits"]
 
 
+def integrity_programs():
+    # Retain a non-extensible receiver and a saved method across seven
+    # entries. Include hidden data, a setter, a Symbol and a prototype.
+    locks = ("Object.preventExtensions", "Reflect.preventExtensions", "Object.seal", "Object.freeze")
+    for key, desc, lock, edit, dynamic in product(
+            ("'x'", "2", "Symbol()", "'__proto__'"),
+            ("{value:1,writable:true,configurable:true}", "{value:2}", "{get(){hits++;return 3}}",
+             "{set(v){hits+=v},configurable:true}"), locks,
+            ("o[k]=7", "delete o[k]", "o.y=8", "Reflect.defineProperty(o,k,{value:9})",
+             "Object.seal(o)", "Object.freeze(o)", "Object.setPrototypeOf(o,null)", "o[k]++"), (False, True)):
+        if dynamic:
+            edit = "eval(" + json.dumps(edit) + ")"
+        yield ["let hits=0,k=" + key + ",o=Object.defineProperty({},k," + desc + "),f=" + lock + ";0",
+               "delete " + lock + ";f(o);hits", "Object.isExtensible(o)?1:0", edit + ";hits",
+               "let v=o[k];Object.hasOwn(o,k)?v:-1", "o.y",
+               "hits*4+(Object.isSealed(o)?1:0)+(Object.isFrozen(o)?2:0)"]
+
+    # Observe a hole, a protected entry, length, and a mapped parameter.
+    # The final read uses the actual length descriptor so this comparison
+    # does not depend on Node's isFrozen result for sealed empty arrays.
+    for expr, lock, edit, dynamic in product(
+            ("[,4]", "[5,6]", "[,,3]", "Object.defineProperty([7],1,{value:6})",
+             "args(5,6)", "args(3)", "strict(5,6)", "strict(3)"), locks,
+            ("o[0]=9", "o[1]=8", "delete o[0]", "o.length=0", "o.length=5",
+             "Object.defineProperty(o,0,{value:2})", "change(7)", "Object.freeze(o)"), (False, True)):
+        if dynamic:
+            edit = "eval(" + json.dumps(edit) + ")"
+        yield ["let value=0,change=x=>value=x,read=()=>value;"
+               "function args(x){change=v=>x=v;read=()=>x;return arguments}"
+               "function strict(x){'use strict';change=v=>x=v;read=()=>x;return arguments}"
+               "let o=" + expr + ",lock=" + lock + ";0",
+               "lock(o);Reflect.isExtensible(o)?1:0", edit + ";read()", "o[0]", "o[1]", "o.length",
+               "Object.getOwnPropertyDescriptor(o,'length').writable?1:0"]
+
+
 def object_prototype_programs():
     # Save the delegate before deleting it, then distinguish property
     # reads from invocation and keep an object result across collections.
@@ -1197,9 +1232,9 @@ def main():
              *function_apply_programs(), *function_bind_programs(), *forwarding_accessors(), *object_query_programs(),
              *prototype_read_programs(), *prototype_change_programs(), *own_descriptor_programs(),
              *bulk_descriptor_programs(mapped_checks), *definition_programs(), *bulk_definition_programs(),
-             *reflect_access_programs(), *enumeration_programs(), *object_prototype_programs()]
-    if len(cases) != 30508 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 30,508 distinct sessions")
+             *reflect_access_programs(), *enumeration_programs(), *object_prototype_programs(), *integrity_programs()]
+    if len(cases) != 32044 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 32,044 distinct sessions")
     # Bound the number of VM contexts in a single reference process as
     # the matrix grows. Each sequence still runs in one shared realm.
     expected = []

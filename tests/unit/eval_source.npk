@@ -529,6 +529,21 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     status = raw sweep(shard, "let o={},k=Symbol();o.__defineSetter__(k,function(v){this.n=eval('v.n')});"
         + "o[k]={n:42};o.n");
     if (status != 0i32) { pass status; }
+    // Keep Symbol keys, a live mapped parameter and a sparse array
+    // reachable across compilation and each integrity transition.
+    status = raw sweep(shard, "let k=Symbol(),o={[k]:{n:40},get x(){return eval('2')}};"
+        + "Object.freeze(o);Object.isFrozen(o)?o[k].n+o.x:0");
+    if (status != 0i32) { pass status; }
+    // Forced collection reclaims the first snapshot's index atom.
+    status = raw sweep_requests(shard, "let a=[,40];Object.seal(a);a[1]+=eval('2');"
+        + "Object.isSealed(a)&&!Reflect.set(a,0,1)?a[1]:0", 1i64);
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "function f(x){x=eval('42');Object.freeze(arguments);x=0;"
+        + "return arguments[0]}f(0)");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "function F(){this.x=eval('42')}Reflect.preventExtensions(F);"
+        + "Object.freeze(F);new F().x");
+    if (status != 0i32) { pass status; }
     // Bound edges survive metadata allocation, ordinary property edits,
     // nested calls, construction and the instance check on the result.
     status = raw sweep(shard, "function f(x,y){return this.n+x.n+y}let g=f.bind({n:38},{n:2}).bind(0);"

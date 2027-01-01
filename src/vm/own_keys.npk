@@ -7,11 +7,18 @@ use "../heap/indexed.npk".*;
 use "../heap/slots.npk".*;
 use "../heap/utf16.npk".*;
 use "../object/array_own.npk".*;
+use "../object/descriptor.npk".*;
 use "../object/ordinary.npk".*;
 use "../value/value.npk".*;
 use "../value/numeric_text.npk".*;
 use "../work.npk".*;
 use "./realm.npk".*;
+
+pub func:own_descriptor = Definition(Heap->:h, RootViews:views, Value:base, Value:key) never fails {
+    if ((raw indexed_kind(h, base)) != IndexedKind.None) { pass raw indexed_get_own(h, base, key); }
+    OwnResult:own = raw get_own(h, views, base, key);
+    pass Definition{ status: own.status, property: own.property };
+};
 
 // One root per String or Symbol. Keep offsets, never a borrowed slice
 // of the root stack across a reservation. The caller owns the scope.
