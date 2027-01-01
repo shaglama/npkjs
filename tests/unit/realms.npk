@@ -109,6 +109,7 @@ func:check_function = bool(Heap->:h, Value:fn, Builtin:target, string:name, Valu
         length = 2.0f64;
     }
     if (target == Builtin.HasOwnProperty || target == Builtin.PropertyIsEnumerable || target == Builtin.IsPrototypeOf
+        || target == Builtin.ObjectGetOwnPropertyDescriptors
         || target == Builtin.ObjectGetPrototypeOf || target == Builtin.ReflectGetPrototypeOf) {
         count = 2i64;
     }
@@ -821,10 +822,61 @@ func:own_descriptors = int32(bool:stress) never fails {
     pass 0i32;
 };
 
+// Read the result's physical keys before JavaScript enumeration is
+// available. Every descriptor, including a hidden one, has a visible
+// data field in the result.
+func:bag_order = bool(Heap->:h, Value:v, fixed string[]:names) never fails {
+    if ((raw own_count(h, v)) != names.len) { pass false; }
+    for (int64:i in 0i64...names.len) {
+        Value:k = (raw own_key(h, NO_ROOTS, v, i)).value;
+        if (string_equals(names[i], "@")) {
+            if (k.kind != ValueKind.Symbol) { pass false; }
+        } else if (!(raw same(h, k, raw key(h, names[i])))) { pass false; }
+        OwnResult:entry = raw get_own(h, NO_ROOTS, v, k);
+        if (entry.status != ValueStatus.Ok || entry.property == NIL || entry.at != i) { pass false; }
+        Descriptor:d = raw describe_property(entry.property ??! Unreachable);
+        if (d.value.kind != ValueKind.Object || !(d.writable ?? false)
+            || !(d.enumerable ?? false) || !(d.configurable ?? false)) { pass false; }
+    }
+    pass true;
+};
+
+func:bulk_descriptors = int32(bool:stress) never fails {
+    Session:s = (raw new_session(262144i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute_script(@s, "keys", "let all=Object.getOwnPropertyDescriptors,k=Symbol();"
+        + "let a=[,42];a.z=0;a[k]=3;a[9]=4;a.a=2;let data=all(a);data", @d);
+    Intrinsics:b = s.program.builtins;
+    fixed string[6]:list_names = ["1","9","length","z","a","@"];
+    if (d.code != OK || !(raw bag_order(@s.program.heap, v, list_names[0i64...6i64]))
+        || !(raw method_at(@s.program.heap, b, b.object_constructor, 3i64, "getOwnPropertyDescriptors",
+            Builtin.ObjectGetOwnPropertyDescriptors))) { pass 83i32; }
+    v = raw execute_script(@s, "constructor", "function F(x){}let fn=all(F);fn", @d);
+    fixed string[3]:function = ["length","name","prototype"];
+    if (d.code != OK || !(raw bag_order(@s.program.heap, v, function[0i64...3i64]))) { pass 84i32; }
+    v = raw execute_script(@s, "order", "Object.setPrototypeOf;Object.z=3;Object.is=2;Object[1]=0;"
+        + "delete Object.hasOwn;Object[k]=1;Object.hasOwn=42;let c=all(Object);c", @d);
+    fixed string[13]:ctor = ["1","length","name","prototype","getOwnPropertyDescriptor",
+        "getOwnPropertyDescriptors","is","create","getPrototypeOf","setPrototypeOf","z","hasOwn","@"];
+    if (d.code != OK || !(raw bag_order(@s.program.heap, v, ctor[0i64...13i64]))) { pass 85i32; }
+    v = raw execute_script(@s, "reflect", "Reflect.extra=0;Reflect.setPrototypeOf;"
+        + "delete Reflect.getPrototypeOf;Reflect.getPrototypeOf=2;let r=all(Reflect);r", @d);
+    fixed string[5]:names = ["getOwnPropertyDescriptor","setPrototypeOf","extra","getPrototypeOf","@"];
+    if (d.code != OK || !(raw bag_order(@s.program.heap, v, names[0i64...5i64]))
+        || !(raw collect_heap(@s.program.heap, NO_ROOTS)) || !(raw verify_heap(@s.program.heap))) { pass 86i32; }
+    v = raw execute_script(@s, "retain", "fn.prototype.value.constructor===F&&data[k].value===3"
+        + "&&c.is.value===2&&r.extra.value===0?c.hasOwn.value:0", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64 || !(raw finish(@s))) { pass 87i32; }
+    pass 0i32;
+};
+
 pub func:check_realms = int32() never fails {
     for (int64:i in 0i64...2i64) {
         bool:stress = i == 1i64;
-        int32:r = raw own_descriptors(stress);
+        int32:r = raw bulk_descriptors(stress);
+        if (r != 0i32) { pass r; }
+        r = raw own_descriptors(stress);
         if (r != 0i32) { pass r; }
         r = raw prototype_changes(stress);
         if (r != 0i32) { pass r; }

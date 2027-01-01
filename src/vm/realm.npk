@@ -133,6 +133,7 @@ func:install_method = ValueStatus(Heap->:h, RootViews:views, Value:owner, Value:
     ValueStatus:s = raw protect(h, views, raw allocate_builtin(h, views, kind), @fn);
     if (s != ValueStatus.Ok) { pass s; }
     bool:unary = kind == Builtin.FunctionCall || kind == Builtin.FunctionBind
+        || kind == Builtin.ObjectGetOwnPropertyDescriptors
         || kind == Builtin.ArrayIsArray || kind == Builtin.NumberToString
         || kind == Builtin.SymbolFor || kind == Builtin.SymbolKeyFor || kind == Builtin.HasOwnProperty
         || kind == Builtin.PropertyIsEnumerable || kind == Builtin.IsPrototypeOf;
@@ -475,57 +476,86 @@ pub func:ensure_function_method = ValueStatus(Heap->:h, RootViews:views, Intrins
     pass ValueStatus.Ok;
 };
 
+// Deferred methods and the eager names interleaved with them share a
+// creation order. Builtin.None means this entry needs no lazy method.
+// The index selects a bit in both object_methods and removed_initial_keys.
+pub struct:InitialName = { string:name; Builtin:method; };
+pub fixed InitialName[20]:INITIAL_NAMES = [
+    InitialName{ name: "length", method: Builtin.None },
+    InitialName{ name: "name", method: Builtin.None },
+    InitialName{ name: "prototype", method: Builtin.None },
+    InitialName{ name: "getOwnPropertyDescriptor", method: Builtin.ObjectGetOwnPropertyDescriptor },
+    InitialName{ name: "getOwnPropertyDescriptors", method: Builtin.ObjectGetOwnPropertyDescriptors },
+    InitialName{ name: "hasOwn", method: Builtin.ObjectHasOwn },
+    InitialName{ name: "is", method: Builtin.ObjectIs },
+    InitialName{ name: "create", method: Builtin.ObjectCreate },
+    InitialName{ name: "getPrototypeOf", method: Builtin.ObjectGetPrototypeOf },
+    InitialName{ name: "setPrototypeOf", method: Builtin.ObjectSetPrototypeOf },
+
+    InitialName{ name: "constructor", method: Builtin.None },
+    InitialName{ name: "hasOwnProperty", method: Builtin.HasOwnProperty },
+    InitialName{ name: "isPrototypeOf", method: Builtin.IsPrototypeOf },
+    InitialName{ name: "propertyIsEnumerable", method: Builtin.PropertyIsEnumerable },
+    InitialName{ name: "toString", method: Builtin.None },
+    InitialName{ name: "valueOf", method: Builtin.None },
+
+    InitialName{ name: "getOwnPropertyDescriptor", method: Builtin.ReflectGetOwnPropertyDescriptor },
+    InitialName{ name: "getPrototypeOf", method: Builtin.None },
+    InitialName{ name: "setPrototypeOf", method: Builtin.ReflectSetPrototypeOf },
+
+    InitialName{ name: "Reflect", method: Builtin.None }
+];
+
+#[derive(Copy)]
+pub struct:InitialRange = { int64:first; int64:stop; };
+
+pub func:initial_range = InitialRange(Intrinsics->:b, Value:owner) never fails {
+    uint32:id = owner.handle.slot.index;
+    if (id == b.object_constructor.handle.slot.index) { pass InitialRange{ first: 0i64, stop: 10i64 }; }
+    if (id == b.object_prototype.handle.slot.index) { pass InitialRange{ first: 10i64, stop: 16i64 }; }
+    if (id == b.reflect.handle.slot.index) { pass InitialRange{ first: 16i64, stop: 19i64 }; }
+    if (id == b.global_object.handle.slot.index) { pass InitialRange{ first: 19i64, stop: 20i64 }; }
+    pass InitialRange{ first: 0i64, stop: 0i64 };
+};
+
+pub func:initial_index = int64(Heap->:h, InitialRange:order, Value:key) never fails {
+    if (order.first == order.stop || key.kind != ValueKind.String) { pass -1i64; }
+    int64:n = raw unit_count(h, key.handle);
+    for (int64:i in order.first...order.stop) {
+        if (raw ascii_matches(h, key.handle, 0i64, n, INITIAL_NAMES[i].name)) { pass i; }
+    }
+    pass -1i64;
+};
+
+pub func:initial_bit = uint32(int64:i) never fails {
+    pass 1u32 << (i =>! uint32);
+};
+
+// Successful deletion retires the original position permanently.
+// Replacing a property in place preserves that position.
+pub func:delete_realm_property = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b, Value:owner, Value:key) never fails {
+    int64:i = raw initial_index(h, raw initial_range(b, owner), key);
+    ValueResult:r = raw delete_own(h, views, owner, key);
+    if (i >= 0i64 && r.status == ValueStatus.Ok && r.value.boolean) {
+        b.removed_initial_keys = b.removed_initial_keys | raw initial_bit(i);
+    }
+    pass r;
+};
+
 // Each method can be installed, replaced and deleted independently.
 // Keep a bit after deletion so a later lookup cannot resurrect it.
 #[derive(Copy)]
 struct:LazyMethod = { uint32:bit; Builtin:kind; Value:owner; };
 fixed LazyMethod:NO_METHOD = LazyMethod{ bit: 0u32, kind: Builtin.None, owner: MISSING };
 
-func:object_method = LazyMethod(Heap->:h, Intrinsics->:b, Value:key) never fails {
-    if (key.kind != ValueKind.String) { pass NO_METHOD; }
-    int64:n = raw unit_count(h, key.handle);
-    if ((b.object_methods & 1u32) == 0u32 && raw ascii_matches(h, key.handle, 0i64, n, "is")) {
-        pass LazyMethod{ bit: 1u32, kind: Builtin.ObjectIs, owner: b.object_constructor };
-    }
-    if ((b.object_methods & 2u32) == 0u32 && raw ascii_matches(h, key.handle, 0i64, n, "hasOwn")) {
-        pass LazyMethod{ bit: 2u32, kind: Builtin.ObjectHasOwn, owner: b.object_constructor };
-    }
-    if ((b.object_methods & 4u32) == 0u32 && raw ascii_matches(h, key.handle, 0i64, n, "hasOwnProperty")) {
-        pass LazyMethod{ bit: 4u32, kind: Builtin.HasOwnProperty, owner: b.object_prototype };
-    }
-    if ((b.object_methods & 8u32) == 0u32 && raw ascii_matches(h, key.handle, 0i64, n, "isPrototypeOf")) {
-        pass LazyMethod{ bit: 8u32, kind: Builtin.IsPrototypeOf, owner: b.object_prototype };
-    }
-    if ((b.object_methods & 16u32) == 0u32 && raw ascii_matches(h, key.handle, 0i64, n, "propertyIsEnumerable")) {
-        pass LazyMethod{ bit: 16u32, kind: Builtin.PropertyIsEnumerable, owner: b.object_prototype };
-    }
-    if ((b.object_methods & 32u32) == 0u32 && raw ascii_matches(h, key.handle, 0i64, n, "getPrototypeOf")) {
-        pass LazyMethod{ bit: 32u32, kind: Builtin.ObjectGetPrototypeOf, owner: b.object_constructor };
-    }
-    if ((b.object_methods & 64u32) == 0u32 && raw ascii_matches(h, key.handle, 0i64, n, "create")) {
-        pass LazyMethod{ bit: 64u32, kind: Builtin.ObjectCreate, owner: b.object_constructor };
-    }
-    if ((b.object_methods & 128u32) == 0u32 && raw ascii_matches(h, key.handle, 0i64, n, "setPrototypeOf")) {
-        pass LazyMethod{ bit: 128u32, kind: Builtin.ObjectSetPrototypeOf, owner: b.object_constructor };
-    }
-    if ((b.object_methods & 512u32) == 0u32 && raw ascii_matches(h, key.handle, 0i64, n, "getOwnPropertyDescriptor")) {
-        pass LazyMethod{ bit: 512u32, kind: Builtin.ObjectGetOwnPropertyDescriptor, owner: b.object_constructor };
-    }
-    pass NO_METHOD;
-};
-
-// Object and Reflect expose different functions with the same name.
-// Select the lazy definition only on reaching its owner.
-func:reflect_method = LazyMethod(Heap->:h, Intrinsics->:b, Value:owner, Value:key) never fails {
-    if (owner.handle.slot.index != b.reflect.handle.slot.index || key.kind != ValueKind.String) { pass NO_METHOD; }
-    int64:n = raw unit_count(h, key.handle);
-    if ((b.object_methods & 256u32) == 0u32 && raw ascii_matches(h, key.handle, 0i64, n, "setPrototypeOf")) {
-        pass LazyMethod{ bit: 256u32, kind: Builtin.ReflectSetPrototypeOf, owner: b.reflect };
-    }
-    if ((b.object_methods & 1024u32) == 0u32 && raw ascii_matches(h, key.handle, 0i64, n, "getOwnPropertyDescriptor")) {
-        pass LazyMethod{ bit: 1024u32, kind: Builtin.ReflectGetOwnPropertyDescriptor, owner: b.reflect };
-    }
-    pass NO_METHOD;
+// Resolve only on reaching the owner. Object and Reflect have distinct
+// functions with the same name.
+func:lazy_method = LazyMethod(Heap->:h, Intrinsics->:b, Value:owner, Value:key) never fails {
+    int64:i = raw initial_index(h, raw initial_range(b, owner), key);
+    if (i < 0i64 || INITIAL_NAMES[i].method == Builtin.None) { pass NO_METHOD; }
+    uint32:bit = raw initial_bit(i);
+    if ((b.object_methods & bit) != 0u32) { pass NO_METHOD; }
+    pass LazyMethod{ bit: bit, kind: INITIAL_NAMES[i].method, owner: owner };
 };
 
 func:materialize_method = ValueStatus(Heap->:h, RootViews:views, Intrinsics->:b, LazyMethod:m, Value:key) never fails {
@@ -583,8 +613,7 @@ pub func:ensure_own_method = ValueStatus(Heap->:h, RootViews:views, Intrinsics->
         pass (raw reflect_object(h, views, b)).status;
     }
     if ((raw builtin_of(h, owner)) == Builtin.FunctionPrototype) { pass raw ensure_function_method(h, views, b, key); }
-    LazyMethod:m = raw object_method(h, b, key);
-    if (m.owner.handle.slot.index != owner.handle.slot.index) { m = raw reflect_method(h, b, owner, key); }
+    LazyMethod:m = raw lazy_method(h, b, owner, key);
     if (m.bit == 0u32) { pass ValueStatus.Ok; }
     pass raw materialize_method(h, views, b, m, key);
 };
@@ -607,7 +636,6 @@ func:lookup_error = PropertyLookup(ValueStatus:s) never fails {
 pub func:realm_lookup = PropertyLookup(Heap->:h, RootViews:views, Intrinsics->:b, Value:owner,
     Value:key, bool:overrides_only, PendingMember->:pending) never fails {
     <-pending = PendingMember.None;
-    LazyMethod:m = raw object_method(h, b, key);
     bool:global = raw pending_reflect(h, b, key);
     // A deferred method or array graph may add live cells. All objects
     // already in the chain plus the new array prototype bound the walk.
@@ -620,7 +648,7 @@ pub func:realm_lookup = PropertyLookup(Heap->:h, RootViews:views, Intrinsics->:b
             if (r.status != ValueStatus.Ok) { pass raw lookup_error(r.status); }
             pass raw lookup_member(h, owner, b.reflect_key);
         }
-        LazyMethod:method = is (id == m.owner.handle.slot.index) : m : raw reflect_method(h, b, owner, key);
+        LazyMethod:method = raw lazy_method(h, b, owner, key);
         if (method.bit != 0u32) {
             ValueStatus:s = raw materialize_method(h, views, b, method, key);
             if (s != ValueStatus.Ok) { pass raw lookup_error(s); }

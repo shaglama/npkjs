@@ -254,7 +254,13 @@ An inherited accessor receives the original object. If it changes the chain, sub
 
 A missing own property returns `undefined`, including a hole with an inherited value. Each successful read produces a fresh ordinary object. Data properties have `value` and `writable` fields. Accessors have `get` and `set` fields, with `undefined` for an absent endpoint. Both forms include `enumerable` and `configurable`. All four fields are writable, enumerable and configurable. Reading a descriptor leaves getters idle. It copies a reference for an object value, so the snapshot and the source can still refer to the same object.
 
-Both methods have length 2. They are writable, configurable, non-enumerable and reject construction. Inspection works on String indices, array length, mapped arguments and function metadata. It reports `Unsupported` for caught engine errors and guarded intrinsics such as `Array.prototype.map`. The global object exposes only the properties currently installed on it. Most global bindings still lack matching properties. Bulk inspection and property definition remain in [05.06](steps/05-objects.md).
+Both methods have length 2. They are writable, configurable, non-enumerable and reject construction. Inspection works on String indices, array length, mapped arguments and function metadata. It reports `Unsupported` for caught engine errors and guarded intrinsics such as `Array.prototype.map`. The global object exposes only the properties currently installed on it. Most global bindings still lack matching properties. Property definition remains in [05.06](steps/05-objects.md).
+
+### Bulk property descriptors
+
+[`Object.getOwnPropertyDescriptors(value)`](engine.md#bulk-property-descriptors) boxes a primitive once and throws `TypeError` for a missing, null or undefined target. It returns an ordinary object with a fresh descriptor for each own property. Hidden properties and Symbols appear alongside enumerable strings. An inherited entry at a hole contributes nothing. No getter on the source runs. The outer fields are writable, enumerable and configurable even for a read-only or hidden source property. An own `"__proto__"` becomes an ordinary field.
+
+The method has length 1, is writable and configurable, is non-enumerable and rejects construction. A saved function still works after replacement or deletion. As with single-property inspection, the global object and built-ins expose only implemented properties. Bulk reads of `Array.prototype` and `Function.prototype` report `Unsupported` because some of their known properties lack descriptors. Caught engine errors also remain unsupported.
 
 ### Eval calls
 

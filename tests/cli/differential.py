@@ -1336,6 +1336,21 @@ for target, hook, call, dynamic in product(
                            + snapshot_observations)
 compare_effects("descriptor keys", descriptor_keys)
 
+# Observe the corresponding field in a full snapshot. Log effects
+# during the call too, so a getter read cannot silently go unnoticed.
+bulk_reads = []
+bulk_sources = descriptor_sources[:-1] + (
+    "Object.prototype", "Object.getOwnPropertyDescriptors", "'ab'", "42", "true", "sym", "1n", "null", "undefined")
+for target, key, call, dynamic in product(
+        bulk_sources, ("'x'", "0", "1", "'name'", "'length'", "sym", "Symbol.iterator", "'getOwnPropertyDescriptor'"),
+        ("all(o)", "all.call(0,o)", "all.apply(null,[o])", "all.bind(o,o)()"), (False, True)):
+    if dynamic:
+        call = "eval(" + json.dumps(call) + ")"
+    bulk_reads.append("let sym=Symbol(),o=" + target + ",k=" + key
+                      + ",all=Object.getOwnPropertyDescriptors,bag=" + call
+                      + ",d=Object.hasOwn(bag,k)?bag[k]:undefined" + snapshot_observations)
+compare_effects("bulk descriptors", bulk_reads)
+
 # Observe the original receiver, including through inherited getters,
 # index holes and a setter that replaces the parent during the write.
 prototype_targets = ("{}", "[]", "[,2]", "(function(){return arguments})()", "Object.create(null)",

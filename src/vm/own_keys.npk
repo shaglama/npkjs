@@ -1,0 +1,75 @@
+mod:own_keys;
+
+use "../code/program.npk".*;
+use "../heap/allocate.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/indexed.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/utf16.npk".*;
+use "../object/array_own.npk".*;
+use "../object/ordinary.npk".*;
+use "../value/value.npk".*;
+use "../value/numeric_text.npk".*;
+use "../work.npk".*;
+use "./realm.npk".*;
+
+// One root per String or Symbol. Keep offsets, never a borrowed slice
+// of the root stack across a reservation. The caller owns the scope.
+pub struct:KeySnapshot = { int64:start; int64:count; };
+
+pub func:snapshot_key = Value(Heap->:h, KeySnapshot:keys, int64:i) never fails {
+    HeapHandle:ref = h.roots[keys.start + i];
+    pass (raw reference_value(ref.kind, ref)) ??! Unreachable;
+};
+
+func:keep_key = ValueStatus(Heap->:h, RootViews:views, Value:key) never fails {
+    if (key.kind != ValueKind.String && key.kind != ValueKind.Symbol) { pass ValueStatus.Invalid; }
+    Value[1]:values = [key];
+    if (!(raw root_values(h, views, values[0i64...1i64]))) { pass (raw allocation_refusal(h)).status; }
+    pass ValueStatus.Ok;
+};
+
+// Numeric keys precede the original names. The remaining table keys
+// follow in their stored order, including recreated names and Symbols.
+pub func:snapshot_own_keys = ValueStatus(Heap->:h, RootViews:views, Intrinsics->:b,
+    Value:owner, KeySnapshot->:keys) never fails {
+    InitialRange:order = raw initial_range(b, owner);
+    bool:indexed = (raw indexed_kind(h, owner)) != IndexedKind.None;
+    keys.start = h.roots.count;
+    int64:first = 0i64;
+    if (order.first < order.stop) {
+        int64:n = raw own_count(h, owner);
+        for (int64:i in 0i64...n) {
+            ValueResult:r = raw own_key(h, views, owner, i);
+            if (r.status != ValueStatus.Ok) { pass r.status; }
+            if ((raw array_index(h, r.value)) == NIL) { break; }
+            if (!(raw charge_work(@h.work, 1i64))) { pass ValueStatus.Limit; }
+            ValueStatus:s = raw keep_key(h, views, r.value);
+            if (s != ValueStatus.Ok) { pass s; }
+            first += 1i64;
+        }
+        for (int64:i in order.first...order.stop) {
+            if ((b.removed_initial_keys & raw initial_bit(i)) != 0u32) { continue; }
+            HeapHandle?:ref = raw intern_utf8(h, views, INITIAL_NAMES[i].name);
+            if (ref == NIL) { pass (raw allocation_refusal(h)).status; }
+            Value:key = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
+            ValueStatus:s = raw keep_key(h, views, key);
+            if (s != ValueStatus.Ok) { pass s; }
+            s = raw ensure_own_method(h, views, b, owner, key);
+            if (s != ValueStatus.Ok) { pass s; }
+        }
+    }
+    int64:count = is (indexed) : raw indexed_own_count(h, owner) : raw own_count(h, owner);
+    if (count < first) { pass ValueStatus.Invalid; }
+    if (!(raw charge_work(@h.work, count - first))) { pass ValueStatus.Limit; }
+    for (int64:i in first...count) {
+        ValueResult:r = is (indexed) : raw indexed_own_key(h, views, owner, i) : raw own_key(h, views, owner, i);
+        if (r.status != ValueStatus.Ok) { pass r.status; }
+        int64:index = raw initial_index(h, order, r.value);
+        if (index >= 0i64 && (b.removed_initial_keys & raw initial_bit(index)) == 0u32) { continue; }
+        ValueStatus:s = raw keep_key(h, views, r.value);
+        if (s != ValueStatus.Ok) { pass s; }
+    }
+    keys.count = h.roots.count - keys.start;
+    pass ValueStatus.Ok;
+};

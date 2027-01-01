@@ -676,6 +676,53 @@ def own_descriptor_programs():
                "let e=Reflect.getOwnPropertyDescriptor(a,k);flags(e)", "d?.value", "e?.value", "hits"]
 
 
+def bulk_descriptor_programs(mapped_checks):
+    # Keep only the result across collections. The source may lose both
+    # keys, change its parent or replace the original value after the call.
+    for source, call, edit, dynamic in product(
+            ("{x:42}", "{x:undefined}", "{x:{n:42}}", "{get x(){return this.n}}", "{get x(){throw 7}}",
+             "{set x(v){this.n=v}}", "{get x(){return 40},set x(v){this.n=v+2}}", "Object.create({x:42})",
+             "Object.create(null)", "[,1]", "function F(){}", "(()=>1).bind(null)", "Object(1)", "Object('a')",
+             "(function(){return arguments})(1)", "Object.setPrototypeOf([],{x:42})"),
+            ("all(o)", "all.call(null,o)", "all.apply(o,[o])", "all.bind(0,o)()"),
+            ("delete o.x", "o.x=2", "o[k]={n:0}", "Object.setPrototypeOf(o,null)"), (False, True)):
+        if dynamic:
+            call = "eval(" + json.dumps(call) + ")"
+        yield ["let o=" + source + ",all=Object.getOwnPropertyDescriptors,k=Symbol();"
+               "o[k]={n:42};let d=" + call + ";d.x?1:0",
+               edit + ";delete Object.getOwnPropertyDescriptors;0",
+               "delete o[k];o=all=null;let r={n:42};d[k].value.n",
+               "d.x&&d.x.set?d.x.set.call(r,40):0", "r.n",
+               "d.x&&d.x.get?d.x.get.call(r):d.x&&d.x.value!==undefined?(d.x.value.n??d.x.value):0",
+               "d[k].value.n=1;d.x?(d.x.writable?1:0)+(d.x.configurable?2:0)+('value' in d.x?4:0):0"]
+
+    # Two complete snapshots around a mutation. Even hidden indexed
+    # accessors must appear without any getter effects.
+    for args, mode, key, edit, dynamic in product(
+            (False, True), ("locked", "frozen", "hidden", "fixed", "closed", "read", "pair", "empty"),
+            ("0", "1", "2", "'length'"), ("a[1]=9", "delete a[1]", "a.length=1", "a[0]=3"), (False, True)):
+        prefix = (["--arguments", mode, "let hits=0;function f(x,y){return arguments}let a=f(40,1);"]
+                  if args else ["--array", mode])
+        call = "eval('all(a)')" if dynamic else "all(a)"
+        case = [*prefix, "let k=" + key + ",all=Object.getOwnPropertyDescriptors,d=" + call + ";hits",
+                "function flags(q){return q?(q.writable?1:0)+(q.configurable?2:0)+(q.enumerable?4:0)"
+                "+(q.get?8:0)+(q.set?16:0):-1}flags(d[k])", edit + ";hits",
+                "let e=all(a);flags(e[k])", "d[k]?.value", "e[k]?.value", "hits"]
+        # ECMA-262 10.4.4 uses OrdinaryOwnPropertyKeys (10.1.11.1).
+        # Node v22.22.1 omits non-enumerable mapped arguments indices
+        # from bulk reads even when the single descriptor is present.
+        if args and key == "1" and mode == "hidden":
+            # Writable and configurable. Only deletion removes this key.
+            fields = {1: "3", 4: "1"}
+            if edit != "delete a[1]":
+                fields.update({3: "3", 5: "9" if edit == "a[1]=9" else "1"})
+            mapped_checks[tuple(case)] = fields
+        if args and key == "1" and mode == "empty":
+            # Recreated with no flags. Assignment and deletion both fail.
+            mapped_checks[tuple(case)] = {1: "0", 3: "0"}
+        yield case
+
+
 def prototype_change_programs():
     # Keep the parent alive only through the child. Exercise edits,
     # detachment and restoration even after deleting both public methods.
@@ -953,6 +1000,7 @@ process.stdout.write(JSON.stringify(results));
 
 
 def main():
+    mapped_checks = {}
     cases = [*programs(), *dynamic_programs(), *deletion_programs(), *member_programs(),
              *console_programs(), *optional_programs(), *presence_programs(), *accessor_programs(),
              *length_programs(), *wrapper_programs(), *string_programs(), *primitive_programs(), *symbol_programs(),
@@ -964,9 +1012,10 @@ def main():
              *guest_construction_programs(), *new_target_programs(), *instance_programs(), *argument_member_programs(),
              *argument_descriptor_programs(), *callee_programs(), *argument_iterator_programs(), *function_call_programs(),
              *function_apply_programs(), *function_bind_programs(), *forwarding_accessors(), *object_query_programs(),
-             *prototype_read_programs(), *prototype_change_programs(), *own_descriptor_programs()]
-    if len(cases) != 23852 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 23,852 distinct sessions")
+             *prototype_read_programs(), *prototype_change_programs(), *own_descriptor_programs(),
+             *bulk_descriptor_programs(mapped_checks)]
+    if len(cases) != 24876 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 24,876 distinct sessions")
     # Bound the number of VM contexts in a single reference process as
     # the matrix grows. Each sequence still runs in one shared realm.
     expected = []
@@ -980,6 +1029,7 @@ def main():
     # object. Node v22.22.1 passes the primitive to a strict getter.
     # Check this observation independently while comparing all others.
     receivers = differences = 0
+    fields = omissions = 0
     for sources, want in zip(cases, expected, strict=True):
         if (sources[0] == "--tag" and "'use strict'" in sources[1]
                 and "(42).tag()" in sources[3] and "Object(42)" not in sources[3]):
@@ -988,10 +1038,20 @@ def main():
             receivers += 1
             differences += want[3] == "0"
             want[3] = "3"
+        for index, value in mapped_checks.get(tuple(sources), {}).items():
+            absent = "-1" if index in (1, 3) else "undefined"
+            if want[index] not in (absent, value):
+                raise AssertionError((sources, want, index, value))
+            fields += 1
+            omissions += want[index] == absent
+            want[index] = value
+    if len(mapped_checks) != 16 or fields != 44:
+        raise AssertionError(f"expected 44 field checks in 16 sessions, got {fields} in {len(mapped_checks)}")
     if receivers != 32:
         raise AssertionError(f"expected 32 strict tag receivers, checked {receivers}")
     print("Reference", subprocess.check_output(["node", "--version"], text=True).strip(),
-          "with", differences, "strict tag receivers differing from ECMA-262", flush=True)
+          "with", differences, "strict tag receivers and", omissions,
+          "hidden arguments observations differing from ECMA-262", flush=True)
     for mode in ("O0", "O2"):
         subprocess.run(["scripts/build.sh", "-" + mode, "tests/unit/sessionprobe.npk"], check=True)
         binary = Path("build") / mode / "sessionprobe"
