@@ -5,6 +5,7 @@ use "../work.npk".*;
 use "../code/program.npk".*;
 use "../code/chunk.npk".*;
 use "../heap/slots.npk".*;
+use "../heap/allocate.npk".*;
 use "../heap/collect.npk".*;
 use "../resolve/layout.npk".*;
 use "../source/lines.npk".*;
@@ -13,13 +14,17 @@ use "../syntax/scan.npk".*;
 use "../syntax/tokens.npk".*;
 use "../value/value.npk".*;
 use "./environment.npk".*;
+use "./session_properties.npk".*;
+use "../object/ordinary.npk".*;
+use "../object/descriptor.npk".*;
 
-// A slot identifies both the cell and the plan that supplies its
-// semantics (in particular const, the TDZ and absent sloppy globals).
+// A slot roots a captured cell for lexical and legacy intrinsic
+// bindings or an interned key for an ordinary global property. A key
+// survives deletion, replacement and changes of descriptor kind.
 // Source, code and name indices survive growth of all three tables.
 #[derive(Copy)]
 pub struct:GlobalSlot = {
-    int64:code_index; int64:binding; Value:cell;
+    int64:code_index; int64:binding; Value:storage;
     bool:restricted; bool:lexical;
     int64:source; Token:token; int64:hash; int64:next;
 };
@@ -99,10 +104,10 @@ func:insert = NIL(GlobalTable->:g, GlobalSlot:entry) never fails {
 
 // A new name from non-strict eval or a sloppy write is configurable.
 // A later script lexical may shadow it. Callers check for an existing
-// entry first and pin the captured cell before publishing its name.
+// entry first and pin the property key or intrinsic cell before publication.
 pub func:publish_eval_global = NIL(GlobalTable->:g, int64:code_index, int64:source, int64:id,
-    Token:token, int64:hash, Value:cell) never fails {
-    pass raw insert(g, GlobalSlot{ code_index: code_index, binding: id, cell: cell, restricted: false,
+    Token:token, int64:hash, Value:storage) never fails {
+    pass raw insert(g, GlobalSlot{ code_index: code_index, binding: id, storage: storage, restricted: false,
         lexical: false, source: source, token: token, hash: hash, next: -1i64 });
 };
 
@@ -113,7 +118,7 @@ struct:Change = { GlobalSlot:entry; int64:prior; };
 // this script. Check both global records against the same old table.
 // Neither conflicting declarations nor a refused group of roots may
 // install an earlier function or leave a partially published script.
-pub func:link_script = NIL(Heap->:h, Dispatch->:code, int64:code_index, GlobalTable->:g, Diagnostic->:d) never fails {
+pub func:link_script = NIL(Heap->:h, Dispatch->:code, int64:code_index, GlobalTable->:g, Value:receiver, Diagnostic->:d) never fails {
     Registry->:registry = code.program ??! Unreachable;
     List<Source>->:sources = registry.sources;
     Chunk->:c = (raw view_code(code, code_index)).chunk;
@@ -123,7 +128,11 @@ pub func:link_script = NIL(Heap->:h, Dispatch->:code, int64:code_index, GlobalTa
         pass raw diagnose(d, INTERNAL, 0i64, "invalid session script");
     }
     List<Change>:changes = raw list_init::<Change>(1i64);
-    List<Value>:pins = raw list_init::<Value>(1i64);
+    RootScope:scope = raw begin_roots(h);
+    bool:linked = false;
+    defer { if (!linked && !(raw end_roots(h, scope))) { !!! Unreachable; } }
+    Declarations:plan = raw new_declarations();
+    int64:blocked = -1i64;
     for (int64:record in 0i64...2i64) {
         int64:id = q.scopes[record].first;
         Value:ctx = raw record_context(h, q, record);
@@ -144,21 +153,51 @@ pub func:link_script = NIL(Heap->:h, Dispatch->:code, int64:code_index, GlobalTa
             if (prior >= 0i64 && b.declared && (g.slots[prior].lexical || (lexical && g.slots[prior].restricted))) {
                 pass raw uncaught(d, GuestError.Syntax, b.token.lo, "conflicting global declaration");
             }
-            Value:cell = raw context_link(h, ctx, b.cell + 1i64);
-            if (cell.kind != ValueKind.Captured) { pass raw diagnose(d, INTERNAL, b.token.lo, "invalid global cell"); }
-            if (prior < 0i64 || lexical) { drop list_push(@pins, cell); }
-            // Script functions and newly created var properties are
-            // non-configurable. A var for a writable intrinsic
-            // reuses a configurable intrinsic even on the first entry.
-            bool:restricted = !lexical && !(raw configurable_global(b));
-            GlobalSlot:entry = GlobalSlot{ code_index: code_index, binding: binding, cell: cell, restricted: restricted,
+            // Finish every lexical conflict check before reporting
+            // a blocked var or function. Never invoke an accessor here.
+            if (lexical && (raw own_count(h, receiver)) > 0i64) {
+                ValueResult:key = raw session_key(h, NO_ROOTS, w);
+                if (key.status != ValueStatus.Ok) { pass raw diagnose_limit(h, d, b.token.lo, "global key exceeds budget"); }
+                OwnResult:own = raw get_own(h, NO_ROOTS, receiver, key.value);
+                if (own.status != ValueStatus.Ok) { pass raw diagnose_limit(h, d, b.token.lo, "global lookup exceeds budget"); }
+                if (own.property != NIL && !(own.property ??! Unreachable).configurable) {
+                    pass raw uncaught(d, GuestError.Syntax, b.token.lo, "restricted global binding");
+                }
+            }
+            bool:property = !lexical && (b.property_id >= 0i32 || b.kind == BindingKind.Implicit || b.reflect_name);
+            Value:storage = raw context_link(h, ctx, b.cell + 1i64);
+            if (storage.kind != ValueKind.Captured) { pass raw diagnose(d, INTERNAL, b.token.lo, "invalid global cell"); }
+            bool:pin = prior < 0i64 || lexical;
+            if (property && (prior < 0i64 || b.declared)) {
+                if (prior >= 0i64 && g.slots[prior].storage.kind == ValueKind.String) {
+                    storage = g.slots[prior].storage;
+                } else {
+                    ValueResult:key = raw session_key(h, NO_ROOTS, w);
+                    if (key.status != ValueStatus.Ok) { pass raw diagnose_limit(h, d, b.token.lo, "global key exceeds budget"); }
+                    storage = key.value;
+                    pin = true;
+                }
+                if (b.declared) {
+                    ValueStatus:status = raw plan_declaration(h, @plan, receiver, storage, q, binding);
+                    if (status == ValueStatus.TypeError) { blocked = b.token.lo; }
+                    else if (status != ValueStatus.Ok) { pass raw diagnose_limit(h, d, b.token.lo, "global declaration exceeds budget"); }
+                }
+            }
+            if (pin) {
+                Value[1]:pins = [storage];
+                if (!(raw pin_values(h, NO_ROOTS, pins[0i64...1i64], d))) { pass NIL; }
+            }
+            bool:restricted = !lexical && !property && !(raw configurable_global(b));
+            GlobalSlot:entry = GlobalSlot{ code_index: code_index, binding: binding, storage: storage, restricted: restricted,
                 lexical: lexical, source: source, token: b.token, hash: hash, next: -1i64 };
             drop list_push(@changes, Change{ entry: entry, prior: prior });
         }
     }
-    // The active records, receiver, intrinsics and literal pools are
-    // already roots. No operands exist before the first instruction.
-    if (!(raw pin_values(h, NO_ROOTS, pins[0i64...pins.count], d))) { pass NIL; }
+    if (blocked >= 0i64) { pass raw uncaught(d, GuestError.Type, blocked, "restricted global declaration"); }
+    ValueStatus:status = raw commit_declarations(h, NO_ROOTS, receiver, q, raw record_context(h, q, GLOBAL_OBJECT), @plan);
+    if (status != ValueStatus.Ok) { pass raw diagnose_limit(h, d, 0i64, "global declarations exceed budget"); }
+    if (!(raw commit_roots(h, scope))) { !!! Unreachable; }
+    linked = true;
     while (g.bases.count < code_index) decreases code_index - g.bases.count { drop list_push(@g.bases, -1i64); }
     int64:base = g.links.count;
     drop list_push(@g.bases, base);
@@ -176,12 +215,12 @@ pub func:link_script = NIL(Heap->:h, Dispatch->:code, int64:code_index, GlobalTa
             GlobalSlot:prior = g.slots[index];
             // A lexical has a fresh cell for Init and shadows the
             // existing property without writing to that property.
-            if (!entry.lexical) {
-                int64:dest = raw slot_index(h, prior.cell.handle, ValueKind.Captured);
+            if (!entry.lexical && entry.storage.kind == ValueKind.Captured) {
+                int64:dest = raw slot_index(h, prior.storage.handle, ValueKind.Captured);
                 // Plain var preserves an existing value. A hoisted
                 // function replaces it before any initializer runs.
                 if (b.kind == BindingKind.Function) {
-                    int64:from = raw slot_index(h, entry.cell.handle, ValueKind.Captured);
+                    int64:from = raw slot_index(h, entry.storage.handle, ValueKind.Captured);
                     Value:v = raw field_at(h.cells[from].fields, 0i64);
                     h.cells[dest].fields = Fields.Captured(v);
                 } else if ((raw field_at(h.cells[dest].fields, 0i64)).kind == ValueKind.Uninitialized) {
@@ -194,7 +233,7 @@ pub func:link_script = NIL(Heap->:h, Dispatch->:code, int64:code_index, GlobalTa
                     // its attributes, including configurability.
                     entry.restricted = prior.restricted;
                 }
-                entry.cell = prior.cell;
+                entry.storage = prior.storage;
             }
             entry.next = prior.next;
             g.slots[index] = entry;

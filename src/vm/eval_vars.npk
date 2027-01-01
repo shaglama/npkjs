@@ -17,20 +17,22 @@ use "./environment.npk".*;
 use "./lookup.npk".*;
 use "./roots.npk".*;
 use "./session.npk".*;
+use "./session_properties.npk".*;
+use "./realm.npk".*;
 
 // Existing bindings already own a captured cell. Otherwise the new
 // declaration is promoted into the destination table, or into the
 // realm globals if the anchor is undefined. These handles are rooted
 // by the caller's lexical context and the realm throughout entry.
 #[derive(Copy)]
-pub struct:VarTarget = { int64:id; int64:hash; Value:cell; Value:anchor; bool:reflect; bool:script; };
+pub struct:VarTarget = { int64:id; int64:hash; Value:cell; Value:anchor; Value:key; bool:reflect; bool:script; };
 
 func:destination = VarTarget?(Heap->:h, Dispatch->:code, int64:child, Value:ctx, int32:owner,
     int64:id, string:w, int64:at, bool:session, Diagnostic->:d) never fails {
     Registry->:table = code.program ??! Unreachable;
     List<Source>->:sources = table.sources;
     int64:hash = raw name_hash(w);
-    VarTarget:dest = VarTarget{ id: id, hash: hash, cell: UNDEFINED, anchor: UNDEFINED, reflect: false, script: false };
+    VarTarget:dest = VarTarget{ id: id, hash: hash, cell: UNDEFINED, anchor: UNDEFINED, key: MISSING, reflect: false, script: false };
     // Non-strict eval's own global layout is only a staging record.
     // Nested calls pass through it to the same variable environment.
     while (child > 0i64) decreases child {
@@ -101,7 +103,8 @@ func:destination = VarTarget?(Heap->:h, Dispatch->:code, int64:child, Value:ctx,
 // Finish every lexical check before selecting a restricted global
 // function error. Neither failure may publish even a preceding var.
 pub func:prepare_vars = NIL(Heap->:h, Dispatch->:code, int64:index, Plan->:q, Value:outer,
-    int32:owner, List<VarTarget>->:pending, VmRoots->:vm, GlobalTable->?:globals, Diagnostic->:d) never fails {
+    int32:owner, List<VarTarget>->:pending, VmRoots->:vm, GlobalTable->?:globals, Intrinsics->:builtins,
+    Declarations->:properties, Diagnostic->:d) never fails {
     if (!q.eval_code || q.scopes[GLOBAL_OBJECT].strict) { pass NIL; }
     Registry->:table = code.program ??! Unreachable;
     int64:restricted = -1i64;
@@ -127,7 +130,27 @@ pub func:prepare_vars = NIL(Heap->:h, Dispatch->:code, int64:index, Plan->:q, Va
                     if (g.slots[prior].lexical) {
                         pass raw uncaught(d, GuestError.Syntax, at, "eval declaration conflicts with lexical binding");
                     }
-                    dest.cell = g.slots[prior].cell;
+                    dest.cell = g.slots[prior].storage;
+                }
+                BindingKind:kind = raw global_kind(w);
+                if (kind == BindingKind.Implicit || kind == BindingKind.Reflect) {
+                    {
+                        RootViews:views = RootViews{ constants: NIL, operands: vm.operands[0i64...vm.operands.count],
+                            realms: vm.realms[0i64...vm.realms.count] };
+                        if (kind == BindingKind.Reflect) {
+                            ValueResult:initial = raw reflect_object(h, views, builtins);
+                            if (initial.status != ValueStatus.Ok) { pass raw diagnose_limit(h, d, at, "Reflect exceeds budget"); }
+                        }
+                        ValueResult:key = raw session_key(h, views, w);
+                        if (key.status != ValueStatus.Ok) { pass raw diagnose_limit(h, d, at, "global key exceeds budget"); }
+                        dest.key = key.value;
+                        ValueStatus:s = raw plan_declaration(h, properties, builtins.global_object, dest.key, q, id);
+                        if (s == ValueStatus.TypeError) { restricted = at; }
+                        else if (s != ValueStatus.Ok) { pass raw diagnose_limit(h, d, at, "eval bindings exceed budget"); }
+                    }
+                    drop list_push(@vm.realms, dest.key);
+                    drop list_push(pending, dest);
+                    continue;
                 }
             }
             if (string_equals(w, "undefined") || string_equals(w, "Infinity") || string_equals(w, "NaN")) {
@@ -172,7 +195,7 @@ pub func:prepare_vars = NIL(Heap->:h, Dispatch->:code, int64:index, Plan->:q, Va
 // script's lexical context. Install each winner directly into the var
 // record. Initializers later use ordinary lookup, including with.
 pub func:install_vars = ValueStatus(Heap->:h, Chunk->:script, int64:index, int64:source, List<VarTarget>->:pending,
-    VmRoots->:vm, GlobalTable->?:globals, Intrinsics->:builtins) never fails {
+    VmRoots->:vm, GlobalTable->?:globals, Intrinsics->:builtins, Declarations->:properties) never fails {
     Plan->:q = @script.plan;
     Value:ctx = raw record_context(h, q, h.records.count - 2i64);
     if (source < 0i64 || (raw context_layout(h, ctx)) != GLOBAL_OBJECT) { pass ValueStatus.Invalid; }
@@ -183,13 +206,21 @@ pub func:install_vars = ValueStatus(Heap->:h, Chunk->:script, int64:index, int64
         for (int64:i in 0i64...pending.count) {
             VarTarget:dest = (<-pending)[i];
             if (dest.reflect || dest.cell.kind != ValueKind.Undefined || dest.anchor.kind != ValueKind.Undefined) { continue; }
+            if (dest.key.kind == ValueKind.String) { drop list_push(@pins, dest.key); continue; }
             Value:cell = raw context_link(h, ctx, q.bindings[dest.id].cell + 1i64);
             if (cell.kind != ValueKind.Captured) { pass ValueStatus.Invalid; }
             drop list_push(@pins, cell);
         }
         RootViews:views = RootViews{ constants: script.constants[0i64...script.constants.count],
             operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        RootScope:scope = raw begin_roots(h);
+        bool:linked = false;
+        defer { if (!linked && !(raw end_roots(h, scope))) { !!! Unreachable; } }
         if (!(raw root_values(h, views, pins[0i64...pins.count]))) { pass (raw allocation_refusal(h)).status; }
+        ValueStatus:status = raw commit_declarations(h, views, builtins.global_object, q, ctx, properties);
+        if (status != ValueStatus.Ok) { pass status; }
+        if (!(raw commit_roots(h, scope))) { !!! Unreachable; }
+        linked = true;
     }
     // Finish fallible property creation before overwriting existing
     // cells. A global declaration cannot also extend a local record.
@@ -216,6 +247,13 @@ pub func:install_vars = ValueStatus(Heap->:h, Chunk->:script, int64:index, int64
     }
     for (int64:i in 0i64...pending.count) {
         VarTarget:dest = (<-pending)[i];
+        if (dest.key.kind == ValueKind.String) {
+            if (dest.cell.kind == ValueKind.Undefined) {
+                drop publish_eval_global(globals ??! Unreachable, index, source, dest.id,
+                    q.bindings[dest.id].token, dest.hash, dest.key);
+            }
+            continue;
+        }
         if (dest.reflect || (dest.script && vm.published)) { continue; }
         Binding:b = q.bindings[dest.id];
         Value:cell = raw context_link(h, ctx, b.cell + 1i64);

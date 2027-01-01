@@ -256,6 +256,21 @@ pub func:writable_global = bool(BindingKind:k) never fails {
         || k == BindingKind.Reflect || k == BindingKind.Console || k == BindingKind.GlobalThis;
 };
 
+pub func:global_kind = BindingKind(string:w) never fails {
+    if (string_equals(w, "eval")) { pass BindingKind.Eval; }
+    if (string_equals(w, "console")) { pass BindingKind.Console; }
+    if (string_equals(w, "Object")) { pass BindingKind.ObjectConstructor; }
+    if (string_equals(w, "Reflect")) { pass BindingKind.Reflect; }
+    if (string_equals(w, "Array")) { pass BindingKind.ArrayConstructor; }
+    if (string_equals(w, "Symbol")) { pass BindingKind.SymbolConstructor; }
+    if (string_equals(w, "Function")) { pass BindingKind.Constructor; }
+    if (string_equals(w, "globalThis")) { pass BindingKind.GlobalThis; }
+    if (string_equals(w, "undefined")) { pass BindingKind.Undefined; }
+    if (string_equals(w, "NaN")) { pass BindingKind.NaN; }
+    if (string_equals(w, "Infinity")) { pass BindingKind.Infinity; }
+    pass BindingKind.Implicit;
+};
+
 // A new script var is permanent. A var redeclaring a writable
 // intrinsic keeps that property's initial configurable attribute.
 // A session can override this default when it links to a prior entry.

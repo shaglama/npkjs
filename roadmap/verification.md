@@ -2192,6 +2192,45 @@ In a disposable copy under `build/`, mark the new [script properties](../src/vm/
 
 The [optional object probe](../tests/test262/object_probe.py) runs persistent scripts. Compare the sorted path and variant records with those from [#120](https://github.com/shaglama/npkjs/pull/120). Both builds produced byte-identical output on all 8,210 unscored variants, including the same 3,004 passes. Recheck these observations when session declarations start using the receiver.
 
+### Persistent global properties
+
+Build [sessionprobe](../tests/unit/sessionprobe.npk) at `-O0` and `-O2`. Pass the three scripts of each row as separate arguments to a fresh process. Each first script returns `0` and each last script returns `42`. The probe collects between scripts and before guest reservations. The [native session tests](../tests/unit/sessions.npk) also exercise ordinary collection, duplicate functions with a pre-existing Symbol key, inherited setters, a getter deleted during a compound assignment, frozen globals, `Reflect` redeclarations and deletion, and late conflicts in both Script and eval.
+
+| First script | Second script | Second result | Last script |
+| --- | --- | --- | --- |
+| `var x=40;0` | `this.x+=2;0` | `0` | `x===this.x?x:0` |
+| `let get=()=>x;0` | `var x=40;0` | `0` | `this.x=42;get()` |
+| `function f(){return 0}let saved=f;0` | `function f(){return 42}0` | `0` | `f===this.f?this.f()+saved():0` |
+| `this.x=40;0` | `var x;0` | `0` | `x===40&&delete this.x&&typeof x==='undefined'?42:0` |
+| `Object.defineProperty(this,'x',{value:42});0` | `var x;0` | `0` | `x` |
+| `Object.defineProperty(this,'x',{value:42});0` | `let x=0;0` | `SyntaxError` | `this.x` |
+| `Object.preventExtensions(this);0` | `function x(){}0` | `TypeError` | `typeof x==='undefined'?42:0` |
+| `var x=42;Object.freeze(this);0` | `'use strict';x=0;0` | `TypeError` | `x` |
+| `var x=40;0` | `eval('function x(){return 42}');0` | `0` | `this.x===x?x():0` |
+| `let n=0;0` | `var x,y;function n(){}0` | `SyntaxError` | `typeof x==='undefined'&&!Object.hasOwn(this,'y')?42:0` |
+
+Use one `vm.createContext(vm.constants.DONT_CONTEXTIFY)` per row for comparison. Node.js v22.22.1 exposes `y` in the last row after the declaration fails. Also try `function y(){}function x(){}0` in row five and finish with `typeof y==='undefined'?this.x:0`. Node reports `SyntaxError` and leaves `y` visible. Both npkjs builds report `TypeError` and leave `y` absent. [GlobalDeclarationInstantiation](https://262.ecma-international.org/17.0/#sec-globaldeclarationinstantiation) checks lexical conflicts and permission to declare functions before installing any declarations.
+
+Run `python3 -B tests/cli/session_matrix.py`. Of the 38,188 seven-script sessions, 2,048 vary the starting property, change, read and final write. A further 1,024 vary the starting property, eval body, call site and later declaration or mutation. Each starts with a reader compiled before `x` exists. In 32 sequences a function cannot replace the own property created by `Object.defineProperty(this,'x',{value:40})`. Node.js v22.22.1 reports `SyntaxError`. Require `TypeError` independently and compare every later observation, including the final setter count and property presence. Together with the earlier independent checks, that leaves 267,208 of 267,316 observations per build compared directly.
+
+The [retry sweep](../tests/unit/sessions.npk) replaces `f`, adds eight variables and calls an older reader. Measure the second script alone, then refuse each work allowance below the measured cost and each reservation in turn. Both builds and both collection modes used these totals.
+
+| Second entry | Work units | Reservations |
+| --- | ---: | ---: |
+| Script with a lexical declaration | 143 | 32 |
+| Indirect eval | 252 | 33 |
+
+After each refusal, clear the limit, collect and compare `this.f` with `f` and the presence of the first and last new properties. Before publication the old reader must still return `1` and a retry in the same session must return `42`. After publication the reader must already return `42`. A later lexical can shadow the eval variable. It must conflict with the permanent Script variable.
+
+In a disposable copy under `build/`, change the [declaration planner](../src/vm/session_properties.npk) to initialize `configurable` to `true` and bypass the `!prior.configurable` guard. The following two invocations normally end in `42`. Both faulty builds ended in `0`.
+
+```sh
+build/O2/sessionprobe 'var x=42;0' '!delete this.x?x:0'
+build/O2/sessionprobe "Object.defineProperty(this,'x',{value:42});0" 'var leak;function x(){}0' "!Object.hasOwn(this,'leak')?this.x:0"
+```
+
+Compare [unscored object probe](../tests/test262/README.md#optional-object-and-function-probe) records by path and variant against [#121](https://github.com/shaglama/npkjs/pull/121). Both builds agreed on all 8,210 variants with 3,004 passes. Exactly four records changed. Both variants of `Object/defineProperty/15.2.3.6-4-625gs.js` advanced from `Uncaught` to pass because top-level `var` now creates an own property on the global object. Both variants of `Object/defineProperties/15.2.3.7-2-18.js` moved from pass to `ReferenceError`: `var result=false` is now an own enumerable property on `this`, so `Object.defineProperties(obj, this)` throws `TypeError` as in Node.js v22.22.1 and enters the `catch` block, where `e instanceof TypeError` reaches the missing `TypeError` global. Recheck `15.2.3.7-2-18.js` in [05.12](steps/05-objects.md). Keep the scored baselines unchanged.
+
 ## Values and heap checkpoint
 
 Run `python3 -B tests/limits/replay.py` immediately after `scripts/test.sh` to capture the [milestone 03 results](../research/values.md). The [CLI cases](../tests/cli/limits.py) enforce exact counters, positions, exit codes and output around both boundaries. The [Nitpick checks](../tests/limits/budgets.npk) exercise each intermediate work cutoff, verify constant and result types, force reclamation during evaluation and check that a final collection removes every cell. Refusing one charge must leave the accepted total unchanged. The [allocation checks](../tests/unit/allocation.npk) ensure that a retry never repeats a work charge.

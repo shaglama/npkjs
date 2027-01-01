@@ -80,6 +80,34 @@ def deletion_programs():
         yield [first, setup, "prior", "after", "read()", "del()", "read()"]
 
 
+def global_property_programs():
+    # Each sequence starts with a reader compiled before x exists. Keep
+    # seven observations so post-throw and post-deletion state are checked.
+    initial = ("0", "var x=40;0", "function x(){return 40}0", "this.x=40;0",
+               "Object.defineProperty(this,'x',{value:40});0",
+               "Object.defineProperty(this,'x',{value:40,configurable:true});0",
+               "Object.defineProperty(this,'x',{get(){return 40},set(v){hits=v},configurable:true});0",
+               "Object.setPrototypeOf(this,{x:40});0")
+    changes = ("var x;0", "var x=42;0", "function x(){return 42}0", "let x=42;0",
+               "this.x=42", "x=42", "delete this.x?1:0", "delete x?1:0")
+    reads = ("read()", "eval('read()')", "Function('return read()')()", "this.x===x?1:0")
+    last = ("x=17", "this.x=17", "delete x?1:0", "var x;0",
+            "Object.freeze(this);0", "Object.seal(this);0", "eval('var x=17');0", "(0,eval)('x=17')")
+    for first, change, observe, write in product(initial, changes, reads, last):
+        yield ["let hits=0,read=()=>typeof x==='function'?x():x;0", first, change, observe, write,
+               "read()", "hits*10+(Object.hasOwn(this,'x')?1:0)"]
+
+    # The evaluator may introduce a new property or replace an existing
+    # one. Function-local direct eval must keep its own variable record.
+    for first, body, call, later in product(
+            initial, ("var x", "var x=41", "function x(){return 42}", "x=typeof x==='function'?x()+2:x+2",
+                      "this.x=41", "delete x", "let x=41", "'use strict';var x=41"),
+            ("eval(src)", "(0,eval)(src)", "(function(){eval(src)})()", "(function(){(0,eval)(src)})()"),
+            ("delete this.x?1:0", "var x;0", "let x=12;0", "Object.preventExtensions(this);0")):
+        start = "let hits=0,src=" + json.dumps(body) + ",read=()=>typeof x==='function'?x():x;0"
+        yield [start, first, call + ";0", "read()", later, "read()", "hits*10+(Object.hasOwn(this,'x')?1:0)"]
+
+
 def member_programs():
     # Keep an alias to the original receiver while a call rebinds both
     # operands and overwrites the property. Read all effects in later
@@ -1276,7 +1304,7 @@ process.stdout.write(JSON.stringify(results));
 
 def main():
     mapped_checks = {}
-    cases = [*programs(), *dynamic_programs(), *deletion_programs(), *member_programs(),
+    cases = [*programs(), *dynamic_programs(), *deletion_programs(), *global_property_programs(), *member_programs(),
              *console_programs(), *optional_programs(), *presence_programs(), *accessor_programs(),
              *length_programs(), *wrapper_programs(), *string_programs(), *primitive_programs(), *symbol_programs(),
              *tag_programs(), *literal_programs(), *method_programs(), *spread_programs(), *array_programs(),
@@ -1291,8 +1319,8 @@ def main():
              *bulk_descriptor_programs(mapped_checks), *definition_programs(), *bulk_definition_programs(),
              *reflect_access_programs(), *enumeration_programs(), *object_prototype_programs(), *integrity_programs(),
              *reflect_call_programs(), *iterable_programs()]
-    if len(cases) != 35116 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 35,116 distinct sessions")
+    if len(cases) != 38188 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 38,188 distinct sessions")
     # Bound the number of VM contexts in a single reference process as
     # the matrix grows. Each sequence still runs in one shared realm.
     expected = []
@@ -1307,7 +1335,17 @@ def main():
     # Check this observation independently while comparing all others.
     receivers = differences = 0
     fields = omissions = 0
+    blocked = syntax_errors = 0
     for sources, want in zip(cases, expected, strict=True):
+        # GlobalDeclarationInstantiation throws TypeError when
+        # CanDeclareGlobalFunction returns false. Node v22.22.1 instead
+        # reports SyntaxError. Compare all subsequent effects as usual.
+        if sources[1:3] == ["Object.defineProperty(this,'x',{value:40});0", "function x(){return 42}0"]:
+            if want[2] not in ("SyntaxError", "TypeError"):
+                raise AssertionError((sources, want))
+            blocked += 1
+            syntax_errors += want[2] == "SyntaxError"
+            want[2] = "TypeError"
         if (sources[0] == "--tag" and "'use strict'" in sources[1]
                 and "(42).tag()" in sources[3] and "Object(42)" not in sources[3]):
             if want[3] not in ("0", "3") or want[4] != "1":
@@ -1324,11 +1362,13 @@ def main():
             want[index] = value
     if len(mapped_checks) != 16 or fields != 44:
         raise AssertionError(f"expected 44 field checks in 16 sessions, got {fields} in {len(mapped_checks)}")
+    if blocked != 32:
+        raise AssertionError(f"expected 32 blocked functions, checked {blocked}")
     if receivers != 32:
         raise AssertionError(f"expected 32 strict tag receivers, checked {receivers}")
     print("Reference", subprocess.check_output(["node", "--version"], text=True).strip(),
-          "with", differences, "strict tag receivers and", omissions,
-          "hidden arguments observations differing from ECMA-262", flush=True)
+          "with", differences, "strict tag receivers,", omissions, "hidden arguments observations and",
+          syntax_errors, "blocked function errors differing from ECMA-262", flush=True)
     for mode in ("O0", "O2"):
         subprocess.run(["scripts/build.sh", "-" + mode, "tests/unit/sessionprobe.npk"], check=True)
         binary = Path("build") / mode / "sessionprobe"

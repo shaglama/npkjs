@@ -18,7 +18,8 @@ pub struct:ScriptProperty = { string:name; int64:slot; Value:cell; };
 
 // Realm entry zero holds the script's global receiver once needed.
 // Subsequent entries root individual cells added by eval in the
-// shell. Session globals instead belong to the program root scope.
+// shell. Sessions can stage new eval keys here during declaration
+// checks. Committed session keys belong to the program root scope.
 pub struct:VmRoots = {
     List<Value>:operands;
     List<Value>:realms;

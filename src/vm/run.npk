@@ -40,6 +40,7 @@ use "./environment.npk".*;
 use "./lookup.npk".*;
 use "./roots.npk".*;
 use "./session.npk".*;
+use "./session_properties.npk".*;
 use "./script_properties.npk".*;
 use "./realm.npk".*;
 use "./eval_vars.npk".*;
@@ -899,7 +900,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
     int64:declaration = -1i64;
     if (!(raw start_script(h, (raw view_code(code, active)).chunk, @vm, init, builtins, @declaration, d))) { pass EMPTY_COMPLETION; }
     if (globals != NIL) {
-        drop link_script(h, code, active, globals ??! Unreachable, d);
+        drop link_script(h, code, active, globals ??! Unreachable, receiver, d);
         if (d.code != OK) { pass EMPTY_COMPLETION; }
     }
     // Native programs deliberately isolate the bindings of each
@@ -914,7 +915,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             if (s != ValueStatus.Ok) { drop property_error(h, d, 0i64, s); pass EMPTY_COMPLETION; }
         }
     }
-    if (declaration >= 0i64) {
+    if (globals == NIL && declaration >= 0i64) {
         Chunk->:entry = (raw view_code(code, active)).chunk;
         ValueStatus:s = raw declare_reflect(h, entry, @vm, builtins, declaration, init.binding == declaration);
         if (s != ValueStatus.Ok) { drop property_error(h, d, 0i64, s); pass EMPTY_COMPLETION; }
@@ -990,8 +991,12 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     if (d.code != OK) { pass EMPTY_COMPLETION; }
                 }
                 List<VarTarget>:declarations = raw list_init::<VarTarget>(1i64);
+                Declarations:properties = raw new_declarations();
+                // Eval's tentative session keys stay visible to the collector
+                // across entry. No guest code runs before they are released.
+                int64:roots = vm.realms.count;
                 drop prepare_vars(h, code, index, @script.plan, child.outer, child.outer_owner,
-                    @declarations, @vm, globals, d);
+                    @declarations, @vm, globals, builtins, @properties, d);
                 if (d.code == OK) {
                     drop list_push(@frames, job.caller);
                     drop list_truncate(@vm.operands, slot);
@@ -1005,7 +1010,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     if (declarations.count > 0i64) {
                         Registry->:table = code.program ??! Unreachable;
                         int64:source = raw source_index(table.sources, script.plan.owner);
-                        ValueStatus:status = raw install_vars(h, script, index, source, @declarations, @vm, globals, builtins);
+                        ValueStatus:status = raw install_vars(h, script, index, source, @declarations, @vm, globals, builtins, @properties);
                         if (status != ValueStatus.Ok) {
                             if (status == ValueStatus.Limit) {
                                 drop diagnose_limit(h, d, 0i64, "eval bindings exceed budget");
@@ -1014,6 +1019,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                         }
                     }
                 }
+                if (globals != NIL) { drop list_truncate(@vm.realms, roots); }
             }
         }
         // Host failures bypass guest cleanup. Every abrupt exit is
@@ -1282,7 +1288,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     Chunk->:owner = (raw view_code(code, name.code_index)).chunk;
                     Value:key = raw global_property_key(h, @owner.plan, name.ref, @vm, builtins);
                     if (key.kind != ValueKind.Missing) {
-                        OwnResult:entry = raw global_entry(h, builtins, key);
+                        OwnResult:entry = raw global_entry(h, c, @vm, builtins, key);
                         if (entry.status != ValueStatus.Ok) { drop property_error(h, d, ins.lo, entry.status); continue; }
                         if (entry.property == NIL && op != Op.LoadType) {
                             drop uncaught(d, GuestError.Reference, ins.lo, "name is not defined");
@@ -1466,10 +1472,11 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             pick (target) {
                 (Target.Name(name)) {
                     Chunk->:owner = (raw view_code(code, name.code_index)).chunk;
-                    if (owner.plan.bindings[name.ref.binding].reflect_name) {
+                    if (name.ref.context.kind == ValueKind.String || owner.plan.bindings[name.ref.binding].reflect_name) {
+                        Value:key = raw global_property_key(h, @owner.plan, name.ref, @vm, builtins);
                         RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                             operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-                        r = raw delete_realm_property(h, views, builtins, builtins.global_object, builtins.reflect_key);
+                        r = raw delete_realm_property(h, views, builtins, builtins.global_object, key);
                     } else { r = raw delete_reference(h, @owner.plan, name.ref); }
                 },
                 (Target.WithLength(owner)) {
