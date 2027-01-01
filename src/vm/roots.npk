@@ -12,6 +12,10 @@ use "../value/value.npk".*;
 #[derive(Copy)]
 pub struct:AddedName = { int64:source; int64:hash; Token:token; };
 
+// Until the receiver needs ordinary property operations the live
+// entry record owns each value and every captured cell below.
+pub struct:ScriptProperty = { string:name; int64:slot; Value:cell; };
+
 // Realm entry zero holds the script's global receiver once needed.
 // Subsequent entries root individual cells added by eval in the
 // shell. Session globals instead belong to the program root scope.
@@ -19,11 +23,14 @@ pub struct:VmRoots = {
     List<Value>:operands;
     List<Value>:realms;
     List<AddedName>:added;
+    List<ScriptProperty>:declarations;
+    bool:published;
 };
 
 pub func:new_vm_roots = VmRoots(int64:peak) never fails {
     pass VmRoots{ operands: raw list_init::<Value>(peak), realms: raw list_init::<Value>(1i64),
-        added: raw list_init::<AddedName>(1i64) };
+        added: raw list_init::<AddedName>(1i64),
+        declarations: raw list_init::<ScriptProperty>(0i64), published: false };
 };
 
 pub func:collect_vm = bool(Heap->:h, Chunk->:c, VmRoots->:vm) never fails {

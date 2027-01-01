@@ -409,7 +409,19 @@ console.log(timer.seconds) // 42
 
 Methods can use defaults and rest parameters. A getter takes no parameters and a setter takes one. A method cannot be called with `new`. Async methods, generators and `super` are pending.
 
-`new Object()` and `Object(null)` also create fresh objects. Passing an existing object returns it unchanged. The shell displays ordinary objects as `[Object]`. Most global variables and properties on `this` still use separate storage. The `Reflect` name and `globalThis.Reflect` share one property unless a declaration shadows it.
+`new Object()` and `Object(null)` also create fresh objects. Passing an existing object returns it unchanged. The shell displays ordinary objects as `[Object]`.
+
+In the shell, a top-level `var` or function declaration with a new name creates a property on the global object. Updating that property changes what closures read. A top-level `let` or `const` stays separate.
+
+```js
+var score = 40
+function readScore() { return score }
+globalThis.score += 2
+console.log(readScore())                           // 42
+console.log(Reflect.deleteProperty(this, "score")) // false
+```
+
+[Global declarations](roadmap/runtime.md#script-declarations-on-the-global-object) are still in progress. The shell also links `Reflect` to `globalThis.Reflect`. Other built-in names, implicit globals, new names from `eval` and declarations shared across scripts still have separate storage.
 
 Use [`Object.hasOwn`](tests/cli/object_queries.py) to check whether an object defines a property itself. It works even when the object has no prototype or has its own method named `hasOwnProperty`. Checking a getter this way never calls it.
 

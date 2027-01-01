@@ -537,7 +537,20 @@ console.log(JSON.stringify(inputs.map(source => {
     let error = null;
     // Node's stack formatter can call an inherited conversion hook
     // after an uncaught exception. Observe only the script's effects.
-    try { out.push(show(new Script(source).runInNewContext(context, {displayErrors:false}))); }
+    try {
+        const script = new Script(source);
+        const options = { displayErrors: false };
+        if (process.argv[1] === 'Script declarations') {
+            // A contextified sandbox intercepts descriptor and deletion
+            // operations and cannot be frozen like an ordinary global.
+            const vm = require('node:vm');
+            const realm = vm.createContext(vm.constants.DONT_CONTEXTIFY);
+            realm.console = context.console;
+            out.push(show(script.runInContext(realm, options)));
+        } else {
+            out.push(show(script.runInNewContext(context, options)));
+        }
+    }
     catch (e) { error = e?.name ?? 'Uncaught'; }
     return [out.map(x => x + '\\n').join(''), error];
 })));
@@ -1776,6 +1789,36 @@ for data, callback, close, call, dynamic, strict in product(
                          "console.log(Object.getPrototypeOf(r)===null);console.log(r[0]?.length);"
                          "console.log(r[k]?.[1]);console.log(r.__proto__?.length);Reflect.ownKeys(r).length")
 compare_effects("Object.groupBy", group_effects)
+
+# Observe both routes after a mutation and after a possible second
+# write. The first visible property operation may be in generated code.
+script_properties = []
+for strict in ("", "'use strict';"):
+    for declaration in ("var x=40;", "if(false){var x}x=40;", "function x(){}x=40;", "var x;eval('x=40');"):
+        for change in ("x+=2", "this.x+=2", "Reflect.set(this,'x',42)", "eval('this.x+=2')",
+                       "Object.defineProperty(this,'x',{value:42,writable:false})",
+                       "Object.freeze(this)", "Object.seal(this)", "Reflect.deleteProperty(this,'x')"):
+            for write in ("", "x++;", "this.x++;", "eval('x+=2');"):
+                for read in ("x", "globalThis.x", "get()", "eval('x')", "Function('return x')()",
+                             "Reflect.get(this,'x')", "Object.getOwnPropertyDescriptor(this,'x').value",
+                             "Object.getOwnPropertyDescriptor(this,'x').writable"):
+                    script_properties.append(strict + declaration + "let get=()=>x;" + change
+                                             + ";console.log(x);console.log(this.x);" + write + read)
+# Replacing an existing script declaration from eval can occur before
+# or after the first property access. A direct call inside a function
+# targets a local environment, while an indirect call reaches the script.
+for declaration in ("var x=40;", "function x(){}x=40;", "var x=40;let getter=()=>x;", "if(false){var x}x=40;"):
+    for prepare in ("", "this.x;", "Object.freeze(this);", "Object.seal(this);", "Object.preventExtensions(this);",
+                    "Object.defineProperty(this,'x',{writable:false});"):
+        for invoke in ("eval(source)", "(0,eval)(source)", "(function(){return eval(source)})()",
+                       "(function(){return (0,eval)(source)})()"):
+            for body in ("var x", "var x=42", "function x(){return 42}",
+                         "function x(){return 0}function x(){return 42}", "'use strict';var x=41",
+                         "var x;this.x=42", "x=42", "eval('function x(){return 42}')"):
+                script_properties.append(declaration + prepare + "let source=" + json.dumps(body)
+                                         + ",err=false;try{" + invoke + "}catch{err=true}"
+                                         + "console.log(err);console.log(x===this.x);typeof x==='function'?x():x")
+compare_effects("Script declarations", script_properties)
 
 # Observe the original exception, cleanup receiver, number of arguments
 # and inside-out order even if the return getter or method throws.

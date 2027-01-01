@@ -102,8 +102,39 @@ func:check_global = int32() never fails {
     string:t = "var a;globalThis";
     Chunk:bad = raw compile(@h, t);
     if ((raw verify(@bad, @h, t.len)) == 0i64) { pass 11i32; }
-    bad.plan.bindings[bad.plan.scopes[GLOBAL_OBJECT].first].kind = BindingKind.GlobalThis;
+    int64:id = bad.plan.scopes[GLOBAL_OBJECT].first;
+    int32:name = bad.plan.bindings[id].property_id;
+    if (name < 0i32) { pass 21i32; }
+    bad.plan.bindings[id].property_id = -1i32;
+    if ((raw verify(@bad, @h, t.len)) != 0i64) { pass 22i32; }
+    bad.plan.bindings[id].property_id = bad.plan.identifiers.count =>! int32;
+    if ((raw verify(@bad, @h, t.len)) != 0i64) { pass 23i32; }
+    bad.plan.bindings[id].property_id = name;
+    bad.plan.bindings[id].kind = BindingKind.GlobalThis;
     if ((raw verify(@bad, @h, t.len)) != 0i64) { pass 12i32; }
+    // Execute without lending a source. A closure forces promotion
+    // from a captured slot while the script has a pending write.
+    string:text = "var \\u0078=40;function read(){return this.x+x}x+=read()-78;this.x";
+    Heap:g = (raw new_heap(65536i64)) ??! Unreachable;
+    Chunk:script = raw compile(@g, text);
+    int64:first = script.plan.scopes[GLOBAL_OBJECT].first;
+    int64:fn = script.plan.bindings[first].next;
+    int32:original = script.plan.bindings[fn].property_id;
+    script.plan.bindings[fn].property_id = script.plan.bindings[first].property_id;
+    if ((raw verify(@script, @g, text.len)) != 0i64) { pass 24i32; }
+    script.plan.bindings[fn].property_id = original;
+    g.alloc.stress = true;
+    d = raw no_error();
+    Value:v = raw execute(@script, @g, text.len, false, @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64 || !(raw reclaimed(@g))) { pass 25i32; }
+    // Distinct indices alone are insufficient to build a property
+    // table. Reject repeated spellings before committing any entry.
+    string:two = "var a,b;this.a";
+    Chunk:duplicate = raw compile(@g, two);
+    duplicate.plan.identifiers[1i64] = "a";
+    d = raw no_error();
+    discard(raw execute(@duplicate, @g, two.len, false, @d));
+    if (d.code != INTERNAL || !(raw reclaimed(@g))) { pass 26i32; }
     pass 0i32;
 };
 

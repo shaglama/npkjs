@@ -67,13 +67,21 @@ pub func:added_index = int64(Heap->:h, List<Source>->:sources, List<AddedName>->
 };
 
 // Scope resolution still chooses the binding, including a lexical
-// shadow from another script. A resolved Reflect global uses the
-// receiver's descriptor so property and identifier edits agree.
+// shadow from another script. Consult the property key at the point
+// of access. A suspended assignment can span realm initialization.
+pub func:global_property_key = Value(Heap->:h, Plan->:q, Reference:r, VmRoots->:vm, Intrinsics->:b) never fails {
+    if (r.binding < 0i64) { pass MISSING; }
+    Binding:binding = q.bindings[r.binding];
+    if (binding.reflect_name) { pass b.reflect_key; }
+    if (!vm.published || binding.property_id < 0i32) { pass MISSING; }
+    pass (raw read_reference(h, q, r, false)).value;
+};
+
 // The key is already rooted. A presence check must not call an
 // inherited getter before an assignment evaluates its right side.
-pub func:reflect_entry = OwnResult(Heap->:h, Intrinsics->:b) never fails {
+pub func:global_entry = OwnResult(Heap->:h, Intrinsics->:b, Value:key) never fails {
     PendingMember:pending = PendingMember.None;
-    pass raw read_lookup(h, NO_ROOTS, raw realm_lookup(h, NO_ROOTS, b, b.global_object, b.reflect_key, false, @pending));
+    pass raw read_lookup(h, NO_ROOTS, raw realm_lookup(h, NO_ROOTS, b, b.global_object, key, false, @pending));
 };
 
 // A host input or hoisted function replaces the initial property.
@@ -107,12 +115,13 @@ pub func:declare_reflect = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Intrin
     pass r.status;
 };
 
-pub func:write_reflect = WriteStep(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, Value:v, bool:strict) never fails {
-    OwnResult:entry = raw reflect_entry(h, b);
+pub func:write_global = WriteStep(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, Value:key,
+    Value:v, bool:strict) never fails {
+    OwnResult:entry = raw global_entry(h, b, key);
     if (entry.status == ValueStatus.Ok && strict && entry.property == NIL) { pass WriteStep.Done(REFERENCE_ERROR); }
     RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
         operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-    pass raw set_result(h, views, b.global_object, b.reflect_key, v, b.global_object, entry);
+    pass raw set_result(h, views, b.global_object, key, v, b.global_object, entry);
 };
 
 func:global_location = Located(GlobalSlot:entry, bool:strict) never fails {
@@ -605,7 +614,7 @@ pub func:name_target = Target(Heap->:h, Dispatch->:code, int64:active, Chunk->:c
                 Chunk->:owner = (raw view_code(code, name.code_index)).chunk;
                 if (name.ref.deletable) {
                     if (owner.plan.bindings[name.ref.binding].reflect_name) {
-                        OwnResult:entry = raw reflect_entry(h, builtins);
+                        OwnResult:entry = raw global_entry(h, builtins, builtins.reflect_key);
                         if (entry.status != ValueStatus.Ok) { drop property_error(h, d, ins.lo, entry.status); }
                         if (entry.property == NIL) { pass Target.Unresolvable; }
                     } else if ((raw read_reference(h, @owner.plan, name.ref, false)).status == ValueStatus.ReferenceError) {

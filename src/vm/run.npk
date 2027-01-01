@@ -40,6 +40,7 @@ use "./environment.npk".*;
 use "./lookup.npk".*;
 use "./roots.npk".*;
 use "./session.npk".*;
+use "./script_properties.npk".*;
 use "./realm.npk".*;
 use "./eval_vars.npk".*;
 use "./completion.npk".*;
@@ -901,6 +902,18 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         drop link_script(h, code, active, globals ??! Unreachable, d);
         if (d.code != OK) { pass EMPTY_COMPLETION; }
     }
+    // Native programs deliberately isolate the bindings of each
+    // registered unit. Only shell entry scripts use this record.
+    if (code.program == NIL || (globals == NIL && raw allows_compilation(code))) {
+        Chunk->:entry = (raw view_code(code, active)).chunk;
+        drop stage_script(h, @entry.plan, @vm);
+        if (builtins.object_prototype.kind == ValueKind.Object) {
+            RootViews:views = RootViews{ constants: entry.constants[0i64...entry.constants.count],
+                operands: NIL, realms: vm.realms[0i64...vm.realms.count] };
+            ValueStatus:s = raw publish_script_properties(h, views, @vm, builtins.global_object);
+            if (s != ValueStatus.Ok) { drop property_error(h, d, 0i64, s); pass EMPTY_COMPLETION; }
+        }
+    }
     if (declaration >= 0i64) {
         Chunk->:entry = (raw view_code(code, active)).chunk;
         ValueStatus:s = raw declare_reflect(h, entry, @vm, builtins, declaration, init.binding == declaration);
@@ -1267,8 +1280,9 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 },
                 (Target.Name(name)) {
                     Chunk->:owner = (raw view_code(code, name.code_index)).chunk;
-                    if (name.ref.binding >= 0i64 && owner.plan.bindings[name.ref.binding].reflect_name) {
-                        OwnResult:entry = raw reflect_entry(h, builtins);
+                    Value:key = raw global_property_key(h, @owner.plan, name.ref, @vm, builtins);
+                    if (key.kind != ValueKind.Missing) {
+                        OwnResult:entry = raw global_entry(h, builtins, key);
                         if (entry.status != ValueStatus.Ok) { drop property_error(h, d, ins.lo, entry.status); continue; }
                         if (entry.property == NIL && op != Op.LoadType) {
                             drop uncaught(d, GuestError.Reference, ins.lo, "name is not defined");
@@ -1687,10 +1701,11 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 (Target.Name(name)) {
                     Chunk->:owner = (raw view_code(code, name.code_index)).chunk;
                     ValueStatus:status;
-                    if (owner.plan.bindings[name.ref.binding].reflect_name) {
+                    Value:key = raw global_property_key(h, @owner.plan, name.ref, @vm, builtins);
+                    if (key.kind != ValueKind.Missing) {
                         bool:protect = op != Op.Store && v.kind == ValueKind.BigInt;
                         if (protect) { drop list_push(@vm.operands, v); }
-                        WriteStep:step = raw write_reflect(h, c, @vm, builtins, v, name.ref.strict);
+                        WriteStep:step = raw write_global(h, c, @vm, builtins, key, v, name.ref.strict);
                         if (protect) { discard(raw list_pop(@vm.operands)); }
                         access = raw push_write(h, @vm, step, name.ref.strict, ins.lo, d);
                         if (d.code != OK) { continue; }
