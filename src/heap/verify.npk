@@ -106,8 +106,11 @@ func:check_prototypes = bool(Heap->:h, List<int64>->:marks) never fails {
                 (Fields.EmptyObject(header)) { state = header; },
                 (Fields.InitialFunction(fn)) { state = fn.header; },
                 (Fields.Ordinary(table)) { state = table.header; },
-                // Arrays and arguments end in fixed realm intrinsics.
-                (Fields.Indexed(_)) { state = EMPTY_OBJECT; },
+                (Fields.Indexed(a)) {
+                    if (!a.explicit_parent && !(raw null_ref(a.prototype))) { pass false; }
+                    state = EMPTY_OBJECT;
+                    state.prototype = a.prototype;
+                },
                 (*) { if (i != start) { pass false; } state = EMPTY_OBJECT; }
             }
             HeapHandle:parent = (raw prototype_value(state)).handle;
@@ -126,8 +129,14 @@ func:check_header = bool(Heap->:h, int64:i, ObjectHeader:header) never fails {
     if (h.cells[i].kind != ValueKind.Object) { pass false; }
     if (header.inline_length < -1i32 || (header.inline_length => int64) > MAX_SOURCE) { pass false; }
     Value:v = raw object_payload(header.data);
-    if (header.object_parent && (v.kind != ValueKind.Missing || !(raw null_ref(header.prototype))
-        || header.immutable_prototype || h.cells[i].native != Builtin.None)) { pass false; }
+    if (header.implicit_parent) {
+        if (!(raw null_ref(header.prototype)) || header.immutable_prototype || h.cells[i].native != Builtin.None) { pass false; }
+        pick (header.data) {
+            (ObjectData.None) {},
+            (ObjectData.Closure(_)) {},
+            (*) { pass false; }
+        }
+    }
     if (v.kind == ValueKind.Missing) { pass header.inline_length == -1i32 && !header.initial_prototype; }
     if (h.cells[i].native != Builtin.None || header.immutable_prototype || !(raw valid_value(h, v))) { pass false; }
     pick (header.data) {
@@ -219,22 +228,22 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
                 && h.cells[i].kind != ValueKind.Context;
         },
         (Fields.Indexed(a)) {
-            if (h.cells[i].kind != ValueKind.Object || a.length < 0i64 || a.length > 4294967295i64
+            if (h.cells[i].kind != ValueKind.Object || a.flags > 15u8
                 || a.items.cap != (is (a.items.count == 0i64) : 1i64 : a.items.count)
                 || h.cells[i].aux_bytes != a.items.cap * #size_of<Element>()) { pass false; }
-            if (a.kind == IndexedKind.None) { pass false; }
-            bool:args = a.kind != IndexedKind.Array;
+            if ((raw element_kind(a.flags)) == IndexedKind.None) { pass false; }
+            bool:args = (raw element_kind(a.flags)) != IndexedKind.Array;
             if (!(raw null_ref(a.names))) {
                 if (!(raw check_indexed_names(h, raw object_handle(a.names), args))) { pass false; }
                 if (a.items.count > 0i64 && a.items[0i64].ordinal == 0u32) { pass false; }
             }
             if (raw null_ref(a.callee)) {
-                if (a.late_length || (a.kind == IndexedKind.Arguments && raw null_ref(a.names))) { pass false; }
+                if (((a.flags & LATE_LENGTH) != 0u8) || ((raw element_kind(a.flags)) == IndexedKind.Arguments && raw null_ref(a.names))) { pass false; }
             } else {
-                if (!args || !(raw null_ref(a.names)) || (a.late_length
+                if (!args || !(raw null_ref(a.names)) || (((a.flags & LATE_LENGTH) != 0u8)
                     && (a.items.count == 0i64 || a.items[0i64].ordinal != 0u32))) { pass false; }
                 Value:fn = (raw reference_value(ValueKind.Object, raw object_handle(a.callee))) ?? MISSING;
-                if (a.kind == IndexedKind.MappedArguments) {
+                if ((raw element_kind(a.flags)) == IndexedKind.MappedArguments) {
                     if ((raw closure_of(h, fn)) == NIL) { pass false; }
                 } else if ((raw builtin_of(h, fn)) != Builtin.ThrowTypeError) { pass false; }
             }
@@ -245,16 +254,16 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
                 }
             }
             // Only arrays have a virtual length with a separate lock.
-            if (args && a.fixed_length) { pass false; }
+            if (args && ((a.flags & FIXED_LENGTH) != 0u8)) { pass false; }
             bool:custom = false;
             int64:previous = is (args) : -2i64 : -1i64;
             for (int64:j in 0i64...a.items.count) {
                 Element:item = a.items[j];
                 int64:index = raw element_index(item);
                 if (index <= previous || !(raw valid_value(h, item.value))) { pass false; }
-                if (!args && index >= a.length) { pass false; }
+                if (!args && index >= (a.length => int64)) { pass false; }
                 if (item.value.kind == ValueKind.Captured) {
-                    if (a.kind != IndexedKind.MappedArguments || index < 0i64 || index >= a.length
+                    if ((raw element_kind(a.flags)) != IndexedKind.MappedArguments || index < 0i64 || index >= (a.length => int64)
                         || !item.writable || item.accessor) { pass false; }
                     int64:cell = raw slot_index(h, item.value.handle, ValueKind.Captured);
                     pick (h.cells[cell].fields) {

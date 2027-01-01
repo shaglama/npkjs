@@ -168,6 +168,7 @@ pub func:named_closure = ValueResult(Heap->:h, RootViews:views, int32:owner, int
     ObjectHeader:header = EMPTY_OBJECT;
     header.inline_length = arity;
     header.initial_prototype = constructor;
+    header.implicit_parent = true;
     header.data = ObjectData.Closure(ClosureInfo{ owner: owner, body: body =>! int32, outer: raw object_ref(outer.handle) });
     h.cells[i].fields = Fields.InitialFunction(InitialFunction{ header: header, name: name });
     pass raw value_ok((raw reference_value(ValueKind.Object, ref)) ??! Unreachable);

@@ -195,17 +195,21 @@ func:resolve_member = MemberKey(Heap->:h, RootViews:views, Intrinsics->:b, Value
             Value:proto = b.arrays.prototype;
             bool:shared = kind == IndexedKind.Array && proto.kind == ValueKind.Object
                 && receiver.handle.slot.index != proto.handle.slot.index;
+            bool:changed = (raw indexed_parent(h, receiver)).kind != ValueKind.Missing
+                || (shared && (raw indexed_parent(h, proto)).kind != ValueKind.Missing);
             bool:ordinary = raw has_index_keys(h, b.object_prototype);
-            if ((!shared && !ordinary) || (raw indexed_has(h, receiver, k.index)).value.boolean) { pass k; }
-            if (shared && (raw indexed_has(h, proto, k.index)).value.boolean) { k.holder = proto; pass k; }
-            if (!ordinary) { pass k; }
+            if ((!changed && !shared && !ordinary) || (raw indexed_has(h, receiver, k.index)).value.boolean) { pass k; }
+            if (!changed) {
+                if (shared && (raw indexed_has(h, proto, k.index)).value.boolean) { k.holder = proto; pass k; }
+                if (!ordinary) { pass k; }
+                k.holder = b.object_prototype;
+            }
             // A hole can inherit a value or an accessor. Use the public
             // receiver for calls and any eventual own index creation.
             HeapHandle?:name = raw intern_utf8(h, views, int_to_string(k.index));
             if (name == NIL) { drop diagnose_limit(h, d, ref.at, "property key exceeds budget"); }
             else {
                 k.name = (raw reference_value(ValueKind.String, name ??! Unreachable)) ??! Unreachable;
-                k.holder = b.object_prototype;
             }
         }
         pass k;
@@ -412,11 +416,18 @@ pub func:write_member = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b
     // The caller fills ref.slot with the expression result. In a
     // postfix update this is distinct from the setter argument.
     drop list_truncate(@vm.operands, ref.slot + 1i64);
+    pass raw push_write(h, vm, step, ref.strict, ref.at, d);
+};
+
+// A global property binding can inherit a setter just like a member.
+pub func:push_write = Access(Heap->:h, VmRoots->:vm, WriteStep:step, bool:strict, int64:at, Diagnostic->:d) never fails {
     pick (step) {
         (WriteStep.Done(r)) {
-            if (r.status != ValueStatus.Ok) { drop property_error(h, d, ref.at, r.status); }
-            else if (!r.value.boolean && ref.strict) {
-                drop uncaught(d, GuestError.Type, ref.at, "assignment to read-only property");
+            if (r.status == ValueStatus.ReferenceError) {
+                drop uncaught(d, GuestError.Reference, at, "name is not defined");
+            } else if (r.status != ValueStatus.Ok) { drop property_error(h, d, at, r.status); }
+            else if (!r.value.boolean && strict) {
+                drop uncaught(d, GuestError.Type, at, "assignment to read-only property");
             }
             pass Access.None;
         },
@@ -424,7 +435,7 @@ pub func:write_member = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b
             drop list_push(@vm.operands, call.receiver);
             drop list_push(@vm.operands, call.callee);
             drop list_push(@vm.operands, call.argument);
-            if (!(raw release_setter(h, call))) { drop diagnose(d, INTERNAL, ref.at, "invalid setter roots"); }
+            if (!(raw release_setter(h, call))) { drop diagnose(d, INTERNAL, at, "invalid setter roots"); }
             pass Access.Setter;
         }
     }

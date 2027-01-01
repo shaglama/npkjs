@@ -18,6 +18,7 @@ use "./realm.npk".*;
 pub func:is_query = bool(Builtin:fn) never fails {
     pass fn == Builtin.ObjectIs || fn == Builtin.ObjectHasOwn || fn == Builtin.HasOwnProperty
         || fn == Builtin.PropertyIsEnumerable || fn == Builtin.IsPrototypeOf
+        || fn == Builtin.ObjectSetPrototypeOf || fn == Builtin.ReflectSetPrototypeOf
         || fn == Builtin.ObjectGetPrototypeOf || fn == Builtin.ReflectGetPrototypeOf || fn == Builtin.ObjectCreate;
 };
 
@@ -30,6 +31,33 @@ pub func:start_query = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics
     Value:x = is (count > 0i64) : vm.operands[slot + 1i64] : UNDEFINED;
     Value:y = is (count > 1i64) : vm.operands[slot + 2i64] : UNDEFINED;
     Value:base = is (dest < slot) : vm.operands[dest] : UNDEFINED;
+    if (fn == Builtin.ObjectSetPrototypeOf || fn == Builtin.ReflectSetPrototypeOf) {
+        bool:reflect = fn == Builtin.ReflectSetPrototypeOf;
+        if ((reflect && x.kind != ValueKind.Object) || x.kind == ValueKind.Null || x.kind == ValueKind.Undefined) {
+            drop uncaught(d, GuestError.Type, at, "invalid prototype target");
+            pass TYPE_ERROR;
+        }
+        if (y.kind != ValueKind.Null && y.kind != ValueKind.Object) {
+            drop uncaught(d, GuestError.Type, at, "prototype must be an object or null");
+            pass TYPE_ERROR;
+        }
+        if (x.kind != ValueKind.Object) { pass raw value_ok(x); }
+        if (!(raw valid_prototype(h, x)) || !(raw valid_prototype(h, y))) {
+            drop diagnose(d, UNSUPPORTED, at, "unsupported prototype");
+            pass INVALID_VALUE;
+        }
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        // A fresh array's real parent must participate in the identity
+        // check, even if the proposed parent is Object.prototype.
+        ValueResult:current = raw observable_parent(h, views, b, x);
+        if (current.status != ValueStatus.Ok) { pass current; }
+        ValueResult:r = raw change_prototype(h, views, raw realm_parents(b), x, y);
+        if (r.status != ValueStatus.Ok || reflect) { pass r; }
+        if (r.value.boolean) { pass raw value_ok(x); }
+        drop uncaught(d, GuestError.Type, at, "cannot set prototype");
+        pass TYPE_ERROR;
+    }
     if (fn == Builtin.ObjectGetPrototypeOf || fn == Builtin.ReflectGetPrototypeOf || fn == Builtin.ObjectCreate) {
         RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
             operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
@@ -79,7 +107,7 @@ pub func:start_query = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics
 };
 
 // Consult the current descriptor only once all user code has run.
-// Publishing the converted key in its old slot keeps it alive across
+// Publishing the converted key in its current slot keeps it alive across
 // boxing and lazy method installation without retaining a table view.
 pub func:finish_query = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, Builtin:fn,
     int64:dest, Diagnostic->:d, int64:at) never fails {

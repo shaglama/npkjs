@@ -63,12 +63,23 @@ pub enum:IndexedKind = { None; Array; Arguments; MappedArguments; };
 // Deleting arguments.length and assigning it again creates an
 // enumerable own property. Changing its original value does not.
 // The first named or Symbol write attaches an ordinary table and
-// transfers the initial descriptors in own key order. All three
-// optional edges are object references, keeping the cell size fixed.
+// transfers the initial descriptors in own key order. Store length at
+// its actual width and the kind and length flags in one byte. This
+// leaves room for the parent edge without growing every heap cell.
+pub fixed uint8:FIXED_LENGTH = 4u8;
+pub fixed uint8:LATE_LENGTH = 8u8;
+
+pub func:element_kind = IndexedKind(uint8:flags) never fails {
+    uint8:k = flags & 3u8;
+    if (k == 1u8) { pass IndexedKind.Array; }
+    if (k == 2u8) { pass IndexedKind.Arguments; }
+    if (k == 3u8) { pass IndexedKind.MappedArguments; }
+    pass IndexedKind.None;
+};
+
 pub struct:Elements = {
-    IndexedKind:kind; bool:fixed_length; bool:closed; bool:custom; bool:late_length;
-    int64:length;
-    ObjectRef:names;
+    uint32:length; uint8:flags; bool:closed; bool:custom; bool:explicit_parent;
+    ObjectRef:prototype; ObjectRef:names;
     // Before promotion, trace the mapped closure or restricted
     // accessor and the original Array values function independently.
     ObjectRef:callee; ObjectRef:iterator;
@@ -89,7 +100,7 @@ pub struct:SavedError = {
 #[derive(Copy)]
 pub enum:Builtin = {
     None; ScriptRunner; Eval; Function; Object; Array; ArrayIsArray; FunctionPrototype; FunctionCall; FunctionApply; FunctionBind; ThrowTypeError; HasInstance; ConsoleLog; ObjectValueOf; ObjectToString;
-    ObjectGetPrototypeOf; ReflectGetPrototypeOf; ObjectCreate; ObjectIs; ObjectHasOwn; HasOwnProperty; PropertyIsEnumerable; IsPrototypeOf;
+    ObjectSetPrototypeOf; ReflectSetPrototypeOf; ObjectGetPrototypeOf; ReflectGetPrototypeOf; ObjectCreate; ObjectIs; ObjectHasOwn; HasOwnProperty; PropertyIsEnumerable; IsPrototypeOf;
     ArrayValues; ArrayKeys; ArrayEntries; ArrayNext; StringIterator; StringNext; IteratorIdentity;
     Boolean; Number; BigInt; BooleanValueOf; NumberValueOf; BigIntValueOf;
     BooleanToString; NumberToString; BigIntToString;
@@ -474,8 +485,9 @@ pub func:field_count = int64(Fields:f) never fails {
         (Fields.InitialFunction(fn)) { pass 3i64; },
         (Fields.Ordinary(table)) { pass (raw header_edges(table.header)) + 3i64 * table.items.count; },
         (Fields.Indexed(a)) {
-            if (!(raw null_ref(a.names))) { pass a.items.count + 1i64; }
-            pass a.items.count + (is (raw null_ref(a.callee)) : 0i64 : 1i64)
+            int64:n = a.items.count + (is (raw null_ref(a.prototype)) : 0i64 : 1i64);
+            if (!(raw null_ref(a.names))) { pass n + 1i64; }
+            pass n + (is (raw null_ref(a.callee)) : 0i64 : 1i64)
                 + (is (raw null_ref(a.iterator)) : 0i64 : 1i64);
         },
         (Fields.Exception(info)) { pass 0i64; },
@@ -509,6 +521,12 @@ pub func:field_at = Value(Fields:f, int64:i) never fails {
         },
         (Fields.Indexed(a)) {
             if (i < a.items.count) { pass a.items[i].value; }
+            if (!(raw null_ref(a.prototype))) {
+                if (i == a.items.count) {
+                    pass (raw reference_value(ValueKind.Object, raw object_handle(a.prototype))) ??! Unreachable;
+                }
+                i -= 1i64;
+            }
             ObjectRef:edge = a.names;
             if (raw null_ref(edge)) {
                 edge = is (i == a.items.count && !(raw null_ref(a.callee))) : a.callee : a.iterator;
