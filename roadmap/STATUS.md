@@ -4,22 +4,29 @@ The [CI bootstrap](https://github.com/shaglama/npkjs/pull/1) and [plan](https://
 
 ## In progress
 
-**05.03** in [Object model and classes](steps/05-objects.md) is next. [Optional chains](https://github.com/shaglama/npkjs/pull/73) are on main. The console changes on `feat/console-object` finish 05.02. The completion row below is provisional until merge. The [execution checkpoint](../research/execution.md) records the starting behavior.
+**05.03** in [Object model and classes](steps/05-objects.md) is in progress. [Console calls](https://github.com/shaglama/npkjs/pull/74) completed 05.02. The [execution checkpoint](../research/execution.md) records the initial shell behavior.
 
-Start 05.03 with ordinary conversion calls in the VM. These two probes currently exit 4 at the operator. Node.js v22.22.1 returns 42 in each case.
+On `feat/ordinary-conversion`, [ordinary object conversion](engine.md#ordinary-object-conversion) works for arithmetic, updates, comparison and computed keys. [The VM](../src/vm/primitive.npk) keeps the receiver in the original operand slot while getters or conversion methods run. [The realm](../src/vm/realm.npk) supplies writable `Object.prototype.valueOf` and `toString` defaults. The two previous probes now return 42. A throwing getter or method stops conversion. Keep the row open for generated source, wrappers, string properties and symbol hooks.
+
+`scripts/test.sh` passed 3,866 CLI cases and 1,200 execution traces per build with unchanged Test262 baselines. `python3 -B tests/limits/replay.py` matched six budget observations. `python3 -B tests/cli/trace_matrix.py` matched 360 stack traces across both builds and collection modes.
+
+[Verification](verification.md#ordinary-object-conversion) covers the two deliberate faults and exact budgets. Reversing method order returned `[object Object]1`, and forcing early left conversion returned `2`, at both optimization levels. The [accessor fixture](../tests/unit/accessors.npk) compiles a method from a self-deleting getter and retries a BigInt update after every refused reservation and short work allowance. The [session matrix](../tests/cli/session_matrix.py) matched all 34,496 observations per build against Node.js v22.22.1. All 23 [effect and completion comparisons](../tests/cli/differential.py) matched under forced collection for 27,937 programs per build, including 672 conversion cases. On a compound assignment the pinned [GetValue](engine.md#saved-member-references) rules require one key conversion. Node performs two. Keep this seventh known difference separate.
+
+Next, support ordinary objects as parameter and body source for `Function`. These programs still exit 4. Node.js v22.22.1 returns `42` and `r` respectively.
 
 ```sh
-build/O2/npkjs -p 'let a=Object();a.n=41;a.valueOf=function(){return this.n};a+1'
-build/O2/npkjs -p 'let a=Object();a.valueOf=()=>a;a.toString=()=>a;try{+a}catch{42}'
+build/O2/npkjs -p "let a=Object();a.toString=()=> 'return 42';Function(a)()"
+build/O2/npkjs -p "let p=Object(),b=Object(),s='';p.toString=()=>{throw 1};b.toString=()=>s+='b';try{Function(p,(s+='r',b))}catch{}s"
 ```
 
-1. Add the probes and a throwing method that prevents fallback. Use [the existing conversion requests](../src/value/coerce.npk) at [dispatch](../src/vm/run.npk) sites that currently reject object operands. Keep the original receiver, hint, operand position and continuation across getters and calls. Finish each request exactly once, even after a throw or a refused allocation. Preserve [tail calls and finalizers](engine.md) without recursive dispatch.
-2. Start with numeric and default hints. Read `valueOf` first and `toString` second, reversing the order for string hints. Re-read each property when used. Skip non-callables, try the second method after an object result and throw TypeError if neither yields a primitive. Install the ordinary prototype defaults in [realm setup](../src/vm/realm.npk). Update exact work, allocation and object shape checks when adding properties.
-3. Integrate binary evaluation order, comparison, updates, computed keys, [property operations](../src/vm/elements.npk) and generated function source. Cover boxing, string exotic properties and symbol hooks before closing the row. Check a getter that allocates and deletes the target during conversion, GC on every allocation, failed budgets, nested calls and the reversed method order fault.
+1. Add both probes to [the constructor tests](../tests/cli/constructors.py). Check aliases, method calls, `new`, strict tail calls, changing a later argument's method, compiling a method during conversion and a body syntax error after successful conversions.
+2. In [dispatch](../src/vm/run.npk), identify the native constructor and check compilation permission after argument evaluation. Convert each argument to a string in order using the string hint. Keep earlier strings rooted. Resume at the next argument after a conversion call. Stop before lookup of later methods on a throw. Keep `compile_function` outside the lifetime of code views.
+3. Preserve the original method target until the outer invocation consumes it. An implicit conversion call must neither pop that target nor inherit construction or tail position from the outer opcode. Check traces, refusal and retry, and the stack site for a thrown conversion. Keep unsupported function operands explicit until they have their own string behavior.
+4. Continue 05.03 with boxing, indexed string descriptors, primitive receivers and symbol hooks. Also cover conversion of object values assigned to array length. Keep indexed arrays, arguments objects and functions distinct from ordinary objects when adding their prototype behavior.
 
 ### Dynamic code and follow-up work
 
-[Object environments](engine.md#object-environment-lookup) cover rest arrays, arguments and the 16 initial array exclusions. Keep general `with` lookup including throwing getters, mutable `Symbol.unscopables`, user-defined constructors and object conversion for [05](steps/05-objects.md). Binding and property storage on the global object still need to converge in 05.06. Revisit the constructor's primitive-only conversion after 05.03.
+[Object environments](engine.md#object-environment-lookup) cover rest arrays, arguments and the 16 initial array exclusions. Keep general `with` lookup including throwing getters, mutable `Symbol.unscopables`, user-defined constructors and boxing for [05](steps/05-objects.md). Binding and property storage on the global object still need to converge in 05.06.
 
 [Cross-script calls](engine.md#calling-across-scripts) use heap-local owner IDs. [Guest source](engine.md#guest-source) uses UTF-16 offsets. [Compilation during execution](engine.md#compilation-during-execution) reuses the parser, verification and pinned pools. A failed guest parse retains only its source, so code and source indices can diverge. The program owns the receiver and the initialized intrinsics. Hosts can still pass results into declared variables and grant a script runner explicitly. The shell enables string compilation through `eval` and `Function`. The session grant lasts one dispatch, even for an alias saved by an earlier script.
 
@@ -31,7 +38,7 @@ The statement entry point is `src/syntax/parse.npk`. `Script.body` links stateme
 
 [Milestone 01](https://github.com/shaglama/npkjs/pull/6) passed its hosted gates and three negative controls. [Test262 discovery](https://github.com/shaglama/npkjs/pull/10) counts 54,112 test paths, including one without a .js suffix, and 314 fixtures. The [parse baseline](../tests/test262/parse-baseline.json) covers 116 variants, with 103,856 pending for parsing. The [execution check](../tests/test262/README.md#script-execution) covers seven overlapping variants and leaves 103,965 pending.
 
-The [VM](../src/vm/run.npk) accepts verified literal constants for Number, BigInt, String, Boolean and null. `void` produces undefined. [Operators](../src/vm/operate.npk) support primitive operands, function identity, truthiness and `typeof`. Use [conversion continuations](../src/value/coerce.npk) for object calls in 05.03. Display preserves −0 and the BigInt suffix, string addition drops both. Tagged templates and substitutions remain syntax-only.
+The [VM](../src/vm/run.npk) accepts verified literal constants for Number, BigInt, String, Boolean and null. `void` produces undefined. [Operators](../src/vm/operate.npk) support primitive operands, function identity, truthiness and `typeof`. The [VM](../src/vm/primitive.npk) converts ordinary objects before passing the results to the primitive operators. Display preserves −0 and the BigInt suffix, string addition drops both. Tagged templates and substitutions remain syntax-only.
 
 ## Completed steps
 

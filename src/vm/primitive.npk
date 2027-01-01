@@ -1,0 +1,197 @@
+mod:primitive;
+
+use "../contracts.npk".*;
+use "../code/chunk.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/allocate.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/utf16.npk".*;
+use "../heap/indexed.npk".*;
+use "../object/ordinary.npk".*;
+use "../object/property_read.npk".*;
+use "../value/value.npk".*;
+use "../value/coerce.npk".*;
+use "./roots.npk".*;
+use "./lookup.npk".*;
+
+// An implicit call appends its receiver and callee above both original
+// operands. Its result replaces the pair. Save no code or stack views.
+#[derive(Copy)]
+pub struct:Coercion = {
+    int64:depth;
+    int64:slot;
+    int64:top;
+    PrimitiveRequest:request;
+    int64:attempt;
+    bool:getter;
+};
+
+pub func:discard_conversions = NIL(List<Coercion>->:jobs, int64:depth) never fails {
+    // A handler in the conversion method itself keeps its caller's job.
+    // Unwinding the expression drops its operand roots and its job.
+    while (jobs.count > 0i64 && (<-jobs)[jobs.count - 1i64].depth >= depth) decreases jobs.count {
+        discard(raw list_pop(jobs));
+    }
+    pass NIL;
+};
+
+func:key_slot = int64(VmRoots->:vm, int64:owner, int64:key) never fails {
+    // A nullish base throws before ToPropertyKey. The right side of
+    // 'in' must likewise be an object before converting the left side.
+    if (vm.operands[owner].kind == ValueKind.Object && vm.operands[key].kind == ValueKind.Object) { pass key; }
+    pass -1i64;
+};
+
+// Select at most one operand. After it has become primitive, another
+// pass can select the right operand without repeating the left lookup.
+pub func:conversion_slot = int64(VmRoots->:vm, List<Target>->:targets, Instruction:ins) never fails {
+    Op:op = ins.op;
+    int64:last = vm.operands.count - 1i64;
+    if (op == Op.Has) { pass raw key_slot(vm, last, last - 1i64); }
+    if (op == Op.GetElement || op == Op.GetMethod || op == Op.GetPair || op == Op.DeleteElement) {
+        if (ins.operand == 2i64) { pass raw key_slot(vm, last - 1i64, last); }
+        pass -1i64;
+    }
+    // ElementTarget saves the original key. A read converts it before
+    // the RHS, a simple assignment only when the store is reached.
+    if (op == Op.Read || op == Op.Store) {
+        pick ((<-targets)[targets.count - 1i64]) {
+            (Target.Element(ref)) {
+                if (ref.width == 2i64) { pass raw key_slot(vm, ref.slot, ref.slot + 1i64); }
+            },
+            (*) {}
+        }
+        pass -1i64;
+    }
+    if (op == Op.Pos || op == Op.Neg || op == Op.BitNot || raw is_update(op)) {
+        pass is (vm.operands[last].kind == ValueKind.Object) : last : -1i64;
+    }
+    if ((raw operator_arity(op)) != 2i64 || op == Op.StrictEqual || op == Op.StrictNotEqual) { pass -1i64; }
+    ValueKind:a = vm.operands[last - 1i64].kind;
+    ValueKind:b = vm.operands[last].kind;
+    if (op == Op.Equal || op == Op.NotEqual) {
+        if (a == b || a == ValueKind.Null || a == ValueKind.Undefined
+            || b == ValueKind.Null || b == ValueKind.Undefined) { pass -1i64; }
+    }
+    if (a == ValueKind.Object) { pass last - 1i64; }
+    pass is (b == ValueKind.Object) : last : -1i64;
+};
+
+func:preferred = Hint(Op:op) never fails {
+    if (op == Op.Add || op == Op.Equal || op == Op.NotEqual) { pass Hint.Default; }
+    if (op == Op.Read || op == Op.Store || op == Op.GetElement || op == Op.GetMethod
+        || op == Op.GetPair || op == Op.DeleteElement || op == Op.Has) { pass Hint.String; }
+    pass Hint.Number;
+};
+
+func:lookup = ReadStep(Heap->:h, Chunk->:c, VmRoots->:vm, PrimitiveRequest:request, int64:attempt) never fails {
+    RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+        operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+    // OrdinaryToPrimitive uses number order for the default hint.
+    bool:text = request.hint == Hint.String;
+    if (attempt == 1i64) { text = !text; }
+    string:name = is (text) : "toString" : "valueOf";
+    HeapHandle?:ref = raw intern_utf8(h, views, name);
+    if (ref == NIL) { pass ReadStep.Done(raw allocation_refusal(h)); }
+    Value:k = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
+    pass raw ordinary_get(h, views, request.receiver, k, request.receiver);
+};
+
+// A getter may alter either property. Wait for its result before testing
+// callability, and look up the fallback only after the first attempt.
+func:advance = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, List<Coercion>->:jobs,
+    Coercion:job, Value:method, Diagnostic->:d, int64:at) never fails {
+    for (int64:i in job.attempt...2i64) {
+        job.attempt = i;
+        if (!job.getter) {
+            ReadStep:step = raw lookup(h, c, vm, job.request, i);
+            pick (step) {
+                (ReadStep.Done(r)) {
+                    if (r.status == ValueStatus.Limit) { pass raw diagnose_limit(h, d, at, "conversion exceeds budget"); }
+                    if (r.status != ValueStatus.Ok) { pass raw diagnose(d, INTERNAL, at, "invalid conversion lookup"); }
+                    method = r.value;
+                },
+                (ReadStep.Call(call)) {
+                    job.getter = true;
+                    drop list_push(jobs, job);
+                    drop list_push(@vm.operands, call.receiver);
+                    drop list_push(@vm.operands, call.callee);
+                    if (!(raw release_getter(h, call))) { drop diagnose(d, INTERNAL, at, "invalid getter roots"); }
+                    pass NIL;
+                }
+            }
+        }
+        job.getter = false;
+        if (raw callable(h, method)) {
+            drop list_push(jobs, job);
+            drop list_push(@vm.operands, job.request.receiver);
+            drop list_push(@vm.operands, method);
+            pass NIL;
+        }
+    }
+    pass raw uncaught(d, GuestError.Type, at, "cannot convert object to primitive value");
+};
+
+pub func:begin_operand = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, List<Coercion>->:jobs,
+    int64:depth, int64:slot, Instruction:ins, Diagnostic->:d) never fails {
+    Value:receiver = vm.operands[slot];
+    // Indexed objects and functions still need their own prototypes
+    // and string conversion rules.
+    if ((raw object_header(h, receiver)) == NIL || raw callable(h, receiver)) {
+        pass raw diagnose(d, UNSUPPORTED, ins.lo, "unsupported object conversion");
+    }
+    PrimitiveRequest:request = raw operand_conversion(receiver, raw preferred(ins.op));
+    Coercion:job = Coercion{ depth: depth, slot: slot, top: vm.operands.count,
+        request: request, attempt: 0i64, getter: false };
+    pass raw advance(h, c, vm, jobs, job, UNDEFINED, d, ins.lo);
+};
+
+// True means the operand is ready. Otherwise the next implicit call
+// has been prepared, or a diagnostic supersedes the original operation.
+pub func:resume_operand = bool(Heap->:h, Chunk->:c, VmRoots->:vm, List<Coercion>->:jobs,
+    Diagnostic->:d, int64:at) never fails {
+    Coercion:job = raw list_pop(jobs);
+    if (vm.operands.count != job.top + 1i64) {
+        drop diagnose(d, INTERNAL, at, "invalid conversion stack");
+        pass false;
+    }
+    Value:v = raw list_pop(@vm.operands);
+    if (!job.getter) {
+        if (v.kind != ValueKind.Object) {
+            ValueResult:r;
+            {
+                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                r = raw finish_request(h, views, job.request, raw value_ok(v));
+            }
+            if (r.status != ValueStatus.Ok) {
+                drop diagnose(d, INTERNAL, at, "invalid primitive result");
+                pass false;
+            }
+            vm.operands[job.slot] = r.value;
+            pass true;
+        }
+        job.attempt += 1i64;
+    }
+    drop advance(h, c, vm, jobs, job, v, d, at);
+    pass false;
+};
+
+// These are ordinary writable prototype methods, including when
+// borrowed or called directly. Primitive wrappers follow in 05.03.
+pub func:object_method = ValueResult(Heap->:h, RootViews:views, Builtin:kind, Value:owner) never fails {
+    if (kind == Builtin.ObjectValueOf) {
+        if (owner.kind == ValueKind.Undefined || owner.kind == ValueKind.Null) { pass TYPE_ERROR; }
+        if (owner.kind != ValueKind.Object) { pass INVALID_VALUE; }
+        pass raw value_ok(owner);
+    }
+    string:tag = "[object Object]";
+    if (owner.kind == ValueKind.Undefined) { tag = "[object Undefined]"; }
+    else if (owner.kind == ValueKind.Null) { tag = "[object Null]"; }
+    else if (raw callable(h, owner)) { tag = "[object Function]"; }
+    else if ((raw indexed_kind(h, owner)) == IndexedKind.Array) { tag = "[object Array]"; }
+    else if ((raw indexed_kind(h, owner)) != IndexedKind.None) { tag = "[object Arguments]"; }
+    HeapHandle?:ref = raw intern_utf8(h, views, tag);
+    if (ref == NIL) { pass raw allocation_refusal(h); }
+    pass raw value_ok((raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable);
+};

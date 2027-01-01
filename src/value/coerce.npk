@@ -124,14 +124,22 @@ pub func:convert_primitive = ValueResult(Heap->:h, RootViews:views, Conversion:o
     pass raw integer_result(op, number.value.number);
 };
 
-// Reentry can replace the operand stack. Store a rooted receiver and the
-// pending operation, never a borrowed RootViews or a slot table index.
-// A Call must be completed exactly once, including on abrupt return.
+// The receiver must stay rooted throughout lookup and calls. The VM
+// keeps the original operand live. Other callers pin it until finish.
 #[derive(Copy)]
-pub struct:PrimitiveCall = {
+pub struct:PrimitiveRequest = {
     Value:receiver;
     Hint:hint;
     hidden Conversion:op;
+};
+
+pub func:operand_conversion = PrimitiveRequest(Value:receiver, Hint:hint) never fails {
+    pass PrimitiveRequest{ receiver: receiver, hint: hint, op: Conversion.Primitive };
+};
+
+#[derive(Copy)]
+pub struct:PrimitiveCall = {
+    PrimitiveRequest:request;
     hidden RootScope:scope;
 };
 
@@ -152,7 +160,8 @@ pub func:start_conversion = ConversionStep(Heap->:h, RootViews:views, Conversion
         if (h.alloc.invalid) { pass ConversionStep.Done(INVALID_VALUE); }
         pass ConversionStep.Done(VALUE_LIMIT);
     }
-    pass ConversionStep.Call(PrimitiveCall{ receiver: v, hint: hint, op: op, scope: scope });
+    PrimitiveRequest:request = PrimitiveRequest{ receiver: v, hint: hint, op: op };
+    pass ConversionStep.Call(PrimitiveCall{ request: request, scope: scope });
 };
 
 // Resume with the current root views after the VM performs ToPrimitive.
@@ -161,6 +170,11 @@ pub func:start_conversion = ConversionStep(Heap->:h, RootViews:views, Conversion
 pub func:finish_conversion = ValueResult(Heap->:h, RootViews:views, PrimitiveCall:pending,
     ValueResult:returned) never fails {
     if (!(raw end_roots(h, pending.scope))) { pass INVALID_VALUE; }
+    pass raw finish_request(h, views, pending.request, returned);
+};
+
+pub func:finish_request = ValueResult(Heap->:h, RootViews:views, PrimitiveRequest:pending,
+    ValueResult:returned) never fails {
     if (returned.status != ValueStatus.Ok) { pass returned; }
     if (!(raw ready_value(h, returned.value))) { pass INVALID_VALUE; }
     if (returned.value.kind == ValueKind.Object) { pass TYPE_ERROR; }

@@ -87,12 +87,22 @@ func:property_at = bool(Heap->:h, Value:owner, int64:at, string:name,
 };
 
 func:function_shape = bool(Heap->:h, Value:fn, Builtin:target, string:name, Value:base) never fails {
-    flt64:length = is (target == Builtin.FunctionPrototype || target == Builtin.ConsoleLog) : 0.0f64 : 1.0f64;
-    int64:count = is (target == Builtin.Eval || target == Builtin.ConsoleLog) : 2i64 : 3i64;
+    bool:method = target == Builtin.ConsoleLog || target == Builtin.ObjectValueOf || target == Builtin.ObjectToString;
+    flt64:length = is (target == Builtin.FunctionPrototype || method) : 0.0f64 : 1.0f64;
+    int64:count = is (target == Builtin.Eval || method) : 2i64 : 3i64;
     pass (raw builtin_of(h, fn)) == target && raw callable(h, fn) && raw parent(h, fn, base)
         && (raw own_count(h, fn)) == count
         && raw property_at(h, fn, 0i64, "length", raw number_value(length), false, true)
         && raw property_at(h, fn, 1i64, "name", raw key(h, name), false, true);
+};
+
+func:object_method_at = bool(Heap->:h, Intrinsics:b, int64:at, string:name, Builtin:kind) never fails {
+    OwnResult:r = raw get_own(h, b.object_prototype, raw key(h, name));
+    if (r.status != ValueStatus.Ok || r.property == NIL) { pass false; }
+    Descriptor:d = raw describe_property(r.property ??! Unreachable);
+    Value:fn = d.value;
+    pass raw property_at(h, b.object_prototype, at, name, fn, true, true)
+        && raw function_shape(h, fn, kind, name, b.function_prototype);
 };
 
 func:graph = bool(Program->:p) never fails {
@@ -102,7 +112,9 @@ func:graph = bool(Program->:p) never fails {
 func:check_graph = bool(Heap->:h, Value:receiver, Intrinsics:b) never fails {
     pass raw collect_heap(h, NO_ROOTS) && raw verify_heap(h)
         && raw parent(h, receiver, b.object_prototype) && raw parent(h, b.object_prototype, JS_NULL)
-        && !(raw callable(h, b.object_prototype)) && (raw own_count(h, b.object_prototype)) == 1i64
+        && !(raw callable(h, b.object_prototype)) && (raw own_count(h, b.object_prototype)) == 3i64
+        && raw object_method_at(h, b, 1i64, "toString", Builtin.ObjectToString)
+        && raw object_method_at(h, b, 2i64, "valueOf", Builtin.ObjectValueOf)
         && raw function_shape(h, b.function_prototype, Builtin.FunctionPrototype, "", b.object_prototype)
         && raw function_shape(h, b.object_constructor, Builtin.Object, "Object", b.function_prototype)
         && raw function_shape(h, b.function_constructor, Builtin.Function, "Function", b.function_prototype)
@@ -183,7 +195,7 @@ func:independent = int32(bool:stress) never fails {
         || !(raw same(@a.program.heap, a.program.builtins.function_constructor, original.function_constructor))
         || !(raw same(@a.program.heap, a.program.builtins.evaluator, x))
         || !(raw property_at(@a.program.heap, x, 1i64, "name", original.object_constructor, false, true))
-        || (raw own_count(@a.program.heap, original.object_prototype)) != 0i64
+        || (raw own_count(@a.program.heap, original.object_prototype)) != 2i64
         || (raw own_count(@a.program.heap, original.function_prototype)) != 2i64
         || !(raw finish(@a))) { pass 25i32; }
     v = raw execute_script_with_compilation(@b, "other", "root===globalThis && saved===eval && ctor===Function && saved('6*7')===42", @d);

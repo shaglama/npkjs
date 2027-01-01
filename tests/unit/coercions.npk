@@ -268,14 +268,14 @@ func:check_boundary = int32() never fails {
         || !(raw matches_number(raw immediate(@h, Conversion.Primitive, raw number_value(7.0f64)), 7.0f64))
         || raw scope_active(@h)) { pass 25i32; }
     PrimitiveCall:outer = raw request(@h, Conversion.PropertyKey, obj);
-    if (outer.hint != Hint.String || outer.receiver.handle.slot.index != obj.handle.slot.index
+    if (outer.request.hint != Hint.String || outer.request.receiver.handle.slot.index != obj.handle.slot.index
         || h.roots.count != 1i64 || raw release_slot(@h, obj.handle)) { pass 26i32; }
     Value:second = raw object(@h);
     h.alloc.fail_at = h.alloc.requests + 1i64;
     if ((raw immediate(@h, Conversion.Number, second)).status != ValueStatus.Limit
         || h.roots.count != 1i64 || !(raw valid_value(@h, second))) { pass 27i32; }
     PrimitiveCall:inner = raw request(@h, Conversion.BigInt64, second);
-    if (inner.hint != Hint.Number || h.roots.count != 2i64 || !(raw collect_heap(@h, NO_ROOTS))
+    if (inner.request.hint != Hint.Number || h.roots.count != 2i64 || !(raw collect_heap(@h, NO_ROOTS))
         || h.live != 2i64 || !(raw verify_heap(@h))
         || (raw finish_conversion(@h, NO_ROOTS, outer, TYPE_ERROR)).status != ValueStatus.Invalid
         || h.roots.count != 2i64) { pass 28i32; }
@@ -291,12 +291,12 @@ func:check_boundary = int32() never fails {
         || !(raw has_text(@h, raw converted(@h, Conversion.String, n.value), "-1"))) { pass 30i32; }
     Value:v = raw object(@h);
     PrimitiveCall:normal = raw request(@h, Conversion.Primitive, v);
-    if (normal.hint != Hint.Default
+    if (normal.request.hint != Hint.Default
         || (raw finish_conversion(@h, NO_ROOTS, normal, raw value_ok(v))).status != ValueStatus.TypeError) {
         pass 31i32;
     }
     PrimitiveCall:abrupt = raw request(@h, Conversion.String, v);
-    if (abrupt.hint != Hint.String || (raw finish_conversion(@h, NO_ROOTS, abrupt, SYNTAX_ERROR)).status
+    if (abrupt.request.hint != Hint.String || (raw finish_conversion(@h, NO_ROOTS, abrupt, SYNTAX_ERROR)).status
         != ValueStatus.SyntaxError || raw scope_active(@h) || h.roots.count != 0i64) { pass 32i32; }
     PrimitiveCall:failure = raw request(@h, Conversion.String, v);
     h.alloc.fail_at = h.alloc.requests + 1i64;

@@ -85,6 +85,20 @@ func:pair = ValueStatus(Heap->:h, RootViews:views, Value:ctor, Value:proto) neve
     pass raw define(h, views, proto, "constructor", ctor, true, false, true);
 };
 
+// Until the owner has an edge to the new method, keep the function
+// alive through name allocation and both property definitions.
+func:install_method = ValueStatus(Heap->:h, RootViews:views, Value:owner, Value:parent,
+    Builtin:kind, string:name, bool:enumerable) never fails {
+    RootScope:scope = raw begin_roots(h);
+    defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
+    Value:fn = UNDEFINED;
+    ValueStatus:s = raw protect(h, views, raw allocate_builtin(h, views, kind), @fn);
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw install_function(h, views, fn, parent, name, 0.0f64);
+    if (s != ValueStatus.Ok) { pass s; }
+    pass raw define(h, views, owner, name, fn, true, enumerable, true);
+};
+
 // Construct the host object on demand. Only the object itself stays
 // pinned after publication. Deleting or replacing log can release it.
 pub func:console_object = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b) never fails {
@@ -96,15 +110,8 @@ pub func:console_object = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b)
     Value:obj = UNDEFINED;
     ValueStatus:s = raw protect(h, views, raw ordinary_object(h, views, b.object_prototype), @obj);
     if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: UNDEFINED }; }
-    {
-        RootScope:method = raw begin_roots(h);
-        defer { if (!(raw end_roots(h, method))) { !!! Unreachable; } }
-        Value:fn = UNDEFINED;
-        s = raw protect(h, views, raw allocate_builtin(h, views, Builtin.ConsoleLog), @fn);
-        if (s == ValueStatus.Ok) { s = raw install_function(h, views, fn, b.function_prototype, "log", 0.0f64); }
-        if (s == ValueStatus.Ok) { s = raw define(h, views, obj, "log", fn, true, true, true); }
-        if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: UNDEFINED }; }
-    }
+    s = raw install_method(h, views, obj, b.function_prototype, Builtin.ConsoleLog, "log", true);
+    if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: UNDEFINED }; }
     if (!(raw commit_roots(h, scope))) { !!! Unreachable; }
     published = true;
     b.console = obj;
@@ -126,7 +133,11 @@ func:connect = ValueStatus(Heap->:h, RootViews:views, Value:receiver, Intrinsics
     if (s != ValueStatus.Ok) { pass s; }
     s = raw pair(h, views, b.object_constructor, b.object_prototype);
     if (s != ValueStatus.Ok) { pass s; }
-    pass raw pair(h, views, b.function_constructor, b.function_prototype);
+    s = raw pair(h, views, b.function_constructor, b.function_prototype);
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw install_method(h, views, b.object_prototype, b.function_prototype, Builtin.ObjectToString, "toString", false);
+    if (s != ValueStatus.Ok) { pass s; }
+    pass raw install_method(h, views, b.object_prototype, b.function_prototype, Builtin.ObjectValueOf, "valueOf", false);
 };
 
 // Before the first ordinary member operation the VM can have handed

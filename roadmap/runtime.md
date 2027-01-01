@@ -126,6 +126,8 @@ A switch evaluates its discriminant once before entering the clause scope. It te
 
 [Ordinary objects](../tests/cli/members.py) support data properties through dot and bracket notation. `Object()` and `new Object()` create a fresh object with `Object.prototype` as its prototype. A nullish argument also creates a new object. Passing an object returns it unchanged. Other arguments need boxing in 05.03. The shell prints ordinary objects as `[Object]`. Global bindings and properties still use separate storage. A script can use `this.x` to store data but cannot yet use it to read a global `var x`.
 
+[Ordinary conversion](engine.md#ordinary-object-conversion) runs during arithmetic, updates, relational comparisons and loose equality with a non-nullish primitive. Computed property keys try `toString` first. A simple write converts the key after the right-hand side, while a compound write saves the key on its initial read. The default `valueOf` returns the object itself and the default `toString` returns `"[object Object]"` for ordinary objects. Shell display bypasses both methods.
+
 Calling an ordinary function with `a.x()`, `a[i]()` or `(a[i])()` passes `a` as `this`, including during parameter initialization. The base and key are evaluated once. The selected function and its receiver survive argument expressions that replace the property or reassign `a`. In `(0,a[i])()`, the comma yields the function value, so the call is plain. The same rule applies to a conditional or assignment result.
 
 An [optional chain](../tests/cli/optional.py) checks for `null` or `undefined` before evaluating a key or arguments. In `a?.b.c`, a nullish `a` skips both properties. A nullish `b` on a present object still causes a TypeError at `.c`. Use `a?.b?.c` for both checks. Parentheses end the chain, so `(a?.b).c` always attempts the last access. Deleting a skipped property returns true. An unbound base in `missing?.x` throws ReferenceError before the check.
@@ -152,7 +154,7 @@ An ordinary function's [`arguments` object](../tests/cli/arguments.py) contains 
 
 A non-strict function with a simple signature shares the binding of each supplied parameter with its corresponding entry. For a repeated name only its last declaration can share. In `function f(x,x){x=9;return arguments[0]} f(1)` the result is 1. With two actuals the write updates `arguments[1]`. Shared entries stay linked through closures after the call returns. Strict functions and functions with defaults or rest have independent entries. Their values are copied before the first default runs. Writing `arguments[1]` during the first default leaves the next parameter's incoming value unchanged.
 
-Functions are truthy. `typeof` reports `"function"` and equality between two functions compares identity. Display uses `[Function]`. An operator requiring object conversion reports `Unsupported` when reached. Calls share heap and work budgets. Attempting a 257th active call or exceeding 1,048,576 live operand and reference slots reports `LimitError` and exits 6. These are interim VM bounds pending 04.10.
+Functions are truthy. `typeof` reports `"function"` and equality between two functions compares identity. Display uses `[Function]`. An operator requiring conversion of a function object reports `Unsupported` when reached. Calls share heap and work budgets. Attempting a 257th active call or exceeding 1,048,576 live operand and reference slots reports `LimitError` and exits 6. These are interim VM bounds pending 04.10.
 
 ### Eval calls
 
@@ -180,7 +182,7 @@ Evaluate the callee and arguments, then convert the primitive arguments to strin
 
 The function captures the global environment. In `let x=2;function make(x){return Function("return x")}make(9)()` the result is 2. The name `anonymous` appears in stack traces but creates no private binding. A strict caller alone does not make this function strict. A strict directive in the body does. Each numbered source contains the complete function, including the opening `function anonymous(` and separators. With no line breaks in the parameters, the body starts on line 3. Parameter and body offsets count UTF-16 units.
 
-Object-to-string conversion and ordinary guest construction remain unsupported. Using `new` on an arrow or non-constructor throws `TypeError` after evaluating the arguments. The [native entry](../tests/unit/eval_source.npk) keeps string compilation disabled even after a successful shell execution in the same program.
+Object arguments to the `Function` constructor and construction through user-defined functions remain unsupported. Using `new` on an arrow or non-constructor throws `TypeError` after evaluating the arguments. The [native entry](../tests/unit/eval_source.npk) keeps string compilation disabled even after a successful shell execution in the same program.
 
 ### Strict tail calls
 

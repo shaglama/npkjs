@@ -115,7 +115,7 @@ pub func:property_test = Value(Heap->:h, RootViews:views, Value:owner, ElementRe
 // An implicit call has its own receiver but consumes no method target.
 // The caller's remaining operands already describe the result position.
 #[derive(Copy)]
-pub enum:Access = { None; Getter; Setter; };
+pub enum:Access = { None; Getter; Setter; Conversion; };
 
 func:read_element = ReadStep(Heap->:h, Chunk->:c, VmRoots->:vm, ElementRef:ref, Diagnostic->:d) never fails {
     Value:owner = vm.operands[ref.slot];

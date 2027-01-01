@@ -546,6 +546,23 @@ for callee in ("console.log", "console['log']", "(console?.log)", "console.log?.
                                      + edit + call + ";i")
 compare_effects("console", console_cases)
 
+# Keep the observable order separate from the completion. Try both
+# conversion hints, mutations between lookups, and abrupt returns.
+conversion_cases = []
+for first in ("return this.n", "return this", "return 'x'", "return 2n", "throw 7",
+              "this.toString=()=>42;return this"):
+    for second in ("return 'x'", "return this", "return 2", "throw 8"):
+        for operator in ("+a", "-a", "~a", "a+1", "1+a", "a+1n", "a*2", "a**2", "a<<1", "a==2",
+                         "a==null", "a===2", "a==b", "a<b", "a>b", "a+b", "b-a", "a!=false",
+                         "a+(a.n=41,1)", "a++", "++a", "a+=1", "b[a]", "b[a]=console.log(3)",
+                         "a in b", "delete b[a]", "a in 1", "null[a]"):
+            setup = ("let a=Object(),b=Object();a.n=2;b.x=40;b[2]=42;"
+                     "a.valueOf=function(){console.log(1);" + first + "};"
+                     "a.toString=function(){console.log(2);" + second + "};"
+                     "b.valueOf=()=>{console.log(4);return 3};")
+            conversion_cases.append(setup + operator)
+compare_effects("ordinary conversion", conversion_cases)
+
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
     for expr in ("x++", "--x", "++(x)", "(x)--", "x+=x++", "x*=(x=3)", "x+=(x=5n)", "x=(x++,x)"):
@@ -1063,7 +1080,8 @@ compare_effects("finally", finalizers)
 
 # Check these against the specified results independently. Node v22.22.1
 # differs on two finalizers, two assignments whose RHS creates a new
-# binding, global declaration preflight and a default parameter conflict.
+# binding, global declaration preflight, a default parameter conflict
+# and reuse of a converted property key in a compound assignment.
 for source, expected, observed in (
     ("for(let i=0;i<1;i++)try{4}finally{inner:{break inner}}", "4", "undefined"),
     ("try{try{4}finally{throw 3}}catch{}", "undefined", "4"),
@@ -1071,6 +1089,7 @@ for source, expected, observed in (
     ('let x=7;function f(){x=eval("var x=1;3");return x}f()+":"+x', "1:3", "3:7"),
     ('let x=1;try{(0,eval)("function y(){};var x")}catch{}typeof y', "undefined", "function"),
     ('function f(x=eval("var arguments=4")){return arguments}try{f()}catch{42}', "42", "4"),
+    ("let k=Object(),a=Object(),n=0;a.x=40;k.toString=()=>{n++;return 'x'};a[k]+=2;n", "1", "2"),
 ):
     for binary in BINARIES:
         actual = subprocess.run([binary, "--gc-stress", "-p", source], capture_output=True, timeout=5)

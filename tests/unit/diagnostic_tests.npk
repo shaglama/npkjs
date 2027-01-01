@@ -89,7 +89,7 @@ func:throwing_method = int32() never fails {
     pick (step) {
         (ConversionStep.Done(r)) { pass 6i32; },
         (ConversionStep.Call(call)) {
-            if (call.hint != Hint.String || call.receiver.handle.slot.index != v.handle.slot.index
+            if (call.request.hint != Hint.String || call.request.receiver.handle.slot.index != v.handle.slot.index
                 || (raw finish_conversion(@h, NO_ROOTS, call, TYPE_ERROR)).status != ValueStatus.TypeError) {
                 pass 7i32;
             }

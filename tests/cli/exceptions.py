@@ -84,7 +84,7 @@ def check_exceptions(check, fail):
     fail("console.log(7);try{throw 2}finally{}", 20, "2", 1, "Uncaught", b"7\n")
     fail("try{(x=>x)[2]}catch(e){1}", 11, "unsupported property access", 4, "Unsupported")
     fail("function f(){return f()}try{f()}catch(e){1}", 22, "call depth limit exceeded", 6, "LimitError")
-    check(["--work-limit", "222", "-p", "try{for(;;){}}catch{console.log(3)}"], code=6,
+    check(["--work-limit", "298", "-p", "try{for(;;){}}catch{console.log(3)}"], code=6,
           error=b"<eval>:1:12: LimitError: work limit exceeded\n")
     check(["--gc-stress", "--stats", "--heap-bytes", "439", "-p", "try{missing}catch(e){e}"],
           b"ReferenceError: name is not defined\n", stats={"peakBytes": 439})
