@@ -1235,6 +1235,33 @@ for (target, receiver, suffix), body, form in product(
                        + body + "}};" + form.format(receiver=receiver) + suffix)
 compare_effects("bound native", native_bind)
 
+# Accessor presence needs only a descriptor. Key conversion can reenter,
+# throw, mutate the base or produce a Symbol with an equal description.
+object_queries = []
+for base, body, call, dynamic in product(
+        ("null", "undefined", "'🌍'", "[,1]", "function f(a){}", "Object.prototype",
+         "{get x(){console.log(0);throw 1},[s]:1}", "{__proto__:{x:1}}"),
+        ("return 'x'", "return 'length'", "return s", "return Symbol('s')", "return -0",
+         "return eval('1')", "delete o.x;return 'x'", "throw 42"),
+        ("Object.hasOwn(o,k)", "Object.hasOwn.call(null,o,k)", "Object.hasOwn.bind(0,o)(k)",
+         "Object.hasOwn.apply(0,[o,k])", "p.hasOwnProperty.call(o,k)", "p.hasOwnProperty.apply(o,[k])",
+         "p.propertyIsEnumerable.call(o,k)", "p.propertyIsEnumerable.bind(o,k)()"), (False, True)):
+    if dynamic:
+        call = "eval(" + json.dumps(call) + ")"
+    object_queries.append("let s=Symbol('s'),o=" + base + ",p=Object.prototype,"
+                          "k={[Symbol.toPrimitive](hint){console.log(hint);" + body + "}};" + call)
+compare_effects("object queries", object_queries)
+
+object_identity = []
+for left, right, call in product(
+        ("undefined", "null", "-0", "NaN", "s", "p", "Object.prototype", "Function.prototype"),
+        ("null", "0", "NaN", "s", "p", "Object(p)", "{__proto__:p}", "eval.bind(null)"),
+        ("Object.is(a,b,console.log(1))", "Object.is.apply(0,[a,b])",
+         "Object.prototype.isPrototypeOf.call(a,b)", "Object.prototype.isPrototypeOf.bind(a)(b)")):
+    object_identity.append("let s=Symbol(),p={[Symbol.toPrimitive](){throw 1},[Symbol.hasInstance](){throw 2}},"
+                           "a=" + left + ",b=" + right + ";" + call)
+compare_effects("object identity", object_identity)
+
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
     for expr in ("x++", "--x", "++(x)", "(x)--", "x+=x++", "x*=(x=3)", "x+=(x=5n)", "x=(x++,x)"):

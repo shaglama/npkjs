@@ -134,9 +134,10 @@ func:install_method = ValueStatus(Heap->:h, RootViews:views, Value:owner, Value:
     if (s != ValueStatus.Ok) { pass s; }
     bool:unary = kind == Builtin.FunctionCall || kind == Builtin.FunctionBind
         || kind == Builtin.ArrayIsArray || kind == Builtin.NumberToString
-        || kind == Builtin.SymbolFor || kind == Builtin.SymbolKeyFor;
+        || kind == Builtin.SymbolFor || kind == Builtin.SymbolKeyFor || kind == Builtin.HasOwnProperty
+        || kind == Builtin.PropertyIsEnumerable || kind == Builtin.IsPrototypeOf;
     flt64:length = is (unary) : 1.0f64 : 0.0f64;
-    if (kind == Builtin.FunctionApply) { length = 2.0f64; }
+    if (kind == Builtin.FunctionApply || kind == Builtin.ObjectIs || kind == Builtin.ObjectHasOwn) { length = 2.0f64; }
     s = raw install_function(h, views, fn, parent, name, length);
     if (s != ValueStatus.Ok) { pass s; }
     pass raw define(h, views, owner, name, fn, true, enumerable, true);
@@ -414,7 +415,7 @@ func:array_intrinsic = bool(Heap->:h, Value:key) never fails {
 
 // Never silently return undefined or a different inherited method for
 // an unimplemented Array.prototype member. Own definitions still win.
-func:pending_array_member = bool(Heap->:h, Value:key) never fails {
+pub func:pending_array_member = bool(Heap->:h, Value:key) never fails {
     if (key.kind == ValueKind.Symbol) {
         pass key.handle.slot.index == h.known[(WellKnown.Unscopables =>! int32) => int64].slot.index;
     }
@@ -468,11 +469,69 @@ pub func:ensure_function_method = ValueStatus(Heap->:h, RootViews:views, Intrins
     pass ValueStatus.Ok;
 };
 
+// Each method can be installed, replaced and deleted independently.
+// Keep a bit after deletion so a later lookup cannot resurrect it.
+#[derive(Copy)]
+struct:LazyMethod = { uint32:bit; Builtin:kind; Value:owner; };
+fixed LazyMethod:NO_METHOD = LazyMethod{ bit: 0u32, kind: Builtin.None, owner: MISSING };
+
+func:object_method = LazyMethod(Heap->:h, Intrinsics->:b, Value:key) never fails {
+    if (key.kind != ValueKind.String || b.object_methods == 31u32) { pass NO_METHOD; }
+    int64:n = raw unit_count(h, key.handle);
+    if ((b.object_methods & 1u32) == 0u32 && raw ascii_matches(h, key.handle, 0i64, n, "is")) {
+        pass LazyMethod{ bit: 1u32, kind: Builtin.ObjectIs, owner: b.object_constructor };
+    }
+    if ((b.object_methods & 2u32) == 0u32 && raw ascii_matches(h, key.handle, 0i64, n, "hasOwn")) {
+        pass LazyMethod{ bit: 2u32, kind: Builtin.ObjectHasOwn, owner: b.object_constructor };
+    }
+    if ((b.object_methods & 4u32) == 0u32 && raw ascii_matches(h, key.handle, 0i64, n, "hasOwnProperty")) {
+        pass LazyMethod{ bit: 4u32, kind: Builtin.HasOwnProperty, owner: b.object_prototype };
+    }
+    if ((b.object_methods & 8u32) == 0u32 && raw ascii_matches(h, key.handle, 0i64, n, "isPrototypeOf")) {
+        pass LazyMethod{ bit: 8u32, kind: Builtin.IsPrototypeOf, owner: b.object_prototype };
+    }
+    if ((b.object_methods & 16u32) == 0u32 && raw ascii_matches(h, key.handle, 0i64, n, "propertyIsEnumerable")) {
+        pass LazyMethod{ bit: 16u32, kind: Builtin.PropertyIsEnumerable, owner: b.object_prototype };
+    }
+    pass NO_METHOD;
+};
+
+func:materialize_method = ValueStatus(Heap->:h, RootViews:views, Intrinsics->:b, LazyMethod:m, Value:key) never fails {
+    // A with binding can have a freshly interned key outside the stack.
+    RootScope:scope = raw begin_roots(h);
+    defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
+    Value[1]:group = [key];
+    if (!(raw root_values(h, views, group[0i64...1i64]))) { pass (raw allocation_refusal(h)).status; }
+    string:name = (raw to_utf8(h, key.handle, Utf8Policy.Strict)) ??! Unreachable;
+    ValueStatus:s = raw install_method(h, views, m.owner, b.function_prototype, m.kind, name, false);
+    if (s == ValueStatus.Ok) { b.object_methods = b.object_methods | m.bit; }
+    pass s;
+};
+
+// A delete or an own query must also see methods before their first read.
+pub func:ensure_own_method = ValueStatus(Heap->:h, RootViews:views, Intrinsics->:b, Value:owner, Value:key) never fails {
+    if ((raw builtin_of(h, owner)) == Builtin.FunctionPrototype) { pass raw ensure_function_method(h, views, b, key); }
+    LazyMethod:m = raw object_method(h, b, key);
+    if (m.bit == 0u32 || m.owner.handle.slot.index != owner.handle.slot.index) { pass ValueStatus.Ok; }
+    pass raw materialize_method(h, views, b, m, key);
+};
+
+// Implicit links from functions, indexed objects and default constructor
+// prototypes share this path with explicit links to the deferred owner.
+func:object_lookup = PropertyLookup(Heap->:h, RootViews:views, Intrinsics->:b, Value:owner, Value:key,
+    LazyMethod:m) never fails {
+    if (m.bit != 0u32 && m.owner.handle.slot.index == owner.handle.slot.index) {
+        ValueStatus:s = raw materialize_method(h, views, b, m, key);
+        if (s != ValueStatus.Ok) { pass PropertyLookup.Table(OwnResult{ status: s, at: -1i64, property: NIL }); }
+    }
+    pass raw find_property(h, owner, key);
+};
+
 // The realm roots Function.prototype even if its public binding changes.
 // A closure created before realm initialization needs no extra allocation.
 // Check the shared table on each miss, including through a literal child.
 func:function_lookup = PropertyLookup(Heap->:h, RootViews:views, Intrinsics->:b, Value:tail, Value:key,
-    PropertyLookup:found, PendingMember->:pending) never fails {
+    PropertyLookup:found, LazyMethod:m, PendingMember->:pending) never fails {
     bool:guest = (raw builtin_of(h, tail)) != Builtin.FunctionPrototype;
     bool:had_call = b.call_installed;
     bool:had_apply = b.apply_installed;
@@ -486,7 +545,7 @@ func:function_lookup = PropertyLookup(Heap->:h, RootViews:views, Intrinsics->:b,
     }
     <-pending = member;
     if (member != PendingMember.None) { pass found; }
-    pass raw find_property(h, b.object_prototype, key);
+    pass raw object_lookup(h, views, b, b.object_prototype, key, m);
 };
 
 // Search explicit links first. Keep String units lazy so presence and
@@ -495,14 +554,16 @@ pub func:realm_lookup = PropertyLookup(Heap->:h, RootViews:views, Intrinsics->:b
     Value:key, bool:overrides_only, PendingMember->:pending) never fails {
     <-pending = PendingMember.None;
     Value:tail = MISSING;
-    PropertyLookup:found = raw find_explicit(h, owner, key, true, @tail);
+    LazyMethod:m = raw object_method(h, b, key);
+    PropertyLookup:found = raw find_explicit(h, owner, key, true, m.owner.handle.slot.index, @tail);
     if (tail.kind == ValueKind.Missing) { pass found; }
+    if (tail.handle.slot.index == m.owner.handle.slot.index) { pass raw object_lookup(h, views, b, tail, key, m); }
     IndexedKind:kind = raw indexed_kind(h, tail);
     if (kind != IndexedKind.Array) {
         // A default constructor prototype is an ordinary object.
         // Its implicit parent is distinct from an explicitly null one.
-        if (!(raw callable(h, tail))) { pass raw find_property(h, b.object_prototype, key); }
-        pass raw function_lookup(h, views, b, tail, key, found, pending);
+        if (!(raw callable(h, tail))) { pass raw object_lookup(h, views, b, b.object_prototype, key, m); }
+        pass raw function_lookup(h, views, b, tail, key, found, m, pending);
     }
     bool:intrinsic = raw array_intrinsic(h, key);
     if (intrinsic && b.arrays.constructor.kind == ValueKind.Undefined) {
@@ -518,7 +579,7 @@ pub func:realm_lookup = PropertyLookup(Heap->:h, RootViews:views, Intrinsics->:b
     }
     if (!intrinsic && raw pending_array_member(h, key)) { <-pending = PendingMember.Array; }
     if (overrides_only || (<-pending) != PendingMember.None) { pass found; }
-    pass raw find_property(h, b.object_prototype, key);
+    pass raw object_lookup(h, views, b, b.object_prototype, key, m);
 };
 
 // Saved exceptions have no named storage yet. Start

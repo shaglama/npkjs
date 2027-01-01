@@ -14,6 +14,7 @@ use "./realm.npk".*;
 use "./roots.npk".*;
 use "./apply.npk".*;
 use "./bound.npk".*;
+use "./object_query.npk".*;
 
 // Original keeps the original apply method marker until dispatch.
 // All other calls have already consumed their reference, if any.
@@ -25,6 +26,7 @@ pub enum:ForwardStep = {
     ListRead(ApplyCall); Ready; Argument;
     BindLength; BindName; FinishBind;
     Instance; Hook; HookResult;
+    Query(Builtin); QueryKey(Builtin);
 };
 
 // Only stack positions and counters survive guest execution. A getter
@@ -141,6 +143,39 @@ func:hook_call = Access(Heap->:h, VmRoots->:vm, Intrinsics->:b, List<ForwardCall
     pass Access.None;
 };
 
+// A query can itself be a getter, a setter or a conversion method.
+// Keep its original delivery mode while guest key conversion runs.
+func:query = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, List<ForwardCall>->:jobs,
+    List<Coercion>->:conversions, int64:targets, Builtin:fn, bool:resume, int64:at, Diagnostic->:d) never fails {
+    int64:last = jobs.count - 1i64;
+    ForwardCall:job = (<-jobs)[last];
+    int64:dest = job.destination;
+    ValueResult:r = raw value_ok(MISSING);
+    if (resume) {
+        Value:ignored = MISSING;
+        Access:a = raw resume_operand(h, c, vm, conversions, b, d, @ignored);
+        if (d.code != OK || a != Access.None) { pass a; }
+    } else {
+        r = raw start_query(h, c, vm, b, fn, dest, job.count, targets);
+        if (r.status == ValueStatus.Ok && r.value.kind == ValueKind.Missing
+            && vm.operands[dest + 1i64].kind == ValueKind.Object) {
+            (<-jobs)[last].step = ForwardStep.QueryKey(fn);
+            drop begin_operand(h, c, vm, conversions, b, job.depth, dest + 1i64, job.site, Hint.String, OperandAction.Replace, d);
+            pass Access.Conversion;
+        }
+    }
+    if (r.status == ValueStatus.Ok && r.value.kind == ValueKind.Missing) {
+        r = raw finish_query(h, c, vm, b, fn, dest, d, at);
+    }
+    if (d.code != OK) { pass Access.None; }
+    if (r.status == ValueStatus.TypeError) {
+        drop uncaught(d, GuestError.Type, at, "cannot convert null or undefined to object");
+        pass Access.None;
+    }
+    if (r.status != ValueStatus.Ok) { drop property_error(h, d, at, r.status); pass Access.None; }
+    pass raw finish(vm, jobs, r.value);
+};
+
 // Each visit is charged by dispatch. A negative count means the
 // operation completed locally or needs another read or conversion.
 pub func:advance_forward = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, List<ForwardCall>->:jobs,
@@ -161,6 +196,8 @@ pub func:advance_forward = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics-
             job.count = <-count;
         },
         (ForwardStep.Ready) {},
+        (ForwardStep.Query(fn)) { pass raw query(h, c, vm, b, jobs, conversions, targets, fn, false, at, d); },
+        (ForwardStep.QueryKey(fn)) { pass raw query(h, c, vm, b, jobs, conversions, targets, fn, true, at, d); },
         (ForwardStep.Argument) {
             Value:ignored = MISSING;
             Access:a = raw resume_operand(h, c, vm, conversions, b, d, @ignored);

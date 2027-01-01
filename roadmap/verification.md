@@ -1499,6 +1499,54 @@ Run the [unscored object probe](../tests/test262/README.md#optional-object-and-f
 
 All 100 files under `built-ins/Function/prototype/bind/` are included. At #106 two variants passed and 138 stopped at runtime as unsupported. Of those 138, 58 now pass, 48 reach a `ReferenceError` and 32 reach a `TypeError`. The 40 total `TypeError` results stop at Object methods such as `defineProperty` and `getPrototypeOf`. Recheck them during 05.06. The 86 `ReferenceError` results include missing global constructors, `Reflect.construct` and realm helpers. Keep the scored selections unchanged.
 
+### Object queries
+
+Run `scripts/test.sh`. The [CLI cases](../tests/cli/object_queries.py) include all 15 examples from the [05.05 handoff](https://github.com/shaglama/npkjs/blob/bd67b0944819bcccc8ce4535314402ee7f68c57f/roadmap/STATUS.md#next-for-0506). Before this change twelve threw `TypeError` and the three conversion order checks returned `0`, `41` and `41`. All 41 positive cases return `42` in fresh Node.js v22.22.1 Script contexts and in both builds with and without forced collection. Keep the construction and null-base rejection cases as separate checks. The [trace](../tests/cli/tracing.py) has one two-argument call at depth 0 and one one-argument call at depth 1. The key conversions return at depths 2 and 1.
+
+Check method attributes, shadowing and heap reachability in [realms](../tests/unit/realms.npk). The [source sweeps](../tests/unit/eval_source.npk) exercise refusal and retry during installation, conversion, binding and dynamic compilation. Each script compiles one additional unit so refusing its last byte must leave only the entry program.
+
+Run each line with `--stats --gc-stress -p` on both builds. Check `42`, one collection per request and no live cells after teardown. Replay the exact work and heap limits, then both limits plus one, and require the same counters. Hold the other limit exact and try every smaller work budget and heap sizes from zero in steps of 17 through the byte below the peak, including that last byte. The 8,167 reduced budgets per build each produced `LimitError`, exit 6, no stdout and zero live cells.
+
+| Program | Work | Peak bytes | Requests |
+| --- | ---: | ---: | ---: |
+| `let f=Object.is;f.call(0,NaN,0/0)&&!f.apply(null,[0,-0])?42:0` | 451 | 8,368 | 62 |
+| `let s=Symbol(),o={get [s](){throw 1}},k={[Symbol.toPrimitive](){return eval('s')}};Object.hasOwn.bind(null,o)(k)?42:0` | 1,709 | 26,644 | 182 |
+| `let p=Object.prototype,k={get toString(){return ()=>eval('1')}};p.hasOwnProperty.call('ab',k)&&p.propertyIsEnumerable.apply('ab',[k])?42:0` | 1,037 | 16,104 | 139 |
+| `function F(){}let o={__proto__:new F};F.prototype.isPrototypeOf(o)&&Object.prototype.isPrototypeOf(F)?42:0` | 422 | 7,990 | 59 |
+| `let p=Object.prototype,f=Object.hasOwn;f(p,'isPrototypeOf')&&f(Function.prototype,'call')&&delete Object.is&&!f(Object,'is')?42:0` | 546 | 8,796 | 67 |
+
+In a disposable copy replace `Comparison.SameValue` in [object_query.npk](../src/vm/object_query.npk) with `Comparison.Strict`. Rebuild and run the first [CLI control](../tests/cli/object_queries.py) under forced collection. `Object.is(NaN,0/0)&&!Object.is(0,-0)&&Object.is(-0,-0)?42:0` changed from `42` to `0` in both builds.
+
+Run each of the following with `--heap-bytes 32768 --stats -p` and again with `--gc-stress`. Repeat replacing every `10000` with `100`. Check the result, counters across builds, one collection per request under stress and zero live cells at exit. All runs returned `42`. At 10,000 iterations under stress the peaks were 8,024, 26,428 and 14,484 bytes in order.
+
+```js
+let o={get x(){throw 1}},n=0,k={toString(){n++;return 'x'}};for(let i=0;i<10000;i++){if(!Object.hasOwn(o,k)) throw 1}n===10000?42:0
+let n=0,o={x:0},k={[Symbol.toPrimitive](){if(o.hasOwnProperty('x'))throw 1}};for(let i=0;i<10000;i++){try{o.propertyIsEnumerable(k)}catch{n++}}n===10000?42:0
+let f=Object.prototype.propertyIsEnumerable;for(let i=0;i<10000;i++){if(!f.call('a',-0))throw 1}42
+```
+
+For deeper traversal and reentry, run these two programs separately with `--stats --gc-stress -p`. Both returned `42` under Node.js v22.22.1 and both builds. The 4,097-object chain used 8,493,535 work units including construction. The 65 nested conversions used 3,153. Both heaps ended empty.
+
+```js
+let p={get x(){throw 1}},o=p;for(let i=0;i<4096;i++){o={__proto__:o}}p.isPrototypeOf(o)&&!o.hasOwnProperty('x')&&!o.isPrototypeOf(p)?42:0
+let p={x:1},n=0,k={toString(){if(n++<64){return p.hasOwnProperty(k)?'x':'y'}return 'x'}};Object.hasOwn(p,k)&&n===65?42:0
+```
+
+The [effect comparison](../tests/cli/differential.py) adds 1,024 checks across eight bases, eight key conversions, eight call forms and direct or evaluated source. Another 256 compare identity and prototype checks across eight possible operands on each side and four call forms. The [session matrix](../tests/cli/session_matrix.py) adds 640 sequences with saved methods, 40 with native methods installed as accessors and 64 with array or arguments descriptors. Check that assignment returns the original value even when a native setter invokes guest code to convert a key. An own query on an indexed getter leaves its hit count unchanged.
+
+Run the [unscored object probe](../tests/test262/README.md#optional-object-and-function-probe) and compare verdicts by path and variant against [#107](https://github.com/shaglama/npkjs/pull/107). All 1,731 observations agreed across builds. Of the earlier 1,387 variants, 28 more passed, including `Function/prototype/call/S15.3.4.4_A9.js` and eight bind variants. Both `BoundFunction_restricted-properties.js` variants now reach a missing `TypeError` binding. The other 1,357 verdicts matched.
+
+| Selection | Variants | Pass | Runtime mismatch | Unsupported in test | Unsupported in helper | Helper threw | Async skipped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Object.is | 42 | 32 | 4 | 0 | 6 | 0 | 0 |
+| Object.hasOwn | 124 | 22 | 96 | 0 | 6 | 0 | 0 |
+| hasOwnProperty | 126 | 28 | 94 | 0 | 4 | 0 | 0 |
+| propertyIsEnumerable | 32 | 18 | 6 | 4 | 4 | 0 | 0 |
+| isPrototypeOf | 20 | 4 | 12 | 0 | 4 | 0 | 0 |
+| Full object probe | 1,731 | 553 | 615 | 236 | 203 | 2 | 122 |
+
+Of the 344 new variants, 104 passed. The 178 runtime `TypeError` outcomes involve missing `Object.defineProperty` (160), `Object.create` (16) and `Object.getPrototypeOf` (2). Recheck these during 05.06. The 34 `ReferenceError` outcomes use missing globals such as `TypeError`, `String`, `Number` and `Proxy`. Keep helper failures and these optional results separate from the scored baselines.
+
 ## Values and heap checkpoint
 
 Run `python3 -B tests/limits/replay.py` immediately after `scripts/test.sh` to capture the [milestone 03 results](../research/values.md). The [CLI cases](../tests/cli/limits.py) enforce exact counters, positions, exit codes and output around both boundaries. The [Nitpick checks](../tests/limits/budgets.npk) exercise each intermediate work cutoff, verify constant and result types, force reclamation during evaluation and check that a final collection removes every cell. Refusing one charge must leave the accepted total unchanged. The [allocation checks](../tests/unit/allocation.npk) ensure that a retry never repeats a work charge.

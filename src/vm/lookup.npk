@@ -233,7 +233,7 @@ func:with_target = Target?(Heap->:h, Dispatch->:code, Chunk->:c, VmRoots->:vm, I
         drop diagnose(d, INTERNAL, at, "invalid with environment");
         pass Target.Unresolvable;
     }
-    if (key == WithKey.Constructor || (kind != IndexedKind.Array && (key == WithKey.ObjectMember || key == WithKey.Callee))) {
+    if (key == WithKey.Constructor || key == WithKey.ObjectQuery || (kind != IndexedKind.Array && (key == WithKey.ObjectMember || key == WithKey.Callee))) {
         ValueStatus:status = raw ensure_realm(h, c, vm, builtins);
         if (status != ValueStatus.Ok) { drop property_error(h, d, at, status); pass Target.Unresolvable; }
     }
@@ -281,7 +281,7 @@ func:with_target = Target?(Heap->:h, Dispatch->:code, Chunk->:c, VmRoots->:vm, I
             }
             // A deleted built-in can expose an outer binding. Keep
             // reporting unsupported methods that were never installed.
-            if (key == WithKey.Constructor || key == WithKey.Callee) { pass NIL; }
+            if (key == WithKey.Constructor || key == WithKey.Callee || key == WithKey.ObjectQuery) { pass NIL; }
             if (kind != IndexedKind.Array && key == WithKey.ObjectMember) {
                 int64:n = raw unit_count(h, name.handle);
                 if (raw ascii_matches(h, name.handle, 0i64, n, "toString")

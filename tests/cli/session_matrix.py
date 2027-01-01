@@ -640,6 +640,55 @@ def function_bind_programs():
                "v.n=4;f=o=v=null;n", call, "100*n+10*g.length+(g.name==='bound f'?1:0)"]
 
 
+def object_query_programs():
+    # Keep both a detached method and a bound call alive across edits
+    # to the owner. A second key conversion can observe a different base.
+    for (owner, name, receiver, args), target, conversion, edit, dynamic in product(
+            (("Object", "is", "null", "o,o"), ("Object", "hasOwn", "null", "o,k"),
+             ("Object.prototype", "hasOwnProperty", "o", "k"),
+             ("Object.prototype", "propertyIsEnumerable", "o", "k"),
+             ("Object.prototype", "isPrototypeOf", "p", "o")),
+            ("{__proto__:p,x:1}", "{__proto__:null}", "[1]", "function f(){}"),
+            ("return 'x'", "return eval(\"'length'\")", "delete o.x;return 'x'", "if(n===1)throw 1;return 0"),
+            ("delete a[m]", "a[m]=()=>false", "delete a[m];a[m]=f", "delete f.length;delete f.name"),
+            (False, True)):
+        init = ("let p=Object.prototype,o=" + target + ",a=" + owner + ",m='" + name
+                + "',n=0,k={toString(){n++;" + conversion + "}};0")
+        first = "g(" + args + ")?1:0"
+        second = "f.call(" + receiver + "," + args + ")?1:0"
+        if dynamic:
+            first = "eval(" + json.dumps(first) + ")"
+            second = "eval(" + json.dumps(second) + ")"
+        yield [init, "let f=a[m],g=f.bind(" + receiver + ");g.length", edit + ";0", first,
+               "o.x=1;n", second, "100*n+(m in a?10:0)+(a[m]===f?1:0)"]
+
+    # Install the native method itself as both endpoints. An inherited
+    # setter discards the boolean even when the key conversion calls out.
+    for fn, body, dynamic in product(
+            ("Object.is", "Object.hasOwn", "Object.prototype.isPrototypeOf",
+             "Object.prototype.hasOwnProperty", "Object.prototype.propertyIsEnumerable"),
+            ("return 'undefined'", "return eval('1')", "throw 42", "return Object.is(0,0)"),
+            (False, True)):
+        init = ("let n=0,o={undefined:42},k={toString(){n++;" + body + "}};0")
+        get = "o.x?1:0"
+        put = "(o.x=k)===k?42:0"
+        if dynamic:
+            get, put = ("eval(" + json.dumps(source) + ")" for source in (get, put))
+        yield ["--accessor", fn, fn, init, get, put, "n", "delete " + fn + ";delete o.undefined;0", get, put]
+
+    # Descriptor queries keep the hit count unchanged even on sparse
+    # accessors. Repeat after deletion, including a non-configurable key.
+    for kind, mode, key, edit in product(
+            ("--arguments", "--array"), ("locked", "frozen", "hidden", "fixed", "closed", "read", "pair", "empty"),
+            ("1", "'length'"), ("delete a[k]", "delete a[k];a[k]=42")):
+        setup = [kind, mode]
+        if kind == "--arguments":
+            setup.append("let hits=0;function f(x,y){return arguments}let a=f(40,1);")
+        own = "(Object.hasOwn(a,k)?10:0)+(a.hasOwnProperty(k)?1:0)"
+        visible = "a.propertyIsEnumerable(k)?1:0"
+        yield [*setup, "let k=" + key + ";0", own, visible, edit + ";0", own, visible, "hits"]
+
+
 def forwarding_accessors():
     # Use the intrinsic itself as an accessor. Setter forwarding consumes
     # the assigned value as thisArg. A tag read nests inside a native call.
@@ -833,9 +882,9 @@ def main():
              *function_length_programs(), *function_name_programs(), *constructor_prototype_programs(),
              *guest_construction_programs(), *new_target_programs(), *instance_programs(), *argument_member_programs(),
              *argument_descriptor_programs(), *callee_programs(), *argument_iterator_programs(), *function_call_programs(),
-             *function_apply_programs(), *function_bind_programs(), *forwarding_accessors()]
-    if len(cases) != 20932 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 20,932 distinct sessions")
+             *function_apply_programs(), *function_bind_programs(), *forwarding_accessors(), *object_query_programs()]
+    if len(cases) != 21676 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 21,676 distinct sessions")
     # Bound the number of VM contexts in a single reference process as
     # the matrix grows. Each sequence still runs in one shared realm.
     expected = []

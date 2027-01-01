@@ -27,6 +27,7 @@ use "./iteration.npk".*;
 use "./apply.npk".*;
 use "./bound.npk".*;
 use "./forward.npk".*;
+use "./object_query.npk".*;
 use "../heap/indexed.npk".*;
 use "../heap/array_build.npk".*;
 use "./environment.npk".*;
@@ -1763,7 +1764,8 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 ins.op = op;
                 ins.operand = vm.operands.count - slot - 1i64;
             }
-            if ((op != Op.Construct && (native == Builtin.FunctionBind || native == Builtin.HasInstance))
+            bool:query_call = op != Op.Construct && raw is_query(native);
+            if (query_call || (op != Op.Construct && (native == Builtin.FunctionBind || native == Builtin.HasInstance))
                 || (raw bound_slot(h, callee)) >= 0i64) {
                 // The original frame has consumed any method marker.
                 // Preserve setter delivery and tail eligibility separately.
@@ -1773,7 +1775,16 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 ForwardCall:job = ForwardCall{ depth: frames.count, site: frame.site, trace_step: call_step,
                     constructors: constructors.count, iterators: iterators.count, mode: next,
                     step: ForwardStep.Ready, destination: frame.destination, count: ins.operand };
-                drop begin_bound(h, c, @vm, builtins, @forwards, job, slot, native, targets.count, ins.lo, d);
+                if (query_call) {
+                    if (forwards.count >= MAX_CALLS) {
+                        drop diagnose(d, LIMIT_ERROR, ins.lo, "call depth limit exceeded");
+                        continue;
+                    }
+                    job.step = ForwardStep.Query(native);
+                    drop list_push(@forwards, job);
+                } else {
+                    drop begin_bound(h, c, @vm, builtins, @forwards, job, slot, native, targets.count, ins.lo, d);
+                }
                 continue;
             }
             Closure?:fn = raw closure_of(h, callee);
