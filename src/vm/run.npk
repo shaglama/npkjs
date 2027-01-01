@@ -31,6 +31,7 @@ use "./forward.npk".*;
 use "./object_query.npk".*;
 use "./define_property.npk".*;
 use "./reflect_access.npk".*;
+use "./enumerate.npk".*;
 use "../heap/indexed.npk".*;
 use "../heap/array_build.npk".*;
 use "./environment.npk".*;
@@ -1816,7 +1817,8 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             }
             bool:definition = raw is_definition(native);
             bool:reflection = raw is_reflect_access(native);
-            bool:query_call = op != Op.Construct && (definition || reflection || raw is_query(native));
+            bool:enumeration = raw is_enumeration(native);
+            bool:query_call = op != Op.Construct && (definition || reflection || enumeration || raw is_query(native));
             if (query_call || (op != Op.Construct && (native == Builtin.FunctionBind || native == Builtin.HasInstance))
                 || (raw bound_slot(h, callee)) >= 0i64) {
                 // The original frame has consumed any method marker.
@@ -1832,7 +1834,8 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                         drop diagnose(d, LIMIT_ERROR, ins.lo, "call depth limit exceeded");
                         continue;
                     }
-                    if (reflection) { job.step = ForwardStep.Reflect(raw start_reflect(native)); }
+                    if (enumeration) { job.step = ForwardStep.Enumerate(raw start_enumeration(native)); }
+                    else if (reflection) { job.step = ForwardStep.Reflect(raw start_reflect(native)); }
                     else { job.step = is (definition) : ForwardStep.Define(raw start_definition(native)) : ForwardStep.Query(native); }
                     drop list_push(@forwards, job);
                 } else {

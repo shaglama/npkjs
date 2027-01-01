@@ -238,7 +238,7 @@ Both static methods have length 2 and each prototype method has length 1. All fi
 
 `Object.create(parent)` makes an ordinary object, including when the parent is an array or a function. The parent must be an object or `null`. This method has length 2. Omit the second argument, supply `undefined` or provide a [descriptor collection](#defining-multiple-properties). All three methods are writable, configurable, non-enumerable and reject construction.
 
-`Reflect` currently exposes [`get`, `set`, `has` and `deleteProperty`](#reflect-property-access), `getPrototypeOf`, `setPrototypeOf`, `getOwnPropertyDescriptor`, `defineProperty` and the configurable, read-only `Symbol.toStringTag` value `"Reflect"`. Its global property is writable, non-enumerable and configurable. Deletion and assignment through the identifier or the global object update the same property. A lexical binding can shadow it. Saving the namespace or method preserves its identity after replacement. The other Reflect methods remain in [05.06](steps/05-objects.md).
+`Reflect` currently exposes [`ownKeys`](#enumeration-and-assignment), [`get`, `set`, `has` and `deleteProperty`](#reflect-property-access), `getPrototypeOf`, `setPrototypeOf`, `getOwnPropertyDescriptor`, `defineProperty` and the configurable, read-only `Symbol.toStringTag` value `"Reflect"`. Its global property is writable, non-enumerable and configurable. Deletion and assignment through the identifier or the global object update the same property. A lexical binding can shadow it. Saving the namespace or method preserves its identity after replacement. The other Reflect methods remain in [05.06](steps/05-objects.md).
 
 ### Prototype changes
 
@@ -289,6 +289,27 @@ Reading a data property returns its value. A missing property or getter yields `
 `Reflect.has(target, key)` includes inherited properties. `Reflect.deleteProperty(target, key)` only attempts deletion on the target itself. It returns `true` for an absent own property and `false` for a non-configurable one. Neither method invokes the property's getter.
 
 All four methods evaluate arguments before rejecting a non-object target with `TypeError`. Then they convert the key once with the string hint. Conversion and accessor exceptions propagate. An invalid array length can throw `RangeError` and a blocked shrink can remove higher indices before returning `false`. The methods are writable, non-enumerable and configurable. None accepts construction. Their lengths are 2 except for `set`, whose length is 3.
+
+### Enumeration and assignment
+
+[Enumeration](engine.md#enumeration-and-assignment) returns a fresh array. Array index keys appear first in increasing numeric order, then other strings in creation order, then Symbols in creation order. Deleting and recreating a string or Symbol puts it last in its group. Replacing its value leaves the position unchanged.
+
+| Method | Own properties selected | Result elements |
+| --- | --- | --- |
+| `Reflect.ownKeys` | All | Strings and Symbols |
+| `Object.getOwnPropertyNames` | All strings | Strings |
+| `Object.getOwnPropertySymbols` | All Symbols | Symbols |
+| `Object.keys` | Enumerable strings | Strings |
+| `Object.values` | Enumerable strings | Values |
+| `Object.entries` | Enumerable strings | Fresh `[key, value]` arrays |
+
+`Reflect.ownKeys` requires an object. The Object methods box primitive inputs and reject `null` and `undefined` with `TypeError`. For example, `Object.keys("ab")` returns `["0", "1"]`. The string's non-enumerable `length` also appears in `Object.getOwnPropertyNames`. Sparse arrays contribute present indices only. Exact key lists for `Array.prototype` report `Unsupported` while some intrinsic descriptors are unavailable. Other built-ins and the global object expose the implemented surface. The Function prototype includes the reserved names `arguments`, `caller` and `toString`, whose descriptors remain guarded.
+
+Only `values` and `entries` read property values. They snapshot the keys once, then recheck whether each property is still own and enumerable. A getter can hide, reveal, delete or replace a later property. Newly added keys outside the original snapshot do not appear.
+
+`Object.assign(target, ...sources)` returns the target, boxing it first if necessary. It skips nullish sources and processes each remaining source in argument order. For each enumerable own string or Symbol key it reads the source and writes the target, including through inherited setters. A refused write throws `TypeError`. Earlier changes remain visible if any read or write throws. [Object spread](engine.md#object-spread) creates own data properties directly.
+
+All seven methods are writable, configurable and non-enumerable. They reject construction. `assign` has length 2 and the other methods have length 1.
 
 ### Eval calls
 

@@ -1883,6 +1883,55 @@ Compare the [unscored object probe](../tests/test262/README.md#optional-object-a
 | Reflect.set | 36 | 22 | 6 | 0 | 8 | 0 | 0 |
 | Full object probe | 6,847 | 2,378 | 1,904 | 756 | 1,685 | 2 | 122 |
 
+### Enumeration and assignment
+
+Run `scripts/test.sh`. The [CLI tests](../tests/cli/enumeration.py) begin with the 28 [handoff examples from #115](https://github.com/shaglama/npkjs/blob/42f36fd448e62a09e06b7912faee88491afb18f9/roadmap/STATUS.md#next-for-0506). All 90 positive programs return `42` in fresh Node.js v22.22.1 Script contexts and both builds, with and without forced collection. The 43 diagnostics cover argument and constructor checks, rejected assignments, array length errors, unavailable descriptors and recursion.
+
+The [realm tests](../tests/unit/realms.npk) verify shape, name order, saved methods and nested entry pairs retained across collection after releasing the source. Exercise deletion and recreation above bit 31, including `Reflect.setPrototypeOf`, global `Reflect` and `Function.prototype.bind`. The [source sweeps](../tests/unit/eval_source.npk) cover compilation during a getter, a setter and the second array length conversion, plus Symbol filtering. Repeat at each work and allocation cutoff and at the code size boundary.
+
+Run the following scripts with `--gc-stress --stats -p`, then set `--work-limit` and `--heap-bytes` to the values in each row and repeat with both raised by one. The successful runs returned `42` with identical counters, one collection per request and zero live cells after teardown. Check every lower work limit at the exact heap bound. At the exact work limit, check lower heap sizes from zero in steps of 17 bytes and one byte below the peak. Each build reported `LimitError` with exit 6, empty stdout and zero live cells for all 9,790 work and 10,747 heap refusals.
+
+| Program | Work | Peak bytes | Requests |
+| --- | ---: | ---: | ---: |
+| `let s=Symbol(),o={[s]:0,b:1,10:2,2:3,a:4};let k=Reflect.ownKeys(o);k.length===5&&k[0]==='2'&&k[1]==='10'&&k[2]==='b'&&k[3]==='a'&&k[4]===s?42:0` | 1,648 | 27,048 | 173 |
+| `let a=Symbol(),b=Symbol(),o={[a]:0,x:2,[b]:40};delete o[a];o[a]=2;let k=Object.getOwnPropertySymbols(o);k.length===2&&k[0]===b&&k[1]===a?o[b]+o[a]:0` | 1,587 | 25,942 | 161 |
+| `let o={x:0,y:42,z:2};delete o.x;o.x=3;let k=Object.keys(o);k.length===3&&k[2]==='x'?o[k[0]]:0` | 429 | 7,912 | 64 |
+| `function f(x){x=42;let k=Reflect.ownKeys(arguments);return k.length===4&&k[0]==='0'&&k[1]==='length'&&k[2]==='callee'&&k[3]===Symbol.iterator?arguments[k[0]]:0}f(0)` | 1,655 | 26,664 | 169 |
+| `let n=0,o={get x(){delete this.y;this.z=0;return ++n},y:2};let a=Object.values(o);a.length===1&&n===1?a[0]+41:0` | 414 | 11,972 | 64 |
+| `let o={get x(){Object.defineProperty(this,'y',{enumerable:true});return 40}};Object.defineProperty(o,'y',{configurable:true,value:2});let a=Object.entries(o);a.length===2&&a[1][0]==='y'?a[0][1]+a[1][1]:0` | 729 | 12,806 | 83 |
+| `let o={get x(){return eval('this.n+2')},n:40},a=Object.entries(o);Array.isArray(a)&&Array.isArray(a[0])&&a[0][0]==='x'?a[0][1]:0` | 780 | 15,656 | 123 |
+| `let o={};Object.assign(o,null,{x:40},undefined,{y:2})===o?o.x+o.y:0` | 395 | 7,722 | 61 |
+| `let p={set x(v){this.n=v+2}},o=Object.create(p);Object.assign(o,{x:40});!Object.hasOwn(o,'x')?o.n:0` | 610 | 13,074 | 73 |
+| `let p={x:40,y:0},o={set x(v){p.y=2;this.n=v}};Object.assign(o,p);o.n+o.y` | 447 | 8,348 | 66 |
+| `let o=Object.defineProperty({},'y',{value:2});try{Object.assign(o,{x:40,y:0,z:3})}catch{!('z' in o)?o.x+o.y:0}` | 611 | 12,770 | 76 |
+| `let a=[40,0],n=0,v={valueOf(){return ++n===1?1:eval('1')}};Object.assign(a,{length:v});a.length===1?a[0]+n:0` | 485 | 12,500 | 80 |
+
+In a disposable copy, change [save_own_keys](../src/vm/own_keys.npk) to count and copy only the initially enumerable keys. Size the vector for the filtered count. Line 13 of the handoff now returns `0` because the getter cannot reveal the second key. In [advance_set](../src/vm/reflect_access.npk), replace the descriptor lookup with `write_receiver`. This bypasses inherited setters and rejects own accessors. Line 21 returns `0` and line 23 throws `TypeError` at column 60. Both builds caught all three changes with forced collection.
+
+Repeat these loops at 100 and 10,000 iterations with `--heap-bytes 32768 --stats -p` in both collection modes. Both builds agreed on counters, returned `42` and retained no live cells. Forced collection kept the four peak sizes at 7,926, 12,278, 8,122 and 8,218 bytes respectively, including the loop that discards a partially built result on every iteration.
+
+```js
+let o={x:40,y:2};for(let i=0;i<10000;i++){let k=Object.keys(o);if(k.length!==2)throw 1}42
+let o={x:{n:40},get y(){return 2}};for(let i=0;i<10000;i++){let a=Object.entries(o);if(a[0][1].n+a[1][1]!==42)throw 1}42
+let o={x:1,get y(){throw 42}},n=0;for(let i=0;i<10000;i++){try{Object.values(o)}catch(e){n=e}}n
+let r={set x(v){this.n=v}},o={get x(){return 42}};for(let i=0;i<10000;i++){Object.assign(r,o)}r.n
+```
+
+The [effect comparison](../tests/cli/differential.py) adds 1,024 key lists, 1,024 changes during enumeration and 1,024 assignment cases. Observe the order of reads, inherited writes, changes to later sources and effects before throws. The [session comparison](../tests/cli/session_matrix.py) adds 512 sequences retaining results after dropping the source and methods, and 512 observing assignment effects after a later collection.
+
+Compare each [unscored probe](../tests/test262/README.md#optional-object-and-function-probe) record by path and variant against [#115](https://github.com/shaglama/npkjs/pull/115). Both builds retained the 2,378 prior passes and gained 26 more from the same selection. The two `Object/getOwnPropertyDescriptors/primitive-numbers.js` variants advanced from `TypeError` to `ReferenceError`. The four remaining `Object.create` controls from #109 now pass. The seven new directories contributed 182 passes from zero. Revisit all 22 new runtime `TypeError` outcomes with integrity levels. Six check the integrity of the `Object.keys` output and sixteen set up assignment targets using `freeze`, `seal` or `preventExtensions`.
+
+| Selection | Variants | Pass | Runtime mismatch | Unsupported in test | Unsupported in helper | Helper threw | Async skipped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Reflect.ownKeys | 26 | 8 | 12 | 0 | 6 | 0 | 0 |
+| Object.getOwnPropertyNames | 90 | 42 | 18 | 28 | 2 | 0 | 0 |
+| Object.getOwnPropertySymbols | 24 | 8 | 12 | 0 | 4 | 0 | 0 |
+| Object.keys | 118 | 54 | 26 | 36 | 2 | 0 | 0 |
+| Object.values | 40 | 20 | 12 | 2 | 6 | 0 | 0 |
+| Object.entries | 42 | 18 | 10 | 8 | 6 | 0 | 0 |
+| Object.assign | 76 | 32 | 36 | 2 | 6 | 0 | 0 |
+| Full object probe | 7,263 | 2,586 | 2,004 | 832 | 1,717 | 2 | 122 |
+
 ## Values and heap checkpoint
 
 Run `python3 -B tests/limits/replay.py` immediately after `scripts/test.sh` to capture the [milestone 03 results](../research/values.md). The [CLI cases](../tests/cli/limits.py) enforce exact counters, positions, exit codes and output around both boundaries. The [Nitpick checks](../tests/limits/budgets.npk) exercise each intermediate work cutoff, verify constant and result types, force reclamation during evaluation and check that a final collection removes every cell. Refusing one charge must leave the accepted total unchanged. The [allocation checks](../tests/unit/allocation.npk) ensure that a retry never repeats a work charge.

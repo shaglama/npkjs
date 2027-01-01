@@ -19,11 +19,14 @@ use "./realm.npk".*;
 use "./roots.npk".*;
 
 #[derive(Copy)]
-enum:Phase = { Start; Key; Getter; Setter; Length; };
+enum:Phase = { Start; Key; Getter; Write; };
+#[derive(Copy)]
+pub enum:SetPhase = { Ready; Setter; Length; };
 #[derive(Copy)]
 pub struct:ReflectCall = {
     hidden Builtin:method;
     hidden Phase:phase;
+    hidden SetPhase:write;
 };
 
 pub func:is_reflect_access = bool(Builtin:fn) never fails {
@@ -32,7 +35,7 @@ pub func:is_reflect_access = bool(Builtin:fn) never fails {
 };
 
 pub func:start_reflect = ReflectCall(Builtin:fn) never fails {
-    pass ReflectCall{ method: fn, phase: Phase.Start };
+    pass ReflectCall{ method: fn, phase: Phase.Start, write: SetPhase.Ready };
 };
 
 // Lookup uses target. Only after finding writable data or a miss do
@@ -85,7 +88,9 @@ pub func:advance_reflect = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics-
     int64:targets, Value->:out, Diagnostic->:d) never fails {
     int64:at = c.instructions[site].lo;
     if (job.phase == Phase.Getter) { <-out = vm.operands[dest + 4i64]; pass Access.None; }
-    if (job.phase == Phase.Setter) { <-out = raw boolean_value(true); pass Access.None; }
+    if (job.phase == Phase.Write) {
+        pass raw advance_set(h, c, vm, b, @job.write, conversions, depth, site, dest, out, d);
+    }
     if (job.phase == Phase.Start) {
         int64:slot = vm.operands.count - count - 1i64;
         if (count < 1i64 || vm.operands[slot + 1i64].kind != ValueKind.Object) {
@@ -113,20 +118,9 @@ pub func:advance_reflect = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics-
             pass Access.Conversion;
         }
     } else {
-        Value:length = MISSING;
-        Access:a = raw resume_operand(h, c, vm, conversions, b, d, @length);
+        Value:ignored = MISSING;
+        Access:a = raw resume_operand(h, c, vm, conversions, b, d, @ignored);
         if (d.code != OK || a != Access.None) { pass a; }
-        if (job.phase == Phase.Length) {
-            // The setter decision is final. Only the current array
-            // descriptor matters after the two conversions.
-            Descriptor:desc = EMPTY_DESCRIPTOR;
-            desc.value = length;
-            RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
-                operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-            ValueResult:r = raw indexed_define(h, views, vm.operands[dest + 3i64], LENGTH_KEY, desc);
-            drop write_result(h, r, out, d, at);
-            pass Access.None;
-        }
     }
     Value:target = vm.operands[dest];
     Value:key = vm.operands[dest + 1i64];
@@ -161,6 +155,35 @@ pub func:advance_reflect = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics-
         <-out = raw property_test(h, views, b, target, ref, op, d);
         pass Access.None;
     }
+    job.phase = Phase.Write;
+    pass raw advance_set(h, c, vm, b, @job.write, conversions, depth, site, dest, out, d);
+};
+
+// Reflect.set and Object.assign both perform [[Set]] on a converted
+// key. Their callers decide whether a false result becomes a throw.
+// The four rooted operands are target, key, value and receiver.
+pub func:advance_set = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
+    SetPhase->:phase, List<Coercion>->:conversions, int64:depth, int64:site, int64:dest,
+    Value->:out, Diagnostic->:d) never fails {
+    int64:at = c.instructions[site].lo;
+    if ((<-phase) == SetPhase.Setter) { <-out = raw boolean_value(true); pass Access.None; }
+    if ((<-phase) == SetPhase.Length) {
+        Value:length = MISSING;
+        Access:a = raw resume_operand(h, c, vm, conversions, b, d, @length);
+        if (d.code != OK || a != Access.None) { pass a; }
+        // The setter decision is final. Only the current array
+        // descriptor matters after the two conversions.
+        Descriptor:desc = EMPTY_DESCRIPTOR;
+        desc.value = length;
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        ValueResult:r = raw indexed_define(h, views, vm.operands[dest + 3i64], LENGTH_KEY, desc);
+        drop write_result(h, r, out, d, at);
+        pass Access.None;
+    }
+    Value:target = vm.operands[dest];
+    Value:key = vm.operands[dest + 1i64];
+    Value:receiver = vm.operands[dest + 3i64];
     if (!(raw valid_prototype(h, target))) {
         drop diagnose(d, UNSUPPORTED, at, "unsupported property access");
         pass Access.None;
@@ -173,7 +196,7 @@ pub func:advance_reflect = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics-
     }
     if (d.code != OK) { pass Access.None; }
     if (step == NIL) {
-        job.phase = Phase.Length;
+        <-phase = SetPhase.Length;
         drop begin_operand(h, c, vm, conversions, b, depth, dest + 2i64, site, Hint.Number, OperandAction.Uint32, d);
         pass Access.Conversion;
     }
@@ -181,7 +204,7 @@ pub func:advance_reflect = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics-
     pick (write) {
         (WriteStep.Done(r)) { drop write_result(h, r, out, d, at); pass Access.None; },
         (WriteStep.Call(_)) {
-            job.phase = Phase.Setter;
+            <-phase = SetPhase.Setter;
             pass raw push_write(h, vm, write, false, at, d);
         }
     }
