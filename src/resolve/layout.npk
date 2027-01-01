@@ -91,6 +91,8 @@ pub struct:Binding = {
     bool:reflect_name;
     // Preserve the distinction between a var and a fallback such as globalThis.
     bool:declared;
+    // Decoded property name for an ordinary Script var or function.
+    int32:property_id;
     int64:function;
     int64:argument;
     // A body var can take its initial value from a separate parameter.

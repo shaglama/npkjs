@@ -627,6 +627,16 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     status = raw sweep(shard, "function f(...a){let k=Object(),n=0;k.valueOf=()=>++n===1?1:eval('1');"
         + "return (a.length=k)===k&&a.length===1?a[0]+n:0}f(40,7)");
     if (status != 0i32) { pass status; }
+    // Publish from a generated unit while a compound assignment
+    // retains the old value. Also replace an already published cell.
+    status = raw sweep(shard, "var x=40;x+=eval('this.x=1;2');this.x");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "var x=40;this.x;eval('function x(){return 42}');x()");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "var x=40,y=1;function f(){return x+y}eval('this.y++');this.f()");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "var x=40;eval('x+=2');globalThis.x");
+    if (status != 0i32) { pass status; }
     status = raw sweep(shard, "Function(42n)()===undefined?42:0");
     if (status != 0i32) { pass status; }
     // Discard a saved throw before compiling. The next replacement

@@ -319,7 +319,8 @@ func:valid_binding = bool(Plan->:q, Binding:b, Layout:l, int64:parameters) never
         int64:site = is (variable) : b.owner + 1i64 : b.owner;
         int64:fn = raw closure_entry(q, b.function);
         pass (variable || l.kind == RecordKind.Block) && fn >= 0i64
-            && q.scopes[fn].parent == site && !q.scopes[fn].arrow && q.scopes[fn].identifier >= 0i64;
+            && q.scopes[fn].parent == site && !q.scopes[fn].arrow && q.scopes[fn].identifier >= 0i64
+            && (b.property_id < 0i32 || (b.property_id => int64) == q.scopes[fn].identifier);
     }
     if (b.function != -1i64) { pass false; }
     if (b.kind == BindingKind.Var) { pass variable; }
@@ -340,7 +341,13 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
     if (q.session && (q.eval_code || q.scopes.count == 0i64)) { pass false; }
     // A non-ASCII identifier in guest source can take up to three
     // UTF-8 bytes per UTF-16 code unit. Name sites are disjoint.
-    if (q.identifiers.count > q.scopes.count) { pass false; }
+    int64:vars = 0i64;
+    for (int64:i in 0i64...q.bindings.count) {
+        Binding:b = q.bindings[i];
+        if (b.property_id >= 0i32 && b.kind == BindingKind.Var) { vars += 1i64; }
+    }
+    if (q.identifiers.count < vars || q.identifiers.count > q.scopes.count + vars) { pass false; }
+    int64:next_property = q.identifiers.count - vars;
     int64:remaining_names = 3i64 * source_len;
     for (int64:i in 0i64...q.identifiers.count) {
         int64:n = q.identifiers[i].len;
@@ -408,6 +415,13 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
             if (b.slot != j || b.owner != i || b.cell < -1i64 || b.cell >= l.cells
                 || b.token.lo < 0i64 || b.token.hi <= b.token.lo || b.token.hi > source_len
                 || !(raw valid_binding(q, b, l, parameters))) { pass false; }
+            if (b.property_id < -1i32 || (b.property_id => int64) >= q.identifiers.count) { pass false; }
+            if (b.property_id >= 0i32 && (i != GLOBAL_OBJECT || q.eval_code || !b.declared || b.eval_name
+                || b.reflect_name || (b.kind != BindingKind.Function && b.kind != BindingKind.Var))) { pass false; }
+            if (i == GLOBAL_OBJECT && !q.eval_code && b.kind == BindingKind.Var && !b.eval_name) {
+                if ((b.property_id => int64) != next_property) { pass false; }
+                next_property += 1i64;
+            }
             if (b.kind == BindingKind.Receiver && (l.receiver => int64) != id) { pass false; }
             if (b.kind == BindingKind.NewTarget && (l.new_target => int64) != id) { pass false; }
             if (b.kind == BindingKind.Arguments && l.arguments != id) { pass false; }

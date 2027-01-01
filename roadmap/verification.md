@@ -185,7 +185,7 @@ The existing [Test262 probe](../tests/test262/parseprobe.npk) checks both reader
 
 Run `scripts/test.sh`. The [native fixture](../tests/unit/active_compile.npk) exercises both collection modes. In `growth`, a function returns a computed BigInt through a finalizer. Each loop iteration has another BigInt and an assignment target live across a method call to the runner. The table grows from one script to 21. After collection, pass the returned closure into another entry and require 42. In a disposable copy replace both `operands: e.live.operands` entries in [lowering](../src/code/lower.npk) with `operands: NIL`. Require the active compilation fixture to exit 2 at both optimization levels.
 
-The `retry` case starts its counters after the first registration. Execution takes 76 work units and 20 guest reservations on the pinned target. Sweep allowances 0–77 and refuse each reservation. After a refusal, verify that all frames unwound, only verified code remains and the same heap can run the entry again. The entry costs 6,052 retained bytes. Both scripts together cost 10,143. Check both thresholds and the adjacent values around the second one. Repeated caught syntax errors must eventually exhaust a 12,288-byte allowance while leaving just the original code unit.
+The `retry` case starts its counters after the first registration. Execution takes 76 work units and 20 guest reservations on the pinned target. Sweep allowances 0–77 and refuse each reservation. After a refusal, verify that all frames unwound, only verified code remains and the same heap can run the entry again. The entry costs 6,079 retained bytes, including the decoded `run` declaration and the new identifier capacity. Both scripts together cost 10,170. Check both thresholds and the adjacent values around the second one. Repeated caught syntax errors must eventually exhaust a 12,288-byte allowance while leaving just the original code unit.
 
 Check a rethrown syntax error at UTF-16 offset 7 after an astral character and CRLF, a restricted global function at offset 9, and a generated reference error passing through a finalizer that compiles another script. Verify that invalid arguments are catchable and that an unsupported expression bypasses both catch and finally. The CLI uses its single-chunk entry when a script cannot obtain `eval`. Run `python3 -B tests/limits/replay.py` and `python3 -B tests/cli/trace_matrix.py` to compare counters and diagnostics across builds.
 
@@ -2150,6 +2150,47 @@ Compare [unscored observations](../tests/test262/README.md#optional-object-and-f
 | Full object probe | 8,210 | 3,004 | 2,307 | 844 | 1,931 | 2 | 122 |
 
 All 20 runtime mismatches in the added directories throw `ReferenceError`. For diagnosis only, concatenate the listed helpers and each test and run with `--gc-stress --diagnostic-json`. Nine files stop at the `TypeError` argument to `assert.throws`. The remaining file, `string-entry-string-object-succeeds.js`, stops at `new String('ab')`. Repeat after adding those globals. Keep the original probe and scored baselines intact.
+
+### Script declarations on the global object
+
+Run `scripts/test.sh`. The [CLI checks](../tests/cli/script_properties.py) add 98 successful invocations and four diagnostics. Use the [handoff at #120](https://github.com/shaglama/npkjs/blob/29bb8e5b883fde20651722dfc81568c964f05f5f/roadmap/STATUS.md#next-for-0506) to verify the scope of this change. Each of lines 1–9, 15 and 18 returns `42` with ordinary and forced collection in both builds. The other 13 lines remain open. All nine end-of-step controls still return `42`. Keep the `Reflect.set` fault for the end of 05.06.
+
+The [differential suite](../tests/cli/differential.py) runs 2,048 combinations of declaration, strictness, mutation, follow-up write and read, plus 768 cases for direct, indirect, nested and function-local eval. Use a fresh `vm.createContext(vm.constants.DONT_CONTEXTIFY)` per Script. The default Node sandbox intercepts property operations on the global object. Check declaration order independently against [GlobalDeclarationInstantiation](https://262.ecma-international.org/17.0/#sec-globaldeclarationinstantiation). For `var a;function z(){}var b;function m(){}function z(){}`, the last `z` wins after `m` and both functions precede the variables. The engine reports `mzab`. Node.js v22.22.1 reports `azbm`.
+
+The [receiver tests](../tests/unit/receivers.npk) execute a chunk with an escaped variable name and a pending write without access to source, reject missing or invalid name indices and check duplicate spellings before publication. The [eval sweeps](../tests/unit/eval_source.npk) exercise publication inside generated code, captured values, assignment across publication and replacement of a published function. Check both allocation modes and retry after each refusal.
+
+The [shard audit](#reflect-calls-and-construction) on the 91 source programs found 145,369 distinct cutoffs in both builds. The complete inventory matched the combined output of all 2,048 shards. Each collection mode covered 63,856 work limits and 273 code limits. The ordinary run included 8,544 allocation indices and the forced run included 8,567.
+
+With `--gc-stress --stats -p` each program below returned `42` at the exact work and byte bounds and again with both increased by one. Both builds agreed on the counters and collected on every request. Try every smaller work limit with the peak held fixed. At the exact work bound try every smaller multiple of 17 bytes and one byte below peak. Both builds rejected 4,687 work limits and 5,769 heap limits with exit 6, `LimitError`, empty stdout and no live cells.
+
+| Handoff line | Work | Peak bytes | Requests |
+| ---: | ---: | ---: | ---: |
+| 1 | 520 | 8,208 | 65 |
+| 2 | 489 | 12,466 | 63 |
+| 3 | 498 | 8,242 | 64 |
+| 4 | 434 | 8,112 | 65 |
+| 5 | 471 | 7,634 | 61 |
+| 6 | 470 | 12,242 | 72 |
+| 7 | 584 | 12,212 | 72 |
+| 8 | 260 | 6,764 | 43 |
+| 9 | 364 | 7,530 | 52 |
+| 15 | 277 | 7,156 | 53 |
+| 18 | 320 | 7,256 | 54 |
+
+Generate `var a0,a1,…,a3999;this.a0=42;a0` with all names spelled out. Successive definitions initially used 40,153,943 work units. One table reservation reduced the total to 31,138 units with 4,052 requests. Adding `Reflect;` before the assignment uses 31,234 units with 4,063 requests and preserves the initial namespace property. Keep both bounded cases in the CLI suite. The two [trace checks](../tests/cli/tracing.py) still execute 30 and 27 instructions with new work totals of 318 and 364. [Circle](../examples/circle.js) peaks at 12,170 bytes under its existing 12,288-byte cap.
+
+Run the following loops with `--heap-bytes 32768 --stats -p` in both builds, then repeat with `--gc-stress`. Replace every occurrence of `10000` with `100` and compare peaks. Both lengths returned `42` with identical peaks in a given mode. Ordinary peaks were 6,892, 7,604, 20,492 and 8,118 bytes. Forced collection reduced the third peak to 6,956 bytes and left the other three unchanged. Final collection left no live cells.
+
+```js
+var x=0;this.x;for(let i=0;i<10000;i++){x++;if(this.x!==i+1)throw 0}x===10000?42:0
+var x=0;function step(){++x}for(let i=0;i<10000;i++){this.step();if(this.x!==i+1)throw 0}x===10000?42:0
+var x=0n;this.x;for(let i=0;i<10000;i++){x++;this.x--}x===0n?42:0
+var x=42;Object.freeze(this);for(let i=0;i<10000;i++){x=0;if(this.x!==42)throw 0}x
+```
+
+In a disposable copy under `build/`, mark the new [script properties](../src/vm/script_properties.npk) configurable and skip the [function replacement](../src/vm/eval_vars.npk) for an already published script binding. The first fault changed handoff lines 1 and 2 from `42` to `0` and the second changed `var x=0;this.x;eval('function x(){return 42}');typeof this.x==='function'?x():0` from `42` to `0`. Both builds caught the faults with ordinary and forced collection.
+
+The [optional object probe](../tests/test262/object_probe.py) runs persistent scripts. Compare the sorted path and variant records with those from [#120](https://github.com/shaglama/npkjs/pull/120). Both builds produced byte-identical output on all 8,210 unscored variants, including the same 3,004 passes. Recheck these observations when session declarations start using the receiver.
 
 ## Values and heap checkpoint
 

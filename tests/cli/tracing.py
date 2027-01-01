@@ -209,7 +209,7 @@ def check_traces(check, binary, work):
     assert (code, out, error) == (0, b"42\n", None)
     assert [(s["op"], s["depth"]) for s in steps if s["offset"] == source.index("=k;")] == [("Store", 1)]
     assert [s["depth"] for s in steps if s["op"] == "Return"] == [2, 2, 1]
-    assert (stats["instructions"], stats["work"]) == (30, 314)
+    assert (stats["instructions"], stats["work"]) == (30, 318)
 
     # The constructor call is charged and traced once. The conversion
     # method uses the vacated frame, then the generated source enters.
@@ -218,7 +218,7 @@ def check_traces(check, binary, work):
     assert (code, out, error) == (0, b"42\n", None)
     assert [(s["op"], s["depth"], s.get("tail")) for s in steps if s["offset"] == 87] == [("Call", 1, True)]
     assert [(s["source"], s["depth"]) for s in steps if s["op"] == "Body"] == [(1, 1), (1, 1), (2, 1)]
-    assert (stats["instructions"], stats["work"]) == (27, 357)
+    assert (stats["instructions"], stats["work"]) == (27, 364)
 
     # A native console call follows the same reference path as a guest method.
     code, out, error, steps, _, _ = observe(binary, work, "console.log(42)")

@@ -241,7 +241,19 @@ func:copy_layouts = NIL(Script->:p, Chunk->:c, SourceView->:s) never fails {
         // Lexical declarations and strict var declarations in eval
         // have their own records, even for names like undefined.
         if (!p.plan.eval_code && (b.owner == GLOBAL_OBJECT || b.owner == SCRIPT_SCOPE)) {
-            BindingKind:k = raw global_kind(raw name_value(s, b.token));
+            string:w = raw name_value(s, b.token);
+            BindingKind:k = raw global_kind(w);
+            if (k == BindingKind.Implicit && b.owner == GLOBAL_OBJECT && b.declared) {
+                // Keep the spelling even for execution without source.
+                // A function's winning declaration already owns its name.
+                if (b.kind == BindingKind.Function) {
+                    int64:fn = raw closure_entry(@p.plan, b.function);
+                    b.property_id = p.plan.scopes[fn].identifier =>! int32;
+                } else if (b.kind == BindingKind.Var) {
+                    b.property_id = c.plan.identifiers.count =>! int32;
+                    drop list_push(@c.plan.identifiers, move(w));
+                }
+            }
             // A global var redeclares the writable property. Lexical
             // declarations shadow it and a hoisted function replaces it.
             if (k == BindingKind.Constructor && b.owner == GLOBAL_OBJECT && b.kind == BindingKind.Var) {
@@ -286,7 +298,7 @@ func:global_slot = int64(Plan->:q, SourceView->:s, Token:t, string:w, int64:node
     if (q.index[k] >= 0i64) { pass q.index[k]; }
     int64:id = raw append_binding(q, Binding{ kind: raw global_kind(w), with_key: WithKey.Absent, token: t,
         owner: GLOBAL_OBJECT, slot: -1i64, next: -1i64, eval_name: string_equals(w, "eval"), declared: false,
-        reflect_name: string_equals(w, "Reflect"),
+        property_id: -1i32, reflect_name: string_equals(w, "Reflect"),
         function: -1i64, argument: -1i64,
         copy_from: -1i64, cell: -1i64 });
     q.index[k] = id;

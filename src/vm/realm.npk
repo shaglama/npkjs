@@ -5,6 +5,7 @@ use "../code/with_names.npk".*;
 use "../resolve/layout.npk".*;
 use "../code/chunk.npk".*;
 use "./roots.npk".*;
+use "./script_properties.npk".*;
 use "../heap/indexed.npk".*;
 use "../object/array_own.npk".*;
 use "../heap/allocate.npk".*;
@@ -1008,7 +1009,9 @@ pub func:ensure_realm = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsic
     if (r.status != ValueStatus.Ok) { pass r.status; }
     RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
         operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-    pass raw build_realm(h, views, @r.value, builtins);
+    ValueStatus:s = raw build_realm(h, views, @r.value, builtins);
+    if (s != ValueStatus.Ok) { pass s; }
+    pass raw publish_script_properties(h, views, vm, r.value);
 };
 
 // Sessions and native hosts may request a fresh realm before dispatch.

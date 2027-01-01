@@ -124,7 +124,7 @@ A switch evaluates its discriminant once before entering the clause scope. It te
 
 [Script and call receivers](../tests/cli/receivers.py) have separate rules. The top-level `this` is always the global object. The shell displays it as `[globalThis]`. Reassigning `globalThis` or shadowing it with a lexical declaration leaves the receiver unchanged. A plain call to an ordinary function gets `undefined` for `this` in a strict function and the global object otherwise. The callee's strictness determines this choice.
 
-[Ordinary objects](../tests/cli/members.py) support data properties through dot and bracket notation. `Object()` and `new Object()` create a fresh object with `Object.prototype` as its prototype. A nullish argument also creates a new object. Passing an object returns it unchanged. Numbers, Booleans, BigInts, Strings and Symbols get fresh [wrappers](engine.md#primitive-boxing). The shell prints ordinary objects as `[Object]`. Most global bindings and properties still use separate storage. A script can use `this.x` to store data but cannot yet use it to read a global `var x`. The [Reflect binding](#prototype-reads-and-creation) shares its property with the global receiver.
+[Ordinary objects](../tests/cli/members.py) support data properties through dot and bracket notation. `Object()` and `new Object()` create a fresh object with `Object.prototype` as its prototype. A nullish argument also creates a new object. Passing an object returns it unchanged. Numbers, Booleans, BigInts, Strings and Symbols get fresh [wrappers](engine.md#primitive-boxing). The shell prints ordinary objects as `[Object]`. A [top-level `var x`](#script-declarations-on-the-global-object) in the shell is accessible as `this.x`. The [Reflect binding](#prototype-reads-and-creation) shares its property with the global receiver.
 
 [Object literals](engine.md#object-literals) create fresh ordinary objects even when `Object` is shadowed. Names can be identifiers, quoted strings, numbers, BigInts or computed keys. Shorthand reads the current binding. A colon definition of `__proto__` can select an ordinary object, an array, an arguments object, a function or null as prototype. A saved error in this position gives `Unsupported`. [Methods and accessors](engine.md#object-literals) use the receiver of the call, read or assignment. A setter's return value is ignored. A throwing getter or setter propagates its exception. Inferred function names and `super` are pending.
 
@@ -254,7 +254,7 @@ An inherited accessor receives the original object. If it changes the chain, sub
 
 A missing own property returns `undefined`, including a hole with an inherited value. Each successful read produces a fresh ordinary object. Data properties have `value` and `writable` fields. Accessors have `get` and `set` fields, with `undefined` for an absent endpoint. Both forms include `enumerable` and `configurable`. All four fields are writable, enumerable and configurable. Reading a descriptor leaves getters idle. It copies a reference for an object value, so the snapshot and the source can still refer to the same object.
 
-Both methods have length 2. They are writable, configurable, non-enumerable and reject construction. Inspection works on String indices, array length, mapped arguments and function metadata. It reports `Unsupported` for caught engine errors and guarded intrinsics such as `Array.prototype.map`. The global object exposes only the properties currently installed on it. Most global bindings still lack matching properties.
+Both methods have length 2. They are writable, configurable, non-enumerable and reject construction. Inspection works on String indices, array length, mapped arguments and function metadata. It reports `Unsupported` for caught engine errors and guarded intrinsics such as `Array.prototype.map`. The global object exposes only the properties currently installed on it. These now include ordinary script `var` and function declarations in the shell.
 
 ### Bulk property descriptors
 
@@ -368,6 +368,16 @@ The methods have lengths 3 and 2 respectively. Both are writable, configurable a
 Both methods preserve Symbol keys and create writable, enumerable, configurable data properties. Their lengths are 1 and 2 respectively. The methods are writable, configurable and non-enumerable on `Object`. Neither supports construction.
 
 An invalid entry, a failed entry read, a failed key conversion or an exception from a callback [closes the iterator](engine.md#objectfromentries-and-objectgroupby). Cleanup may have observable effects. If cleanup throws too, the first exception wins. Normal exhaustion and errors from `next`, `done` or `value` skip cleanup.
+
+### Script declarations on the global object
+
+The [shell tests](../tests/cli/script_properties.py) cover new names declared by `var` and function declarations at script level. The properties exist before the first statement runs. For example, `this.f(); function f(){return 42}` returns `42`. A `var` declaration inside a block also contributes a global name even when the block never runs. Repeated declarations share one property. The last function declaration wins. Its property appears in declaration order among the winning functions, followed by the remaining variable names.
+
+Each property starts writable and enumerable and cannot be deleted or converted to an accessor. A descriptor change can make the value read-only. After `Object.freeze(this)` a strict assignment throws `TypeError` and a non-strict one leaves the value unchanged. Sealing alone permits updates. A bare call `f()` still passes `undefined` to a strict function. Calling `this.f()` passes the global receiver.
+
+An existing script declaration is also visible to generated functions and global eval. Non-strict eval can replace a writable declaration with a function. A conflicting read-only property blocks the entire declaration list before any replacement. Local declarations, including strict eval declarations, can shadow the global. The original receiver remains accessible through top-level `this` even when a lexical variable shadows `globalThis`.
+
+This covers ordinary names in a single entry script. Persistent sessions, implicit global assignments, names introduced by eval and existing realm names other than `Reflect` still need [global environment work](STATUS.md#next-for-0506).
 
 ### Eval calls
 

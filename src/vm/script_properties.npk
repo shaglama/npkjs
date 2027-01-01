@@ -1,0 +1,167 @@
+mod:script_properties;
+
+use "../work.npk".*;
+use "../resolve/layout.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/allocate.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/utf16.npk".*;
+use "../object/ordinary.npk".*;
+use "../object/property.npk".*;
+use "../value/numeric_text.npk".*;
+use "../object/descriptor.npk".*;
+use "../value/value.npk".*;
+use "./roots.npk".*;
+
+// A captured binding's cell lives in the entry context, which stays
+// rooted until the shell returns. Never save a pointer to a code unit
+// or a heap slot across a guest call.
+func:stage = NIL(Heap->:h, Plan->:q, VmRoots->:vm, Binding:b) never fails {
+    Value:cell = UNDEFINED;
+    if (b.cell >= 0i64) {
+        Value:ctx = h.records[0i64].slots[q.scopes[GLOBAL_OBJECT].count];
+        cell = raw context_link(h, ctx, b.cell + 1i64);
+    }
+    string:name = q.identifiers[b.property_id => int64] + "";
+    drop list_push(@vm.declarations, ScriptProperty{ name: move(name), slot: b.slot, cell: cell });
+    pass NIL;
+};
+
+// The last function declaration for a spelling wins. Walk those
+// winners in source order before any vars, even when a preceding var
+// or superseded function first reserved the binding.
+pub func:stage_script = NIL(Heap->:h, Plan->:q, VmRoots->:vm) never fails {
+    if (q.scopes.count == 0i64 || q.eval_code) { pass NIL; }
+    List<int64>:functions = raw list_init::<int64>(0i64);
+    int64:id = q.scopes[GLOBAL_OBJECT].first;
+    while (id >= 0i64) decreases q.bindings.count - id {
+        Binding:b = q.bindings[id];
+        if (b.property_id >= 0i32 && b.function >= 0i64) {
+            if (functions.count == 0i64) {
+                drop list_reserve(@functions, q.scopes.count);
+                for (int64:i in 0i64...q.scopes.count) { drop list_push(@functions, -1i64); }
+            }
+            functions[b.function] = id;
+        }
+        id = b.next;
+    }
+    for (int64:i in 0i64...functions.count) {
+        if (functions[i] >= 0i64) { drop stage(h, q, vm, q.bindings[functions[i]]); }
+    }
+    id = q.scopes[GLOBAL_OBJECT].first;
+    while (id >= 0i64) decreases q.bindings.count - id {
+        Binding:b = q.bindings[id];
+        if (b.property_id >= 0i32 && b.kind == BindingKind.Var) { drop stage(h, q, vm, b); }
+        id = b.next;
+    }
+    pass NIL;
+};
+
+// Each atom stays pinned while the remaining names are interned.
+// The values are still rooted by the script's live record and context.
+func:pin_keys = ValueStatus(Heap->:h, RootViews:views, VmRoots->:vm) never fails {
+    for (int64:i in 0i64...vm.declarations.count) {
+        HeapHandle?:ref = raw intern_utf8(h, views, vm.declarations[i].name);
+        if (ref == NIL) { pass (raw allocation_refusal(h)).status; }
+        Value:key = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
+        Value[1]:edge = [key];
+        if (!(raw root_values(h, views, edge[0i64...1i64]))) { pass (raw allocation_refusal(h)).status; }
+        if ((raw array_index(h, key)) != NIL) { pass ValueStatus.Invalid; }
+    }
+    pass ValueStatus.Ok;
+};
+
+// The receiver may already own intrinsic names such as Reflect.
+// Disjoint interned strings can stay in place before the new names.
+// A symbol, non-interned key or redefinition needs normal insertion.
+func:can_append = bool?(Heap->:h, int64:owner, int64:base) never fails {
+    buffer:seen = buffer_new(h.cells.count);
+    for (int64:i in 0i64...seen.len) { seen[i] = 0u8; }
+    for (int64:i in base...h.roots.count) {
+        int64:index = (h.roots[i].slot.index => int64) - 1i64;
+        if (seen[index] != 0u8) { pass NIL; }
+        seen[index] = 1u8;
+    }
+    pick (h.cells[owner].fields) {
+        (Fields.Ordinary(table)) {
+            for (int64:i in 0i64...table.items.count) {
+                Value:key = table.items[i].key;
+                if (key.kind != ValueKind.String) { pass false; }
+                int64:index = (key.handle.slot.index => int64) - 1i64;
+                if (seen[index] != 0u8 || (raw atom_info(h.cells[index].fields)).hash < 0i64) { pass false; }
+            }
+        },
+        (Fields.EmptyObject(header)) {},
+        (*) { pass NIL; }
+    }
+    pass true;
+};
+
+// A fresh receiver needs just one table reservation. Never expose an
+// incomplete table to the collector, even when a built-in is present.
+pub func:publish_script_properties = ValueStatus(Heap->:h, RootViews:views, VmRoots->:vm, Value:receiver) never fails {
+    int64:n = vm.declarations.count;
+    if (n == 0i64) { pass ValueStatus.Ok; }
+    int64:base = h.roots.count;
+    RootScope:scope = raw begin_roots(h);
+    defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
+    ValueStatus:s = raw pin_keys(h, views, vm);
+    if (s != ValueStatus.Ok) { pass s; }
+    ObjectHeader:header = (raw object_header(h, receiver)) ??! Unreachable;
+    int64:count = n + (raw own_count(h, receiver));
+    if (count > 4294967295i64 || !(raw charge_work(@h.work, count))) { pass ValueStatus.Limit; }
+    int64:owner = raw slot_index(h, receiver.handle, ValueKind.Object);
+    bool?:append = raw can_append(h, owner, base);
+    if (append == NIL) { pass ValueStatus.Invalid; }
+    bool:fresh = header.extensible && (append ?? false);
+    int64:bytes = count * #size_of<OwnEntry>();
+    if (fresh) {
+        Value[1]:edges = [UNDEFINED];
+        if (!(raw reserve_table_edit(h, views, receiver.handle, edges[0i64...0i64], bytes))) {
+            pass (raw allocation_refusal(h)).status;
+        }
+    }
+    List<OwnEntry>:items = raw list_init::<OwnEntry>(is (fresh) : count : 0i64);
+    if (fresh && count > n) {
+        pick (h.cells[owner].fields) {
+            (Fields.Ordinary(table)) {
+                for (int64:i in 0i64...table.items.count) { drop list_push(@items, table.items[i]); }
+            },
+            (*) { !!! Unreachable; }
+        }
+    }
+    for (int64:i in 0i64...n) {
+        int64:slot = vm.declarations[i].slot;
+        Value:cell = vm.declarations[i].cell;
+        Value:key = (raw reference_value(ValueKind.String, h.roots[base + i])) ??! Unreachable;
+        Value:v;
+        if (cell.kind == ValueKind.Captured) {
+            int64:index = raw slot_index(h, cell.handle, ValueKind.Captured);
+            v = raw field_at(h.cells[index].fields, 0i64);
+        } else { v = h.records[0i64].slots[slot]; }
+        if (fresh) {
+            Property:p = Property{ enumerable: true, configurable: false,
+                body: PropertyBody.Data(DataProperty{ value: v, writable: true }) };
+            drop list_push(@items, OwnEntry{ key: key, property: p });
+        } else {
+            Descriptor:d = raw literal_data(v);
+            d.configurable = false;
+            ValueResult:r = raw define_own(h, views, receiver, key, d);
+            if (r.status != ValueStatus.Ok) { pass r.status; }
+            if (!r.value.boolean) { pass ValueStatus.TypeError; }
+        }
+        // The original location now holds the key. Even an assignment
+        // saved before publication follows this link at the final store.
+        if (cell.kind == ValueKind.Captured) {
+            int64:index = raw slot_index(h, cell.handle, ValueKind.Captured);
+            h.cells[index].fields = Fields.Captured(key);
+        } else { drop set_binding_slot(h, 0i64, slot, key); }
+    }
+    if (fresh) {
+        h.cells[owner].fields = Fields.Ordinary(PropertyTable{ header: header, items: move(items) });
+        if (!(raw try_table_bytes(h, receiver.handle, bytes))) { !!! Unreachable; }
+    }
+    drop list_clear(@vm.declarations);
+    vm.published = true;
+    pass ValueStatus.Ok;
+};
