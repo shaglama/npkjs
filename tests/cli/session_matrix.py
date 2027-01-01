@@ -622,6 +622,8 @@ def function_call_programs():
         yield [init, "let p=Function.prototype;f.saved=f.call;f.saved===p.call?1:0", edit + ";0",
                call, "n", saved, "n*100+('call' in f?10:0)+(f.call===f.saved?1:0)"]
 
+
+def forwarding_accessors():
     # Use the intrinsic itself as an accessor. Setter forwarding consumes
     # the assigned value as thisArg. A tag read nests inside a native call.
     for body, strict, dynamic in product(
@@ -633,11 +635,32 @@ def function_call_programs():
         tag = "f.t()==='[object tag]'?1:0"
         if dynamic:
             getter, setter, tag = ("eval(" + json.dumps(s) + ")" for s in (getter, setter, tag))
-        edit = "delete Function.prototype.call;0"
-        yield ["--accessor", "Function.prototype.call", "Function.prototype.call",
-               init, getter, setter, "n", edit, getter, "n"]
-        yield ["--tag", "Function.prototype.call",
-               init, tag, "n", edit, tag, "n", "Object.prototype.toString()"]
+        for name in ("Function.prototype.call", "Function.prototype.apply"):
+            edit = "delete " + name + ";0"
+            yield ["--accessor", name, name, init, getter, setter, "n", edit, getter, "n"]
+            yield ["--tag", name, init, tag, "n", edit, tag, "n", "Object.prototype.toString()"]
+
+
+def function_apply_programs():
+    # A saved method must still work after a failed read and after
+    # replacing the public method or an element in the same realm.
+    for target, receiver, edit, result, dynamic in product(
+            ("function(x,y){return this.n+x+y}", "function(x=4,...r){return x+r.length}",
+             "function(x,y){'use strict';return this===null?x:y}", "(x,y)=>x+y"),
+            ("null", "o"),
+            ("delete p.apply", "p.apply=()=>17", "f.apply=()=>19", "delete p.apply;Object.prototype.apply=f.saved"),
+            ("return 2", "throw 7", "return missing", "delete this[1];return 3",
+             "return eval('2')", "this.length=1;return 3", "return undefined", "return ++n"),
+            (False, True)):
+        init = ("let n=0,o={n:40},f=" + target + ",p=Function.prototype;"
+                "let a={__proto__:{1:6},length:2,get 0(){n++;" + result + "},1:8};0")
+        call = f"f.apply({receiver},a)"
+        saved = f"f.saved({receiver},a)"
+        if dynamic:
+            call = "eval(" + json.dumps(call) + ")"
+            saved = "eval(" + json.dumps(saved) + ")"
+        yield [init, "f.saved=f.apply;f.saved===p.apply?1:0", edit + ";0", call,
+               "delete a[0];a[0]=4;n", saved, "n*100+('apply' in f?10:0)+(f.apply===f.saved?1:0)"]
 
 
 def argument_descriptor_programs():
@@ -787,9 +810,10 @@ def main():
              *array_spread_programs(), *string_iterator_programs(), *function_property_programs(),
              *function_length_programs(), *function_name_programs(), *constructor_prototype_programs(),
              *guest_construction_programs(), *new_target_programs(), *instance_programs(), *argument_member_programs(),
-             *argument_descriptor_programs(), *callee_programs(), *argument_iterator_programs(), *function_call_programs()]
-    if len(cases) != 19844 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 19,844 distinct sessions")
+             *argument_descriptor_programs(), *callee_programs(), *argument_iterator_programs(), *function_call_programs(),
+             *function_apply_programs(), *forwarding_accessors()]
+    if len(cases) != 20388 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 20,388 distinct sessions")
     # Bound the number of VM contexts in a single reference process as
     # the matrix grows. Each sequence still runs in one shared realm.
     expected = []

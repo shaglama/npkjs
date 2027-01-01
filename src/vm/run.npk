@@ -24,6 +24,7 @@ use "./elements.npk".*;
 use "./spread.npk".*;
 use "./array_spread.npk".*;
 use "./iteration.npk".*;
+use "./apply.npk".*;
 use "../heap/indexed.npk".*;
 use "../heap/array_build.npk".*;
 use "./environment.npk".*;
@@ -315,19 +316,24 @@ func:start_script = bool(Heap->:h, Chunk->:script, VmRoots->:vm, Entry:init, Int
     pass false;
 };
 
-// Resolve Function.prototype.call chains without changing the stack.
+func:forwarder = bool(Builtin:kind) never fails {
+    pass kind == Builtin.FunctionCall || kind == Builtin.FunctionApply;
+};
+
+// Resolve call and apply chains without changing the stack.
 // Wrapper conversion may run guest code and resume at the original
 // instruction, which still expects its verified argument count.
 #[derive(Copy)]
-struct:Forward = { Value:callee; Value:receiver; int64:first; };
+struct:Forward = { Value:callee; Value:receiver; int64:first; bool:expand; };
 
 func:resolve_call = Forward(Heap->:h, VmRoots->:vm, int64:slot, bool:method, int64:at, Diagnostic->:d) never fails {
     Forward:f = Forward{ callee: vm.operands[slot], receiver: is (method) : vm.operands[slot - 1i64] : UNDEFINED,
-        first: slot + 1i64 };
+        first: slot + 1i64, expand: false };
     // Each hop consumes one argument. With no arguments a final
     // call of call itself receives undefined and fails IsCallable.
     int64:left = vm.operands.count - f.first + 2i64;
-    while ((raw builtin_of(h, f.callee)) == Builtin.FunctionCall) decreases left {
+    Builtin:kind = raw builtin_of(h, f.callee);
+    while (raw forwarder(kind)) decreases left {
         left -= 1i64;
         if (!(raw charge_work(@h.work, 1i64))) {
             drop diagnose(d, LIMIT_ERROR, at, "work limit exceeded");
@@ -343,6 +349,20 @@ func:resolve_call = Forward(Heap->:h, VmRoots->:vm, int64:slot, bool:method, int
             f.receiver = vm.operands[f.first];
             f.first += 1i64;
         }
+        if (kind == Builtin.FunctionApply && f.first < vm.operands.count) {
+            Value:list = vm.operands[f.first];
+            if (list.kind == ValueKind.Object) {
+                f.expand = true;
+                pass f;
+            }
+            if (list.kind != ValueKind.Undefined && list.kind != ValueKind.Null) {
+                drop uncaught(d, GuestError.Type, at, "apply requires an array-like object");
+                pass f;
+            }
+            // A nullish list supplies no arguments. Discard any extras.
+            f.first = vm.operands.count;
+        }
+        kind = raw builtin_of(h, f.callee);
     }
     pass f;
 };
@@ -536,7 +556,7 @@ func:begin_read = bool(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, List<B
                 }
                 drop list_push(reads, BuiltinRead{ caller: caller, depth: depth, instance: instance, fallback: fallback });
                 frame.setter = false;
-                if ((raw builtin_of(h, get.callee)) == Builtin.FunctionCall) {
+                if (raw forwarder(raw builtin_of(h, get.callee))) {
                     Forward:f = raw resolve_call(h, vm, frame.callee, true, ins.lo, d);
                     if (d.code != OK) { pass false; }
                     drop place_call(h, vm, frame.callee, f, ins.lo, d);
@@ -857,6 +877,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
     List<Target>:targets = raw list_init::<Target>(4i64);
     List<Frame>:frames = raw list_init::<Frame>(4i64);
     List<Coercion>:conversions = raw list_init::<Coercion>(0i64);
+    List<ApplyCall>:applications = raw list_init::<ApplyCall>(0i64);
     List<IteratorCall>:iterators = raw list_init::<IteratorCall>(0i64);
     List<BuiltinRead>:reads = raw list_init::<BuiltinRead>(0i64);
     List<Spread>:spreads = raw list_init::<Spread>(0i64);
@@ -957,6 +978,10 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             if (pc < 0i64) { pass EMPTY_COMPLETION; }
             if (flow.kind == CompletionKind.Throw) {
                 drop discard_conversions(@conversions, frames.count);
+                while (applications.count > 0i64 && applications[applications.count - 1i64].depth >= frames.count)
+                    decreases applications.count {
+                    discard(raw list_pop(@applications));
+                }
                 while (iterators.count > 0i64 && iterators[iterators.count - 1i64].depth >= frames.count)
                     decreases iterators.count {
                     discard(raw list_pop(@iterators));
@@ -992,10 +1017,12 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         }
         // Calls made by the conversion return to the paid instruction.
         // A nested call at a greater depth continues normal dispatch.
-        bool:iterating = iterators.count > 0i64
+        bool:applying = applications.count > 0i64
+            && raw resume_apply(applications[applications.count - 1i64], frames.count, constructors.count, iterators.count);
+        bool:iterating = !applying && iterators.count > 0i64
             && raw resume_iteration(iterators[iterators.count - 1i64], frames.count, conversions.count, constructors.count);
-        bool:source_call = !iterating && constructors.count > 0i64 && constructors[constructors.count - 1i64].depth == frames.count;
-        bool:resuming = iterating || source_call
+        bool:source_call = !applying && !iterating && constructors.count > 0i64 && constructors[constructors.count - 1i64].depth == frames.count;
+        bool:resuming = applying || iterating || source_call
             || (conversions.count > 0i64 && conversions[conversions.count - 1i64].depth == frames.count);
         // A getter may tail-call Function. Finish its argument
         // conversions before giving the result to the suspended copy.
@@ -1007,7 +1034,13 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         flow = NORMAL;
         int64:call_site = pc;
         Instruction:ins = c.instructions[pc];
-        if (iterating) {
+        if (applying) {
+            // The original method reference stays live across list
+            // reads. Only the final target dispatch consumes it.
+            call_site = applications[applications.count - 1i64].site;
+            ins = c.instructions[call_site];
+            ins.op = Op.Call;
+        } else if (iterating) {
             call_site = iterators[iterators.count - 1i64].site;
             ins = c.instructions[call_site];
             ins.op = Op.Call;
@@ -1236,12 +1269,27 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             continue;
         }
         Access:access = Access.None;
-        bool:invoke = !iterating && !source_call && (op == Op.Call || op == Op.CallMethod || op == Op.Construct);
+        bool:invoke = !applying && !iterating && !source_call && (op == Op.Call || op == Op.CallMethod || op == Op.Construct);
         int64:before = h.gc.cycles;
         int64:requests = h.alloc.requests;
         Value:length = MISSING;
         bool:converted_argument = false;
-        if (iterating) {
+        // A getter can append steps or fill the trace before the
+        // original call performs its tail replacement.
+        int64:call_step = trace.instructions - 1i64;
+        if (applying) {
+            call_step = applications[applications.count - 1i64].trace_step;
+            int64:count = -1i64;
+            access = raw advance_apply(h, c, @vm, builtins, @applications[applications.count - 1i64],
+                @conversions, targets.count, @count, @converted_argument, d);
+            if (d.code != OK || (count < 0i64 && access == Access.None)) { continue; }
+            if (count >= 0i64) {
+                invoke = true;
+                op = Op.CallMethod;
+                ins.op = op;
+                ins.operand = count;
+            }
+        } else if (iterating) {
             access = raw advance_iteration(h, c, @vm, builtins, @iterators, @conversions, d);
             if (d.code != OK || access == Access.None) { continue; }
         } else if (resuming && argument < 0i64) {
@@ -1260,9 +1308,19 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         Forward?:forwarded = NIL;
         if (invoke && access == Access.None && op != Op.Construct) {
             int64:slot = vm.operands.count - ins.operand - 1i64;
-            if ((raw builtin_of(h, vm.operands[slot])) == Builtin.FunctionCall) {
-                forwarded = raw resolve_call(h, @vm, slot, op == Op.CallMethod, ins.lo, d);
+            if (raw forwarder(raw builtin_of(h, vm.operands[slot]))) {
+                Forward:f = raw resolve_call(h, @vm, slot, op == Op.CallMethod, ins.lo, d);
                 if (d.code != OK) { continue; }
+                if (f.expand) {
+                    // A completed list may itself invoke apply. Reuse
+                    // the original site and marker for the next list.
+                    if (applying) { discard(raw list_pop(@applications)); }
+                    Value:source = vm.operands[f.first];
+                    drop begin_apply(@vm, @applications, frames.count, call_site, slot, call_step,
+                        constructors.count, iterators.count, f.callee, f.receiver, source);
+                    continue;
+                }
+                forwarded = f;
             }
         }
         if (access == Access.None && !converted_argument && length.kind == ValueKind.Missing) {
@@ -1303,7 +1361,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             // its target. Only the outer invocation can replace a frame.
             if (invoke) { invoke = false; op = Op.Call; ins.op = Op.Call; }
         } else if (access == Access.Getter) {
-            // An iterator read has already prepared the implicit call.
+            // A list or iterator read has already prepared the implicit call.
         } else if (access == Access.Setter) {
             // The store already consumed its target and saved the result.
             ins.lo = c.instructions[raw write_site(view, at)].lo;
@@ -1656,7 +1714,9 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 // A conversion may itself call the intrinsic while an
                 // outer invocation is suspended on the stack below.
                 forwarded = NIL;
-                if ((raw builtin_of(h, vm.operands[slot])) == Builtin.FunctionCall) {
+                // Implicit calls supply at most one argument, so
+                // apply always uses an empty list here.
+                if (raw forwarder(raw builtin_of(h, vm.operands[slot]))) {
                     forwarded = raw resolve_call(h, @vm, slot, true, ins.lo, d);
                     if (d.code != OK) { continue; }
                 }
@@ -1664,6 +1724,9 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             if (forwarded != NIL) {
                 drop place_call(h, @vm, slot, forwarded ??! Unreachable, ins.lo, d);
                 if (d.code != OK) { continue; }
+            }
+            if (applying && invoke) { discard(raw list_pop(@applications)); }
+            if (forwarded != NIL || (applying && invoke)) {
                 // A forwarded eval is always indirect.
                 op = Op.Call;
                 ins.op = op;
@@ -1870,7 +1933,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     frame.constructed = -1i64;
                 }
                 slot = frame.callee;
-                if (trace.full && !trace.truncated) { trace.steps[trace.steps.count - 1i64].tail = true; }
+                if (trace.full && call_step >= 0i64 && call_step < trace.steps.count) { trace.steps[call_step].tail = true; }
             }
             if (fn == NIL) {
                 // Compilation can throw before the script gets an

@@ -153,6 +153,29 @@ def check_traces(check, binary, work):
     assert max(s["depth"] for s in steps) == 1
     assert [(s["op"], s["offset"]) for s in steps if s.get("tail")] == [("CallMethod", source.index("(this"))] * 2
 
+    # The apply site retains two operands even though the final call
+    # receives one. All three implicit calls are part of the same step.
+    source = ("(1).constructor.apply(null,{get length(){return 1},"
+              "get 0(){return {valueOf(){return 42}}}})")
+    code, out, error, steps, _, _ = observe(binary, work, source, flags=("--gc-stress",))
+    assert (code, out, error) == (0, b"42\n", None)
+    assert [(s["depth"], s["operand"]) for s in steps if s["op"] == "CallMethod"] == [(0, 2)]
+    assert [s["depth"] for s in steps if s["op"] == "Return"] == [1, 1, 1]
+
+    # A getter can append trace entries between the tail call's charge
+    # and frame replacement. Keep the annotation on the original site,
+    # including when the saved prefix ends before the getter returns.
+    source = ("'use strict';function f(x){return x}function g(){return f.apply.apply(f,"
+              "{length:2,get 1(){return {length:1,get 0(){return 42}}}})}g()")
+    code, out, error, steps, _, _ = observe(binary, work, source, flags=("--gc-stress",))
+    assert (code, out, error) == (0, b"42\n", None)
+    assert [(s["op"], s["offset"]) for s in steps if s.get("tail")] == [("CallMethod", source.index("(f,"))]
+    stop = next(i for i, step in enumerate(steps) if step.get("tail")) + 1
+    for limit in (stop - 1, stop):
+        code, out, error, prefix, summary, _ = observe(binary, work, source, limit, ("--gc-stress",))
+        assert (code, out, error) == (0, b"42\n", None)
+        assert prefix == steps[:limit] and summary["truncated"]
+
     # Both operands need two calls. The suspended operator appears
     # once, and each implicit call enters at the next frame depth.
     source = "let a=Object();a.valueOf=()=>a;a.toString=()=>21;a+a"

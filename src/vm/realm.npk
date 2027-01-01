@@ -131,6 +131,7 @@ func:install_method = ValueStatus(Heap->:h, RootViews:views, Value:owner, Value:
     bool:unary = kind == Builtin.FunctionCall || kind == Builtin.ArrayIsArray || kind == Builtin.NumberToString
         || kind == Builtin.SymbolFor || kind == Builtin.SymbolKeyFor;
     flt64:length = is (unary) : 1.0f64 : 0.0f64;
+    if (kind == Builtin.FunctionApply) { length = 2.0f64; }
     s = raw install_function(h, views, fn, parent, name, length);
     if (s != ValueStatus.Ok) { pass s; }
     pass raw define(h, views, owner, name, fn, true, enumerable, true);
@@ -432,7 +433,7 @@ pub func:function_member = PendingMember(Heap->:h, Value:key) never fails {
         pass PendingMember.Restricted;
     }
     if (raw ascii_matches(h, key.handle, 0i64, n, "toString")
-        || raw ascii_matches(h, key.handle, 0i64, n, "apply") || raw ascii_matches(h, key.handle, 0i64, n, "bind")) {
+        || raw ascii_matches(h, key.handle, 0i64, n, "bind")) {
         pass PendingMember.Method;
     }
     pass PendingMember.None;
@@ -442,11 +443,20 @@ pub func:function_member = PendingMember(Heap->:h, Value:key) never fails {
 // The flag survives deletion without retaining a deleted function. A
 // refused definition leaves first use available to a later script.
 pub func:ensure_function_method = ValueStatus(Heap->:h, RootViews:views, Intrinsics->:b, Value:key) never fails {
-    if (b.call_installed || key.kind != ValueKind.String
-        || !(raw ascii_matches(h, key.handle, 0i64, raw unit_count(h, key.handle), "call"))) { pass ValueStatus.Ok; }
-    ValueStatus:s = raw install_method(h, views, b.function_prototype, b.function_prototype, Builtin.FunctionCall, "call", false);
-    if (s == ValueStatus.Ok) { b.call_installed = true; }
-    pass s;
+    if (key.kind != ValueKind.String || (b.call_installed && b.apply_installed)) { pass ValueStatus.Ok; }
+    int64:n = raw unit_count(h, key.handle);
+    Value:p = b.function_prototype;
+    if (!b.call_installed && raw ascii_matches(h, key.handle, 0i64, n, "call")) {
+        ValueStatus:s = raw install_method(h, views, p, p, Builtin.FunctionCall, "call", false);
+        if (s == ValueStatus.Ok) { b.call_installed = true; }
+        pass s;
+    }
+    if (!b.apply_installed && raw ascii_matches(h, key.handle, 0i64, n, "apply")) {
+        ValueStatus:s = raw install_method(h, views, p, p, Builtin.FunctionApply, "apply", false);
+        if (s == ValueStatus.Ok) { b.apply_installed = true; }
+        pass s;
+    }
+    pass ValueStatus.Ok;
 };
 
 // The realm roots Function.prototype even if its public binding changes.
@@ -455,11 +465,12 @@ pub func:ensure_function_method = ValueStatus(Heap->:h, RootViews:views, Intrins
 func:function_lookup = PropertyLookup(Heap->:h, RootViews:views, Intrinsics->:b, Value:tail, Value:key,
     PropertyLookup:found, PendingMember->:pending) never fails {
     bool:guest = (raw builtin_of(h, tail)) != Builtin.FunctionPrototype;
-    bool:installed = b.call_installed;
+    bool:had_call = b.call_installed;
+    bool:had_apply = b.apply_installed;
     ValueStatus:s = raw ensure_function_method(h, views, b, key);
     if (s != ValueStatus.Ok) { pass PropertyLookup.Table(OwnResult{ status: s, at: -1i64, property: NIL }); }
     PendingMember:member = raw function_member(h, key);
-    if (guest || installed != b.call_installed) {
+    if (guest || had_call != b.call_installed || had_apply != b.apply_installed) {
         OwnResult:entry = raw get_own(h, views, b.function_prototype, key);
         if (entry.status != ValueStatus.Ok || entry.property != NIL) { pass PropertyLookup.Table(entry); }
     }

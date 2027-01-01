@@ -122,7 +122,7 @@ The [native fixture](../tests/unit/diagnostic_tests.npk) rejects out-of-range na
 
 The [CLI cases](../tests/cli/diagnostics.py) compare exact JSON bytes at both optimization levels, including CRLF, U+2028, astral columns, escaped identifiers, invalid filename bytes, normal and overriding finalizers, earlier stdout, and stats order. A script plus 15 calls fits. One more call sets `truncated`. Check the deepest permitted recursion too. A host refusal during thrown-value display must leave no guest frames. The [driver tests](../tests/cli/check.py) send diagnostics to `/dev/full` and require exit 3.
 
-Run `python3 -B tests/cli/trace_matrix.py` after `scripts/test.sh` for an optional [cross-build comparison](../tests/cli/trace_matrix.py). It generates 1,260 call chains with distinct names, CRLF separators and an astral character on each function line. There are 420 chains apiece for plain calls, `Function.prototype.call` and construction. The construction cases use `new` for calls that retain a frame. The generator computes offsets and columns while assembling each source. For 504 chains the generator selects all or alternating function callers for strict tail calls. Omit replaced frames before applying the 16-frame limit. It checks the entire diagnostic against those locations and requires zero live cells after collection for every build and collection mode.
+Run `python3 -B tests/cli/trace_matrix.py` after `scripts/test.sh` for an optional [cross-build comparison](../tests/cli/trace_matrix.py). It generates 1,680 call chains with distinct names, CRLF separators and an astral character on each function line. There are 420 chains apiece for plain calls, `Function.prototype.call`, `Function.prototype.apply` and construction. The construction cases use `new` for calls that retain a frame. The generator computes offsets and columns while assembling each source. For 672 chains the generator selects all or alternating function callers for strict tail calls. Omit replaced frames before applying the 16-frame limit. It checks the entire diagnostic against those locations and requires zero live cells after collection for every build and collection mode.
 
 The native conversion test exercises an abrupt `Conversion.String` request. The [diagnostic tests](../tests/cli/diagnostics.py) install a function called `toString` at array index zero and as a named method on an ordinary object. Calling it explicitly must print 91 and throw 92. Throwing the container must produce `[Array]` or `[Object]` with no stdout. For the 04.08 fault in a disposable copy, change [dispatch](../src/vm/run.npk) immediately before the `Throw` case to replace a thrown array with its first element and execute `Call` with zero arguments. Require the unexpected 91 and the changed exception on both builds. The [accessor fixture](../tests/unit/accessors.npk) also installs a throwing `toString` getter. An explicit read throws 91. Reporting the object must still produce `[Object]` and a single script frame.
 
@@ -1406,6 +1406,46 @@ Repeat the [unscored object probe](../tests/test262/README.md#optional-object-an
 | Full object probe | 1,099 | 302 | 276 | 236 | 161 | 2 | 122 |
 
 The new group had zero passes at #104. Check the remaining failures again as the library grows. The strict `15.3.4.4-1-s.js` through `15.3.4.4-3-s.js` cases use the global `String`, `Number` and `Boolean` bindings. The cases for non-callable targets and construction use the global `TypeError`. Both forms of `S15.3.4.4_A9.js` require `hasOwnProperty`, and `S15.3.4.4_A16.js` starts with a regular expression literal. Keep these observations separate from the scored baselines.
+
+### Function.prototype.apply
+
+Run `scripts/test.sh`. The [realm retry](../tests/unit/realms.npk) checks `call` and `apply` in the same program across interrupted installation, collection and retry. [Source sweeps](../tests/unit/eval_source.npk) interrupt each of the first two scripts below at every work allowance, allocation request and retained code boundary in both collection modes. The first keeps an object alive through an inherited getter that runs `eval`. The second converts the returned object after list collection.
+
+The [CLI tests](../tests/cli/function_apply.py) check missing lists, length conversion, inherited entries, holes, getters that mutate or throw, implicit calls, forwarding chains, native targets, strict tail calls, constructors and setters. Exercise 65,537 arguments and a self-referential list that starts another `apply` at the same depth. Require the latter to stop at 5,000 work units. For a list of length `Infinity` or 1,048,576 require a stack refusal before the index-zero getter can throw.
+
+Check the precise boundary with `function f(){return 0}try{f.apply(null,{length:1048570,get 0(){throw 42}})}catch(e){e}`. The script result, receiver, target, source, method marker and one temporary slot account for the other six slots. This script returned `42`, while raising the length to 1,048,571 gave exit 6 before the getter ran. Replacing `f.apply(null,` with `f.apply.call(f,null,` gave the same results in both builds and both collection modes.
+
+In the [trace checks](../tests/cli/tracing.py) suspend a nested `apply.apply` in two getters before replacing a strict caller. Require the tail marker on the original `CallMethod`. End the trace immediately before and immediately after that step and compare each prefix to the full trace. Recording the last step at replacement time marked the second getter’s `Return` instead. The [diagnostic comparison](#diagnostic-stacks) adds 420 chains.
+
+Run [the session matrix](../tests/cli/session_matrix.py). Of 544 additional sequences, 512 change public methods or saved list entries across seven scripts, including recovery after a failed getter. Another 32 use the intrinsic as an accessor or tag getter. The [effect comparison](../tests/cli/differential.py) adds 1,024 scripts with eight invocation forms, eight length results, eight first-index behaviors and direct or evaluated execution. Another 160 compare 20 native targets with four conversion results and two forwarding paths.
+
+Repeat the [work and heap checks](#array-constructor-and-prototype). Each script returned `42` at its exact limits and one unit above under forced collection. Each build rejected 4,283 smaller budgets with exit 6, no output and zero live cells after collection.
+
+| Source | Work | Peak bytes | Requests |
+| --- | ---: | ---: | ---: |
+| `let a={__proto__:{get 1(){return eval('2')}},length:{valueOf(){return 2.9}},get 0(){return {n:40}}};function f(x,y){return x.n+y}f.apply(null,a)` | 459 | 12,600 | 84 |
+| `let a={length:1,get 0(){return {valueOf(){return eval('42')}}}};(1).constructor.apply(null,a)` | 561 | 13,442 | 87 |
+| `let n=0;function f(){n=9}try{f.apply(null,{length:2,get 0(){throw 42},get 1(){n=9}})}catch(e){e-n}` | 364 | 7,832 | 64 |
+| `let n=0,o={get length(){n++;return 1}};try{Function.prototype.apply.call({},null,o)}catch{42-n}` | 416 | 8,236 | 63 |
+
+In a disposable copy of [the list reader](../src/vm/apply.npk), replace `job.index` in the numeric key with `job.length - 1i64 - job.index`. The third script returned `33` at both optimization levels because index one ran before the throwing getter. Each clean build returned `42`.
+
+Repeat both scripts below with `--heap-bytes 32768 --stats`, with and without `--gc-stress`. Replace both occurrences of `10000` in the second script when reducing the count. The forced collection peaks stayed at 7,434 and 12,912 bytes for 100 and 10,000 calls. Both builds returned `42` and reclaimed all cells.
+
+```js
+'use strict';function f(n){return n?f.apply(this,[n-1]):this.x}f.apply({x:42},[10000])
+
+function f(x=this){return ()=>x===this&&this.valueOf()}let n=0;for(let i=0;i<10000;i++)n+=f.apply(42,[])();n===42*10000?42:0
+```
+
+Run the [unscored object probe](../tests/test262/README.md#optional-object-and-function-probe) with all 48 files in `built-ins/Function/prototype/apply/`. Compare each path and variant with [#105](https://github.com/shaglama/npkjs/pull/105). In the existing 1,099 variants, `value-via-fpapply.js` now passes in both modes. The other 1,097 verdicts matched. Both builds agreed on every observation.
+
+| Selection | Variants | Pass | Runtime mismatch | Unsupported in test | Unsupported in helper | Helper threw | Async skipped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Function.prototype.apply | 88 | 55 | 23 | 4 | 6 | 0 | 0 |
+| Full object probe | 1,187 | 359 | 299 | 238 | 167 | 2 | 122 |
+
+The new group had zero passes at #105. Of 70 previously unsupported at runtime, 55 now pass and 15 reach a `ReferenceError`. All 23 runtime mismatches are `ReferenceError` results. Recheck the wrapper cases when the global `String`, `Number` and `Boolean` bindings land, and the error assertions after `TypeError` and the realm helper. The two `this-not-callable` files stop during parsing. The `length`, `name` and resizable buffer cases stop in helpers. Leave the scored selections unchanged.
 
 ## Values and heap checkpoint
 
