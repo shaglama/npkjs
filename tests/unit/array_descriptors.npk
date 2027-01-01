@@ -1,0 +1,253 @@
+mod:array_descriptors;
+
+use "../../src/contracts.npk".*;
+use "../../src/work.npk".*;
+use "../../src/code/program.npk".*;
+use "../../src/heap/slots.npk".*;
+use "../../src/heap/collect.npk".*;
+use "../../src/heap/indexed.npk".*;
+use "../../src/heap/utf16.npk".*;
+use "../../src/heap/verify.npk".*;
+use "../../src/object/array_own.npk".*;
+use "../../src/object/descriptor.npk".*;
+use "../../src/value/value.npk".*;
+use "../../src/value/symbol.npk".*;
+use "../../src/value/numeric_text.npk".*;
+use "../../src/vm/session.npk".*;
+use "../../src/vm/run.npk".*;
+
+func:answer = bool(ValueResult:r, bool:expected) never fails {
+    pass r.status == ValueStatus.Ok && r.value.kind == ValueKind.Boolean && r.value.boolean == expected;
+};
+
+func:live = bool(Heap->:h) never fails {
+    pass !(h.alloc.invalid) && raw verify_heap(h) && raw collect_heap(h, NO_ROOTS) && raw verify_heap(h);
+};
+
+func:number = bool(Session->:s, string:source, flt64:expected) never fails {
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute_script_with_compilation(s, "array", source, @d);
+    pass d.code == OK && v.kind == ValueKind.Number && v.number == expected
+        && raw program_ready(@s.program) && raw live(@s.program.heap);
+};
+
+func:name = Value(Heap->:h, string:w) never fails {
+    HeapHandle:ref = (raw intern_utf8(h, NO_ROOTS, w)) ??! Unreachable;
+    pass (raw reference_value(ValueKind.String, ref)) ??! Unreachable;
+};
+
+// Every cutoff before publication must retain the entire vector. A
+// normal false result instead commits the deletions above index 1.
+func:shrink = int32(Heap->:h, Value:a) never fails {
+    Descriptor:protect = EMPTY_DESCRIPTOR;
+    protect.configurable = false;
+    if (!(raw answer(raw array_define(h, NO_ROOTS, a, 1i64, protect), true))
+        || !(raw answer(raw indexed_delete(h, NO_ROOTS, a, 1i64), false))) { pass 1i32; }
+    Descriptor:cut = EMPTY_DESCRIPTOR;
+    cut.value = raw number_value(0.0f64);
+    cut.writable = false;
+    if (!(raw live(h))) { pass 25i32; }
+    int64:bytes = h.aux_bytes;
+    // Visit 3, 2, 1. Copy 0 and 1. One allocation publishes both
+    // the surviving prefix and the final length attributes.
+    for (int64:budget in 0i64...6i64) {
+        h.work = raw new_work(budget);
+        if (budget == 5i64) { h.alloc.fail_at = h.alloc.requests + 1i64; }
+        ValueResult:r = raw array_define(h, NO_ROOTS, a, LENGTH_KEY, cut);
+        h.alloc.fail_at = 0i64;
+        if (r.status != ValueStatus.Limit) { pass 30i32 + (budget =>! int32); }
+        if ((raw array_length(h, a)) != 4i64 || !(raw array_state(h, a)).writable
+            || (raw element_count(h, a)) != 4i64 || h.aux_bytes != bytes) { pass 2i32; }
+        if (!(raw live(h))) { pass 26i32; }
+    }
+    h.work = raw new_work(DEFAULT_WORK_LIMIT);
+    if (!(raw answer(raw array_define(h, NO_ROOTS, a, LENGTH_KEY, cut), false))
+        || (raw array_length(h, a)) != 2i64 || (raw element_count(h, a)) != 2i64
+        || (raw indexed_get(h, a, 1i64)).number != 1.0f64 || (raw array_state(h, a)).writable
+        || !(raw answer(raw indexed_set(h, NO_ROOTS, a, 2i64, a), false))
+        || !(raw live(h))) { pass 3i32; }
+    cut.value = raw number_value(2.0f64);
+    if (!(raw answer(raw array_define(h, NO_ROOTS, a, LENGTH_KEY, cut), true))
+        || !(raw answer(raw indexed_set(h, NO_ROOTS, a, LENGTH_KEY, cut.value), false))) { pass 4i32; }
+    cut.value = raw number_value(0.5f64);
+    if ((raw array_define(h, NO_ROOTS, a, LENGTH_KEY, cut)).status != ValueStatus.RangeError) { pass 5i32; }
+    pass 0i32;
+};
+
+func:attributes = int32(Heap->:h, Value:a, Value:proto) never fails {
+    if ((raw array_property(h, a, 1i64)) != NIL || (raw array_own_count(h, a)) != 2i64) { pass 6i32; }
+    Descriptor:first = raw describe_property((raw array_property(h, a, 0i64)) ??! Unreachable);
+    Descriptor:length = raw describe_property((raw array_property(h, a, LENGTH_KEY)) ??! Unreachable);
+    if (!(first.enumerable ?? false) || !(first.configurable ?? false) || !(first.writable ?? false)
+        || (length.configurable ?? true) || (length.enumerable ?? true) || !(length.writable ?? false)
+        || length.value.number != 2.0f64) { pass 7i32; }
+    Descriptor:d = EMPTY_DESCRIPTOR;
+    d.enumerable = true;
+    if (!(raw answer(raw array_define(h, NO_ROOTS, a, LENGTH_KEY, d), false))) { pass 8i32; }
+    d = EMPTY_DESCRIPTOR;
+    d.writable = false;
+    if (!(raw answer(raw array_define_own(h, NO_ROOTS, a, proto, raw name(h, "length"), d), true))
+        || !(raw answer(raw indexed_set(h, NO_ROOTS, a, 1i64, raw number_value(2.0f64)), true))
+        || !(raw answer(raw array_define(h, NO_ROOTS, a, 2i64, d), false))) { pass 9i32; }
+    d.enumerable = false;
+    d.configurable = false;
+    if (!(raw answer(raw array_define(h, NO_ROOTS, a, 1i64, d), true))) { pass 10i32; }
+    d.value = raw number_value(2.0f64);
+    int64:n = h.alloc.requests;
+    if (!(raw answer(raw array_define(h, NO_ROOTS, a, 1i64, d), true))
+        || !(raw answer(raw indexed_set(h, NO_ROOTS, a, 1i64, d.value), false))
+        || h.alloc.requests != n) { pass 11i32; }
+    d.value = raw number_value(3.0f64);
+    if (!(raw answer(raw array_define(h, NO_ROOTS, a, 1i64, d), false))) { pass 12i32; }
+    d = raw literal_data(raw number_value(42.0f64));
+    if (!(raw answer(raw array_define_own(h, NO_ROOTS, a, proto, raw name(h, "4294967295"), d), true))
+        || (raw array_length(h, a)) != 2i64) { pass 13i32; }
+    ValueResult:symbol = raw well_known_symbol(h, NO_ROOTS, WellKnown.Iterator);
+    if (symbol.status != ValueStatus.Ok || !(raw answer(raw array_define_own(h, NO_ROOTS, a, proto, symbol.value, d), true))
+        || !(raw answer(raw array_define_own(h, NO_ROOTS, a, proto, raw name(h, "01"), d), true))) { pass 14i32; }
+    string[5]:keys = ["0", "1", "length", "4294967295", "01"];
+    if ((raw array_own_count(h, a)) != 6i64) { pass 15i32; }
+    for (int64:j in 0i64...6i64) {
+        ValueResult:k = raw array_own_key(h, NO_ROOTS, a, j);
+        if (k.status != ValueStatus.Ok || (raw array_get_own(h, NO_ROOTS, a, k.value)).property == NIL) { pass 16i32; }
+        if (j < keys.len) {
+            if (!(raw ascii_matches(h, k.value.handle, 0i64, raw unit_count(h, k.value.handle), keys[j]))) { pass 17i32; }
+        } else if (!(raw same_symbol(h, k.value, symbol.value))) { pass 18i32; }
+    }
+    pass 0i32;
+};
+
+// A native definition may have no VM operand holding the array. The
+// attached table points at its prototype, with no back edge to the array.
+func:native_owner = bool(Heap->:h, Value:proto) never fails {
+    ValueResult:key = raw well_known_symbol(h, NO_ROOTS, WellKnown.Iterator);
+    if (key.status != ValueStatus.Ok) { pass false; }
+    Value[1]:items = [UNDEFINED];
+    ValueResult:a = raw rest_array(h, NO_ROOTS, items[0i64...0i64]);
+    if (a.status != ValueStatus.Ok) { pass false; }
+    Descriptor:d = raw literal_data(raw number_value(40.0f64));
+    if (!(raw answer(raw array_define_own(h, NO_ROOTS, a.value, proto, key.value, d), true))) { pass false; }
+    d.value = raw number_value(42.0f64);
+    if (!(raw answer(raw array_define_own(h, NO_ROOTS, a.value, proto, key.value, d), true))) { pass false; }
+    Definition:r = raw array_get_own(h, NO_ROOTS, a.value, key.value);
+    pass r.status == ValueStatus.Ok && r.property != NIL
+        && (raw describe_property(r.property ??! Unreachable)).value.number == 42.0f64 && raw live(h);
+};
+
+func:basic = int32(Session->:s) never fails {
+    Diagnostic:d = raw no_error();
+    Value:a = raw execute_script(s, "shrink", "let a=[40,1,2,3];a", @d);
+    if (d.code != OK) { pass 19i32; }
+    int32:status = raw shrink(@s.program.heap, a);
+    if (status != 0i32) { pass status; }
+    if (!(raw number(s, "2 in a||3 in a?0:a.length+a[0]", 42.0f64))
+        || !(raw number(s, "let n=0;a.length={valueOf(){n++;return 9}};n+a.length", 2.0f64))
+        || !(raw number(s, "'use strict';try{a.length=2;0}catch{42}", 42.0f64))
+        || !(raw number(s, "with(a){try{(function(){'use strict';length=2})();0}catch{42}}", 42.0f64))) { pass 20i32; }
+    Value:cut = raw execute_script(s, "partial", "let cut=[40,1,2,3];cut", @d);
+    Descriptor:lock = EMPTY_DESCRIPTOR;
+    lock.configurable = false;
+    if (d.code != OK || !(raw answer(raw array_define(@s.program.heap, NO_ROOTS, cut, 1i64, lock), true))
+        || !(raw number(s, "cut.length=0;2 in cut||3 in cut?0:cut.length+cut[0]", 42.0f64))
+        || !(raw number(s, "'use strict';cut[3]=1;try{cut.length=0;0}catch{3 in cut?0:cut[0]+cut.length}", 42.0f64))
+        || !(raw number(s, "let hits=0;cut.length={valueOf(){hits++;cut[2]=1;return 0}};"
+            + "cut.length===2&&!(2 in cut)?cut[0]+hits:0", 42.0f64))) { pass 27i32; }
+    Value:b = raw execute_script(s, "fixed", "let b=[40,,];b", @d);
+    if (d.code != OK) { pass 21i32; }
+    if (!(raw native_owner(@s.program.heap, s.program.builtins.object_prototype))) { pass 28i32; }
+    status = raw attributes(@s.program.heap, b, s.program.builtins.object_prototype);
+    if (status != 0i32) { pass status; }
+    if (!(raw number(s, "b.length=0;b[2]=99;b[1]=3;b.length===2&&!(2 in b)?b[0]+b[1]:0", 42.0f64))
+        || !(raw number(s, "'use strict';try{delete b[1];0}catch{42}", 42.0f64))
+        || !(raw number(s, "'use strict';try{b[1]++;0}catch{42}", 42.0f64))
+        || !(raw number(s, "let copy={...b};1 in copy||'length' in copy?0:copy[Symbol.iterator]", 42.0f64))) { pass 22i32; }
+    Value:c = raw execute_script(s, "closed", "let c=[40];c", @d);
+    if (d.code != OK || !(raw answer(raw array_prevent_extensions(@s.program.heap, NO_ROOTS, c), true))
+        || !(raw number(s, "c[0]=42;c[1]=2;c.x=1;1 in c||'x' in c?0:c[0]", 42.0f64))
+        || !(raw number(s, "c.length=3;c[2]=1;2 in c?0:c.length", 3.0f64))
+        || !(raw number(s, "'use strict';try{c.y=1;0}catch{42}", 42.0f64))
+        || !(raw answer(raw array_prevent_extensions(@s.program.heap, NO_ROOTS, b), true))
+        || !(raw number(s, "b['01']=40;delete b[4294967295];b[4294967295]=1;b.z=2;"
+            + "4294967295 in b||'z' in b?0:b['01']+b[1]", 42.0f64))) { pass 23i32; }
+    pass 0i32;
+};
+
+// Each definition can allocate the pair and then the replacement
+// vector. The old descriptor remains visible after either refusal.
+func:accessors = int32(Session->:s) never fails {
+    Diagnostic:d = raw no_error();
+    Value:a = raw execute_script(s, "pair", "let pair=[40,7];pair", @d);
+    if (d.code != OK) { pass 40i32; }
+    for (int64:attempt in 1i64...4i64) {
+        Value:getter = raw execute_script(s, "getter", "(function(){return eval('this[0]+2')})", @d);
+        if (d.code != OK) { pass 41i32; }
+        Descriptor:desc = EMPTY_DESCRIPTOR;
+        desc.getter = getter;
+        if (attempt < 3i64) { s.program.heap.alloc.fail_at = s.program.heap.alloc.requests + attempt; }
+        ValueResult:r = raw array_define(@s.program.heap, NO_ROOTS, a, 1i64, desc);
+        s.program.heap.alloc.fail_at = 0i64;
+        if (attempt < 3i64) {
+            if (r.status != ValueStatus.Limit || (raw indexed_get(@s.program.heap, a, 1i64)).number != 7.0f64
+                || (raw array_state(@s.program.heap, a)).custom) { pass 42i32; }
+        } else if (!(raw answer(r, true))) { pass 43i32; }
+        if (!(raw live(@s.program.heap))) { pass 44i32; }
+    }
+    if (!(raw number(s, "pair[1]", 42.0f64))
+        || !(raw number(s, "'use strict';try{pair[1]=7;0}catch{42}", 42.0f64))
+        || !(raw number(s, "let pc={...pair};pc[1]", 42.0f64))) { pass 45i32; }
+    Descriptor:change = EMPTY_DESCRIPTOR;
+    change.setter = raw execute_script(s, "setter", "(function(v){this[0]=v})", @d);
+    if (d.code != OK || !(raw answer(raw array_define(@s.program.heap, NO_ROOTS, a, 1i64, change), true))
+        || !(raw live(@s.program.heap)) || !(raw number(s, "pair[1]+=1;pair[0]", 43.0f64))
+        || !(raw number(s, "pair[1]++", 45.0f64)) || !(raw number(s, "pair[0]", 46.0f64))) { pass 46i32; }
+    change = EMPTY_DESCRIPTOR;
+    change.getter = raw execute_script(s, "method", "(function(){return function(){return this[0]-4}})", @d);
+    if (d.code != OK || !(raw answer(raw array_define(@s.program.heap, NO_ROOTS, a, 1i64, change), true))
+        || !(raw number(s, "pair[1]()", 42.0f64))) { pass 53i32; }
+    change = raw literal_data(raw number_value(42.0f64));
+    if (!(raw answer(raw array_define(@s.program.heap, NO_ROOTS, a, 1i64, change), true))
+        || (raw array_state(@s.program.heap, a)).custom || !(raw number(s, "pair[1]", 42.0f64))) { pass 47i32; }
+
+    Value:hole = raw execute_script(s, "hole", "let hole=[40];hole", @d);
+    if (d.code != OK) { pass 50i32; }
+    change = EMPTY_DESCRIPTOR;
+    change.getter = raw execute_script(s, "read", "(function(){return this[0]})", @d);
+    change.enumerable = true;
+    if (d.code != OK || !(raw answer(raw array_define(@s.program.heap, NO_ROOTS, hole, 1i64, change), true))
+        || !(raw answer(raw array_define(@s.program.heap, NO_ROOTS, hole, 1i64, change), true))
+        || !(raw number(s, "let clone={...hole};clone[1]+hole.length", 42.0f64))) { pass 51i32; }
+    change.getter = UNDEFINED;
+    if (!(raw answer(raw array_define(@s.program.heap, NO_ROOTS, hole, 1i64, change), false))) { pass 52i32; }
+
+    // A getter can erase its last reference, delete later keys, change a
+    // surviving value and add new keys while its snapshot remains live.
+    Value:source = raw execute_script(s, "snapshot",
+        "let k=Symbol(),src=[40,,1];src.x=1;src.y=1;src[k]=1;src", @d);
+    change = EMPTY_DESCRIPTOR;
+    change.configurable = true;
+    change.enumerable = true;
+    change.getter = raw execute_script(s, "erase", "(function(){delete this[1];delete this[2];delete this.x;"
+        + "this.y=2;delete this[k];this[3]=0;this.newKey=1;return eval('this[0]')})", @d);
+    if (d.code != OK || !(raw answer(raw array_define(@s.program.heap, NO_ROOTS, source, 1i64, change), true))
+        || !(raw live(@s.program.heap)) || !(raw number(s, "let snap={...src};2 in snap||3 in snap||'x' in snap"
+            + "||k in snap||'newKey' in snap||1 in src?0:snap[1]+snap.y", 42.0f64))) { pass 48i32; }
+    change.getter = raw execute_script(s, "throw", "(function(){throw this[0]+2})", @d);
+    if (d.code != OK || !(raw answer(raw array_define(@s.program.heap, NO_ROOTS, source, MAX_LENGTH-1i64, change), true))
+        || !(raw number(s, "let seen=0;try{({...src,z:seen++})}catch(e){e+seen}", 42.0f64))
+        || !(raw number(s, "delete src[4294967294];src.length", 4294967295.0f64))) { pass 49i32; }
+    pass 0i32;
+};
+
+pub func:check_array_descriptors = int32() never fails {
+    for (int64:mode in 0i64...2i64) {
+        Session:s = (raw new_session(262144i64)) ??! Unreachable;
+        s.program.heap.alloc.stress = mode != 0i64;
+        int32:status = raw basic(@s);
+        if (status != 0i32) { pass status; }
+        status = raw accessors(@s);
+        if (status != 0i32) { pass status; }
+        if (!(raw close_session(@s)) || !(raw live(@s.program.heap)) || s.program.heap.live != 0i64
+            || s.program.heap.aux_bytes != 0i64) { pass 24i32; }
+    }
+    pass 0i32;
+};

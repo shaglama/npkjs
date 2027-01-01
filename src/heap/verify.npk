@@ -9,6 +9,7 @@ use "../object/property.npk".*;
 use "../object/descriptor.npk".*;
 use "../object/ordinary.npk".*;
 use "./slots.npk".*;
+use "./indexed.npk".*;
 use "./utf16.npk".*;
 
 // Debug checks run between collections. Walk each list with a hard bound
@@ -185,22 +186,29 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
             if (a.kind == IndexedKind.None) { pass false; }
             bool:args = a.kind != IndexedKind.Array;
             if (!(raw absent_handle(a.names)) && (args || !(raw check_array_names(h, a.names)))) { pass false; }
-            if (a.enumerable_length && (!args || a.items.count == 0i64 || a.items[0i64].index != -1i64)) { pass false; }
+            if (a.enumerable_length && (!args || a.items.count == 0i64 || a.items[0i64].ordinal != 0u32)) { pass false; }
             // Arguments indices and their length property are deletable.
             // The original count still bounds the surviving parameter map.
+            if (args && (a.fixed_length || a.closed || a.custom)) { pass false; }
+            bool:custom = false;
             int64:previous = is (args) : -2i64 : -1i64;
             for (int64:j in 0i64...a.items.count) {
                 Element:item = a.items[j];
-                if (item.index <= previous || item.index >= 4294967295i64
-                    || !(raw valid_value(h, item.value))) { pass false; }
-                if (!args && item.index >= a.length) { pass false; }
+                int64:index = raw element_index(item);
+                if (index <= previous || !(raw valid_value(h, item.value))) { pass false; }
+                if (!args && index >= a.length) { pass false; }
+                if (raw custom_element(item)) {
+                    custom = true;
+                    Property?:p = raw element_property(h, item);
+                    if (p == NIL || !(raw valid_property(h, p ??! Unreachable))) { pass false; }
+                }
                 if (item.value.kind == ValueKind.Captured) {
-                    if (a.kind != IndexedKind.MappedArguments || item.index < 0i64
-                        || item.index >= a.length) { pass false; }
+                    if (a.kind != IndexedKind.MappedArguments || index < 0i64
+                        || index >= a.length) { pass false; }
                 } else if (!(raw is_guest(item.value))) { pass false; }
-                previous = item.index;
+                previous = index;
             }
-            pass true;
+            pass a.custom == custom;
         },
         (Fields.Exception(info)) {
             int64:n = info.sites.count;

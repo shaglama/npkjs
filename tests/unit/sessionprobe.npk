@@ -3,6 +3,8 @@
 mod:sessionprobe;
 
 use "./accessors.npk".*;
+use "../../src/heap/indexed.npk".*;
+use "../../src/object/descriptor.npk".*;
 use "../../src/value/symbol.npk".*;
 use "../../.tools/npk/lib/nio.npk".*;
 use "../../src/contracts.npk".*;
@@ -13,6 +15,39 @@ use "../../src/value/value.npk".*;
 use "../../src/value/print_number.npk".*;
 use "../../src/vm/session.npk".*;
 use "../../src/vm/run.npk".*;
+
+// Set up an array before the observed scripts. Use the native internal
+// methods until the corresponding Object methods are exposed to scripts.
+func:configure_array = bool(Session->:s, string:mode) never fails {
+    Diagnostic:d = raw no_error();
+    string:init = "let a=[40,1,2,3],hits=0;";
+    if (string_equals(mode, "empty")) { init = init + "delete a[1];"; }
+    Value:a = raw execute_script(s, "array", init + "a", @d);
+    if (d.code != OK) { pass false; }
+    if (string_equals(mode, "closed")) {
+        ValueResult:r = raw array_prevent_extensions(@s.program.heap, NO_ROOTS, a);
+        pass r.status == ValueStatus.Ok && r.value.boolean;
+    }
+    int64:key = 1i64;
+    Descriptor:desc = EMPTY_DESCRIPTOR;
+    if (string_equals(mode, "fixed")) { desc.writable = false; key = LENGTH_KEY; }
+    else if (string_equals(mode, "hidden")) { desc.enumerable = false; }
+    else if (string_equals(mode, "locked")) { desc.configurable = false; }
+    else if (string_equals(mode, "frozen")) { desc.writable = false; desc.configurable = false; }
+    else if (string_equals(mode, "read") || string_equals(mode, "pair")) {
+        desc.getter = raw execute_script(s, "read", "(function(){hits++;return this[0]+2})", @d);
+        if (d.code != OK) { pass false; }
+        if (string_equals(mode, "pair")) {
+            ValueResult:get = raw array_define(@s.program.heap, NO_ROOTS, a, key, desc);
+            if (get.status != ValueStatus.Ok || !get.value.boolean) { pass false; }
+            desc = EMPTY_DESCRIPTOR;
+            desc.setter = raw execute_script(s, "write", "(function(v){this[0]=v;hits++})", @d);
+            if (d.code != OK) { pass false; }
+        }
+    } else if (!string_equals(mode, "empty")) { pass false; }
+    ValueResult:defined = raw array_define(@s.program.heap, NO_ROOTS, a, key, desc);
+    pass defined.status == ValueStatus.Ok && defined.value.boolean;
+};
 
 func:probe = int32(Session->:s, cstring[]:argv) never fails {
     int64:first = 1i64;
@@ -27,7 +62,11 @@ func:probe = int32(Session->:s, cstring[]:argv) never fails {
     } else if (argv.len > 1i64) {
         string:flag = string_from_bytes(argv[1i64].ptr, argv[1i64].len);
         bool:tag = string_equals(flag, "--tag");
-        if (tag || string_equals(flag, "--conversion")) {
+        if (string_equals(flag, "--array")) {
+            if (argv.len < 4i64) { pass 2i32; }
+            if (!(raw configure_array(s, string_from_bytes(argv[2i64].ptr, argv[2i64].len)))) { pass INTERNAL; }
+            first = 3i64;
+        } else if (tag || string_equals(flag, "--conversion")) {
             if (argv.len < 4i64) { pass 2i32; }
             WellKnown:id = is (tag) : WellKnown.ToStringTag : WellKnown.ToPrimitive;
             string:getter = string_from_bytes(argv[2i64].ptr, argv[2i64].len);

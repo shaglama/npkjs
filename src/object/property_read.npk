@@ -1,6 +1,9 @@
 mod:property_read;
 
 use "./ordinary.npk".*;
+use "./array_own.npk".*;
+use "./descriptor.npk".*;
+use "../heap/indexed.npk".*;
 use "./property.npk".*;
 use "../value/value.npk".*;
 use "../value/coerce.npk".*;
@@ -14,7 +17,7 @@ use "../heap/allocate.npk".*;
 pub struct:GetterCall = { Value:callee; Value:receiver; hidden RootScope:scope; };
 pub enum:ReadStep = { Done(ValueResult); Call(GetterCall); };
 
-func:read_property = ReadStep(Heap->:h, RootViews:views, Property:p, Value:receiver) never fails {
+pub func:read_property = ReadStep(Heap->:h, RootViews:views, Property:p, Value:receiver) never fails {
     pick (p.body) {
         (PropertyBody.Data(data)) { pass ReadStep.Done(raw value_ok(data.value)); },
         (PropertyBody.Accessor(pair)) {
@@ -43,11 +46,17 @@ pub func:ordinary_get = ReadStep(Heap->:h, RootViews:views, Value:owner, Value:k
 // CopyDataProperties rechecks the own descriptor after each call.
 // A missing or hidden property skips the read altogether. A setter
 // without a getter instead supplies a present undefined value.
-pub func:read_enumerable = ReadStep?(Heap->:h, RootViews:views, Value:owner, Value:key, Value:receiver) never fails {
-    OwnResult:r = raw get_own(h, views, owner, key);
+pub func:read_enumerable = ReadStep?(Heap->:h, RootViews:views, Value:owner, Value:key) never fails {
+    Definition:r;
+    if ((raw indexed_kind(h, owner)) == IndexedKind.Array) {
+        r = raw array_get_own(h, views, owner, key);
+    } else {
+        OwnResult:entry = raw get_own(h, views, owner, key);
+        r = Definition{ status: entry.status, property: entry.property };
+    }
     if (r.status != ValueStatus.Ok) { pass ReadStep.Done(ValueResult{ status: r.status, value: EMPTY_COMPLETION }); }
     if (r.property == NIL || !(r.property ??! Unreachable).enumerable) { pass NIL; }
-    pass raw read_property(h, views, r.property ??! Unreachable, receiver);
+    pass raw read_property(h, views, r.property ??! Unreachable, owner);
 };
 
 // After the VM has copied the call operands, it owns their lifetime.

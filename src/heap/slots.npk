@@ -33,8 +33,27 @@ pub struct:CapturedScope = { int32:layout; int32:outer_owner; List<Value>:links;
 
 // Only present indices are stored, in increasing order. A hole has no
 // entry. An explicitly supplied undefined still has its own entry.
+// Store index + 1 so the arguments length sentinel sorts before 0.
+// The highest index fits alongside four flags in the old index word.
+// Only accessors need a separate traced pair of endpoints.
 #[derive(Copy)]
-pub struct:Element = { int64:index; Value:value; };
+pub struct:Element = {
+    uint32:ordinal; bool:writable; bool:enumerable; bool:configurable; bool:accessor;
+    Value:value;
+};
+
+pub func:element_index = int64(Element:item) never fails {
+    pass (item.ordinal => int64) - 1i64;
+};
+
+pub func:plain_element = Element(int64:key, Value:v) never fails {
+    pass Element{ ordinal: (key + 1i64) =>! uint32, writable: true, enumerable: true,
+        configurable: true, accessor: false, value: v };
+};
+
+pub func:custom_element = bool(Element:item) never fails {
+    pass item.accessor || !item.writable || !item.enumerable || !item.configurable;
+};
 
 #[derive(Copy)]
 pub enum:IndexedKind = { None; Array; Arguments; MappedArguments; };
@@ -46,7 +65,8 @@ pub enum:IndexedKind = { None; Array; Arguments; MappedArguments; };
 // An array's first named or Symbol write attaches an ordinary table.
 // Its edge follows the indexed entries and is never itself an index.
 pub struct:Elements = {
-    IndexedKind:kind; bool:enumerable_length; int64:length;
+    IndexedKind:kind; bool:enumerable_length; bool:fixed_length; bool:closed; bool:custom;
+    int64:length;
     HeapHandle:names;
     List<Element>:items;
 };

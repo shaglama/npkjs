@@ -8,6 +8,7 @@ use "../resolve/layout.npk".*;
 use "../value/symbol.npk".*;
 use "../code/chunk.npk".*;
 use "../object/ordinary.npk".*;
+use "../object/property.npk".*;
 use "../object/descriptor.npk".*;
 use "../object/property_read.npk".*;
 use "../object/property_write.npk".*;
@@ -36,10 +37,10 @@ pub func:finish_array = ValueStatus(Heap->:h, CodeView:view, VmRoots->:vm, int64
     int64:slot = vm.operands.count - count - 1i64;
     List<Element>:items = raw list_init::<Element>(count);
     for (int64:j in 0i64...count) {
-        drop list_push(@items, Element{ index: 0i64, value: vm.operands[slot + 1i64 + j] });
+        drop list_push(@items, raw plain_element(0i64, vm.operands[slot + 1i64 + j]));
     }
     for (int64:j in 0i64...count) {
-        items[count - j - 1i64].index = view.chunk.instructions[last].operand;
+        items[count - j - 1i64].ordinal = (view.chunk.instructions[last].operand + 1i64) =>! uint32;
         last = (<-view.maps)[last].target;
     }
     drop publish_array(h, vm.operands[slot], view.chunk.instructions[pc].operand, move(items));
@@ -297,6 +298,14 @@ func:read_element = ReadStep(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, 
         if (ref.width == 2i64 && k.index != LENGTH_KEY) {
             vm.operands[ref.slot + 1i64] = raw number_value(k.index =>! flt64);
         }
+        if (k.index >= 0i64 && (raw array_state(h, owner)).custom) {
+            Property?:p = raw array_property(h, owner, k.index);
+            if (p != NIL) {
+                RootViews:live = RootViews{ constants: c.constants[0i64...c.constants.count],
+                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                pass raw read_property(h, live, p ??! Unreachable, owner);
+            }
+        }
         Value:v = raw indexed_get(h, owner, k.index);
         pass ReadStep.Done(raw value_ok(is (v.kind == ValueKind.Missing) : UNDEFINED : v));
     }
@@ -357,8 +366,17 @@ func:set_element = WriteStep(Heap->:h, RootViews:views, Intrinsics->:b, Value:ow
     MemberKey:k = raw resolve_member(h, views, b, owner, ref, d);
     if (d.code != OK) { pass WriteStep.Done(INVALID_VALUE); }
     if (k.name.kind == ValueKind.Missing) {
-        drop write_element(h, views, owner, k.index, ref.at, v, d, at);
-        pass WriteStep.Done(raw value_ok(raw boolean_value(true)));
+        if (k.index >= 0i64 && (raw array_state(h, owner)).custom) {
+            Property?:p = raw array_property(h, owner, k.index);
+            if (p != NIL) {
+                pick ((p ??! Unreachable).body) {
+                    (PropertyBody.Accessor(pair)) { pass raw request_setter(h, views, pair.setter, owner, v); },
+                    (PropertyBody.Data(_)) {}
+                }
+            }
+        }
+        bool:ok = raw write_element(h, views, owner, k.index, ref.at, v, d, at);
+        pass WriteStep.Done(raw value_ok(raw boolean_value(ok)));
     }
     pass raw ordinary_set(h, views, k.holder, k.name, v, owner);
 };
@@ -403,22 +421,18 @@ pub func:length_number = Value(Heap->:h, RootViews:views, Conversion:op, Value:v
     pass MISSING;
 };
 
-pub func:write_element = NIL(Heap->:h, RootViews:views, Value:owner, int64:key, int64:site, Value:v,
+pub func:write_element = bool(Heap->:h, RootViews:views, Value:owner, int64:key, int64:site, Value:v,
     Diagnostic->:d, int64:at) never fails {
-    if (raw nullish_base(owner)) {
-        pass raw uncaught(d, GuestError.Type, site, "cannot set property of null or undefined");
+    if (key == LENGTH_KEY && (raw array_state(h, owner)).writable && v.kind != ValueKind.Number) {
+        // Dispatch converts objects before entry. Reject a read-only
+        // length without running any conversion, even for primitives.
+        v = raw length_number(h, views, Conversion.Number, v, d, at);
+        if (d.code != OK) { pass false; }
     }
-    if (key == LENGTH_KEY && (raw indexed_kind(h, owner)) == IndexedKind.Array) {
-        // Dispatch has already converted object inputs. For a primitive
-        // the indexed store's exact uint32 check needs only one Number.
-        if (v.kind != ValueKind.Number) {
-            v = raw length_number(h, views, Conversion.Number, v, d, at);
-            if (d.code != OK) { pass NIL; }
-        }
-    }
-    ValueStatus:status = raw indexed_set(h, views, owner, key, v);
-    if (status == ValueStatus.RangeError) { pass raw uncaught(d, GuestError.Range, at, "invalid array length"); }
-    if (status == ValueStatus.Limit) { pass raw diagnose_limit(h, d, at, "indexed write exceeds budget"); }
-    if (status != ValueStatus.Ok) { pass raw diagnose(d, INTERNAL, at, "invalid indexed write"); }
-    pass NIL;
+    ValueResult:r = raw indexed_set(h, views, owner, key, v);
+    if (r.status == ValueStatus.Ok) { pass r.value.boolean; }
+    if (r.status == ValueStatus.RangeError) { drop uncaught(d, GuestError.Range, at, "invalid array length"); }
+    else if (r.status == ValueStatus.Limit) { drop diagnose_limit(h, d, at, "indexed write exceeds budget"); }
+    else { drop diagnose(d, INTERNAL, site, "invalid indexed write"); }
+    pass false;
 };

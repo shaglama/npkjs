@@ -372,6 +372,22 @@ def array_property_programs():
         yield [setup, action, "a.length", "let b={...a};k in b?1:0", "b[k]", "a[k]=2", "read()"]
 
 
+def array_descriptor_programs():
+    # Separate scripts observe partial shrink, the result of a rejected
+    # write and the getter calls made by copying and then reading index 1.
+    for mode, edit, strict, dynamic in product(
+            ("locked", "frozen", "hidden", "fixed", "closed", "read", "pair", "empty"),
+            ("a.length=0", "a.length=2", "a[1]=4", "a[1]++", "delete a[1];0", "a[4]=2",
+             "a.x=2", "a.length=-1", "a.length=4294967295", "a[4294967294]=1", "a[1]+=1",
+             "a.length={valueOf(){hits++;return 0}};0", "a[0]=1", "delete a[3];a[3]=1",
+             "a.length=0.5", "a[1]??=7"), (False, True), (False, True)):
+        source = "eval(" + json.dumps(edit) + ")" if dynamic else edit
+        if strict:
+            source = "'use strict';" + source
+        yield ["--array", mode, source, "a.length", "a[0]", "1 in a?1:0",
+               "let b={...a};1 in b?1:0", "a[1]", "hits"]
+
+
 def accessor_programs():
     # Install the very same functions in each engine. Only the host
     # definition step differs until JS descriptor conversion is ready.
@@ -399,6 +415,21 @@ const cases = JSON.parse(fs.readFileSync(0, 'utf8'));
 const results = cases.map(inputs => {
     // A contextified global proxy can change property attributes.
     const realm = vm.createContext(vm.constants.DONT_CONTEXTIFY);
+    if (inputs[0] === '--array') {
+        const [, mode] = inputs.splice(0, 2);
+        const get = "get(){hits++;return this[0]+2}";
+        const setup = {
+            locked: 'Object.defineProperty(a,1,{configurable:false})',
+            frozen: 'Object.defineProperty(a,1,{configurable:false,writable:false})',
+            hidden: 'Object.defineProperty(a,1,{enumerable:false})',
+            fixed: 'Object.defineProperty(a,"length",{writable:false})',
+            closed: 'Object.preventExtensions(a)',
+            read: `Object.defineProperty(a,1,{${get}})`,
+            pair: `Object.defineProperty(a,1,{${get},set(v){this[0]=v;hits++}})`,
+            empty: 'delete a[1];Object.defineProperty(a,1,{})',
+        };
+        new vm.Script("let a=[40,1,2,3],hits=0;" + setup[mode]).runInContext(realm);
+    }
     if (inputs[0] === '--accessor') {
         const [, get, set] = inputs.splice(0, 3);
         new vm.Script(`Object.defineProperty(Object.prototype, "x", {configurable:true, get:${get}, set:${set}})`)
@@ -432,9 +463,9 @@ def main():
              *console_programs(), *optional_programs(), *presence_programs(), *accessor_programs(),
              *length_programs(), *wrapper_programs(), *string_programs(), *primitive_programs(), *symbol_programs(),
              *tag_programs(), *literal_programs(), *method_programs(), *spread_programs(), *array_programs(),
-             *array_property_programs()]
-    if len(cases) != 9060 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 9,060 distinct sessions")
+             *array_property_programs(), *array_descriptor_programs()]
+    if len(cases) != 9572 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 9,572 distinct sessions")
     oracle = subprocess.run(["node", "-e", REFERENCE], input=json.dumps(cases), text=True,
                             stdout=subprocess.PIPE, check=True, timeout=30)
     expected = json.loads(oracle.stdout)
