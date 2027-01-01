@@ -8,6 +8,31 @@ def check_arguments(check, fail):
          "cannot access binding before initialization", 1, "ReferenceError")
 
     for source, expected in (
+        # The iterator is an own, hidden data property. Array and arguments
+        # share the original function even after both public names change.
+        ("let k=Symbol.iterator,v=Array.prototype.values;Array.prototype[k]=0;delete Array.prototype.values;"
+         "function f(){return arguments}let a=f(42);a[k]===v?a[k]().next().value:0", "42"),
+        ("let k=Symbol.iterator;Array.prototype.values.marker=42;delete Array.prototype.values;"
+         "delete Array.prototype[k];function f(){return arguments}f()[k].marker", "42"),
+        ("function f(x){return arguments}let a=f(42),k=Symbol.iterator,v=a[k];"
+         "v.name==='values'&&v.length===0&&v instanceof Function&&v===Array.prototype[k]&&v===f()[k]", "true"),
+        ("function f(){return arguments}let a=f(42),v=a[Symbol.iterator];v.n=1;delete v.name;"
+         "[].values===v&&[].values.n===1&&v.name===''", "true"),
+        ("let k=Symbol.iterator;function f(){return arguments}let a=f(1);delete a[k];try{[...a];0}catch{42}", "42"),
+        ("let k=Symbol.iterator;function f(){'use strict';return arguments}let a=f(1);delete a[k];"
+         "a[k]=function(){return [42].values()};let b={...a};b[k]===a[k]?[...a][0]:0", "42"),
+        ("let k=Symbol.iterator;function f(){return arguments}let a=f(1);delete a[k];"
+         "Object.prototype[k]=function(){return [42].values()};[...a][0]", "42"),
+        ("function f(x=0){let a=arguments,k=Symbol.iterator;a.n=2;"
+         "a[k]=function(){return [this[0]+this.n].values()};return k in {...a}?0:[...a][0]}f(40)", "42"),
+        ("let k=Symbol.iterator;function f(x){let a=arguments;a[k]=0;try{[...a]}catch{a[0]=42}return x}f(1)", "42"),
+        ("function f(){let a=arguments;a[Symbol.iterator]=()=>{throw 42};return [...a]}try{f()}catch(e){e}", "42"),
+        ("function f(){return arguments}let a=f(40),b={__proto__:a,0:42};[...b][0]", "42"),
+        ("function f(){return arguments}let a=f(40),k=Symbol.iterator;delete a[k];let count=0;"
+         "let b={__proto__:a,get [k](){count++;return function(){return [this[0]+count+1].values()}}};"
+         "[...b][0]", "42"),
+        ("function f(x,y){let i=arguments[Symbol.iterator]();x=40;let v=i.next().value;"
+         "arguments.length=1;return i.next().done?v+2:0}f(1,0)", "42"),
         # The callee is the actual function, independent of supplied arguments and bindings.
         ("function f(){return arguments.callee===f?42:0}f()", "42"),
         ("function f(x){let a=arguments;f=0;return a}let original=f;original()['callee']===original", "true"),

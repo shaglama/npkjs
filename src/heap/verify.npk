@@ -216,19 +216,25 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
                 || h.cells[i].aux_bytes != a.items.cap * #size_of<Element>()) { pass false; }
             if (a.kind == IndexedKind.None) { pass false; }
             bool:args = a.kind != IndexedKind.Array;
-            if (!(raw absent_handle(a.names))) {
-                if (!(raw check_indexed_names(h, a.names, args))) { pass false; }
+            if (!(raw null_ref(a.names))) {
+                if (!(raw check_indexed_names(h, raw object_handle(a.names), args))) { pass false; }
                 if (a.items.count > 0i64 && a.items[0i64].ordinal == 0u32) { pass false; }
             }
-            if (raw absent_handle(a.callee)) {
-                if (a.late_length || (a.kind == IndexedKind.Arguments && raw absent_handle(a.names))) { pass false; }
+            if (raw null_ref(a.callee)) {
+                if (a.late_length || (a.kind == IndexedKind.Arguments && raw null_ref(a.names))) { pass false; }
             } else {
-                if (!args || !(raw absent_handle(a.names)) || (a.late_length
+                if (!args || !(raw null_ref(a.names)) || (a.late_length
                     && (a.items.count == 0i64 || a.items[0i64].ordinal != 0u32))) { pass false; }
-                Value:fn = (raw reference_value(ValueKind.Object, a.callee)) ?? MISSING;
+                Value:fn = (raw reference_value(ValueKind.Object, raw object_handle(a.callee))) ?? MISSING;
                 if (a.kind == IndexedKind.MappedArguments) {
                     if ((raw closure_of(h, fn)) == NIL) { pass false; }
                 } else if ((raw builtin_of(h, fn)) != Builtin.ThrowTypeError) { pass false; }
+            }
+            if (!(raw null_ref(a.iterator))) {
+                Value:method = (raw reference_value(ValueKind.Object, raw object_handle(a.iterator))) ?? MISSING;
+                if (!args || !(raw null_ref(a.names)) || (raw builtin_of(h, method)) != Builtin.ArrayValues) {
+                    pass false;
+                }
             }
             // Only arrays have a virtual length with a separate lock.
             if (args && a.fixed_length) { pass false; }

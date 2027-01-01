@@ -28,6 +28,11 @@ pub func:object_ref = ObjectRef(HeapHandle:h) never fails {
     pass ObjectRef{ slot: h.slot, generation: h.generation };
 };
 
+pub func:object_handle = HeapHandle(ObjectRef:ref) never fails {
+    if (raw null_ref(ref)) { pass NO_HANDLE; }
+    pass HeapHandle{ slot: ref.slot, generation: ref.generation, kind: ValueKind.Object };
+};
+
 pub func:null_ref = bool(ObjectRef:ref) never fails {
     pass ref.slot.index == 0u32 && ref.generation.serial == 0u32;
 };

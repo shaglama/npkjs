@@ -17,6 +17,11 @@ use "./realm.npk".*;
 use "./roots.npk".*;
 
 pub func:create_iterator = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b, Value:source, Builtin:method) never fails {
+    // An arguments object can expose values before Array itself.
+    if (b.array_iterator_prototype.kind == ValueKind.Undefined) {
+        ValueResult:r = raw array_constructor(h, views, b);
+        if (r.status != ValueStatus.Ok) { pass r; }
+    }
     if (source.kind != ValueKind.Object) {
         ValueResult:r = raw box_primitive(h, views, b, source);
         if (r.status != ValueStatus.Ok) { pass r; }

@@ -382,6 +382,11 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     status = raw sweep(shard, "let k=Symbol();function f(x=0){delete arguments.length;arguments[k]=x;return arguments}"
         + "let a=f(40);a.length=eval('2');let b={...a};b[k]+b.length");
     if (status != 0i32) { pass status; }
+    // Reuse the early values function through eval, the first table
+    // migration and the first call that constructs the iterator chain.
+    status = raw sweep(shard, "function f(x){return arguments}let a=f(42),k=Symbol.iterator;"
+        + "a[k]=eval('a[k]');a[k]().next().value");
+    if (status != 0i32) { pass status; }
     // Exercise lazy installation without Symbol, then reenter through
     // an inherited getter while both original operands are live.
     status = raw sweep(shard, "function F(){}let o=eval('new F');o instanceof F&&o instanceof Object?42:0");

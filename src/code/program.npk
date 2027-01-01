@@ -36,13 +36,13 @@ fixed WrapperIntrinsics:NO_WRAPPER = WrapperIntrinsics{ constructor: UNDEFINED, 
 pub struct:Intrinsics = {
     WrapperIntrinsics:numbers; WrapperIntrinsics:booleans; WrapperIntrinsics:bigints; WrapperIntrinsics:strings;
     WrapperIntrinsics:symbols; WrapperIntrinsics:arrays;
-    Value:iterator_prototype; Value:array_iterator_prototype; Value:string_iterator_prototype;
+    Value:array_values; Value:iterator_prototype; Value:array_iterator_prototype; Value:string_iterator_prototype;
     Value:object_prototype; Value:function_prototype; Value:has_instance; Value:throw_type_error;
     Value:object_constructor; Value:function_constructor; Value:evaluator; Value:console;
 };
 pub fixed Intrinsics:NO_INTRINSICS = Intrinsics{
     numbers: NO_WRAPPER, booleans: NO_WRAPPER, bigints: NO_WRAPPER, strings: NO_WRAPPER, symbols: NO_WRAPPER, arrays: NO_WRAPPER,
-    iterator_prototype: UNDEFINED, array_iterator_prototype: UNDEFINED, string_iterator_prototype: UNDEFINED,
+    array_values: UNDEFINED, iterator_prototype: UNDEFINED, array_iterator_prototype: UNDEFINED, string_iterator_prototype: UNDEFINED,
     object_prototype: UNDEFINED, function_prototype: UNDEFINED, has_instance: UNDEFINED, throw_type_error: UNDEFINED,
     object_constructor: UNDEFINED, function_constructor: UNDEFINED, evaluator: UNDEFINED, console: UNDEFINED
 };

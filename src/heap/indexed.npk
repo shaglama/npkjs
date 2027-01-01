@@ -9,7 +9,8 @@ use "./slots.npk".*;
 use "./allocate.npk".*;
 use "./collect.npk".*;
 
-// Enumeration only. Unlike length, callee never occupies an element.
+// Enumeration only. Neither hidden method occupies an element.
+pub fixed int64:ITERATOR_KEY = -3i64;
 pub fixed int64:CALLEE_KEY = -2i64;
 pub fixed int64:LENGTH_KEY = -1i64;
 pub fixed int64:MAX_LENGTH = 4294967295i64;
@@ -32,8 +33,8 @@ pub func:publish_array = NIL(Heap->:h, Value:owner, int64:length, move List<Elem
     int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
     if (i < 0i64 || h.cells[i].aux_bytes != items.cap * #size_of<Element>()) { !!! Unreachable; }
     h.cells[i].fields = Fields.Indexed(Elements{ kind: IndexedKind.Array,
-        fixed_length: false, closed: false, custom: false, length: length, names: NO_HANDLE,
-        callee: NO_HANDLE, late_length: false, items: move(items) });
+        fixed_length: false, closed: false, custom: false, length: length, names: raw object_ref(NO_HANDLE),
+        callee: raw object_ref(NO_HANDLE), iterator: raw object_ref(NO_HANDLE), late_length: false, items: move(items) });
     pass NIL;
 };
 
@@ -63,7 +64,8 @@ pub func:initial_elements = Elements(fixed Value[]:values, IndexedKind:kind) nev
         drop list_push(@items, raw plain_element(j, values[j]));
     }
     pass Elements{ kind: kind, fixed_length: false, closed: false, custom: false, length: values.len,
-        names: NO_HANDLE, callee: NO_HANDLE, late_length: false, items: move(items) };
+        names: raw object_ref(NO_HANDLE), callee: raw object_ref(NO_HANDLE), iterator: raw object_ref(NO_HANDLE),
+        late_length: false, items: move(items) };
 };
 
 pub func:rest_array = ValueResult(Heap->:h, RootViews:views, fixed Value[]:values) never fails {
@@ -102,7 +104,7 @@ pub func:indexed_names = Value(Heap->:h, Value:owner) never fails {
     int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
     if (i < 0i64) { pass MISSING; }
     pick (h.cells[i].fields) {
-        (Fields.Indexed(a)) { pass (raw reference_value(ValueKind.Object, a.names)) ?? MISSING; },
+        (Fields.Indexed(a)) { pass (raw reference_value(ValueKind.Object, raw object_handle(a.names))) ?? MISSING; },
         (*) { pass MISSING; }
     }
 };
@@ -205,7 +207,11 @@ pub func:enumerated_element = Element(Fields:f, int64:at) never fails {
 pub func:initial_key = int64(Fields:f, int64:at) never fails {
     pick (f) {
         (Fields.Indexed(a)) {
-            if (!(raw absent_handle(a.callee))) {
+            bool:callee = !(raw null_ref(a.callee));
+            if (!(raw null_ref(a.iterator)) && at == a.items.count + (is (callee) : 1i64 : 0i64)) {
+                pass ITERATOR_KEY;
+            }
+            if (callee) {
                 int64:pos = a.items.count - (is (a.late_length) : 1i64 : 0i64);
                 if (at == pos) { pass CALLEE_KEY; }
                 if (at > pos) { pass LENGTH_KEY; }
@@ -216,14 +222,15 @@ pub func:initial_key = int64(Fields:f, int64:at) never fails {
     }
 };
 
-pub func:initial_callee = Property?(Heap->:h, Value:owner) never fails {
+pub func:initial_member = Property?(Heap->:h, Value:owner, int64:key) never fails {
     int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
     if (i < 0i64 || owner.kind != ValueKind.Object) { pass NIL; }
     pick (h.cells[i].fields) {
         (Fields.Indexed(a)) {
-            if (raw absent_handle(a.callee)) { pass NIL; }
-            Value:fn = (raw reference_value(ValueKind.Object, a.callee)) ??! Unreachable;
-            if (a.kind == IndexedKind.MappedArguments) {
+            ObjectRef:ref = is (key == ITERATOR_KEY) : a.iterator : a.callee;
+            if (raw null_ref(ref)) { pass NIL; }
+            Value:fn = (raw reference_value(ValueKind.Object, raw object_handle(ref))) ??! Unreachable;
+            if (key == ITERATOR_KEY || a.kind == IndexedKind.MappedArguments) {
                 DataProperty:data = DataProperty{ value: fn, writable: true };
                 pass Property{ body: PropertyBody.Data(data), enumerable: false, configurable: true };
             }
@@ -290,7 +297,7 @@ pub func:indexed_state = IndexedState(Heap->:h, Value:owner) never fails {
 };
 
 #[derive(Copy)]
-enum:EditMode = { Preserve; LockLength; Close; DropCallee; };
+enum:EditMode = { Preserve; LockLength; Close; DropCallee; DropIterator; };
 
 func:edit_result = ValueResult(ValueStatus:s, bool:ok) never fails {
     if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
@@ -511,11 +518,12 @@ pub func:indexed_delete = ValueResult(Heap->:h, RootViews:views, Value:owner, in
     pass raw value_ok(raw boolean_value(true));
 };
 
-pub func:delete_initial_callee = ValueResult(Heap->:h, RootViews:views, Value:owner) never fails {
+pub func:delete_initial_member = ValueResult(Heap->:h, RootViews:views, Value:owner, int64:key) never fails {
     IndexedKind:kind = raw indexed_kind(h, owner);
-    if (kind != IndexedKind.MappedArguments) { pass raw value_ok(raw boolean_value(false)); }
+    if (key == CALLEE_KEY && kind != IndexedKind.MappedArguments) { pass raw value_ok(raw boolean_value(false)); }
+    EditMode:mode = is (key == ITERATOR_KEY) : EditMode.DropIterator : EditMode.DropCallee;
     pass raw edit_result(raw edit_elements(h, views, owner, kind, raw stored_length(h, owner),
-        raw element_count(h, owner), -1i64, 0i64, NIL, MISSING, EditMode.DropCallee), true);
+        raw element_count(h, owner), -1i64, 0i64, NIL, MISSING, mode), true);
 };
 
 // Publish the first named property together with the edge to its
@@ -544,8 +552,9 @@ func:edit_elements = ValueStatus(Heap->:h, RootViews:views, Value:owner, Indexed
     }
     int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
     List<Element>:items = raw list_init::<Element>(count);
-    HeapHandle:names = table.handle;
-    HeapHandle:callee = NO_HANDLE;
+    ObjectRef:names = raw object_ref(table.handle);
+    ObjectRef:callee = raw object_ref(NO_HANDLE);
+    ObjectRef:iterator = raw object_ref(NO_HANDLE);
     bool:late = false;
     Value:binding = MISSING;
     bool:locked = mode == EditMode.LockLength;
@@ -555,7 +564,8 @@ func:edit_elements = ValueStatus(Heap->:h, RootViews:views, Value:owner, Indexed
         (Fields.Indexed(a)) {
             if (table.kind == ValueKind.Missing) {
                 names = a.names;
-                if (mode != EditMode.DropCallee && !(raw absent_handle(a.callee))) {
+                if (mode != EditMode.DropIterator) { iterator = a.iterator; }
+                if (mode != EditMode.DropCallee && !(raw null_ref(a.callee))) {
                     callee = a.callee;
                     late = a.late_length;
                     if (at == 0i64 && item != NIL && (item ??! Unreachable).ordinal == 0u32 && removed == 0i64) {
@@ -602,7 +612,8 @@ func:edit_elements = ValueStatus(Heap->:h, RootViews:views, Value:owner, Indexed
         h.cells[cell].fields = Fields.Captured(incoming[0i64]);
     }
     h.cells[i].fields = Fields.Indexed(Elements{ kind: kind, fixed_length: locked,
-        closed: closed, custom: custom, length: length, names: names, callee: callee, late_length: late, items: move(items) });
+        closed: closed, custom: custom, length: length, names: names, callee: callee, iterator: iterator,
+        late_length: late, items: move(items) });
     if (!(raw try_table_bytes(h, owner.handle, bytes))) { !!! Unreachable; }
     pass ValueStatus.Ok;
 };

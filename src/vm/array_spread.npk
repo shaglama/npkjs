@@ -15,7 +15,6 @@ use "../heap/utf16.npk".*;
 use "../object/ordinary.npk".*;
 use "../object/property_read.npk".*;
 use "./elements.npk".*;
-use "./iteration.npk".*;
 use "./realm.npk".*;
 use "./roots.npk".*;
 
@@ -182,24 +181,6 @@ pub func:dynamic_array = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:
     }
     s = raw ensure_realm(h, c, vm, b);
     if (s != ValueStatus.Ok) { pass raw failed(h, d, at, s); }
-    IndexedKind:kind = raw indexed_kind(h, source);
-    if (kind == IndexedKind.Arguments || kind == IndexedKind.MappedArguments) {
-        // Until the own @@iterator descriptor is installed, the
-        // implicit iterator uses the original %Array.prototype.values%
-        // regardless of later changes to the shared Array prototype.
-        ValueResult:r;
-        {
-            RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
-                operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-            r = raw array_constructor(h, views, b);
-            if (r.status != ValueStatus.Ok) { pass raw failed(h, d, at, r.status); }
-            r = raw create_iterator(h, views, b, source, Builtin.ArrayValues);
-        }
-        if (r.status != ValueStatus.Ok) { pass raw failed(h, d, at, r.status); }
-        vm.operands[slot] = r.value;
-        drop list_push(jobs, Expansion{ slot: slot, depth: depth, phase: Phase.Iterator });
-        pass Access.None;
-    }
     drop list_push(jobs, Expansion{ slot: slot, depth: depth, phase: Phase.Method });
     pass raw read_step(h, c, vm, b, "", Op.GetPair, at, d);
 };

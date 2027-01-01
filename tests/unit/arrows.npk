@@ -135,7 +135,7 @@ func:exercise_arrow = int32(bool:stress, int64:budget, int64:refusal) never fail
         h.alloc.fail_at = 0i64;
         d = raw no_error();
         v = raw execute(@c, @h, s.len, false, @d);
-    } else if (h.alloc.requests != 20i64) { pass 13i32; }
+    } else if (h.alloc.requests != 22i64) { pass 13i32; }
     if (d.code != OK || v.kind != ValueKind.Number || v.number != 16.0f64 || h.work.used != 61i64
         || h.work.instructions != 35i64 || !(raw reclaimed(@h))) { pass 14i32; }
     pass 0i32;
@@ -151,7 +151,7 @@ pub func:check_arrows = int32() never fails {
             status = raw exercise_arrow(mode != 0i64, j, 0i64);
             if (status != 0i32) { pass status; }
         }
-        for (int64:j in 1i64...21i64) {
+        for (int64:j in 1i64...23i64) {
             status = raw exercise_arrow(mode != 0i64, 61i64, j);
             if (status != 0i32) { pass status; }
         }

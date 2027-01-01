@@ -264,37 +264,58 @@ func:wrapper_pair = ValueStatus(Heap->:h, RootViews:views, Value:object, Value:f
     pass ValueStatus.Ok;
 };
 
-// The array's symbol and string property start with the same function,
-// but either property may subsequently be replaced or removed.
-func:iterator_method = ValueStatus(Heap->:h, RootViews:views, Value:owner, Value:parent, Builtin:kind) never fails {
+// Arguments can be created before the realm or Array is initialized.
+// Pin one identity in the enclosing scope. A bare shell is completed
+// by connect before any guest can read its function properties.
+pub func:ensure_array_values = ValueStatus(Heap->:h, RootViews:views, Value:parent, Value->:cache) never fails {
+    if ((<-cache).kind == ValueKind.Object) { pass ValueStatus.Ok; }
+    RootScope:scope = raw begin_roots(h);
+    Value:fn = UNDEFINED;
+    ValueStatus:s = raw protect(h, views, raw allocate_builtin(h, views, Builtin.ArrayValues), @fn);
+    if (s == ValueStatus.Ok && parent.kind == ValueKind.Object) {
+        s = raw install_function(h, views, fn, parent, "values", 0.0f64);
+    }
+    if (s != ValueStatus.Ok) {
+        if (!(raw end_roots(h, scope))) { !!! Unreachable; }
+        pass s;
+    }
+    if (!(raw commit_roots(h, scope))) { !!! Unreachable; }
+    <-cache = fn;
+    pass ValueStatus.Ok;
+};
+
+func:define_iterator = ValueStatus(Heap->:h, RootViews:views, Value:owner, Value:fn) never fails {
     ValueResult:key = raw well_known_symbol(h, views, WellKnown.Iterator);
     if (key.status != ValueStatus.Ok) { pass key.status; }
-    RootScope:scope = raw begin_roots(h);
-    defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
-    Value:fn = UNDEFINED;
-    ValueStatus:s = raw protect(h, views, raw allocate_builtin(h, views, kind), @fn);
-    if (s != ValueStatus.Ok) { pass s; }
-    string:name = is (kind == Builtin.ArrayValues) : "values" : "[Symbol.iterator]";
-    s = raw install_function(h, views, fn, parent, name, 0.0f64);
-    if (s != ValueStatus.Ok) { pass s; }
-    if (kind == Builtin.ArrayValues) {
-        s = raw define(h, views, owner, name, fn, true, false, true);
-        if (s != ValueStatus.Ok) { pass s; }
-    }
     Descriptor:d = raw literal_data(fn);
     d.enumerable = false;
     pass raw required(raw define_own(h, views, owner, key.value, d));
 };
 
+func:iterator_method = ValueStatus(Heap->:h, RootViews:views, Value:owner, Value:parent, Builtin:kind) never fails {
+    RootScope:scope = raw begin_roots(h);
+    defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
+    Value:fn = UNDEFINED;
+    ValueStatus:s = raw protect(h, views, raw allocate_builtin(h, views, kind), @fn);
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw install_function(h, views, fn, parent, "[Symbol.iterator]", 0.0f64);
+    if (s != ValueStatus.Ok) { pass s; }
+    pass raw define_iterator(h, views, owner, fn);
+};
+
 func:array_methods = ValueStatus(Heap->:h, RootViews:views, Intrinsics->:b, Value:proto,
-    Value->:iterator, Value->:array_iterator) never fails {
+    Value->:values, Value->:iterator, Value->:array_iterator) never fails {
     Value:table = raw indexed_names(h, proto);
     Value:parent = b.function_prototype;
     ValueStatus:s = raw install_method(h, views, table, parent, Builtin.ArrayEntries, "entries", false);
     if (s != ValueStatus.Ok) { pass s; }
     s = raw install_method(h, views, table, parent, Builtin.ArrayKeys, "keys", false);
     if (s != ValueStatus.Ok) { pass s; }
-    s = raw iterator_method(h, views, table, parent, Builtin.ArrayValues);
+    s = raw ensure_array_values(h, views, parent, values);
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw define(h, views, table, "values", <-values, true, false, true);
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw define_iterator(h, views, table, <-values);
     if (s != ValueStatus.Ok) { pass s; }
     pass raw iterator_chain(h, views, b, iterator, array_iterator, Builtin.ArrayNext, "Array Iterator");
 };
@@ -362,11 +383,13 @@ pub func:array_constructor = ValueResult(Heap->:h, RootViews:views, Intrinsics->
     s = raw required(raw indexed_define_own(h, views, proto, b.object_prototype, key, d));
     Value:iterator = b.iterator_prototype;
     Value:array_proto = UNDEFINED;
-    if (s == ValueStatus.Ok) { s = raw array_methods(h, views, b, proto, @iterator, @array_proto); }
+    Value:values = b.array_values;
+    if (s == ValueStatus.Ok) { s = raw array_methods(h, views, b, proto, @values, @iterator, @array_proto); }
     if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
     if (!(raw commit_roots(h, scope))) { !!! Unreachable; }
     published = true;
     b.iterator_prototype = iterator;
+    b.array_values = values;
     b.array_iterator_prototype = array_proto;
     b.arrays = WrapperIntrinsics{ constructor: ctor, prototype: proto };
     pass raw value_ok(ctor);
@@ -375,9 +398,7 @@ pub func:array_constructor = ValueResult(Heap->:h, RootViews:views, Intrinsics->
 // A literal may reach the shared prototype before the Array global
 // is used. A later miss after deletion must not rebuild the graph.
 func:array_intrinsic = bool(Heap->:h, Value:key) never fails {
-    if (key.kind == ValueKind.Symbol) {
-        pass key.handle.slot.index == h.known[(WellKnown.Iterator =>! int32) => int64].slot.index;
-    }
+    if (key.kind == ValueKind.Symbol) { pass raw iterator_name(h, key); }
     int64:n = raw unit_count(h, key.handle);
     pass raw ascii_matches(h, key.handle, 0i64, n, "constructor")
         || raw ascii_matches(h, key.handle, 0i64, n, "values")
@@ -402,14 +423,6 @@ func:pending_array_member = bool(Heap->:h, Value:key) never fails {
 // Object.prototype member. Distinguish writable methods from locked data.
 #[derive(Copy)]
 pub enum:PendingMember = { None; Array; Method; Restricted; };
-
-// The own iterator is still pending for both arguments modes.
-pub func:pending_arguments_member = bool(Heap->:h, Value:key) never fails {
-    if (key.kind == ValueKind.Symbol) {
-        pass key.handle.slot.index == h.known[(WellKnown.Iterator =>! int32) => int64].slot.index;
-    }
-    pass false;
-};
 
 pub func:function_member = PendingMember(Heap->:h, Value:key) never fails {
     if (key.kind == ValueKind.Symbol) { pass PendingMember.None; }
@@ -451,10 +464,6 @@ pub func:realm_lookup = PropertyLookup(Heap->:h, RootViews:views, Intrinsics->:b
     if (tail.kind == ValueKind.Missing) { pass found; }
     IndexedKind:kind = raw indexed_kind(h, tail);
     if (kind != IndexedKind.Array) {
-        if (kind != IndexedKind.None && raw pending_arguments_member(h, key)) {
-            <-pending = PendingMember.Restricted;
-            pass found;
-        }
         // A default constructor prototype is an ordinary object.
         // Its implicit parent is distinct from an explicitly null one.
         if (!(raw callable(h, tail))) { pass raw find_property(h, b.object_prototype, key); }
@@ -623,6 +632,10 @@ func:connect = ValueStatus(Heap->:h, RootViews:views, Value:receiver, Intrinsics
     if (s != ValueStatus.Ok) { pass s; }
     s = raw install_function(h, views, b.evaluator, b.function_prototype, "eval", 1.0f64);
     if (s != ValueStatus.Ok) { pass s; }
+    if (b.array_values.kind == ValueKind.Object) {
+        s = raw install_function(h, views, b.array_values, b.function_prototype, "values", 0.0f64);
+        if (s != ValueStatus.Ok) { pass s; }
+    }
     s = raw pair(h, views, b.object_constructor, b.object_prototype);
     if (s != ValueStatus.Ok) { pass s; }
     s = raw pair(h, views, b.function_constructor, b.function_prototype);
@@ -633,7 +646,7 @@ func:connect = ValueStatus(Heap->:h, RootViews:views, Value:receiver, Intrinsics
 };
 
 // Before the first ordinary member operation the VM can have handed
-// out these three identities. Only an untouched shell is safe to link
+// out these identities. Only an untouched shell is safe to link
 // in place and to restore if a budget expires partway through connect.
 func:pristine = bool(Heap->:h, Value:v, Builtin:kind) never fails {
     if (v.kind == ValueKind.Undefined) { pass true; }
@@ -663,6 +676,7 @@ pub func:build_realm = ValueStatus(Heap->:h, RootViews:views, Value->:global, In
     if (!(raw scope_active(h)) || cache.object_prototype.kind != ValueKind.Undefined
         || cache.function_prototype.kind != ValueKind.Undefined || cache.object_constructor.kind != ValueKind.Undefined
         || !(raw pristine(h, <-global, Builtin.None)) || !(raw pristine(h, cache.evaluator, Builtin.Eval))
+        || !(raw pristine(h, cache.array_values, Builtin.ArrayValues))
         || !(raw pristine(h, cache.function_constructor, Builtin.Function))) { pass ValueStatus.Invalid; }
     Intrinsics:b = <-cache;
     Value:receiver = <-global;
@@ -674,6 +688,7 @@ pub func:build_realm = ValueStatus(Heap->:h, RootViews:views, Value->:global, In
             drop restore_shell(h, <-global);
             drop restore_shell(h, cache.function_constructor);
             drop restore_shell(h, cache.evaluator);
+            drop restore_shell(h, cache.array_values);
         }
     }
     if (s != ValueStatus.Ok) {

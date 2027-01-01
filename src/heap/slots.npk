@@ -63,15 +63,15 @@ pub enum:IndexedKind = { None; Array; Arguments; MappedArguments; };
 // Deleting arguments.length and assigning it again creates an
 // enumerable own property. Changing its original value does not.
 // The first named or Symbol write attaches an ordinary table and
-// transfers any arguments length to it in string creation order.
-// Its edge follows the indexed entries and is never itself an index.
+// transfers the initial descriptors in own key order. All three
+// optional edges are object references, keeping the cell size fixed.
 pub struct:Elements = {
     IndexedKind:kind; bool:fixed_length; bool:closed; bool:custom; bool:late_length;
     int64:length;
-    HeapHandle:names;
-    // Until the first named edit, keep the mapped closure or the
-    // restricted accessor here. This edge and names are exclusive.
-    HeapHandle:callee;
+    ObjectRef:names;
+    // Before promotion, trace the mapped closure or restricted
+    // accessor and the original Array values function independently.
+    ObjectRef:callee; ObjectRef:iterator;
     List<Element>:items;
 };
 
@@ -470,7 +470,11 @@ pub func:field_count = int64(Fields:f) never fails {
         (Fields.EmptyObject(header)) { pass raw header_edges(header); },
         (Fields.InitialFunction(fn)) { pass 3i64; },
         (Fields.Ordinary(table)) { pass (raw header_edges(table.header)) + 3i64 * table.items.count; },
-        (Fields.Indexed(a)) { pass a.items.count + (is ((raw absent_handle(a.names)) && raw absent_handle(a.callee)) : 0i64 : 1i64); },
+        (Fields.Indexed(a)) {
+            if (!(raw null_ref(a.names))) { pass a.items.count + 1i64; }
+            pass a.items.count + (is (raw null_ref(a.callee)) : 0i64 : 1i64)
+                + (is (raw null_ref(a.iterator)) : 0i64 : 1i64);
+        },
         (Fields.Exception(info)) { pass 0i64; },
         (Fields.Extensions(names)) { pass names.count; },
         (Fields.Context(ctx)) { pass ctx.links.count; },
@@ -501,8 +505,11 @@ pub func:field_at = Value(Fields:f, int64:i) never fails {
         },
         (Fields.Indexed(a)) {
             if (i < a.items.count) { pass a.items[i].value; }
-            HeapHandle:edge = is (raw absent_handle(a.names)) : a.callee : a.names;
-            pass (raw reference_value(ValueKind.Object, edge)) ??! Unreachable;
+            ObjectRef:edge = a.names;
+            if (raw null_ref(edge)) {
+                edge = is (i == a.items.count && !(raw null_ref(a.callee))) : a.callee : a.iterator;
+            }
+            pass (raw reference_value(ValueKind.Object, raw object_handle(edge))) ??! Unreachable;
         },
         (Fields.Exception(info)) { !!! Unreachable; },
         (Fields.Extensions(names)) { pass names[i].cell; },

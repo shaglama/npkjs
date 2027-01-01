@@ -68,7 +68,7 @@ The [rest fixtures](../tests/unit/rest.npk) reject inconsistent positions, malfo
 
 The [CLI suite](../tests/cli/rest.py) covers 4,096 actuals, sparse writes, logical assignment, invalid lengths and 1,000 cycles of arrays and closures within 4 KiB. Run `node examples/median.js` for an independent check of both medians. In a disposable copy of [`parameter_value`](../src/vm/environment.npk), change `values[slot...stop]` to `values[first...stop]`. Both builds must fail the first rest case with 3 instead of 2. The [Node.js comparison](../tests/cli/differential.py) checks 512 rest signatures and 1,000 executions, including 500 generated sequences of operations through aliases with seed 4062. A further 384 nested assignments with seed 43 exercise short circuits and receiver replacement across calls.
 
-The [arguments fixtures](../tests/unit/arguments.npk) check metadata before dispatch and collect an escaped arguments object with no other roots. The mapped single-argument fixture retains the object, one cell and the called closure. Its unmapped counterpart keeps the object, the shared thrower, its two property keys and its empty name. Refuse a `length` edit, retry and reclaim a cycle. Sweep work budgets 0–57 in both collection modes. Refuse each of 12 allocations in a mapped callback and each of 15 in a default with a body `var arguments`. Run the same chunk again after every refusal. The core runner labels these failures `arguments fixture failed` and uses fixture-local exit codes.
+The [arguments fixtures](../tests/unit/arguments.npk) check metadata before dispatch and collect an escaped arguments object with no other roots. Both single-argument fixtures retain the object and the original values function. The mapped object also keeps one cell and the called closure. Its unmapped counterpart keeps the shared thrower, its two property keys and its empty name. Refuse a `length` edit, retry and reclaim a cycle. Sweep work budgets 0–57 in both collection modes. Refuse each of 14 allocations in a mapped callback and each of 17 in a default with a body `var arguments`. Run the same chunk again after every refusal. The core runner labels these failures `arguments fixture failed` and uses fixture-local exit codes.
 
 The [CLI checks](../tests/cli/arguments.py) include 512 shared cells, 4,096 repeated formals and 1,000 escaped callbacks in 4 KiB. In a disposable copy remove `!l.strict &&` from [`mapped_arguments`](../src/resolve/layout.npk). The second arguments case, run on its own, must then fail on both builds with 7 instead of 1. The [Node.js comparison](../tests/cli/differential.py) checks 1,177 cases per build, including 400 sequences of updates through escaped references with seed 4063.
 
@@ -76,7 +76,7 @@ The [receiver fixture](../tests/unit/receivers.npk) swaps in instructions with t
 
 The [CLI cases](../tests/cli/receivers.py) cover plain, grouped and detached calls, writable `globalThis`, error timing, 256 nested invocations and 1,000 calls in a 4 KiB heap. In a disposable copy of [the interpreter](../src/vm/run.npk), change `frame.destination < frame.callee` to `frame.destination < 0i64`. The grouped call in the third case must produce `false` instead of `true` on both builds. The [Node.js comparison](../tests/cli/differential.py) checks effects, completions and errors for 2,088 cases per build under forced collection, including 400 nested calls with alternating bases using seed 4064.
 
-The [arrow fixture](../tests/unit/arrows.npk) checks that closures in a default and in a method body share the same receiver. Substitute the script receiver or a dynamic `This` read and require rejection before dispatch. Run an escaping nested arrow at work budgets 0–62 and refuse each of its 20 allocations under both collection modes. Reuse the chunk after each failure. The [CLI cases](../tests/cli/arrows.py) check line breaks before `=>`, 2,048 defaults, depth boundaries, shadowing and 1,000 escaping closures within 4 KiB. Compare `node examples/pipeline.js` with the [demo](../examples/pipeline.js) under `--gc-stress`.
+The [arrow fixture](../tests/unit/arrows.npk) checks that closures in a default and in a method body share the same receiver. Substitute the script receiver or a dynamic `This` read and require rejection before dispatch. Run an escaping nested arrow at work budgets 0–62 and refuse each of its 22 allocations under both collection modes. Reuse the chunk after each failure. The [CLI cases](../tests/cli/arrows.py) check line breaks before `=>`, 2,048 defaults, depth boundaries, shadowing and 1,000 escaping closures at [the exact heap boundary](#arguments-iterator). Compare `node examples/pipeline.js` with the [demo](../examples/pipeline.js) under `--gc-stress`.
 
 Repeat the strict aliasing fault above. The arrow returned by `function f(x){'use strict';return ()=>{arguments[0]=7;return x}} f(1)()` must expose the fault by returning 7 instead of 1 in both builds. Run `python3 -B tests/cli/differential.py` to compare 1,136 syntax cases and 1,920 arrow executions per build with Node.js. The executions use forced collection and vary receivers, strictness, shadowing and parameter lists.
 
@@ -256,7 +256,7 @@ Run `scripts/test.sh`. The [CLI checks](../tests/cli/eval_calls.py) cover hoisti
 
 The [native fixture](../tests/unit/eval_source.npk) checks that closures created before eval retain two separate variable tables after their callers return, a failed parse and twenty more compilations. Require 42 with 24 sources and 23 code units. The retry case declares two locals, captures a parameter, writes a new global and returns an arrow that uses a saved receiver. On the pinned build it costs 235 work units and 42 managed allocation requests. Test allowances 0–236, every refusal and retained bytes 12,568–12,570 in both collection modes. Restore each refused work or allocation budget and run again on the same heap.
 
-The pressure case retains the first invocation's reader through 100 more calls. At 10,565 bytes the second insertion in `<eval:2>` must report the heap limit. At 10,566 bytes require result 42 and zero survivors. With `--gc-stress` require one collection per allocation request. At replacement the old and new tables both count against the limit.
+The pressure case retains the first invocation's reader through 100 more calls. At 10,613 bytes the second insertion in `<eval:2>` must report the heap limit. At 10,614 bytes require result 42 and zero survivors. With `--gc-stress` require one collection per allocation request. At replacement the old and new tables both count against the limit.
 
 In disposable copies run each fault at `-O0` and `-O2`, then discard the copies.
 
@@ -410,7 +410,7 @@ In disposable copies repeat the [wrong receiver checks](#receiver-and-assignment
 
 Run `scripts/test.sh`. The [member cases](../tests/cli/members.py) distinguish grouped references from comma expressions, inherited data from own properties, holes from `undefined` and strict from sloppy deletion. The [diagnostic tests](../tests/cli/diagnostics.py) check that a rethrow preserves the `in` or member span. The [native fixtures](../tests/unit/presence.npk) reject malformed instruction widths and an operation that would consume a saved target. They also exercise a throwing getter and a getter that deletes itself during a compound assignment.
 
-For an escaped mapped arguments object, refuse the copy at work limits 0 and 1 and then refuse the reservation at 2. The old cell must remain reachable. Retry with exactly 2 units. After collection the arguments object and its closure survive. Refuse deletion of `callee`, check that the closure survives, then delete it successfully and confirm only the arguments object remains. Delete its length, remove the last remaining index and insert a self-reference. Verify the heap after each change.
+For an escaped mapped arguments object, refuse the copy at work limits 0 and 1 and then refuse the reservation at 2. The old cell must remain reachable. Retry with exactly 2 units. After collection the arguments object, its closure and the original values function survive. Refuse deletion of `callee`, check that the closure survives, then delete it successfully. Repeat with the iterator and confirm only the arguments object remains. Delete its length, remove the last remaining index and insert a self-reference. Verify the heap after each change.
 
 Run `python3 -B tests/cli/session_matrix.py` with Node.js. Compare eight keys, three own states, two prototype states, both strictness modes and direct or evaluated deletion. Check 64 more sequences with mapped, strict, default-parameter and rest storage. The accessor cases also test `in`, deleting inherited and own properties and evaluating a comma expression before deletion.
 
@@ -430,7 +430,7 @@ In disposable copies run `check_presence` at both optimization levels. Replace `
 
 Run `scripts/test.sh`. The [shell cases](../tests/cli/delete_names.py) cover grouped and escaped names, uninitialized bindings, catch and parameter records, repeated deletion, saved assignments and the ordering of `with` and direct eval. The [native tests](../tests/unit/deletions.npk) reject an out-of-range operand and a forged strict deletion before dispatch. Keep an earlier closure alive across collection. Check that deleting the binding releases its object and that the same closure sees an outer binding or a later declaration.
 
-For `with(arguments)`, delete `length` and read the outer `length` plus the mapped parameter. After lowering, expect 42 work units, 20 instructions, 10 resolutions and 15 reservations. Refuse each reservation and each smaller work budget in both collection modes. Check that each failure releases all roots, records, cells and auxiliary storage. Retry on the same heap and require 42. In a disposable copy, make `active_extension` return the hit for an empty cell. Expect `check_deletions` to exit 12 at both optimization levels.
+For `with(arguments)`, delete `length` and read the outer `length` plus the mapped parameter. After lowering, expect 42 work units, 20 instructions, 10 resolutions and 16 reservations. Refuse each reservation and each smaller work budget in both collection modes. Check that each failure releases all roots, records, cells and auxiliary storage. Retry on the same heap and require 42. In a disposable copy, make `active_extension` return the hit for an empty cell. Expect `check_deletions` to exit 12 at both optimization levels.
 
 Run `python3 -B tests/cli/session_matrix.py`. Of the 576 new sequences, 480 vary the original binding, its spelling, the deletion site and the next declaration or assignment. Another 48 delete writable intrinsics and 48 exercise eval locals with a captured reader. Each sequence checks seven observations with collection between entries.
 
@@ -1212,16 +1212,16 @@ The [escaped object fixture](../tests/unit/arguments.npk) refuses each reservati
 
 Run the [effect comparison](../tests/cli/differential.py) and [session matrix](../tests/cli/session_matrix.py). The 1,024 programs compare the parameter, object, child and spread copy across eight keys and eight edits. The 512 sessions put the arguments object on a constructor’s prototype chain after the function returns. Collect between scripts, then repeat direct and evaluated edits, including a throwing right side. The reference runs in batches of at most 4,096 sessions to bound the number of contexts per Node.js process.
 
-Repeat the [work and heap checks](#array-constructor-and-prototype). Both builds returned `42` at the listed costs with a collection on every request. With the [callee descriptor](#arguments-callee), each produced 5,528 clean refusals below those limits.
+Repeat the [work and heap checks](#array-constructor-and-prototype). Both builds returned `42` at the listed costs with a collection on every request. With the [iterator descriptor](#arguments-iterator), each produced 6,539 clean refusals below those limits.
 
 | Source | Work | Peak bytes | Requests |
 | --- | ---: | ---: | ---: |
-| `function f(x){arguments.n=eval('2');arguments[0]=40;return x+arguments.n}f(1)` | 326 | 7,866 | 61 |
-| `let k=Symbol();function f(x=0){delete arguments.length;arguments[k]=x;return arguments}let a=f(40);a.length=eval('2');let b={...a};b[k]+b.length` | 1,535 | 26,222 | 168 |
-| `function f(){with(arguments){length=(arguments.a=40,2);return length+a}}f(1)` | 354 | 8,032 | 62 |
-| `function F(){}function f(x){F.prototype=arguments;arguments.n=2;x=40;let o=new F;return o[0]+o.n}f(1)` | 361 | 7,962 | 64 |
+| `function f(x){arguments.n=eval('2');arguments[0]=40;return x+arguments.n}f(1)` | 373 | 12,452 | 68 |
+| `let k=Symbol();function f(x=0){delete arguments.length;arguments[k]=x;return arguments}let a=f(40);a.length=eval('2');let b={...a};b[k]+b.length` | 1,572 | 26,602 | 173 |
+| `function f(){with(arguments){length=(arguments.a=40,2);return length+a}}f(1)` | 402 | 12,618 | 69 |
+| `function F(){}function f(x){F.prototype=arguments;arguments.n=2;x=40;let o=new F;return o[0]+o.n}f(1)` | 408 | 12,548 | 71 |
 
-Run each line with `--stats --heap-bytes 32768 -p`. Repeat with `--gc-stress`, then replace both occurrences of 10000 with 100 and repeat both modes. Each run returned `42` with no live cells after teardown. Peak guest bytes stayed constant as the call count grew. The mapped cycle used 27,096 bytes normally and 8,576 under forced collection. The strict cycle used 29,438 and 25,902 respectively.
+Run each line with `--stats --heap-bytes 32768 -p`. Repeat with `--gc-stress`, then replace both occurrences of 10000 with 100 and repeat both modes. Each run returned `42` with no live cells after teardown. Peak guest bytes stayed constant as the call count grew. The mapped cycle used 27,154 bytes normally and 13,162 under forced collection. The strict cycle used 29,778 and 26,362 respectively.
 
 ```js
 function f(x){let a=arguments;a.self=a;a.read=()=>x;a[0]=40;a.n=2;return a.read()+a.self.n}let n=0;for(let i=0;i<10000;i++)n+=f(1);n===42*10000?42:0
@@ -1278,7 +1278,7 @@ build/O2/npkjs -p 'function f(x){Object.defineProperty(arguments,0,{get(){delete
 
 Run `scripts/test.sh`. Before this change, `function f(){return arguments.callee===f?42:0}f()` and a caught read inside `function f(x=1){try{return arguments.callee}catch{return 42}}f()` exited 4 at property access. Both now return `42`. The [CLI tests](../tests/cli/arguments.py) exercise recursion, rebinding, constructors, defaults, inherited access and deletion. [Object environments](../tests/cli/with_scope.py) distinguish reading, assigning and deleting the restricted binding.
 
-The [native checks](../tests/unit/argument_descriptors.npk) test the initial descriptors and their order after recreating `length` and attaching a table to a non-extensible object. An indexed getter deletes and recreates `callee` during object spread. The copy must see its new value and skip the unrelated new key. Verify that strict and non-simple calls share the same locked accessor endpoints across collection and migration. Check the thrower's own attributes and refusal of an incompatible setter. The [mapped callback](../tests/unit/arguments.npk) still uses 56 work units and 12 requests. On a fresh heap, the default-parameter fixture now uses 41 units and 15 requests, up from 23 and seven. The first unmapped arguments object creates the thrower. Later calls reuse it.
+The [native checks](../tests/unit/argument_descriptors.npk) test the initial descriptors and their order after recreating `length` and attaching a table to a non-extensible object. An indexed getter deletes and recreates `callee` during object spread. The copy must see its new value and skip the unrelated new key. Verify that strict and non-simple calls share the same locked accessor endpoints across collection and migration. Check the thrower's own attributes and refusal of an incompatible setter. At [the callee checkpoint](https://github.com/shaglama/npkjs/pull/103), the [mapped callback](../tests/unit/arguments.npk) used 56 work units and 12 requests. On a fresh heap, the default-parameter fixture used 41 units and 15 requests, up from 23 and seven. See [the current costs](#arguments-iterator). The first unmapped arguments object creates the thrower. Later calls reuse it.
 
 Run the [session comparison](../tests/cli/session_matrix.py) and [effect comparison](../tests/cli/differential.py). The 512 sessions compare a retained function, an escaped arguments object, a child and a spread copy across seven scripts. The 640 effect programs compare reads, strict writes, deletes, inherited values, exceptions and updates during right-hand evaluation. A further 512 programs resolve `callee` inside `with` and direct eval, including receiver selection for a method call.
 
@@ -1292,18 +1292,18 @@ function f(){'use strict';return arguments}let a=f(),o={__proto__:a},n=0;try{o.c
 function f(x=1){let i=0;with(arguments){try{callee=(i=40)}catch{return i+2}}}f()
 ```
 
-In a disposable copy replace `setter: fn` with `setter: UNDEFINED` in [`initial_callee`](../src/heap/indexed.npk). The first control returned `0` on both altered builds with forced collection. The clean binaries returned `42`.
+In a disposable copy replace `setter: fn` with `setter: UNDEFINED` in [`initial_member`](../src/heap/indexed.npk). The first control returned `0` on both altered builds with forced collection. The clean binaries returned `42`.
 
-Repeat the [work and heap checks](#array-constructor-and-prototype). Each build returned `42` at these limits under forced collection and produced 2,981 clean refusals below them.
+Repeat the [work and heap checks](#array-constructor-and-prototype). Each build returned `42` at these limits under forced collection and produced 3,174 clean refusals below them after the [iterator change](#arguments-iterator).
 
 | Source | Work | Peak bytes | Requests |
 | --- | ---: | ---: | ---: |
-| `function f(x){return arguments.callee===f?x:0}f(42)` | 264 | 7,302 | 51 |
-| First restricted setter control above | 294 | 7,550 | 59 |
-| `function f(){let a=arguments;delete a.length;a.length=2;a.callee=40;return a.callee+a.length}f()` | 326 | 7,422 | 56 |
-| Third restricted setter control above | 335 | 7,570 | 61 |
+| `function f(x){return arguments.callee===f?x:0}f(42)` | 288 | 7,538 | 55 |
+| First restricted setter control above | 318 | 7,786 | 63 |
+| `function f(){let a=arguments;delete a.length;a.length=2;a.callee=40;return a.callee+a.length}f()` | 372 | 7,912 | 63 |
+| Third restricted setter control above | 359 | 7,902 | 66 |
 
-Run each program separately with `--stats --heap-bytes 32768 -p` and repeat with `--gc-stress`. Replace `10000` throughout with `100` and repeat. All runs returned `42` and reclaimed every cell. At 100 and 10,000 iterations the cycle through the closure peaked at 23,198 bytes normally and 7,550 with forced collection. The repeated setter exceptions peaked at 25,365 and 25,429 bytes respectively in normal mode and 7,678 bytes at both sizes under forced collection.
+Run each program separately with `--stats --heap-bytes 32768 -p` and repeat with `--gc-stress`. Replace `10000` throughout with `100` and repeat. All runs returned `42` and reclaimed every cell. At 100 and 10,000 iterations the cycle through the closure peaked at 23,394 bytes normally and 11,882 with forced collection. The repeated setter exceptions peaked at 25,492 and 25,556 bytes respectively in normal mode and 7,914 bytes at both sizes under forced collection.
 
 ```js
 function make(x){let a;function f(){if(arguments.length)return a.callee===f?x:0;return arguments}a=f();return a}let n=0;for(let i=0;i<10000;i++)n+=make(42).callee(1);n===42*10000?42:0
@@ -1317,6 +1317,46 @@ Repeat the [unscored object probe](../tests/test262/README.md#optional-object-an
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Arguments objects | 460 | 64 | 43 | 204 | 29 | 0 | 120 |
 | Full object probe | 1,009 | 229 | 243 | 256 | 157 | 2 | 122 |
+
+### Arguments iterator
+
+Run `scripts/test.sh`. The [CLI cases](../tests/cli/arguments.py) cover both initialization orders, edits to the original function before Array initialization, deletion of both public references, replacement and fallback. Verify that the marker on the original method survives collection with only the realm keeping it alive. The [realm tests](../tests/unit/realms.npk) also refuse each allocation and work charge during setup with a previously allocated values function. Check the bare identity after rollback and the completed method after retry.
+
+In [the native fixture](../tests/unit/argument_descriptors.npk), check descriptor flags, position before new Symbols and position after deletion and recreation. During spread, let an indexed getter recreate the iterator as enumerable while adding another Symbol. Copy only the recreated key and the original index. Replace the method with a getter on a non-extensible object and check reentry, the child receiver, a throw and rejection of recreation. [Deletion tests](../tests/unit/presence.npk) check the iterator edge in isolation. The [eval sweep](../tests/unit/eval_source.npk) replaces the method with its original value and invokes it before the Array prototype has been exposed. Refuse work, allocation and code space, then verify cleanup.
+
+Run `python3 -B tests/cli/session_matrix.py`. The 512 new sequences change both public Array references, collect between scripts and compare fresh arguments, previously created objects, children and copies. The [effect comparison](../tests/cli/differential.py) adds 640 direct and evaluated programs. Compare receiver identity, output, exceptions and both kinds of spread.
+
+The original values function adds one identity per realm. The [mapped callback and default parameter](../tests/unit/arguments.npk) still use 56 and 41 work units. On fresh heaps they need 14 and 17 requests. The [nested arrow](../tests/unit/arrows.npk) now makes 22 requests and the [with deletion](../tests/unit/deletions.npk) makes 16. The [1,000-iteration arrow case](../tests/cli/arrows.py) crosses the 16-cell capacity and grows the table to 32 cells. Its exact minimum rises from 3,272 to 5,344 bytes. Check refusal at 5,343. The [direct eval pressure case](../tests/cli/eval_calls.py) grows by 48 bytes to 10,614. Check both boundaries with normal and forced collection.
+
+Repeat the [work and heap checks](#array-constructor-and-prototype). Before this change each program exited 4 on access to the Symbol. Each now returns `42` under forced collection at the measured limits. Both builds produced 13,634 clean refusals apiece below those limits. The table covers the original identity, a missing method, recreation and inheritance.
+
+| Source | Work | Peak bytes | Requests |
+| --- | ---: | ---: | ---: |
+| `let k=Symbol.iterator,v=Array.prototype.values;Array.prototype[k]=0;delete Array.prototype.values;function f(){return arguments}let a=f(42);a[k]===v?a[k]().next().value:0` | 1,846 | 28,376 | 200 |
+| `let k=Symbol.iterator;function f(){return arguments}let a=f(1);delete a[k];try{[...a];0}catch{42}` | 1,449 | 25,770 | 155 |
+| `let k=Symbol.iterator;function f(){'use strict';return arguments}let a=f(1);delete a[k];a[k]=function(){return [42].values()};let b={...a};b[k]===a[k]?[...a][0]:0` | 1,924 | 29,098 | 225 |
+| `let k=Symbol.iterator;function f(){return arguments}let a=f(1);delete a[k];Object.prototype[k]=function(){return [42].values()};[...a][0]` | 1,840 | 28,432 | 210 |
+
+In a disposable copy, make the data property in [`initial_member`](../src/heap/indexed.npk) enumerable when `key == ITERATOR_KEY`. Run the following under forced collection. The altered builds returned `0`. The clean builds returned `42`.
+
+```js
+function f(x=0){let a=arguments,k=Symbol.iterator;a.n=2;a[k]=function(){return [this[0]+this.n].values()};return k in {...a}?0:[...a][0]}f(40)
+```
+
+Run the next two programs separately with `--stats --heap-bytes 32768 -p`, then add `--gc-stress`. Repeat with 100 in place of 10000 throughout. Both builds returned `42` and reclaimed every cell. At both sizes, spreading the initial method used 27,766 peak bytes normally and 14,702 under forced collection. The recreated method closed over a parameter. That case peaked at 30,324 and 29,106 bytes respectively.
+
+```js
+function f(x){return arguments}let n=0;for(let i=0;i<10000;i++){let a=f(42);n+=[...a][0]}n===42*10000?42:0
+
+let k=Symbol.iterator;function f(x=0){let a=arguments;delete a[k];a[k]=()=>[x+2].values();return a}let n=0;for(let i=0;i<10000;i++)n+=[...f(40)][0];n===42*10000?42:0
+```
+
+Repeat the [unscored object probe](../tests/test262/README.md#optional-object-and-function-probe) and compare each path and variant with [#103](https://github.com/shaglama/npkjs/pull/103). Eight sloppy variants under `built-ins/ArrayIteratorPrototype/next/` went from unsupported at runtime to passing. Both mapped and unmapped objects now pass iteration, expansion before exhaustion, expansion after exhaustion and truncation before exhaustion. The remaining 1,001 verdicts matched in both builds. The scored baselines stayed unchanged.
+
+| Selection | Variants | Pass | Runtime mismatch | Unsupported in test | Unsupported in helper | Helper threw | Async skipped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Arguments objects | 460 | 64 | 43 | 204 | 29 | 0 | 120 |
+| Full object probe | 1,009 | 237 | 243 | 248 | 157 | 2 | 122 |
 
 ## Values and heap checkpoint
 
