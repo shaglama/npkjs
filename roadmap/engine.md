@@ -178,6 +178,8 @@ The current instruction record contains an opcode, one signed operand and a span
 | `Load b`, `LoadType b` | empty → value | Read a visible binding. Only `LoadType` immediately before `TypeOf` tolerates a missing name. |
 | `Target b` | unchanged | Push the resolved reference on a separate target stack. |
 | `GetElement n` | n operands → value | Read `length` with a receiver alone or use a receiver and computed key. |
+| `Has` | key, object → Boolean | Check the right operand before converting the key. Search ordinary prototypes without reading a property value. |
+| `DeleteElement n` | n operands → Boolean | Delete an own property using the same receiver and key layout as `GetElement`. Strict code throws on refusal. |
 | `ElementTarget n` | unchanged | Save the receiver position, width, source offset and strictness. Protect all n operands across the right side. |
 | `Read` | empty → value | Read the most recent target, retaining the reference. |
 | `Store` | value → value | Pop the target and write once. A rejected property write throws only in strict code. |
@@ -448,9 +450,11 @@ The [VM](../src/vm/run.npk) lends the [collector](../src/heap/collect.npk) a `Ro
 
 [Rest arrays](../src/heap/indexed.npk) store only present elements, ordered by numeric index. Their logical length can exceed the number of entries. A dense prefix permits direct lookup. Use binary search after a gap. `MISSING` distinguishes holes from present `undefined` until the read. The collector traces every present value, including a reference to the array itself.
 
-[Arguments objects](../src/heap/indexed.npk) use the same sorted storage. The original actual count bounds which entries can refer to cells. Their guest-visible `length` occupies the first entry at internal key −1 and holds any guest value. The [collector](../src/heap/slots.npk) traces this entry and the indexed values, including any captured cells. Mapped reads and writes follow the cell directly. A write to an unrelated index preserves the handles. Escaping an arguments object alone keeps its mapped cells reachable without retaining the entire activation.
+[Arguments objects](../src/heap/indexed.npk) use the same sorted storage. The original actual count bounds which entries can refer to cells. Their guest-visible `length` starts at internal key −1, can hold any guest value and can be deleted. After deletion a `with` lookup of `length` continues in the enclosing scope. The [collector](../src/heap/slots.npk) traces this entry and the indexed values, including any captured cells. Mapped reads and writes follow the cell directly. A write to an unrelated index preserves the handles. Escaping an arguments object alone keeps its mapped cells reachable without retaining the entire activation.
 
-An array write or an unmapped entry write builds a replacement vector. Charge work for each output entry and reserve both vectors until publication. During reservation the old owner and incoming value are pending roots. Failure preserves all old entries and the old length. A write costs linear time in the number of stored entries. Revisit this representation with the general array methods and property descriptors in 05.
+Deleting an index removes the entry without changing the logical length. If a mapped argument is deleted, later writes to the index create an ordinary entry. The original parameter cell survives only through its other owners. The [heap verifier](../src/heap/verify.npk) permits gaps and still checks key order, index bounds, the original argument count for mapped cells and exact storage charges.
+
+An array write, an unmapped entry write or a deletion of a present index builds a replacement vector. Charge work for each output entry and reserve both vectors until publication. During reservation the old owner and incoming value are pending roots. Failure preserves all old entries and the old length. A write costs linear time in the number of stored entries. Revisit this representation with the general array methods and property descriptors in 05.
 
 The collector fixtures use an exact-size vector of strong `Value` fields. `set_fields` checks every edge and the byte budget before replacing the vector. It refuses ordinary objects and closures. The same field walker traces a closure’s context, the context’s parent and cell handles, each cell’s current value and [ordinary property edges](#ordinary-objects).
 
@@ -513,6 +517,12 @@ On a compound read, replace the key operand with the converted string, Symbol or
 An [accessor call](../src/vm/run.npk) uses the member instruction's position and charge. The dispatcher supplies zero arguments to a getter and one to a setter. It keeps the caller's pending references and handlers, then enters the same native or JavaScript call path as an explicit call. For a getter used as a method, keep the original receiver below the call operands. Publish the returned function beside that receiver before evaluating arguments.
 
 For a setter, put the assignment result below the receiver. A postfix update keeps the old numeric value there and passes the new value as the argument. On normal return discard the call operands and the setter's return value. A tail call inside the setter inherits this rule. On a throw, unwind through the original store's handlers. For the caller's stack trace, follow the store's target through any `Read` to the original member span.
+
+### Presence and deletion
+
+[Lowering](../src/code/lower.npk) emits `Has` after both operands of `in`. The [VM](../src/vm/run.npk) puts the receiver below the key for [member lookup](../src/vm/elements.npk). It checks the right operand's type before key conversion. For ordinary objects `ordinary_has` walks prototypes. For rest arrays and arguments objects `indexed_has` checks the slot directly. Neither operation invokes a getter.
+
+Parentheses preserve the reference in `delete (a.x)`. Emit `DeleteElement` at the member span instead of loading its value. For an ordinary object only the receiver's own descriptor can block deletion. For indexed storage array length is permanent and argument length is configurable. A missing entry succeeds without reserving a new table. For a value such as `delete (0, a.x)`, evaluate the expression including any getter, discard the result and push true on normal completion. Strict deletion of a name is an early error. Sloppy name deletion still needs environment record support.
 
 ### Further heap work
 

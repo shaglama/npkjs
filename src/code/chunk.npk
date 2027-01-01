@@ -16,7 +16,7 @@ pub enum:Op = {
     Jump; JumpFalse; And; Or; Coalesce; AndAssign; OrAssign; CoalesceAssign;
     Begin; Clear; Complete; Mark; Clause; Go; Unless; Transfer; Case; NoMatch;
     EnterSwitch; EnterWith; Enter; Leave; Init; Load; LoadType; LoadMethod; Target; Read; Store;
-    GetElement; ElementTarget; GetMethod; CallMethod;
+    GetElement; ElementTarget; GetMethod; CallMethod; DeleteElement; Has;
     PreInc; PreDec; PostInc; PostDec;
     Pos; Neg; Not; BitNot; Void; TypeOf;
     Add; Sub; Mul; Div; Rem; Power;
@@ -77,6 +77,8 @@ pub func:opcode_name = string(Op:op) never fails {
         (Op.Read) { pass "Read"; },
         (Op.Store) { pass "Store"; },
         (Op.GetElement) { pass "GetElement"; },
+        (Op.DeleteElement) { pass "DeleteElement"; },
+        (Op.Has) { pass "Has"; },
         (Op.ElementTarget) { pass "ElementTarget"; },
         (Op.GetMethod) { pass "GetMethod"; },
         (Op.CallMethod) { pass "CallMethod"; },
@@ -116,7 +118,7 @@ pub func:opcode_name = string(Op:op) never fails {
 // Shared by verification and execution. Zero denotes a non-operator.
 pub func:operator_arity = int64(Op:op) never fails {
     if (op == Op.Pos || op == Op.Neg || op == Op.Not || op == Op.BitNot || op == Op.Void || op == Op.TypeOf) { pass 1i64; }
-    if (op == Op.Add || op == Op.Sub || op == Op.Mul || op == Op.Div || op == Op.Rem || op == Op.Power
+    if (op == Op.Has || op == Op.Add || op == Op.Sub || op == Op.Mul || op == Op.Div || op == Op.Rem || op == Op.Power
         || op == Op.BitAnd || op == Op.BitOr || op == Op.BitXor || op == Op.ShiftLeft || op == Op.ShiftRight
         || op == Op.UnsignedShiftRight || op == Op.Equal || op == Op.NotEqual || op == Op.StrictEqual
         || op == Op.StrictNotEqual || op == Op.Less || op == Op.Greater || op == Op.LessEq || op == Op.GreaterEq) {
@@ -582,7 +584,7 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             if (parent < SCRIPT_SCOPE) { pass false; }
             if (c.plan.scopes[parent].kind == RecordKind.FunctionName) { parent = c.plan.scopes[parent].parent; }
             if (scope != parent) { pass false; }
-        } else if (op == Op.GetElement || op == Op.ElementTarget || op == Op.GetMethod) {
+        } else if (op == Op.GetElement || op == Op.ElementTarget || op == Op.GetMethod || op == Op.DeleteElement) {
             if (arg != 1i64 && arg != 2i64) { pass false; }
         } else if (op == Op.Call || op == Op.CallMethod || op == Op.Construct) {
             if (arg < 0i64 || arg >= count) { pass false; }
@@ -856,7 +858,7 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
         } else if (op == Op.Const || op == Op.Undefined || op == Op.This || op == Op.Load
             || op == Op.LoadType || op == Op.Closure) {
             height += 1i64;
-        } else if (op == Op.GetElement || op == Op.ElementTarget || op == Op.GetMethod) {
+        } else if (op == Op.GetElement || op == Op.ElementTarget || op == Op.GetMethod || op == Op.DeleteElement) {
             if (height - base < ins.operand) { pass 0i64; }
             if (op == Op.ElementTarget) { target = pc; }
             else if (op == Op.GetMethod) {

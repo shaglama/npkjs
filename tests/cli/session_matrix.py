@@ -77,6 +77,31 @@ def member_programs():
         yield [setup, f"{callee}({effect})", "calls", "old.m()", "o[key]()", "o===old?1:0", "calls"]
 
 
+def presence_programs():
+    # Distinguish an own undefined value from a hole. Deleting a
+    # shadow can expose an inherited value or remove the key entirely.
+    keys = ("-0", "7n", "true", "null", "'length'", "'雪'", "4294967295", "'01'")
+    states = ("", "a[k]=undefined;", "a[k]=3;")
+    for key, own, proto, strict, dynamic in product(
+            keys, states, ("", "Object.prototype[k]=5;"), ("", "'use strict';"), (False, True)):
+        setup = f"let a=Object(),k={key};{proto}{own}0"
+        run = strict + "delete ((a[k]))?1:0"
+        if dynamic:
+            run = "eval(" + json.dumps(run) + ")"
+        yield [setup, "k in a?1:0", run, "k in a?1:0", "a[k]", "delete Object.prototype[k]?1:0", "k in a?1:0"]
+
+    # Keep the arguments object and its parameter alive in different
+    # scripts. Recreating a deleted index must never restore the alias.
+    capture = "read=()=>x;write=v=>x=v;return arguments}"
+    functions = ("function f(x){" + capture, "function f(x){'use strict';" + capture,
+                 "function f(x=1){" + capture, "function f(...xs){return xs}")
+    for fn, key, initial, strict in product(functions, ("0", "1n", "'length'", "4294967294"),
+                                            ("undefined", "4"), ("", "'use strict';")):
+        setup = f"let read=()=>0,write=v=>0;{fn}let a=f({initial},2),k={key};0"
+        yield [setup, "k in a?1:0", strict + "delete a[k]?1:0", "write(8);k in a?1:0",
+               "a[k]", "a[k]=9;read()", "a.length"]
+
+
 def accessor_programs():
     # Install the very same functions in each engine. Only the host
     # definition step differs until JS descriptor conversion is ready.
@@ -85,7 +110,8 @@ def accessor_programs():
     setters = ("undefined", "(function(v){this.log=this.log*10+3;this.n=v;return false})",
                "(function(v){this.log=this.log*10+3;throw v})")
     operations = ("a.x", "a.x=rhs()", "a.x+=rhs()", "a.x&&=rhs()", "a.x||=rhs()", "a.x??=rhs()",
-                  "++a.x", "a.x--", "a[k]*=rhs()", "a[k]=rhs()")
+                  "++a.x", "a.x--", "a[k]*=rhs()", "a[k]=rhs()",
+                  "k in a?1:0", "delete (a.x)?1:0", "delete (0,a.x)?1:0", "delete Object.prototype.x?1:0")
     for getter, setter, op, initial, strict, dynamic in product(
             getters, setters, operations, (0, 5), ("", "'use strict';"), (False, True)):
         setup = (f"let a=Object(),old=a,k='x';a.n={initial};a.log=0;"
@@ -125,9 +151,9 @@ process.stdout.write(JSON.stringify(results));
 
 
 def main():
-    cases = [*programs(), *dynamic_programs(), *member_programs(), *accessor_programs()]
-    if len(cases) != 2832 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 2,832 distinct sessions")
+    cases = [*programs(), *dynamic_programs(), *member_programs(), *presence_programs(), *accessor_programs()]
+    if len(cases) != 3376 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 3,376 distinct sessions")
     oracle = subprocess.run(["node", "-e", REFERENCE], input=json.dumps(cases), text=True,
                             stdout=subprocess.PIPE, check=True, timeout=30)
     expected = json.loads(oracle.stdout)

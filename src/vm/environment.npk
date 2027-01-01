@@ -295,7 +295,10 @@ pub func:with_property = Value(Heap->:h, Value:ctx, WithKey:key, Diagnostic->:d,
         IndexedKind:kind = raw indexed_kind(h, base);
         if (kind != IndexedKind.None) {
             if (!(raw with_member(kind, key))) { pass UNDEFINED; }
-            if (key == WithKey.Length) { pass base; }
+            if (key == WithKey.Length) {
+                if ((raw indexed_has(h, base, LENGTH_KEY)).value.boolean) { pass base; }
+                pass UNDEFINED;
+            }
             drop diagnose(d, UNSUPPORTED, at, "unsupported with property");
             pass EMPTY_COMPLETION;
         }

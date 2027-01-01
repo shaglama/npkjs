@@ -135,14 +135,14 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
                 || h.cells[i].aux_bytes != a.items.cap * #size_of<Element>()) { pass false; }
             if (a.kind == IndexedKind.None) { pass false; }
             bool:args = a.kind != IndexedKind.Array;
-            if (args && (a.items.count <= a.length || a.items[0i64].index != -1i64)) { pass false; }
+            // Arguments indices and their length property are deletable.
+            // The original count still bounds the surviving parameter map.
             int64:previous = is (args) : -2i64 : -1i64;
             for (int64:j in 0i64...a.items.count) {
                 Element:item = a.items[j];
                 if (item.index <= previous || item.index >= 4294967295i64
                     || !(raw valid_value(h, item.value))) { pass false; }
                 if (!args && item.index >= a.length) { pass false; }
-                if (args && j <= a.length && item.index != j - 1i64) { pass false; }
                 if (item.value.kind == ValueKind.Captured) {
                     if (a.kind != IndexedKind.MappedArguments || item.index < 0i64
                         || item.index >= a.length) { pass false; }
