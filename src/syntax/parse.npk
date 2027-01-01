@@ -42,6 +42,14 @@ pub func:ordinary_function = int64(Script->:p, SourceView->:s, int64:depth, bool
         if (!(raw binding_name(p, s, false))) { pass -1i64; }
         id = raw statement_node(p, Stmt.Binding, name, -1i64, -1i64, -1i64);
     }
+    pass raw function_body(p, s, depth, after, Expr.Function, t, id);
+};
+
+// A method's property name can identify a stack frame but never binds a
+// local name. Only the identifier of a named function enters its signature.
+pub func:function_body = int64(Script->:p, SourceView->:s, int64:depth, Goal:after,
+    Expr:kind, Token:t, int64:id) never fails {
+    Token:name = is (id >= 0i64) : p.statements[id].token : p.look;
     bool:inherited = p.strict;
     Control:local = raw context(p, true);
     // A deferred shorthand error in a surrounding assignment pattern
@@ -55,7 +63,7 @@ pub func:ordinary_function = int64(Script->:p, SourceView->:s, int64:depth, bool
     // block. Carry the nesting budget through that path as well.
     int64:saved = p.statement_depth;
     p.statement_depth = depth + 1i64;
-    int64:params = raw parameters(p, s);
+    int64:params = raw parameters(p, s, kind);
     p.statement_depth = saved;
     if (p.diag.code != OK) { pass -1i64; }
     Formals:list = raw formals(p, params);
@@ -64,6 +72,7 @@ pub func:ordinary_function = int64(Script->:p, SourceView->:s, int64:depth, bool
     p.cover = move(pending);
     if (p.diag.code == OK && p.strict) { drop strict_signature(p, s, name, params); }
     int64:fn = raw statement_node(p, Stmt.Function, t, id, params, body);
+    if (fn >= 0i64) { p.statements[fn].method = kind != Expr.Function; }
     p.strict = inherited;
     pass fn;
 };
@@ -375,7 +384,7 @@ pub func:parse_dynamic = NIL(Script->:p, List<uint16>->:units, int64:cut) never 
     drop advance(p, @head, Goal.Div);
     if (!(raw expect(p, @head, Kind.LParen, Goal.Div, "expected '('"))) { pass NIL; }
     p.statement_depth = 1i64;
-    int64:params = raw parameter_list(p, @head, Kind.Eof);
+    int64:params = raw parameter_list(p, @head, Kind.Eof, false);
     p.statement_depth = 0i64;
     if (p.diag.code != OK) { pass NIL; }
     if (p.look.kind != Kind.Eof) {

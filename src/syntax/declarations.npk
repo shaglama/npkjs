@@ -49,6 +49,7 @@ func:collect_function = NIL(Script->:p, List<Declared>->:names, int64:id, int64:
     int64:vars = fn;
     Formals:list = raw formals(p, n.b);
     p.plan.scopes[fn].arrow = n.token.kind == Kind.Arrow;
+    p.plan.scopes[fn].method = n.method;
     p.plan.scopes[fn].rest = list.rest;
     if (list.has_default) {
         vars = raw add_layout(@p.plan, RecordKind.Variables, fn, n.strict);
@@ -171,7 +172,7 @@ func:declare = NIL(Script->:p, SourceView->:s, Declared:n) never fails {
             Binding:b = p.plan.bindings[id];
             bool:unique = n.kind == BindingKind.Parameter
                 && (distinct || p.plan.scopes[target].strict || p.plan.scopes[target].arrow
-                    || p.plan.scopes[target].rest >= 0i64);
+                    || p.plan.scopes[target].method || p.plan.scopes[target].rest >= 0i64);
             if (n.lexical || owner != target || unique) {
                 int64:at = is (t.lo > b.token.lo) : t.lo : b.token.lo;
                 pass raw diagnose(@p.diag, SYNTAX, at, "duplicate binding");

@@ -10,7 +10,7 @@ pub enum:Expr = {
     Numeric; Text; Reference; Keyword; Group; Cover; Function;
     Unary; Prefix; Postfix; Binary; Assignment; Conditional; Branches; Sequence;
     Property; Member; Index; Call; New; Construct;
-    Array; ObjectStart; Object; Computed; Pair; Item; Spread; Hole;
+    Array; ObjectStart; Object; Computed; Pair; Method; Getter; Setter; Item; Spread; Hole;
 };
 
 // A statement-level expression root stores its first node in start.
@@ -75,6 +75,7 @@ pub struct:Statement = {
     int64:scope;
     int64:binding;
     bool:strict;
+    bool:method;
 };
 
 #[derive(Copy)]
@@ -137,7 +138,7 @@ pub func:statement_node = int64(Script->:p, Stmt:kind, Token:t, int64:a, int64:b
     if (p.diag.code != OK) { pass -1i64; }
     int64:id = p.statements.count;
     drop list_push(@p.statements, Statement{
-        kind: kind, token: t, a: a, b: b, c: c, next: -1i64, scope: -1i64, binding: -1i64, strict: p.strict
+        kind: kind, token: t, a: a, b: b, c: c, next: -1i64, scope: -1i64, binding: -1i64, strict: p.strict, method: false
     });
     pass id;
 };

@@ -1147,7 +1147,8 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 continue;
             }
             drop list_push(@vm.operands, r.value);
-        } else if (op == Op.NewObject || op == Op.LiteralKey || op == Op.DefineData || op == Op.SetPrototype) {
+        } else if (op == Op.NewObject || op == Op.LiteralKey || op == Op.DefineData
+            || raw method_definition(op) || op == Op.SetPrototype) {
             if (op == Op.NewObject) {
                 ValueStatus:s = raw ensure_realm(h, c, @vm, builtins);
                 if (s != ValueStatus.Ok) { drop failure(h, d, ins, s); continue; }
@@ -1561,7 +1562,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 continue;
             }
             if (op == Op.Construct) {
-                if (dest.plan.scopes[entry].arrow) {
+                if (dest.plan.scopes[entry].arrow || dest.plan.scopes[entry].method) {
                     drop uncaught(d, GuestError.Type, ins.lo, "value is not a constructor");
                 } else { drop diagnose(d, UNSUPPORTED, ins.lo, "unsupported object construction"); }
                 continue;

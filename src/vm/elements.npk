@@ -42,8 +42,15 @@ pub func:literal_step = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, Value:proto, Inst
             } else { r = raw value_ok(raw boolean_value(true)); }
         } else {
             Descriptor:desc = EMPTY_DESCRIPTOR;
-            desc.value = vm.operands[top - 1i64];
-            desc.writable = true;
+            // An absent endpoint preserves its counterpart when the key
+            // already denotes an accessor. Explicit undefined would clear it.
+            Value:value = vm.operands[top - 1i64];
+            if (ins.op == Op.DefineGetter) { desc.getter = value; }
+            else if (ins.op == Op.DefineSetter) { desc.setter = value; }
+            else {
+                desc.value = value;
+                desc.writable = true;
+            }
             desc.enumerable = true;
             desc.configurable = true;
             r = raw define_own(h, views, vm.operands[top - 3i64], vm.operands[top - 2i64], desc);

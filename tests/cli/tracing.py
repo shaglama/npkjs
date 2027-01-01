@@ -49,6 +49,15 @@ def check_traces(check, binary, work):
         "Const", "DefineData", "EndObject", "Const", "GetElement", "End"]
     assert [(s["height"], s["targets"]) for s in steps if "next" in s] == [(1, 0), (2, 0)]
 
+    # Creating the three closures must not enter their bodies.
+    source = "({get x(){throw 1},set x(v){throw 2},m(){throw 3}})"
+    code, out, error, steps, _, _ = observe(binary, work, source)
+    assert (code, out, error) == (0, b"[Object]\n", None)
+    assert [s["op"] for s in steps] == [
+        "Begin", "NewObject", "Const", "LiteralKey", "Closure", "DefineGetter",
+        "Const", "LiteralKey", "Closure", "DefineSetter",
+        "Const", "LiteralKey", "Closure", "DefineMethod", "EndObject", "Complete", "End"]
+
     # A limit is a bound on retained instructions only. In particular,
     # a later transfer must never annotate an earlier retained step.
     source = "outer:{try{try{7;break outer}finally{3}}finally{1}}"

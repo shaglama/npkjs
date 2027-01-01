@@ -125,9 +125,9 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
             e.after[n.left] = i;
             e.roles[i] = Role.Branch;
         }
-        if (n.kind == Expr.Pair) {
+        if (n.kind == Expr.Pair || n.kind == Expr.Method || n.kind == Expr.Getter || n.kind == Expr.Setter) {
             // Only a non-computed colon definition sets the prototype.
-            if (raw prototype_key(p, s, p.nodes[n.left])) {
+            if (n.kind == Expr.Pair && raw prototype_key(p, s, p.nodes[n.left])) {
                 e.roles[n.left] = Role.Prototype;
                 e.roles[i] = Role.Prototype;
             } else { e.roles[n.left] = Role.LiteralKey; }
@@ -378,7 +378,10 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission-
         else if (n.kind == Expr.Object) { op = Op.EndObject; }
         else if (n.kind == Expr.Pair) {
             op = is (role == Role.Prototype) : Op.SetPrototype : Op.DefineData;
-        } else if (n.kind == Expr.Computed) { output = false; }
+        } else if (n.kind == Expr.Method) { op = Op.DefineMethod; }
+        else if (n.kind == Expr.Getter) { op = Op.DefineGetter; }
+        else if (n.kind == Expr.Setter) { op = Op.DefineSetter; }
+        else if (n.kind == Expr.Computed) { output = false; }
         else if (n.kind == Expr.Keyword && raw is_word(s, t, "this")) {
             if (n.right >= 0i64) {
                 op = Op.Load;
@@ -702,6 +705,8 @@ pub func:lower_with_roots = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s,
         if (fn.a >= 0i64) {
             Token:t = p.statements[fn.a].token;
             name = FrameName{ kind: FrameKind.Named, lo: t.lo, hi: t.hi };
+        } else if (fn.method && fn.token.kind == Kind.Name) {
+            name = FrameName{ kind: FrameKind.Named, lo: fn.token.lo, hi: fn.token.hi };
         } else if (c.plan.scopes[fn.scope].arrow) { name.kind = FrameKind.Arrow; }
         c.bodies[body.scope] = BodyCode{ pc: c.instructions.count, parameters: count, name: name };
         drop emit(c, Op.Body, body.scope, fn.token.lo, fn.token.hi);

@@ -167,7 +167,7 @@ Each of these changes in a disposable copy failed the [fixture](../tests/unit/se
 * In [dispatch](../src/vm/run.npk) change the test that selects `child.outer` to `goal.kind == SourceKind.Direct || globals != NIL`. Indirect eval and the constructor see the caller's 7 in place of the global 40. The sum changes from 87 to 21 and `compilation` returns 53.
 * In [global_target](../src/vm/lookup.npk) pass `operands: NIL` when pinning a new global. The last call in `generated_scopes` relies on the operand stack to keep its callee alive through 64 new names. The fixture returns 70.
 
-Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Check 50,876 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion, 720 with optional chains, 256 with console changes, 128 with array length conversions, 96 with wrapper prototype edits, 240 with String wrappers, 512 with accessors on primitive receivers, 64 with Symbol registry and binding changes, 224 with conversion getters, 52 with well-known keys, 512 with tag getters and 512 with object literals. Compare 50,844 observations directly with Node.js v22.22.1 and check the [32 strict tag receivers](#object-tags) separately. Host errors and unexpected values fail the comparison.
+Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Check 53,564 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion, 720 with optional chains, 256 with console changes, 128 with array length conversions, 96 with wrapper prototype edits, 240 with String wrappers, 512 with accessors on primitive receivers, 64 with Symbol registry and binding changes, 224 with conversion getters, 52 with well-known keys, 512 with tag getters, 512 with object data properties and 384 with literal methods and accessors. Compare 53,532 observations directly with Node.js v22.22.1 and check the [32 strict tag receivers](#object-tags) separately. Host errors and unexpected values fail the comparison.
 
 ### Guest source
 
@@ -745,6 +745,38 @@ Hold one limit fixed at the table value. Try every lower work limit, then every 
 Run `python3 -B tests/cli/differential.py` for 1,472 [object literal programs](../tests/cli/differential.py). They compare output, error classes and effects during key conversion and initialization. Run `python3 -B tests/cli/session_matrix.py` for 512 [literal sequences](../tests/cli/session_matrix.py) with inherited accessors. After deleting an own property, a read or assignment can invoke a prototype accessor with the original receiver.
 
 Verify two faults separately in disposable source copies using the fourth and fifth cases in [literals.py](../tests/cli/literals.py). Disable prototype recognition in [lowering](../src/code/lower.npk) only. The inherited read changes from `42` to `undefined`. In a fresh copy, defer object keys at `LiteralKey` and instead request string-hint [conversion](../src/vm/primitive.npk) on the key below the initializer at `DefineData`. The value expression reads `o.t` before the hook runs. The result changes from `42` to `NaN`. Check both optimization levels under forced collection.
+
+### Object methods and accessors
+
+Run `scripts/test.sh`. The [literal checks](../tests/unit/literals.npk) corrupt method and accessor instructions, including a rest parameter presented as a setter. Inspect the resulting property order, flags, callable endpoints and absence of a getter after forced collection in a valid session. Call the inherited or saved functions from later scripts. The [trace test](../tests/cli/tracing.py) checks that definition creates closures without running their bodies. The [source sweeps](../tests/unit/eval_source.npk) exercise a direct eval inside a setter during an inherited compound assignment. Recheck the [stack names](../tests/cli/diagnostics.py) for identifier keys, including a Unicode escape.
+
+Run each program below with `--gc-stress --stats -p` on both builds. At the exact work and heap limits, and with both raised by one, expect `42`, identical counters, one collection per reservation and zero live cells after teardown.
+
+| Program | Work | Peak bytes | Reservations |
+| --- | ---: | ---: | ---: |
+| Receiver and argument | 277 | 6,994 | 49 |
+| Eval in an inherited setter | 362 | 11,968 | 72 |
+| Setter before getter at a Symbol key | 1,383 | 25,332 | 148 |
+
+```js
+({n:40,add(x){return this.n+x}}).add(2)
+
+let p={get x(){return this.n},set x(v){this.n=eval('v')}},o={__proto__:p,n:40};o.x+=2;o.x
+
+let k=Symbol();let a={set [k] (v){this.n=v},get [k] (){return this.n}};a[k]=42;a[k]
+```
+
+Hold one limit at its boundary and try every smaller work limit or each smaller heap limit starting at zero in steps of 17 plus the peak minus one. Require exit 6, a LimitError, no stdout and zero live cells on all 4,632 refusals per build.
+
+Run `python3 -B tests/cli/differential.py` for 768 [method signatures and 2,688 evaluation cases](../tests/cli/differential.py). The null prototype isolates deletion of an own `__proto__` from Node.js's inherited legacy accessor. Node.js v22.22.1 accepts `set x(v,){}`. [PropertySetParameterList](https://262.ecma-international.org/17.0/#sec-method-definitions) permits a single formal parameter. Keep the trailing comma rejection in the independent [CLI checks](../tests/cli/literals.py). Run `python3 -B tests/cli/session_matrix.py` for 384 [seven-script sequences](../tests/cli/session_matrix.py) with both endpoint orders, direct or evaluated definitions, own and inherited properties, string, numeric and Symbol keys.
+
+Check the following controls under forced collection at O0 and O2. Each returns `42`. In separate disposable copies, change the [setter definition](../src/vm/elements.npk) to pass an explicit undefined getter as well, then remove the method check from [construction](../src/vm/run.npk). The first fault changes the first result to `undefined`. The second makes the second script exit 4 with `unsupported object construction` instead of catching TypeError.
+
+```js
+let o={get x(){return this.n},set x(v){this.n=v}};o.x=42;o.x
+
+let o={m(){return this.n},n:42};try{new o.m()}catch{o.m()}
+```
 
 ## Values and heap checkpoint
 

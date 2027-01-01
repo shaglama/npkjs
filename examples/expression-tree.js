@@ -6,10 +6,11 @@ const operations = {
 }
 
 const binary = {
-    [Symbol.toPrimitive]: function (hint) {
-        if (hint === "number") {
-            return operations[this.op](+this.left, +this.right)
-        }
+    get value() {
+        return operations[this.op](+this.left, +this.right)
+    },
+    [Symbol.toPrimitive](hint) {
+        if (hint === "number") return this.value
         return "(" + this.left + " " + this.op + " " + this.right + ")"
     }
 }
