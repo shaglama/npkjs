@@ -286,6 +286,10 @@ func:with_target = Target?(Heap->:h, Dispatch->:code, Chunk->:c, VmRoots->:vm, I
     if (key == WithKey.Length && kind != IndexedKind.Array) {
         Value:length = raw indexed_get(h, base, LENGTH_KEY);
         if (length.kind == ValueKind.Missing) { pass NIL; }
+        if (length.kind == ValueKind.Empty) {
+            drop diagnose(d, UNSUPPORTED, at, "unsupported with accessor");
+            pass Target.Unresolvable;
+        }
         // The RHS can attach a table before the saved reference is used.
         pass Target.Named(WithName{ owner: base, binding: id, value: length, strict: strict });
     }
@@ -304,15 +308,19 @@ pub func:edit_with_name = ValueResult(Heap->:h, Dispatch->:code, Chunk->:c, VmRo
         operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
     if (c.plan.bindings[target.binding].with_key == WithKey.Length && !(raw table_length(h, target.owner))) {
         if (v.kind == ValueKind.Missing) { pass raw indexed_delete(h, views, target.owner, LENGTH_KEY); }
-        if ((raw indexed_has(h, target.owner, LENGTH_KEY)).value.boolean) {
-            pass raw indexed_set(h, views, target.owner, LENGTH_KEY, v);
-        }
-        // The RHS removed the sparse entry. A realm, if initialized,
-        // can supply an inherited descriptor for the saved reference.
-        if (builtins.object_prototype.kind != ValueKind.Object) {
-            if (!target.strict) { pass raw indexed_set(h, views, target.owner, LENGTH_KEY, v); }
-            drop uncaught(d, GuestError.Reference, at, "name is not defined");
-            pass INVALID_VALUE;
+        // The RHS can remove length. Check inherited descriptors if
+        // the realm exists, and reject a vanished strict binding.
+        bool:present = (raw indexed_has(h, target.owner, LENGTH_KEY)).value.boolean;
+        if (present || builtins.object_prototype.kind != ValueKind.Object) {
+            if (!present && target.strict) {
+                drop uncaught(d, GuestError.Reference, at, "name is not defined");
+                pass INVALID_VALUE;
+            }
+            ValueResult:r = raw indexed_set(h, views, target.owner, LENGTH_KEY, v);
+            if (r.status == ValueStatus.Ok && !r.value.boolean && target.strict) {
+                drop uncaught(d, GuestError.Type, at, "assignment to read-only property");
+            }
+            pass r;
         }
     }
     Value:key = raw with_name(h, views, code, @c.plan, target.binding, at, d);

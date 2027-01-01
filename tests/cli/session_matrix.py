@@ -560,6 +560,23 @@ def argument_member_programs():
                "let c={...a};c[k]", "a[k]=1;read()"]
 
 
+def argument_descriptor_programs():
+    # The parameter changes before the definition, then again after it.
+    # Observe the cell, entries and spread independently across collections.
+    for signature, mode, edit, strict, dynamic in product(
+            ("(x,y){", "(y,y){", "(x,y=0){", "(x,y){'use strict';"),
+            ("locked", "frozen", "hidden", "fixed", "closed", "read", "pair", "empty",
+             "value", "snapshot", "final", "length-pair"),
+            ("a[1]=4", "a[1]+=2", "write(9)", "delete a[1];a[1]=3", "a[0]=7",
+             "a.n=1;a.length=-1", "a[4]=42", "delete a.length;a.length=4"),
+            ("", "'use strict';"), (False, True)):
+        init = ("let read,write,hits=0;function f" + signature
+                + "read=()=>y;write=v=>y=v;return arguments}let a=f(40,1);write(5);")
+        action = "eval(" + json.dumps(edit) + ")" if dynamic else edit
+        yield ["--arguments", mode, init, strict + action + ";0", "read()", "a[0]", "a[1]", "a.length",
+               "let b={...a};(1 in b?(b[1]??-100):100)+('length' in b?1000:0)+(4 in b?2000:0)", "hits"]
+
+
 def array_child_programs():
     # Publish a shared property after saving a child. Check the parent,
     # the child's own copy and the result after removing any override.
@@ -632,8 +649,9 @@ const cases = JSON.parse(fs.readFileSync(0, 'utf8'));
 const results = cases.map(inputs => {
     // A contextified global proxy can change property attributes.
     const realm = vm.createContext(vm.constants.DONT_CONTEXTIFY);
-    if (inputs[0] === '--array') {
-        const [, mode] = inputs.splice(0, 2);
+    if (inputs[0] === '--array' || inputs[0] === '--arguments') {
+        const [flag, mode] = inputs.splice(0, 2);
+        const init = flag === '--array' ? "let a=[40,1,2,3],hits=0;" : inputs.shift();
         const get = "get(){hits++;return this[0]+2}";
         const setup = {
             locked: 'Object.defineProperty(a,1,{configurable:false})',
@@ -644,8 +662,12 @@ const results = cases.map(inputs => {
             read: `Object.defineProperty(a,1,{${get}})`,
             pair: `Object.defineProperty(a,1,{${get},set(v){this[0]=v;hits++}})`,
             empty: 'delete a[1];Object.defineProperty(a,1,{})',
+            value: 'Object.defineProperty(a,1,{value:6})',
+            snapshot: 'Object.defineProperty(a,1,{writable:false})',
+            final: 'Object.defineProperty(a,1,{value:6,writable:false})',
+            'length-pair': `Object.defineProperty(a,"length",{${get},set(v){this[0]=v;hits++}})`,
         };
-        new vm.Script("let a=[40,1,2,3],hits=0;" + setup[mode]).runInContext(realm);
+        new vm.Script(init + setup[mode]).runInContext(realm);
     }
     if (inputs[0] === '--accessor') {
         const [, get, set] = inputs.splice(0, 3);
@@ -684,9 +706,10 @@ def main():
              *array_child_programs(), *array_child_descriptor_programs(), *array_iterator_programs(),
              *array_spread_programs(), *string_iterator_programs(), *function_property_programs(),
              *function_length_programs(), *function_name_programs(), *constructor_prototype_programs(),
-             *guest_construction_programs(), *new_target_programs(), *instance_programs(), *argument_member_programs()]
-    if len(cases) != 16740 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 16,740 distinct sessions")
+             *guest_construction_programs(), *new_target_programs(), *instance_programs(), *argument_member_programs(),
+             *argument_descriptor_programs()]
+    if len(cases) != 18276 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 18,276 distinct sessions")
     # Bound the number of VM contexts in a single reference process as
     # the matrix grows. Each sequence still runs in one shared realm.
     expected = []

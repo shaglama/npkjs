@@ -334,7 +334,7 @@ pub func:array_constructor = ValueResult(Heap->:h, RootViews:views, Intrinsics->
     Value:key = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
     Descriptor:d = raw literal_data(ctor);
     d.enumerable = false;
-    s = raw required(raw array_define_own(h, views, proto, b.object_prototype, key, d));
+    s = raw required(raw indexed_define_own(h, views, proto, b.object_prototype, key, d));
     Value:iterator = b.iterator_prototype;
     Value:array_proto = UNDEFINED;
     if (s == ValueStatus.Ok) { s = raw array_methods(h, views, b, proto, @iterator, @array_proto); }

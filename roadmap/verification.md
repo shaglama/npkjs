@@ -1245,6 +1245,35 @@ Run the [unscored object probe](../tests/test262/README.md#optional-object-and-f
 
 Compared with the previous binaries on the same 460 variants, both forms of `S10.6_A2.js` now pass the constructor prototype check. Both forms of `S10.6_A3_T1.js` and `S10.6_A5_T1.js` now reach the missing `Object.prototype.hasOwnProperty` call and throw a test error. The other 454 verdicts stayed the same. Of the 208 unsupported test bodies, 192 stop during parsing and 16 during execution. All 29 unsupported helpers in this group stop in `propertyHelper.js`.
 
+### Arguments descriptors
+
+Run `scripts/test.sh`. Its `objects` group runs [the native fixture](../tests/unit/argument_descriptors.npk) with ordinary and forced collection. Start with a function that returns its arguments and leaves closures to read and write its parameter. Change the entry after return and check the closures independently. The first definition failed on the array-only implementation. In a disposable copy, remove `if (next.writable) { next.value = binding; }` from [`edit_elements`](../src/heap/indexed.npk). Both altered builds reported `arguments descriptor fixture failed` and exited 2. The first definition updates the parameter, but a later write of `42` through the closure leaves the entry at `40`. Clean builds exit zero.
+
+| Change | Required observation |
+| --- | --- |
+| Change a value or hide a writable entry | Only the last declaration of a repeated name can map, and only when its argument is present. A strict call has independent values. |
+| Request a non-writable entry | Snapshot the live value if omitted. An explicit final value reaches both locations before separation. Restoring writability leaves them separate. |
+| Refuse a descriptor or fail an allocation | Keep the previous descriptor and the two-way link. Collect and retry on the same escaped object. |
+| Replace data with an accessor | Refuse the pair and vector reservations separately before succeeding. A child receives its own getter and setter effects. |
+| Spread across a getter | Recheck a deleted later entry, a hidden `length` recreated in the name table and a deleted Symbol. Skip added keys. Propagate a throw at index `4294967294`. |
+| Prevent extensions | Permit compatible updates in both storage locations. Reject new keys and recreation after deletion. Exercise a strict write through `with`. |
+
+For the failed data edit, use work allowances of zero and one before refusing the vector reservation. Check the heap and mutate the parameter and entry after each failure. On success store an object whose only incoming reference during the reservation is the proposed descriptor. A separate case creates a name table before the first guest property access and updates the moved `length` through `indexed_define_own`.
+
+Run `python3 -B tests/cli/session_matrix.py`. The [reference](../tests/cli/session_matrix.py) uses `Object.defineProperty` and `Object.preventExtensions` in Node.js. The [Nitpick probe](../tests/unit/sessionprobe.npk) applies the same configurations internally until [05.06](steps/05-objects.md) exposes these methods. Cross simple, duplicate, default and strict signatures with twelve configurations, eight edits, strict and sloppy callers and direct or evaluated edits. Collect between scripts. Compare completion or error, captured parameter, two entries, length, spread result and accessor count. All 1,536 new sessions matched Node.js v22.22.1 on each build. The [array controls](#array-descriptors) still pass.
+
+Repeat the [arguments resource probes and unscored object probe](#arguments-properties). The four programs kept their work, peak bytes and request counts, with 5,357 clean refusals on each build. Both cycle tests retained the same peak bytes at 100 and 10,000 calls. The 1,009 unscored observations per build were byte-for-byte identical to those from [the previous change](https://github.com/shaglama/npkjs/pull/101).
+
+Replay these five controls through JavaScript in 05.06. Each returns `42` in Node.js v22.22.1. They exercise a writable update, an implicit snapshot, an explicit final value, an incompatible definition and a getter that changes the keys during spread.
+
+```sh
+build/O2/npkjs -p 'function f(x){Object.defineProperty(arguments,0,{value:40});x+=2;return arguments[0]}f(1)'
+build/O2/npkjs -p 'function f(x){x=40;Object.defineProperty(arguments,0,{writable:false});x=2;return arguments[0]+x}f(1)'
+build/O2/npkjs -p 'function f(x){Object.defineProperty(arguments,0,{value:40,writable:false});let v=x;x=2;return arguments[0]===v?v+x:0}f(1)'
+build/O2/npkjs -p 'function f(x){Object.defineProperty(arguments,0,{configurable:false});try{Object.defineProperty(arguments,0,{value:0,configurable:true})}catch{x+=2;return arguments[0]}}f(40)'
+build/O2/npkjs -p 'function f(x){Object.defineProperty(arguments,0,{get(){delete this.length;this.n=1;this.length=2;return 40}});let b={...arguments};return "n" in b?0:b[0]+b.length}f(1)'
+```
+
 ## Values and heap checkpoint
 
 Run `python3 -B tests/limits/replay.py` immediately after `scripts/test.sh` to capture the [milestone 03 results](../research/values.md). The [CLI cases](../tests/cli/limits.py) enforce exact counters, positions, exit codes and output around both boundaries. The [Nitpick checks](../tests/limits/budgets.npk) exercise each intermediate work cutoff, verify constant and result types, force reclamation during evaluation and check that a final collection removes every cell. Refusing one charge must leave the accepted total unchanged. The [allocation checks](../tests/unit/allocation.npk) ensure that a retry never repeats a work charge.

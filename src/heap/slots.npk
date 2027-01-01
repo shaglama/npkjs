@@ -50,7 +50,9 @@ pub func:plain_element = Element(int64:key, Value:v) never fails {
 };
 
 pub func:custom_element = bool(Element:item) never fails {
-    pass item.accessor || !item.writable || !item.enumerable || !item.configurable;
+    // The data-only copy path already checks arguments.length for
+    // enumerability. A fresh arguments object stays on that path.
+    pass item.accessor || !item.writable || !item.configurable || (!item.enumerable && item.ordinal != 0u32);
 };
 
 #[derive(Copy)]
@@ -64,7 +66,7 @@ pub enum:IndexedKind = { None; Array; Arguments; MappedArguments; };
 // transfers any arguments length to it in string creation order.
 // Its edge follows the indexed entries and is never itself an index.
 pub struct:Elements = {
-    IndexedKind:kind; bool:enumerable_length; bool:fixed_length; bool:closed; bool:custom;
+    IndexedKind:kind; bool:fixed_length; bool:closed; bool:custom;
     int64:length;
     HeapHandle:names;
     List<Element>:items;

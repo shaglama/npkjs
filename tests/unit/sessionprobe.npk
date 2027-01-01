@@ -16,16 +16,15 @@ use "../../src/value/print_number.npk".*;
 use "../../src/vm/session.npk".*;
 use "../../src/vm/run.npk".*;
 
-// Set up an array before the observed scripts. Use the native internal
-// methods until the corresponding Object methods are exposed to scripts.
-func:configure_array = bool(Session->:s, string:mode) never fails {
+// Apply descriptors to an array or escaped arguments object. Use
+// native internal methods until scripts have Object.defineProperty.
+func:configure_indexed = bool(Session->:s, string:mode, string:init) never fails {
     Diagnostic:d = raw no_error();
-    string:init = "let a=[40,1,2,3],hits=0;";
-    if (string_equals(mode, "empty")) { init = init + "delete a[1];"; }
-    Value:a = raw execute_script(s, "array", init + "a", @d);
+    string:finish = is (string_equals(mode, "empty")) : "delete a[1];a" : "a";
+    Value:a = raw execute_script(s, "indexed", init + finish, @d);
     if (d.code != OK) { pass false; }
     if (string_equals(mode, "closed")) {
-        ValueResult:r = raw array_prevent_extensions(@s.program.heap, NO_ROOTS, a);
+        ValueResult:r = raw indexed_prevent_extensions(@s.program.heap, NO_ROOTS, a);
         pass r.status == ValueStatus.Ok && r.value.boolean;
     }
     int64:key = 1i64;
@@ -34,18 +33,22 @@ func:configure_array = bool(Session->:s, string:mode) never fails {
     else if (string_equals(mode, "hidden")) { desc.enumerable = false; }
     else if (string_equals(mode, "locked")) { desc.configurable = false; }
     else if (string_equals(mode, "frozen")) { desc.writable = false; desc.configurable = false; }
-    else if (string_equals(mode, "read") || string_equals(mode, "pair")) {
+    else if (string_equals(mode, "value")) { desc.value = raw number_value(6.0f64); }
+    else if (string_equals(mode, "snapshot")) { desc.writable = false; }
+    else if (string_equals(mode, "final")) { desc.value = raw number_value(6.0f64); desc.writable = false; }
+    else if (string_equals(mode, "read") || string_equals(mode, "pair") || string_equals(mode, "length-pair")) {
+        if (string_equals(mode, "length-pair")) { key = LENGTH_KEY; }
         desc.getter = raw execute_script(s, "read", "(function(){hits++;return this[0]+2})", @d);
         if (d.code != OK) { pass false; }
-        if (string_equals(mode, "pair")) {
-            ValueResult:get = raw array_define(@s.program.heap, NO_ROOTS, a, key, desc);
+        if (!string_equals(mode, "read")) {
+            ValueResult:get = raw indexed_define(@s.program.heap, NO_ROOTS, a, key, desc);
             if (get.status != ValueStatus.Ok || !get.value.boolean) { pass false; }
             desc = EMPTY_DESCRIPTOR;
             desc.setter = raw execute_script(s, "write", "(function(v){this[0]=v;hits++})", @d);
             if (d.code != OK) { pass false; }
         }
     } else if (!string_equals(mode, "empty")) { pass false; }
-    ValueResult:defined = raw array_define(@s.program.heap, NO_ROOTS, a, key, desc);
+    ValueResult:defined = raw indexed_define(@s.program.heap, NO_ROOTS, a, key, desc);
     pass defined.status == ValueStatus.Ok && defined.value.boolean;
 };
 
@@ -62,10 +65,12 @@ func:probe = int32(Session->:s, cstring[]:argv) never fails {
     } else if (argv.len > 1i64) {
         string:flag = string_from_bytes(argv[1i64].ptr, argv[1i64].len);
         bool:tag = string_equals(flag, "--tag");
-        if (string_equals(flag, "--array")) {
-            if (argv.len < 4i64) { pass 2i32; }
-            if (!(raw configure_array(s, string_from_bytes(argv[2i64].ptr, argv[2i64].len)))) { pass INTERNAL; }
-            first = 3i64;
+        if (string_equals(flag, "--array") || string_equals(flag, "--arguments")) {
+            first = is (string_equals(flag, "--array")) : 3i64 : 4i64;
+            if (argv.len <= first) { pass 2i32; }
+            string:init = "let a=[40,1,2,3],hits=0;";
+            if (first == 4i64) { init = string_from_bytes(argv[3i64].ptr, argv[3i64].len); }
+            if (!(raw configure_indexed(s, string_from_bytes(argv[2i64].ptr, argv[2i64].len), init))) { pass INTERNAL; }
         } else if (tag || string_equals(flag, "--conversion")) {
             if (argv.len < 4i64) { pass 2i32; }
             WellKnown:id = is (tag) : WellKnown.ToStringTag : WellKnown.ToPrimitive;
