@@ -112,10 +112,10 @@ pub func:needs_compiler = bool(Chunk->:c) never fails {
 pub enum:SourceKind = { Script; SessionScript; Runner; Direct; Indirect; Dynamic; };
 
 #[derive(Copy)]
-pub struct:Compilation = { SourceKind:kind; bool:strict; };
+pub struct:Compilation = { SourceKind:kind; bool:strict; bool:in_function; };
 
-pub fixed Compilation:SCRIPT_INPUT = Compilation{ kind: SourceKind.Script, strict: false };
-pub fixed Compilation:RUNNER_INPUT = Compilation{ kind: SourceKind.Runner, strict: false };
+pub fixed Compilation:SCRIPT_INPUT = Compilation{ kind: SourceKind.Script, strict: false, in_function: false };
+pub fixed Compilation:RUNNER_INPUT = Compilation{ kind: SourceKind.Runner, strict: false, in_function: false };
 
 // The host may pass a previous completion to a declared global var.
 // Entry initializes fresh script records, leaving other scripts' globals
@@ -238,6 +238,7 @@ func:publish_script = int64(CodeTable->:table, List<Source>->:sources, Heap->:h,
         Script:tree = raw new_script();
         tree.plan.eval_code = goal.kind == SourceKind.Direct || goal.kind == SourceKind.Indirect
             || goal.kind == SourceKind.Dynamic;
+        tree.plan.eval_function = goal.kind == SourceKind.Direct && goal.in_function;
         tree.plan.session = goal.kind == SourceKind.SessionScript;
         tree.strict = goal.strict;
         if (goal.kind == SourceKind.Dynamic) { drop parse_dynamic(@tree, @src.units, cut); }
@@ -297,7 +298,7 @@ func:publish_names = NIL(Plan->:q, SourceView->:s, bool:compiler) never fails {
     for (int64:i in 0i64...size) { drop list_push(@q.index, -1i64); }
     for (int64:i in 0i64...q.bindings.count) {
         Binding:b = q.bindings[i];
-        if (b.kind == BindingKind.Receiver || b.kind == BindingKind.WithBase
+        if (b.kind == BindingKind.Receiver || b.kind == BindingKind.NewTarget || b.kind == BindingKind.WithBase
             || raw free_eval_name(q, b) || raw eval_declaration(q, b)) { continue; }
         // Session globals have their own persistent index.
         if (q.session && b.owner <= SCRIPT_SCOPE) { continue; }
@@ -444,6 +445,6 @@ pub func:compile_function = int64(Dispatch->:code, Heap->:h, RootViews:live, int
     drop index_units(@units, @starts);
     Source:src = Source{ id: 0i32, label: "<Function:" + int_to_string(r.sources.count) + ">",
         text: "", units: move(units), guest: true, starts: move(starts) };
-    Compilation:goal = Compilation{ kind: SourceKind.Dynamic, strict: false };
+    Compilation:goal = Compilation{ kind: SourceKind.Dynamic, strict: false, in_function: false };
     pass raw publish_script(r.code, r.sources, h, live, move(src), goal, cut, d);
 };

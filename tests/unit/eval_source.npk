@@ -335,6 +335,12 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     if (status != 0i32) { pass status; }
     status = raw sweep(shard, "'use strict';function F(){this.x=42;return g()}function g(){return eval('0')}new F().x");
     if (status != 0i32) { pass status; }
+    // Exercise both directions across the eval boundary. The first
+    // call captures the target in eval, the second in the constructor.
+    status = raw sweep(shard, "function F(){return eval('()=>new.target')}let read=new F;read()===F?42:0");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "function F(x=()=>eval('new.target')){return x}let read=new F;read()===F?42:0");
+    if (status != 0i32) { pass status; }
     // Refuse the first read and the first unrelated write separately.
     // Each can allocate both sides of the constructor cycle.
     status = raw sweep(shard, "let F=eval('(function F(){return 42})');let p=F.prototype;F.prototype=0;p.constructor()");

@@ -279,6 +279,19 @@ for before, after in (("void ", ""), ("(", ")()"), ("new ", "(1)"), ("let v=", "
         functions.add(before + "function f(x){" + body + "}" + after)
 compare_syntax("function expression", functions)
 
+# An arrow inherits the nearest ordinary function, including when its
+# head or body appears in a default or a computed property name.
+target_syntax = set()
+for context in ("%", "if(false){%}", "()=>%", "(x=%)=>x", "({[%](){}})", "function f(){return %}",
+                "function f(x=%){return x}", "function f(){return ()=>%}", "function f(x=()=>%){}",
+                "({m(){return %}})", "({get x(){return %}})", "({set x(v=%){}})"):
+    for spelling in ("new.target", "new . target", "new\n.target", "new./*x*/target",
+                     r"n\u0065w.target", r"new.t\u0061rget", "new.Target", "new.other"):
+        for expr in ("%", "%.x", "%()", "new %()", "(%)++", "%=1", "typeof %", "%?.x"):
+            for strict in ("", "'use strict';"):
+                target_syntax.add(strict + context.replace("%", expr.replace("%", spelling)))
+compare_syntax("new.target", target_syntax)
+
 # The setter production has one FormalParameter. Keep its trailing comma
 # rejection in literals.py because Node v22 accepts that extension.
 method_signatures = set()
@@ -1026,6 +1039,20 @@ for body in ("", "return x", "return this", "return {x:9}", "return g()", "retur
                         + "let a=new o.f(" + argument + ");console.log(a===seen);console.log(seen.x);"
                         + "console.log(seen.y);console.log(seen[0]);a.x")
 compare_effects("guest construction", guest_construction)
+
+# Keep the callee identity independent of its binding, prototype and
+# receiver. A nested ordinary function establishes its own new target.
+new_targets = []
+for read in ("new.target", "eval('new.target')", "(()=>new.target)()", "(()=>eval('new.target'))()",
+             "eval('()=>new.target')()", "(function(){return new.target})()", "({m(){return new.target}}).m()", "x"):
+    for initial in ("new.target", "eval('new.target')", "(()=>new.target)()", "this"):
+        for invoke in ("F()", "o.f()", "new F", "new o.f()"):
+            for edit in ("", "F=null;", "o.f=null;", "F.prototype=0;"):
+                for strict in ("", "'use strict';"):
+                    new_targets.append(strict + "function F(x=" + initial + "){console.log(x===saved);"
+                        + edit + "return ()=>" + read + "}let saved=F,o={f:F};let read=" + invoke
+                        + ";let a=read();console.log(a===saved);console.log(a===o);a===undefined?1:0")
+compare_effects("new.target", new_targets)
 
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):

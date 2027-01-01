@@ -219,6 +219,7 @@ func:global_kind = BindingKind(string:w) never fails {
 // after the syntax tree and the compiler's name index have been dropped.
 func:copy_layouts = NIL(Script->:p, Chunk->:c, SourceView->:s) never fails {
     c.plan.eval_code = p.plan.eval_code;
+    c.plan.eval_function = p.plan.eval_function;
     c.plan.session = p.plan.session;
     for (int64:i in 0i64...p.plan.identifiers.count) {
         drop list_push(@c.plan.identifiers, string_concat("", p.plan.identifiers[i]));
@@ -425,6 +426,7 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission-
         else if (n.kind == Expr.Getter) { op = Op.DefineGetter; }
         else if (n.kind == Expr.Setter) { op = Op.DefineSetter; }
         else if (n.kind == Expr.Computed) { output = false; }
+        else if (n.kind == Expr.NewTarget) { op = Op.Load; arg = n.right; }
         else if (n.kind == Expr.Keyword && raw is_word(s, t, "this")) {
             if (n.right >= 0i64) {
                 op = Op.Load;

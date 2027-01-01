@@ -198,7 +198,7 @@ The global `eval` binding is writable. A plain global `var eval` keeps the intri
 
 The caller evaluates every argument from left to right before invoking the built-in. With no arguments it returns `undefined`. It returns a non-string first argument unchanged, including the sign of zero and the identity of an object. A thrown argument prevents the call. See [PerformEval](https://262.ecma-international.org/17.0/#sec-performeval).
 
-For a string, the shell compiles the source when the call executes. Direct eval such as `(eval)("this")` inherits the caller's strictness and receiver. An indirect call such as `(0,eval)("this")` starts with the global receiver and the default Script grammar. A `"use strict"` directive in the string applies in either case. Syntax errors and guest throws can be caught by the caller. The last nonempty completion becomes the result, or `undefined` for an empty script.
+For a string, the shell compiles the source when the call executes. Direct eval such as `(eval)("this")` inherits the caller's strictness, receiver and any enclosing [new target](engine.md#new-target). An indirect call such as `(0,eval)("this")` starts with the global receiver and the default Script grammar. A `"use strict"` directive in the string applies in either case. Syntax errors and guest throws can be caught by the caller. The last nonempty completion becomes the result, or `undefined` for an empty script.
 
 A direct call starts [name lookup](engine.md#eval-name-lookup) at its lexical call site. For example, `function run(x){return eval("x+1")}run(6)` returns 7. A string can read and update parameters, mapped arguments, block and catch bindings, and the supported properties of a `with` base. Closures keep the same cells after return. A local declaration hides outer bindings even before initialization. An indirect call starts at the entry script's lexical and global object records, including when called by another string.
 
@@ -228,7 +228,7 @@ Arrays and functions can provide conversion hooks. Their default string conversi
 
 The current value of `F.prototype` supplies the parent. Ordinary objects, arrays, wrappers and functions can be parents. A primitive value, including null, selects the realm’s original `Object.prototype`. Using an `arguments` object or a saved engine exception as a parent still reports Unsupported. A later reassignment of `F.prototype` leaves existing instances linked to their old parent.
 
-The fresh receiver is available to parameter defaults, arrows and direct eval. On normal completion the [VM](engine.md#guest-construction) returns an explicit object result or the original receiver for any other result. A throw escapes normally. A `finally` block can replace either outcome. `new.target` and `instanceof` are pending.
+The fresh receiver is available to parameter defaults, arrows and direct eval. On normal completion the [VM](engine.md#guest-construction) returns an explicit object result or the original receiver for any other result. A throw escapes normally. A `finally` block can replace either outcome. [`new.target`](engine.md#new-target) is the invoked constructor or `undefined` for a call, including a method call. A nested ordinary function gets its own target. Arrows and direct eval inherit the surrounding target. A script, a top-level arrow and the top level of indirect eval reject `new.target` with a SyntaxError. `instanceof` is pending.
 
 ### Strict tail calls
 

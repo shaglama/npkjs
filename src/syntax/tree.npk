@@ -9,12 +9,12 @@ use "./text.npk".*;
 pub enum:Expr = {
     Numeric; Text; Reference; Keyword; Group; Cover; Function;
     Unary; Prefix; Postfix; Binary; Assignment; Conditional; Branches; Sequence;
-    Property; Member; Index; Call; New; Construct;
+    Property; Member; Index; Call; New; Construct; NewTarget;
     ArrayStart; Array; ObjectStart; Object; Computed; Pair; Method; Getter; Setter; Item; Spread; Hole;
 };
 
 // A statement-level expression root stores its first node in start.
-// References and this store the use scope in left and resolved binding
+// References, this and new.target store the use scope in left and resolved binding
 // in right. An uncaptured this has no binding and reads its frame.
 // Function is a leaf in the parent expression. Its left names a Function
 // statement and right skips the nested body's nodes in this same arena.

@@ -17,7 +17,7 @@ pub enum:RecordKind = { GlobalObject; Function; Variables; FunctionName; Declara
 
 #[derive(Copy)]
 pub enum:BindingKind = {
-    Var; Let; Const; Parameter; Arguments; Receiver; Function; FunctionName; Catch;
+    Var; Let; Const; Parameter; Arguments; Receiver; NewTarget; Function; FunctionName; Catch;
     Implicit; GlobalThis; Eval; Constructor; ConstructorVar; ObjectConstructor; ObjectVar;
     SymbolConstructor; SymbolVar; ArrayConstructor; ArrayVar; Console; ConsoleVar; Undefined; NaN; Infinity; WithBase;
 };
@@ -60,8 +60,10 @@ pub struct:Layout = {
     // the already converted key on the operand stack at creation.
     bool:key_name;
     int64:identifier;
-    // Hidden binding in a script or ordinary function for lexical this.
-    int64:receiver;
+    // The source limit bounds both hidden binding IDs. Keep them in
+    // one word so scripts that use neither pay no extra code bytes.
+    int32:receiver;
+    int32:new_target;
     // First actual collected by the final rest parameter, or -1.
     int64:rest;
     // Binding ID of a referenced implicit arguments object.
@@ -129,6 +131,9 @@ pub struct:Plan = {
     // Issued once by the owning heap. Zero denotes an unbound plan.
     int32:owner;
     bool:eval_code;
+    // The eval script inherits a function environment even when that
+    // invocation has an undefined new target.
+    bool:eval_function;
     bool:session;
     List<string>:identifiers;
     List<Layout>:scopes;
@@ -137,7 +142,7 @@ pub struct:Plan = {
 };
 
 pub func:new_plan = Plan() never fails {
-    pass Plan{ identifiers: raw list_init::<string>(1i64), owner: 0i32, eval_code: false, session: false, scopes: raw list_init::<Layout>(4i64), bindings: raw list_init::<Binding>(4i64),
+    pass Plan{ identifiers: raw list_init::<string>(1i64), owner: 0i32, eval_code: false, eval_function: false, session: false, scopes: raw list_init::<Layout>(4i64), bindings: raw list_init::<Binding>(4i64),
         index: raw list_init::<int64>(1i64) };
 };
 
@@ -151,7 +156,7 @@ pub func:add_layout = int64(Plan->:q, RecordKind:kind, int64:parent, bool:strict
     if (kind == RecordKind.With) { nearest = id; }
     drop list_push(@q.scopes, Layout{ kind: kind, arity: 0i32, parent: parent, variable: variable, strict: strict,
         with_scope: nearest, eval_visible: false, extensible: false, under_eval: false,
-        arrow: false, method: false, key_name: false, identifier: -1i64, receiver: -1i64, rest: -1i64, arguments: -1i64,
+        arrow: false, method: false, key_name: false, identifier: -1i64, receiver: -1i32, new_target: -1i32, rest: -1i64, arguments: -1i64,
         outer: -1i64, cells: 0i64, first: -1i64, last: -1i64, count: 0i64 });
     pass id;
 };
@@ -173,7 +178,7 @@ pub func:activation = int64(Plan->:q, int64:scope) never fails {
     pass is (q.scopes[id].kind == RecordKind.Variables) : q.scopes[id].parent : id;
 };
 
-// The first enclosing ordinary call or the script supplies lexical this.
+// Arrows inherit both this and new.target from the same environment.
 pub func:receiver_owner = int64(Plan->:q, int64:scope) never fails {
     int64:fn = raw activation(q, scope);
     while (q.scopes[fn].arrow) decreases fn {

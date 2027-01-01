@@ -513,6 +513,24 @@ def guest_construction_programs():
                "(" + value.format(o="a") + ")+(" + value.format(o="b") + ")"]
 
 
+def new_target_programs():
+    # Reactivate each saved closure only after dropping the public name
+    # and making a second call. The two targets belong to separate calls.
+    for read, first, second, setup in product(
+            ("()=>new.target", "()=>eval('new.target')", "eval('()=>new.target')",
+             "eval(\"()=>eval('new.target')\")", "()=>x", "()=>()=>new.target", "()=>function(){return new.target}",
+             "()=>({m(){return new.target}}).m()"),
+            ("F()", "new F", "o.f()", "new o.f()"),
+            ("saved()", "new saved", "o.f()", "new o.f()"),
+            ("", "F.prototype=null", "F.prototype={n:42}", "F.x=1")):
+        start = "function F(x=new.target){return " + read + "}let saved=F,o={f:F};0"
+        def observe(name):
+            expr = name + ("()()" if read in ("()=>()=>new.target", "()=>function(){return new.target}") else "()")
+            return expr + "===saved?1:" + expr + "===undefined?2:0"
+        yield [start, setup + ";0", "let a=" + first + ";F=null;0", "let b=" + second + ";o.f=null;0",
+               observe("a"), observe("b"), "eval(" + json.dumps(observe("a")) + ")"]
+
+
 def array_child_programs():
     # Publish a shared property after saving a child. Check the parent,
     # the child's own copy and the result after removing any override.
@@ -637,9 +655,9 @@ def main():
              *array_child_programs(), *array_child_descriptor_programs(), *array_iterator_programs(),
              *array_spread_programs(), *string_iterator_programs(), *function_property_programs(),
              *function_length_programs(), *function_name_programs(), *constructor_prototype_programs(),
-             *guest_construction_programs()]
-    if len(cases) != 15204 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 15,204 distinct sessions")
+             *guest_construction_programs(), *new_target_programs()]
+    if len(cases) != 15716 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 15,716 distinct sessions")
     oracle = subprocess.run(["node", "-e", REFERENCE], input=json.dumps(cases), text=True,
                             stdout=subprocess.PIPE, check=True, timeout=30)
     expected = json.loads(oracle.stdout)
