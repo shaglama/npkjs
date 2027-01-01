@@ -95,8 +95,14 @@ func:function_shape = bool(Heap->:h, Value:fn, Builtin:target, string:name, Valu
         || target == Builtin.ArrayNext || target == Builtin.IteratorIdentity
         || target == Builtin.StringIterator || target == Builtin.StringNext;
     flt64:length = is (target == Builtin.FunctionPrototype || method) : 0.0f64 : 1.0f64;
-    int64:count = is (target == Builtin.Eval || target == Builtin.ArrayIsArray || method) : 2i64 : 3i64;
+    int64:count = is (target == Builtin.Eval || target == Builtin.ArrayIsArray || target == Builtin.HasInstance || method) : 2i64 : 3i64;
     if (target == Builtin.Array) { count = 4i64; }
+    if (target == Builtin.FunctionPrototype && !(raw absent_handle(h.known[(WellKnown.HasInstance =>! int32) => int64]))) {
+        Value:key = (raw well_known_symbol(h, NO_ROOTS, WellKnown.HasInstance)).value;
+        OwnResult:r = raw get_own(h, NO_ROOTS, fn, key);
+        if (r.status != ValueStatus.Ok) { pass false; }
+        if (r.property != NIL) { count += 1i64; }
+    }
     pass (raw builtin_of(h, fn)) == target && raw callable(h, fn) && raw parent(h, fn, base)
         && (raw own_count(h, fn)) == count
         && raw property_at(h, fn, 0i64, "length", raw number_value(length), false, true)
@@ -167,6 +173,14 @@ func:symbol_descriptors = bool(Heap->:h, Intrinsics:b) never fails {
         if (s.status != ValueStatus.Ok || !(raw property_at(h, b.symbols.constructor, 5i64 + i,
             name, s.value, false, false))) { pass false; }
     }
+    ValueResult:hook = raw well_known_symbol(h, NO_ROOTS, WellKnown.HasInstance);
+    if (hook.status != ValueStatus.Ok) { pass false; }
+    r = raw get_own(h, NO_ROOTS, b.function_prototype, hook.value);
+    if (r.status != ValueStatus.Ok || r.property == NIL) { pass false; }
+    d = raw describe_property(r.property ??! Unreachable);
+    if ((d.writable ??! Unreachable) || (d.enumerable ??! Unreachable) || (d.configurable ??! Unreachable)
+        || !(raw same(h, d.value, b.has_instance))
+        || !(raw function_shape(h, d.value, Builtin.HasInstance, "[Symbol.hasInstance]", b.function_prototype))) { pass false; }
     r = raw get_own(h, NO_ROOTS, proto, k.value);
     if (r.status != ValueStatus.Ok || r.property == NIL) { pass false; }
     d = raw describe_property(r.property ??! Unreachable);

@@ -5,6 +5,7 @@ from pathlib import Path
 
 def check_constructors(check, fail):
     check_new_target(check, fail)
+    check_instances(check, fail)
     # Resolve the target only once. Evaluate arguments before reading
     # its prototype and before rejecting a non-constructor.
     for source, result in (
@@ -292,3 +293,73 @@ def check_new_target(check, fail):
         check(["--check", "-"], data=source.encode())
         for flags in (["--stats"], ["--stats", "--gc-stress"]):
             check([*flags, "-p", source], (result + "\n").encode(), stats={})
+
+
+def check_instances(check, fail):
+    # Compare live prototype identities, never the public constructor
+    # property. The RHS can even replace its prototype after the LHS.
+    for source, result in (
+        ("function F(){}let a=new F;a.constructor=null;a instanceof F&&a instanceof Object", "true"),
+        ("function F(){}F.prototype instanceof F", "false"),
+        ("function F(){}let a=new F,p=F.prototype;F.prototype={};"
+         "let b=new F;!(a instanceof F)&&b instanceof F&&(a instanceof (F.prototype=p,F))", "true"),
+        ("function F(){}F.prototype={__proto__:null};let a=new F;a instanceof F&&!(a instanceof Object)", "true"),
+        ("function F(){}function G(){}F.prototype=new G;let a=new F;a instanceof F&&a instanceof G", "true"),
+        ("function F(){}F.prototype=[];let a=new F;a instanceof F&&a instanceof Array&&a instanceof Object", "true"),
+        ("function F(){}F.prototype=()=>0;let a=new F;a instanceof F&&a instanceof Function", "true"),
+        ("function F(){}F.prototype=null;1 instanceof F", "false"),
+        ("let f=()=>0;f.prototype=Object.prototype;({}) instanceof f", "true"),
+        ("Object instanceof Function&&Function instanceof Object&&Function instanceof Function", "true"),
+        ("Function.prototype instanceof Object&&!(Function.prototype instanceof Function)", "true"),
+        ("[] instanceof Object&&[] instanceof Array&&!(Array.prototype instanceof Array)", "true"),
+        ("function f(...a){return a instanceof Array&&arguments instanceof Object}f()", "true"),
+        ("try{missing}catch(e){e instanceof Object}", "true"),
+        ("({__proto__:null}) instanceof Object", "false"),
+        ("Object(Symbol()) instanceof Symbol&&Object(1n) instanceof (1n).constructor", "true"),
+        ("let n=0;function a(){n=40;return {}}function b(){n+=2;return Object}a() instanceof b()?n:0", "42"),
+        ("let n=0;try{missing instanceof (n=1,Object)}catch{n}", "0"),
+        ("let x={valueOf(){throw 1}},o={[Symbol.toPrimitive](){throw 2},"
+         "[Symbol.hasInstance](a){return a===x&&this===o&&arguments.length===1}};x instanceof o", "true"),
+        ("let o={get [Symbol.hasInstance](){return x=>x===42}};42 instanceof o?42:0", "42"),
+        ("let p={get [Symbol.hasInstance](){return eval('x=>x.n===this.n')}};"
+         "({n:42}) instanceof {__proto__:p,n:42}?42:0", "42"),
+        ("let n=0,k=Symbol.hasInstance,p={get [k](){++n;delete p[k];return function(x){n+=this.y;return x}}};"
+         "let o={__proto__:p,y:41};1 instanceof o?n:0", "42"),
+        ("let o={get [Symbol.hasInstance](){throw 42}};try{0 instanceof o}catch(e){e}", "42"),
+        ("let a={x:40},o={[Symbol.hasInstance](){throw 2}};try{a.x+=0 instanceof o}catch(e){a.x+e}", "42"),
+        ("let o={[Symbol.hasInstance](x){return x instanceof Array}};[] instanceof o", "true"),
+        ("'use strict';function f(){return 0 instanceof {[Symbol.hasInstance](){return {valueOf(){throw 1}}}}}f()===true", "true"),
+        ("let h=Function.prototype[Symbol.hasInstance];h.name==='[Symbol.hasInstance]'&&h.length===1"
+         "&&h===Array[Symbol.hasInstance]&&h instanceof Function&&h({})===false", "true"),
+        ("let k=Symbol.hasInstance;function F(){}F[k](new F)&&F[k]()===false&&F[k]===Object[k]", "true"),
+        ("let k=Symbol.hasInstance,o={[k]:Function.prototype[k]};0 instanceof o", "false"),
+        ("let k=Symbol.hasInstance;Object[k]=0;delete Object[k]&&k in Object&&!(delete Function.prototype[k])", "true"),
+        ("let k=Symbol.hasInstance,p={[k]:()=>1},o={__proto__:p,[k]:undefined};try{1 instanceof o}catch{42}", "42"),
+        ("let n=0;({valueOf(){++n;return 2}}) instanceof {[Symbol.hasInstance]:(0).constructor}?n:0", "1"),
+        ("let x=0;function f(x){return 'x' instanceof {[Symbol.hasInstance]:eval}}f(42)", "false"),
+        ("'return 42' instanceof {[Symbol.hasInstance]:Function}", "true"),
+        ("function F(){}let o=eval('new F');o instanceof F&&o instanceof Object?42:0", "42"),
+        ("let a={x:0},f=x=>x?42:0;f(a.x=({}) instanceof Object)", "42"),
+        ("function F(){}let a=new F;Object=0;Function=0;Symbol=0;a instanceof F", "true"),
+        ("let x=0;try{({}) instanceof (()=>0)}catch{x=40}finally{x+=2}x", "42"),
+    ):
+        for flags in (["--stats"], ["--stats", "--gc-stress"]):
+            check([*flags, "-p", source], (result + "\n").encode(), stats={})
+
+    for value in ("false", "0", "-0", "0n", "NaN", "''", "null", "undefined", "Symbol()", "'0'", "[]"):
+        source = f"0 instanceof {{[Symbol.hasInstance]:()=>{value}}}"
+        expected = b"true\n" if value in ("Symbol()", "'0'", "[]") else b"false\n"
+        check(["--gc-stress", "-p", source], expected)
+    for source, message in (
+        ("0 instanceof 1", "right operand of instanceof is not an object"),
+        ("0 instanceof null", "right operand of instanceof is not an object"),
+        ("0 instanceof {}", "right operand of instanceof is not callable"),
+        ("0 instanceof {[Symbol.hasInstance]:null}", "right operand of instanceof is not callable"),
+        ("0 instanceof {[Symbol.hasInstance]:0}", "Symbol.hasInstance is not callable"),
+        ("function F(){}F.prototype=0;new F instanceof F", "instanceof prototype is not an object"),
+        ("({}) instanceof (()=>0)", "instanceof prototype is not an object"),
+    ):
+        fail(source, source.index("instanceof") + 1, message, 1, "TypeError")
+    source = "'use strict';delete Function.prototype[Symbol.hasInstance]"
+    fail(source, source.index("[") + 1, "cannot delete non-configurable property", 1, "TypeError")
+    fail("new Function.prototype[Symbol.hasInstance]", 1, "value is not a constructor", 1, "TypeError")

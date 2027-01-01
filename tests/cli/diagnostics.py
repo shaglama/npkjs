@@ -44,6 +44,12 @@ def check_diagnostics(check, fail, work):
 
     ref = "name is not defined"
     script = "<script>"
+    # Both the implicit Get and the subsequent hook call suspend the
+    # outer script at the full operator span.
+    uncaught("0 instanceof {get [Symbol.hasInstance](){throw 22}}", "Uncaught", "22",
+             [("<anonymous>", 41, 46, 1, 42), (script, 2, 12, 1, 3)])
+    uncaught("0 instanceof {[Symbol.hasInstance](){throw 23}}", "Uncaught", "23",
+             [("<anonymous>", 37, 42, 1, 38), (script, 2, 12, 1, 3)])
     # Construction suspends at the new keyword. A strict tail call
     # still drops the constructor's frame when the replacement throws.
     uncaught("function C(){missing}function make(){return new C()}make()", "ReferenceError", ref,

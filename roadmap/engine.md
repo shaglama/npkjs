@@ -142,6 +142,23 @@ A strict constructor body can tail-call another function. Keep the original rece
 
 [Direct eval compilation](../src/code/program.npk) carries a separate flag for the enclosing function environment. A legal `undefined` target must remain distinguishable from an early error. If requested, copy the target from the caller into a cell in the eval root while the caller still roots it. A second direct eval or a returned arrow can then read it after the first evaluation. Indirect eval starts at script scope. `Function` compiles a fresh ordinary function with its own target. See the [checks](verification.md#new-target) for both boundaries.
 
+### Instance checks
+
+[Lower](../src/code/lower.npk) `left instanceof right` at relational precedence. Evaluate both operands once, left to right, without primitive conversion. The [verifier](../src/code/chunk.npk) checks the four instructions as a unit and rejects jumps into the middle. The stack below the operands may already hold a receiver, a pending assignment or a partially built literal.
+
+| Instruction | Stack after completion | Operation |
+| --- | --- | --- |
+| `InstanceOf` | left, right, hook | Reject a primitive right operand. Read `right[Symbol.hasInstance]` with the original receiver. |
+| `BindInstance` | right, method, left | Resolve a nullish hook, check callability and protect the receiver and callee. |
+| `CallMethod 1` | result | Use ordinary call dispatch, including indirect eval, conversions and guest throws. |
+| `ToBoolean` | boolean | Test truthiness without invoking a conversion hook. This step rules out a tail call. |
+
+[Realm setup](../src/vm/realm.npk) installs the non-writable, non-enumerable, non-configurable `Function.prototype[Symbol.hasInstance]` before exposing `Symbol` or performing the first test. Temporary roots protect the function until the descriptor is installed. The locked property keeps the cached function reachable. A nullish method requires a callable right operand and selects this same intrinsic. A present non-callable method throws even if the right operand is callable.
+
+[OrdinaryHasInstance](../src/vm/instance.npk) returns false for a non-callable receiver or primitive candidate. Read the callable’s current `prototype`, including an inherited getter on a non-constructor. A primitive result throws. Walk from the candidate’s parent and charge one work unit per link. Explicit null ends the walk. Default constructor prototypes, closures and arrays have implicit realm links. An uninitialized Array prototype cannot yet be the target. Use the live cell count to bound the walk.
+
+[Dispatch](../src/vm/run.npk) preserves both operands across a hook getter. A getter for `prototype` instead needs a suspended comparison. Store the candidate below the getter receiver and record the outer destination in a `BuiltinRead`. On return, charge for resumption before validating the result, even when it triggers an immediate TypeError. Unwind pending reads on a throw. See the [verification cases](verification.md#instance-checks).
+
 ### Calling across scripts
 
 A native [Program](../src/code/program.npk) owns a heap, a table of verified chunks with their stack maps, and a separate source list. `add_script` for external UTF-8 and `add_guest_script` for [guest source](#guest-source) share the compiler and publication path. The host can add code between executions, including after a closure escapes. Frames and saved completions identify code by stable table indices. A [CodeView](../src/code/program.npk) borrows the selected chunk and maps for one operation. The shell keeps its existing single-chunk entry and allocation costs.
@@ -195,7 +212,7 @@ Apply [OrdinaryCallBindThis](https://262.ecma-international.org/17.0/#sec-ordina
 
 The built-in labels for BigInt and Symbol wrappers are both `Object`. Their [BigInt](https://262.ecma-international.org/17.0/#sec-bigint.prototype-%symbol.tostringtag%) and [Symbol](https://262.ecma-international.org/17.0/#sec-symbol.prototype-%symbol.tostringtag%) prototypes supply non-writable, non-enumerable, configurable tags. Ignore a non-string result without further conversion. For a string, [copy its UTF-16 units](../src/heap/utf16.npk) directly between the prefix and closing bracket, charging the final length and reacquiring the input after allocation. This also preserves lone surrogates in Symbol descriptions.
 
-[Dispatch](../src/vm/run.npk) replaces the method and receiver with the selected getter and its receiver before releasing lookup roots. Discard the evaluated arguments. A `TagCall` retains the fallback and the caller's frame and depth. Always keep the result of the getter, even when the outer call is a setter. After a strict tail replacement move the saved destination to the surviving caller. Complete nested tags from the inside out before resuming an interrupted conversion. A tail-called Function constructor can still have argument conversions above that destination. Wait for the single return value. An escaping throw drops the interrupted calls at the handler depth. Bound pending tags separately, including a native tag getter that recursively invokes itself.
+[Dispatch](../src/vm/run.npk) replaces the method and receiver with the selected getter and its receiver before releasing lookup roots. Discard the evaluated arguments. A `BuiltinRead` retains the fallback and the caller's frame and depth. Always keep the result of the getter, even when the outer call is a setter. After a strict tail replacement move the saved destination to the surviving caller. Complete nested tags from the inside out before resuming an interrupted conversion. A tail-called Function constructor can still have argument conversions above that destination. Wait for the single return value. An escaping throw drops the interrupted calls at the handler depth. Bound pending tags separately, including a native tag getter that recursively invokes itself.
 
 ### String exotic objects
 

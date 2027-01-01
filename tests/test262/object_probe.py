@@ -1,0 +1,106 @@
+"""Optional, unscored execution of the object and function handoff cases."""
+
+import json
+from collections import Counter
+from dataclasses import asdict
+from pathlib import Path
+
+from corpus import HERE, MANIFEST, MODES, REVISION, digest, read_sources
+from execute_adapter import Adapter
+from runner import harness, run_variant
+
+
+# Select the same cases as the individual checkpoints in verification.md.
+# Keep the paths independent of engine results and helper availability.
+GROUPS = {
+    "instanceof": (
+        "language/expressions/instanceof/", "built-ins/Function/prototype/Symbol.hasInstance/",
+        "built-ins/Symbol/hasInstance/",
+    ),
+    "objects": (
+        "built-ins/StringIteratorPrototype/", "built-ins/String/prototype/Symbol.iterator/",
+        "built-ins/ArrayIteratorPrototype/", "built-ins/Array/prototype/values/",
+        "built-ins/Array/prototype/entries/", "built-ins/Array/prototype/keys/",
+        "built-ins/Array/prototype/Symbol.iterator/", "built-ins/Array/isArray/",
+    ),
+}
+FUNCTIONS = {
+    "expressions/arrow-function": ("length-dflt", "name", "prototype-rules", "lexical-new.target",
+                                   "lexical-new.target-closure-returned"),
+    "expressions/assignment": ("fn-name-lhs-cover", "fn-name-lhs-member"),
+    "expressions/function": ("length-dflt", "name"),
+    "expressions/object": ("__proto__-fn-name",),
+    "expressions/object/method-definition": ("name-length", "name-length-dflt", "fn-name-fn",
+                                             "name-name-prop-string", "name-name-prop-symbol",
+                                             "name-prototype", "name-prototype-prop"),
+    "statements/function": ("length-dflt", "name", "name-unicode"),
+    "eval-code/direct": ("new.target", "new.target-arrow", "new.target-fn"),
+    "eval-code/indirect": ("new.target",),
+}
+EXTRA = {f"language/{folder}/{name}.js" for folder, names in FUNCTIONS.items() for name in names}
+EXTRA.update(f"language/{folder}/fn-name-{kind}.js"
+             for folder in ("expressions/assignment", "statements/variable", "statements/let", "statements/const")
+             for kind in ("arrow", "cover", "fn"))
+EXTRA.update(f"built-ins/Function/prototype/S15.3.5.2_A1_T{i}.js" for i in (1, 2))
+
+
+def group(path):
+    path = path.removeprefix("test/")
+    for name, folders in GROUPS.items():
+        if path.startswith(folders):
+            return name
+    folder, _, file = path.rpartition("/")
+    if path in EXTRA or folder == "built-ins/Array":
+        return "objects"
+    if folder == "language/expressions/new" and not file.startswith("spread-"):
+        return "objects"
+    if folder == "language/expressions/new.target" and not file.startswith(("escaped-", "value-via-super-")):
+        return "objects"
+    return None
+
+
+def selection():
+    data = MANIFEST.read_bytes()
+    pin = json.loads((HERE / "baseline.json").read_text())
+    if pin["revision"] != REVISION or digest(data) != pin["manifest_sha256"]:
+        raise ValueError("inventory pin mismatch")
+    cases = {}
+    for line in data.splitlines():
+        entry = json.loads(line)
+        path = entry["path"]
+        if entry["kind"] == "test" and group(path):
+            cases[path] = entry
+    if Counter(map(group, cases)) != {"objects": 223, "instanceof": 56}:
+        raise ValueError("unexpected object probe selection")
+    return cases
+
+
+def main():
+    cases = selection()
+    names = {name for case in cases.values() for name in harness(case["flags"], case["includes"])}
+    sources = read_sources(set(cases) | {"harness/" + name for name in names})
+    helpers = {name: sources["harness/" + name] for name in names}
+    first = {}
+    for mode in MODES:
+        out = Path("build") / mode
+        adapter = Adapter(out / "executeprobe", helpers)
+        counts = Counter()
+        with (out / "object-probe.jsonl").open("w", encoding="utf-8") as report:
+            for path, case in sorted(cases.items()):
+                for variant in case["variants"]:
+                    result = run_variant(adapter, case, variant, sources[path])
+                    seen = result.observation
+                    if seen.state in {"crash", "timeout", "infrastructure"}:
+                        raise RuntimeError((mode, path, variant, result))
+                    if result != first.setdefault((path, variant), result):
+                        raise AssertionError((mode, path, variant, first[path, variant], result))
+                    counts[group(path), result.result, seen.phase, seen.constructor] += 1
+                    record = {"path": path, "variant": variant, "group": group(path),
+                              "harness": harness(case["flags"], case["includes"]), **asdict(result)}
+                    print(json.dumps(record, sort_keys=True), file=report)
+        for key, n in sorted(counts.items()):
+            print(mode, n, *filter(None, key))
+
+
+if __name__ == "__main__":
+    main()

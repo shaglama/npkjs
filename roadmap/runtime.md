@@ -190,7 +190,7 @@ Functions are truthy. `typeof` reports `"function"` and equality between two fun
 
 [Guest functions](engine.md#guest-function-properties) support assignment, update, presence tests, deletion, object spread and inherited properties through `Function.prototype`. An inherited method or accessor receives the original base. A function can supply its own `Symbol.iterator`, `Symbol.toStringTag` or `Symbol.toPrimitive`. The [function length](engine.md#function-length) counts formal positions before the first default or rest parameter. It is initially read-only, configurable and non-enumerable. Deleting it exposes the current inherited value. The [function name](engine.md#function-names) starts with the same attributes. Named expressions retain their explicit identifier. An anonymous definition can take its name from the surrounding binding, assignment, default or property. Otherwise its name is empty. Functions produced by `Function` start with `"anonymous"`.
 
-Each ordinary guest function starts with a writable, non-enumerable, non-configurable [`prototype`](engine.md#constructor-prototypes). Its initial value inherits from `Object.prototype` and has a writable, configurable, non-enumerable `constructor` pointing to the function. Replacing either property leaves the other unchanged. Arrows, methods and accessors start without this own property. Assigning one to any of them leaves `new` throwing `TypeError`. The built-in `call`, `apply`, `bind` and `Symbol.hasInstance` methods are pending.
+Each ordinary guest function starts with a writable, non-enumerable, non-configurable [`prototype`](engine.md#constructor-prototypes). Its initial value inherits from `Object.prototype` and has a writable, configurable, non-enumerable `constructor` pointing to the function. Replacing either property leaves the other unchanged. Arrows, methods and accessors start without this own property. Assigning one to any of them leaves `new` throwing `TypeError`. The built-in `call`, `apply` and `bind` methods are pending.
 
 ### Eval calls
 
@@ -228,7 +228,13 @@ Arrays and functions can provide conversion hooks. Their default string conversi
 
 The current value of `F.prototype` supplies the parent. Ordinary objects, arrays, wrappers and functions can be parents. A primitive value, including null, selects the realm’s original `Object.prototype`. Using an `arguments` object or a saved engine exception as a parent still reports Unsupported. A later reassignment of `F.prototype` leaves existing instances linked to their old parent.
 
-The fresh receiver is available to parameter defaults, arrows and direct eval. On normal completion the [VM](engine.md#guest-construction) returns an explicit object result or the original receiver for any other result. A throw escapes normally. A `finally` block can replace either outcome. [`new.target`](engine.md#new-target) is the invoked constructor or `undefined` for a call, including a method call. A nested ordinary function gets its own target. Arrows and direct eval inherit the surrounding target. A script, a top-level arrow and the top level of indirect eval reject `new.target` with a SyntaxError. `instanceof` is pending.
+The fresh receiver is available to parameter defaults, arrows and direct eval. On normal completion the [VM](engine.md#guest-construction) returns an explicit object result or the original receiver for any other result. A throw escapes normally. A `finally` block can replace either outcome. [`new.target`](engine.md#new-target) is the invoked constructor or `undefined` for a call, including a method call. A nested ordinary function gets its own target. Arrows and direct eval inherit the surrounding target. A script, a top-level arrow and the top level of indirect eval reject `new.target` with a SyntaxError.
+
+### Instance checks
+
+[`instanceof`](engine.md#instance-checks) evaluates both operands before reading `Symbol.hasInstance` on the right. A custom method receives the right object as `this` and the left value as its only argument. This also works for an inherited method or a getter returning a method. A getter or method can throw. A primitive right operand, a non-callable method or a non-callable object with no method raises a TypeError.
+
+Ordinary functions inherit `Function.prototype[Symbol.hasInstance]`. The method returns false for a primitive candidate. For an object, the current `prototype` must be an object or the method throws a TypeError. The check follows parent links by identity. Changing the candidate’s `constructor` property has no effect. The method itself has length 1 and name `[Symbol.hasInstance]`.
 
 ### Strict tail calls
 

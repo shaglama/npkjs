@@ -65,6 +65,7 @@ pub func:unary = ValueResult(Heap->:h, RootViews:views, Op:op, Value:v) never fa
         if (!(raw ready_value(h, v))) { pass INVALID_VALUE; }
         pass raw value_ok(UNDEFINED);
     }
+    if (op == Op.ToBoolean) { pass raw convert_primitive(h, views, Conversion.Boolean, v); }
     if (op == Op.Not) {
         ValueResult:b = raw convert_primitive(h, views, Conversion.Boolean, v);
         if (b.status != ValueStatus.Ok) { pass b; }

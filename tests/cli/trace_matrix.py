@@ -14,6 +14,7 @@ ERRORS = (
     ("null[1]=3", "[", "TypeError", "cannot set property of null or undefined"),
     ("Object.length++", ".", "TypeError", "assignment to read-only property"),
     ("1n/0n", "/", "RangeError", "BigInt division by zero"),
+    ("({}) instanceof (()=>1)", "instanceof", "TypeError", "instanceof prototype is not an object"),
     ("throw 23", "throw", "Uncaught", "23"),
     ("throw ()=>4", "throw", "Uncaught", "[Function]"),
 )

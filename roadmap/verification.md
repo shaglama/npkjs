@@ -122,7 +122,7 @@ The [native fixture](../tests/unit/diagnostic_tests.npk) rejects out-of-range na
 
 The [CLI cases](../tests/cli/diagnostics.py) compare exact JSON bytes at both optimization levels, including CRLF, U+2028, astral columns, escaped identifiers, invalid filename bytes, normal and overriding finalizers, earlier stdout, and stats order. A script plus 15 calls fits. One more call sets `truncated`. Check the deepest permitted recursion too. A host refusal during thrown-value display must leave no guest frames. The [driver tests](../tests/cli/check.py) send diagnostics to `/dev/full` and require exit 3.
 
-Run `python3 -B tests/cli/trace_matrix.py` after `scripts/test.sh` for an optional [cross-build comparison](../tests/cli/trace_matrix.py). It generates 720 call chains with distinct names, CRLF separators and an astral character on each function line. Half start with `new` and use constructors for the calls that retain a frame. The generator computes offsets and columns while assembling each source. For 288 chains the generator selects all or alternating function callers for strict tail calls. Omit replaced frames before applying the 16-frame limit. It checks the entire diagnostic against those locations and requires zero live cells after collection for every build and collection mode.
+Run `python3 -B tests/cli/trace_matrix.py` after `scripts/test.sh` for an optional [cross-build comparison](../tests/cli/trace_matrix.py). It generates 840 call chains with distinct names, CRLF separators and an astral character on each function line. Half start with `new` and use constructors for the calls that retain a frame. The generator computes offsets and columns while assembling each source. For 336 chains the generator selects all or alternating function callers for strict tail calls. Omit replaced frames before applying the 16-frame limit. It checks the entire diagnostic against those locations and requires zero live cells after collection for every build and collection mode.
 
 The native conversion test exercises an abrupt `Conversion.String` request. The [diagnostic tests](../tests/cli/diagnostics.py) install a function called `toString` at array index zero and as a named method on an ordinary object. Calling it explicitly must print 91 and throw 92. Throwing the container must produce `[Array]` or `[Object]` with no stdout. For the 04.08 fault in a disposable copy, change [dispatch](../src/vm/run.npk) immediately before the `Throw` case to replace a thrown array with its first element and execute `Call` with zero arguments. Require the unexpected 91 and the changed exception on both builds. The [accessor fixture](../tests/unit/accessors.npk) also installs a throwing `toString` getter. An explicit read throws 91. Reporting the object must still produce `[Object]` and a single script frame.
 
@@ -1163,6 +1163,46 @@ In a disposable copy of [dispatch](../src/vm/run.npk), initialize the target to 
 For unscored Test262 syntax checks, select the files under `test/language/` with feature `new.target`, excluding classes, modules, dynamic import, `super` expressions and `value-via-super-*.js`. Add `expressions/new.target/escaped-new.js` and `escaped-target.js`, which lack the feature tag. Apply [variant_source](../tests/test262/runner.py) and run `--check -`. Both builds accepted 30 variants and rejected all 28 parse negatives as SyntaxError. The two `unary-expr.js` variants reached an unsupported async function.
 
 For execution, add the 16 positive files to the [guest construction selection](#guest-construction). The unmodified [adapter](../tests/test262/execute_adapter.py) declined the two async variants before loading the harness. All 436 other variants across the combined 223 files stopped at `instanceof` in `sta.js` at harness index 1 on both builds. Keep this separate from the scored baselines.
+
+### Instance checks
+
+Run `scripts/test.sh`. The [constructor cases](../tests/cli/constructors.py) exercise ordinary checks, custom methods, nullish fallback, primitive candidates, replaced prototypes and throws. The [diagnostics](../tests/cli/diagnostics.py) require a throwing getter and a throwing hook to point back to the whole `instanceof` token. The [trace matrix](../tests/cli/trace_matrix.py) adds 120 call chains that fail when the prototype is missing.
+
+The [native tests](../tests/unit/eval_source.npk) reject an incomplete bytecode sequence, a short stack, an incorrect argument count and jumps into the sequence. The [realm fixture](../tests/unit/realms.npk) checks the locked Symbol property and the method’s name, length, identity and parent. The [accessor fixture](../tests/unit/accessors.npk) installs an inherited `prototype` getter on a callable without an own prototype. Exercise direct eval, a strict return, a primitive result and a throw. Redefine the callable’s own hook through the descriptor API and check when the getter runs.
+
+Run the [effect comparison](../tests/cli/differential.py) and [session matrix](../tests/cli/session_matrix.py). The first 1,024 new programs vary the left value, prototype, right value and strictness. The next 1,024 vary getter and method effects, inheritance and boolean conversion. The 512 sessions retain a candidate while editing the public prototype and a custom hook across separate scripts. Repeat the [descriptor and property comparisons](#array-descriptors).
+
+Repeat the [work and heap checks](#array-constructor-and-prototype). The listed limits returned `42` on both builds. Each build produced 7,990 clean refusals below them.
+
+| Source | Work | Peak bytes | Requests |
+| --- | ---: | ---: | ---: |
+| `function F(){}let o=eval('new F');o instanceof F&&o instanceof Object?42:0` | 427 | 12,338 | 67 |
+| `let p={get [Symbol.hasInstance](){return eval('x=>x.n===this.n')}};({n:42}) instanceof {__proto__:p,n:42}?42:0` | 1,503 | 25,738 | 163 |
+| `function F(){}let p=F.prototype;F.prototype={__proto__:p};new F instanceof Object?42:0` | 417 | 8,040 | 63 |
+| `let n=0;try{0 instanceof {get [Symbol.hasInstance](){throw 42}}}catch(e){n=e}n` | 1,417 | 25,642 | 147 |
+
+For the first two sources the native sweeps start after entry registration. They measured 417 and 1,466 work units, 66 and 159 requests and 8,710 and 11,581 retained code bytes. Refuse every smaller work allowance, each reservation and the last code byte. Check heap integrity and retry recoverable refusals on the same heap in both collection modes. In a disposable copy of [the prototype walk](../src/vm/instance.npk), return `JS_NULL` when `state.object_parent` is true. The third source changed from `42` to `0` in both builds under forced collection.
+
+Run the first source below with `--gc-stress --stats --heap-bytes 32768 -p` and the second with `--stats -p`. Repeat with 100 in place of 10000. Both returned `42` with zero survivors. Peak guest bytes stayed at 25,708 for repeated getter calls. Both builds walked the 10,000-link chain without growing the host call stack.
+
+```js
+let o={get [Symbol.hasInstance](){return x=>x.n===42}},i=0;while(i<10000){if(!({n:42} instanceof o))throw 0;++i}42
+function F(){}let p=F.prototype,a=p;for(let i=0;i<10000;i++)a={__proto__:a};a instanceof F&&a instanceof Object?42:0
+```
+
+#### Unscored object execution
+
+Run the [optional probe](../tests/test262/README.md#optional-object-and-function-probe). Extend the [previous selection](#new-target) with all 56 files in `test/language/expressions/instanceof/`, `test/built-ins/Function/prototype/Symbol.hasInstance/` and `test/built-ins/Symbol/hasInstance/`. Both builds accepted the 111 new syntax variants. The execution observations below agreed across builds. The scored baselines are unchanged.
+
+| Selection | Variants | Pass | Runtime mismatch | Unsupported in test | Unsupported in helper | Helper threw | Async skipped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Previous 223 files | 438 | 120 | 146 | 48 | 120 | 2 | 2 |
+| Instance checks | 111 | 45 | 54 | 4 | 8 | 0 | 0 |
+| Total | 549 | 165 | 200 | 52 | 128 | 2 | 2 |
+
+All 547 synchronous variants now pass `sta.js`. In helper code, 110 variants stop at `for-in` in `propertyHelper.js` and 18 at `for-of` in `resizableArrayBufferUtils.js`. Two variants of `detach-typedarray-in-progress.js` need `Float64Array` in `testTypedArray.js`. The adapter records these helper throws as infrastructure failures.
+
+For the new selection, 40 mismatches are ReferenceErrors for missing globals or host hooks, including the error constructors and `$262`. The 14 TypeErrors come from missing `Object.defineProperty`, `Object.create` and `Object.getOwnPropertyDescriptor`. The four unsupported test bodies require `bind` or `call`. Rerun after each relevant change and inspect any changed verdict by path and variant.
 
 ## Values and heap checkpoint
 

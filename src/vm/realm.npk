@@ -14,6 +14,7 @@ use "../heap/utf16.npk".*;
 use "../object/descriptor.npk".*;
 use "../object/property.npk".*;
 use "../object/ordinary.npk".*;
+use "../object/property_read.npk".*;
 use "../value/value.npk".*;
 use "../value/numeric_text.npk".*;
 use "../value/symbol.npk".*;
@@ -375,15 +376,10 @@ func:pending_array_member = bool(Heap->:h, Value:key) never fails {
 // Missing intrinsic properties must not silently resolve to an unrelated
 // Object.prototype member. Distinguish writable methods from locked data.
 #[derive(Copy)]
-pub enum:PendingMember = { None; Array; Method; Restricted; HasInstance; };
+pub enum:PendingMember = { None; Array; Method; Restricted; };
 
 pub func:function_member = PendingMember(Heap->:h, Value:key) never fails {
-    if (key.kind == ValueKind.Symbol) {
-        if (key.handle.slot.index == h.known[(WellKnown.HasInstance =>! int32) => int64].slot.index) {
-            pass PendingMember.HasInstance;
-        }
-        pass PendingMember.None;
-    }
+    if (key.kind == ValueKind.Symbol) { pass PendingMember.None; }
     int64:n = raw unit_count(h, key.handle);
     if (n > 9i64) { pass PendingMember.None; }
     if (raw ascii_matches(h, key.handle, 0i64, n, "caller") || raw ascii_matches(h, key.handle, 0i64, n, "arguments")) {
@@ -443,6 +439,18 @@ pub func:realm_lookup = PropertyLookup(Heap->:h, RootViews:views, Intrinsics->:b
     pass raw find_property(h, b.object_prototype, key);
 };
 
+// Saved exceptions and arguments have no named storage yet. Start
+// their symbol search on Object.prototype but retain the real receiver.
+pub func:read_symbol = ReadStep(Heap->:h, RootViews:views, Intrinsics->:b, Value:owner, Value:key) never fails {
+    Value:start = owner;
+    if ((raw indexed_kind(h, owner)) != IndexedKind.Array && (raw object_header(h, owner)) == NIL) {
+        start = b.object_prototype;
+    }
+    PendingMember:pending = PendingMember.None;
+    PropertyLookup:found = raw realm_lookup(h, views, b, start, key, false, @pending);
+    pass raw read_result(h, views, raw read_lookup(h, views, found), owner);
+};
+
 // Object environments use the same lookup, with extra restrictions on
 // accessors and names of methods that are still pending.
 pub func:array_lookup = OwnResult(Heap->:h, RootViews:views, Intrinsics->:b, Value:owner,
@@ -478,7 +486,31 @@ pub func:string_constructor = ValueResult(Heap->:h, RootViews:views, Intrinsics-
     pass raw value_ok(pair.constructor);
 };
 
+// Publish the locked method before the key is exposed by Symbol or
+// used by instanceof. The non-configurable edge keeps the cache live.
+pub func:has_instance_key = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b) never fails {
+    ValueResult:key = raw well_known_symbol(h, views, WellKnown.HasInstance);
+    if (key.status != ValueStatus.Ok || b.has_instance.kind == ValueKind.Object) { pass key; }
+    RootScope:scope = raw begin_roots(h);
+    defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
+    Value:fn = UNDEFINED;
+    ValueStatus:s = raw protect(h, views, raw allocate_builtin(h, views, Builtin.HasInstance), @fn);
+    if (s == ValueStatus.Ok) {
+        s = raw install_function(h, views, fn, b.function_prototype, "[Symbol.hasInstance]", 1.0f64);
+    }
+    if (s == ValueStatus.Ok) {
+        Descriptor:d = EMPTY_DESCRIPTOR;
+        d.value = fn;
+        s = raw required(raw define_own(h, views, b.function_prototype, key.value, d));
+    }
+    if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: UNDEFINED }; }
+    b.has_instance = fn;
+    pass key;
+};
+
 pub func:symbol_constructor = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b) never fails {
+    ValueResult:key = raw has_instance_key(h, views, b);
+    if (key.status != ValueStatus.Ok) { pass key; }
     ValueStatus:s = raw wrapper_pair(h, views, b.object_prototype, b.function_prototype, @b.symbols, Builtin.Symbol);
     pass ValueResult{ status: s, value: b.symbols.constructor };
 };
