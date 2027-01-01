@@ -220,7 +220,15 @@ The final argument supplies the body. Join the preceding arguments with commas f
 
 The function captures the global environment. In `let x=2;function make(x){return Function("return x")}make(9)()` the result is 2. The name `anonymous` appears in stack traces but creates no private binding. A strict caller alone does not make this function strict. A strict directive in the body does. Each numbered source contains the complete function, including the opening `function anonymous(` and separators. With no line breaks in the parameters, the body starts on line 3. Parameter and body offsets count UTF-16 units.
 
-Arrays and functions can provide conversion hooks. Their default string conversions and the conversion of arguments objects as source inputs are pending. Construction through user-defined functions remains unsupported. Using `new` on an arrow, a concise method or any other non-constructor throws `TypeError` after evaluating the arguments. The [native entry](../tests/unit/eval_source.npk) keeps string compilation disabled even after a successful shell execution in the same program. It rejects the constructor after argument evaluation and before invoking any conversion getter.
+Arrays and functions can provide conversion hooks. Their default string conversions and the conversion of arguments objects as source inputs are pending. The [native entry](../tests/unit/eval_source.npk) keeps string compilation disabled even after a successful shell execution in the same program. It rejects the constructor after argument evaluation and before invoking any conversion getter.
+
+### Guest construction
+
+[`new F` and `new F(...)`](../tests/cli/constructors.py) accept ordinary guest functions, including those created by `eval` and `Function`. The engine evaluates the target once, evaluates the arguments from left to right and then checks the function kind. Arrows, concise methods and other non-constructors throw `TypeError`. In `new obj.F()`, the constructor receives the new object as `this`, even when `F` came from a getter.
+
+The current value of `F.prototype` supplies the parent. Ordinary objects, arrays, wrappers and functions can be parents. A primitive value, including null, selects the realm’s original `Object.prototype`. Using an `arguments` object or a saved engine exception as a parent still reports Unsupported. A later reassignment of `F.prototype` leaves existing instances linked to their old parent.
+
+The fresh receiver is available to parameter defaults, arrows and direct eval. On normal completion the [VM](engine.md#guest-construction) returns an explicit object result or the original receiver for any other result. A throw escapes normally. A `finally` block can replace either outcome. `new.target` and `instanceof` are pending.
 
 ### Strict tail calls
 

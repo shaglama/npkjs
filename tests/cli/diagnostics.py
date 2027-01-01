@@ -44,6 +44,14 @@ def check_diagnostics(check, fail, work):
 
     ref = "name is not defined"
     script = "<script>"
+    # Construction suspends at the new keyword. A strict tail call
+    # still drops the constructor's frame when the replacement throws.
+    uncaught("function C(){missing}function make(){return new C()}make()", "ReferenceError", ref,
+             [("C", 13, 20, 1, 14), ("make", 44, 47, 1, 45), (script, 56, 57, 1, 57)])
+    uncaught("'use strict';function g(){missing}function F(){return g()}new F", "ReferenceError", ref,
+             [("g", 26, 33, 1, 27), (script, 58, 61, 1, 59)])
+    uncaught("function F(x=missing){}new F()", "ReferenceError", ref,
+             [("F", 13, 20, 1, 14), (script, 23, 26, 1, 24)])
     # The method prints and throws only on explicit invocation.
     # Rendering an uncaught object must never call guest code.
     hook = "function box(...a){return a}function toString(){console.log(91);throw 92}"

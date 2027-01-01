@@ -1011,6 +1011,22 @@ for expr in ("function F(){return 42}", "function(){return 42}", "(()=>function(
                         + "console.log('prototype' in {...f});f()")
 compare_effects("constructor prototype", constructor_prototypes)
 
+# The getter may run before an argument replaces the public prototype.
+# Observe both this and the actual result, including a strict tail call.
+guest_construction = []
+for body in ("", "return x", "return this", "return {x:9}", "return g()", "return o.g()",
+             "try{return g()}finally{this.x=11}", "try{throw 1}finally{return g()}"):
+    for parent in ("F.prototype.y=4", "F.prototype=null", "F.prototype=[6]", "F.prototype=g"):
+        for argument in ("2", "undefined", "(F.prototype={y:8},3)", "missing"):
+            for result in ("return 1", "return {x:7}", "return this", "throw 5"):
+                for strict in ("", "'use strict';"):
+                    guest_construction.append(strict + "let seen;function g(){console.log(3);" + result + "}"
+                        + "g.y=6;let o={x:5,g,get f(){console.log(1);return F}};"
+                        + "function F(x=0){console.log(2);seen=this;this.x=x;" + body + "}" + parent + ";"
+                        + "let a=new o.f(" + argument + ");console.log(a===seen);console.log(seen.x);"
+                        + "console.log(seen.y);console.log(seen[0]);a.x")
+compare_effects("guest construction", guest_construction)
+
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
     for expr in ("x++", "--x", "++(x)", "(x)--", "x+=x++", "x*=(x=3)", "x+=(x=5n)", "x=(x++,x)"):
