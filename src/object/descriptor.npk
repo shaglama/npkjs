@@ -5,6 +5,8 @@ use "../value/value.npk".*;
 use "../value/coerce.npk".*;
 use "../value/compare.npk".*;
 use "../heap/slots.npk".*;
+use "../heap/utf16.npk".*;
+use "../work.npk".*;
 use "../heap/collect.npk".*;
 
 // A proposal can omit any field. In particular, undefined is a present
@@ -99,17 +101,36 @@ func:unchanged = Definition(Heap->:h, Property:p, Value:proposed, Value:previous
     pass Definition{ status: ValueStatus.Ok, property: p };
 };
 
+func:proposal_status = ValueStatus(Heap->:h, Descriptor:d) never fails {
+    if (!(raw valid_field(h, d.value)) || !(raw valid_field(h, d.getter))
+        || !(raw valid_field(h, d.setter))) { pass ValueStatus.Invalid; }
+    if ((raw accessor_descriptor(d) && raw data_descriptor(d))
+        || (raw present(d.getter) && !(raw endpoint(h, d.getter)))
+        || (raw present(d.setter) && !(raw endpoint(h, d.setter)))) { pass ValueStatus.TypeError; }
+    pass ValueStatus.Ok;
+};
+
+// A virtual String index is a frozen, enumerable data property. Compare
+// the proposed value directly so an unchanged definition cannot need space.
+pub func:compatible_unit = ValueResult(Heap->:h, int64:code_unit, Descriptor:d) never fails {
+    ValueStatus:s = raw proposal_status(h, d);
+    if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
+    if (raw accessor_descriptor(d) || (d.writable ?? false) || (d.configurable ?? false)
+        || !(d.enumerable ?? true)) { pass raw value_ok(raw boolean_value(false)); }
+    if (!(raw present(d.value))) { pass raw value_ok(raw boolean_value(true)); }
+    if (d.value.kind != ValueKind.String || (raw unit_count(h, d.value.handle)) != 1i64) {
+        pass raw value_ok(raw boolean_value(false));
+    }
+    if (!(raw charge_work(@h.work, 1i64))) { pass VALUE_LIMIT; }
+    pass raw value_ok(raw boolean_value((raw unit_at(h, d.value.handle, 0i64)) == code_unit));
+};
+
 // ValidateAndApplyPropertyDescriptor on a snapshot. The proposal already
 // contains the results of any observable reads and Boolean conversions.
 pub func:validate_descriptor = Definition(Heap->:h, Property?:current, bool:extensible, Descriptor:d) never fails {
     if (current != NIL && !(raw valid_property(h, current ??! Unreachable))) { pass INVALID; }
-    if (!(raw valid_field(h, d.value)) || !(raw valid_field(h, d.getter))
-        || !(raw valid_field(h, d.setter))) { pass INVALID; }
-    if ((raw accessor_descriptor(d) && raw data_descriptor(d))
-        || (raw present(d.getter) && !(raw endpoint(h, d.getter)))
-        || (raw present(d.setter) && !(raw endpoint(h, d.setter)))) {
-        pass Definition{ status: ValueStatus.TypeError, property: NIL };
-    }
+    ValueStatus:status = raw proposal_status(h, d);
+    if (status != ValueStatus.Ok) { pass Definition{ status: status, property: NIL }; }
     if (current == NIL) {
         if (!extensible) { pass REFUSED; }
         pass Definition{ status: ValueStatus.Ok, property: raw merge_descriptor(d, EMPTY_DESCRIPTOR) };

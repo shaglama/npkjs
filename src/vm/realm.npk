@@ -114,9 +114,16 @@ func:wrapper_pair = ValueStatus(Heap->:h, RootViews:views, Value:object, Value:f
     Builtin:value;
     Builtin:text;
     ValueResult:r;
-    // The Boolean and Number prototypes themselves carry data. The
+    // The Boolean, String and Number prototypes carry data. The
     // BigInt prototype is an ordinary object without [[BigIntData]].
     pick (kind) {
+        (Builtin.String) {
+            name = "String"; value = Builtin.StringValueOf; text = Builtin.StringToString;
+            HeapHandle?:empty = raw intern_utf8(h, views, "");
+            if (empty == NIL) { pass (raw allocation_refusal(h)).status; }
+            Value:v = (raw reference_value(ValueKind.String, empty ??! Unreachable)) ??! Unreachable;
+            r = raw wrapper_object(h, views, object, v);
+        },
         (Builtin.Boolean) {
             name = "Boolean"; value = Builtin.BooleanValueOf; text = Builtin.BooleanToString;
             r = raw wrapper_object(h, views, object, raw boolean_value(false));
@@ -158,6 +165,10 @@ pub func:box_primitive = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b, 
     ValueStatus:s;
     Value:proto;
     pick (v.kind) {
+        (ValueKind.String) {
+            s = raw wrapper_pair(h, views, object, function, @b.strings, Builtin.String);
+            proto = b.strings.prototype;
+        },
         (ValueKind.Number) {
             s = raw wrapper_pair(h, views, object, function, @b.numbers, Builtin.Number);
             proto = b.numbers.prototype;

@@ -36,8 +36,8 @@ pub func:ordinary_object = ValueResult(Heap->:h, RootViews:views, Value:proto) n
     pass raw new_object(h, views, header);
 };
 
-// [[NumberData]], [[BooleanData]] and [[BigIntData]] are own internal
-// slots. Prototype lookup and edits to public properties cannot set them.
+// Wrapper data is an own internal slot. Prototype lookup and edits
+// to public properties cannot set it.
 pub func:boxed_value = Value(Heap->:h, Value:owner) never fails {
     ObjectHeader?:header = raw object_header(h, owner);
     if (header == NIL) { pass MISSING; }
@@ -51,12 +51,41 @@ pub func:wrapper_object = ValueResult(Heap->:h, RootViews:views, Value:proto, Va
     pick (v.kind) {
         (ValueKind.Number) { header.data = PrimitiveData.Number(v.number); },
         (ValueKind.Boolean) { header.data = PrimitiveData.Boolean(v.boolean); },
+        (ValueKind.String) {
+            header.data = PrimitiveData.String(PrimitiveRef{ slot: v.handle.slot, generation: v.handle.generation });
+            pass raw string_object(h, views, header, proto, v);
+        },
         (ValueKind.BigInt) {
             header.data = PrimitiveData.BigInt(PrimitiveRef{ slot: v.handle.slot, generation: v.handle.generation });
         },
         (*) { pass INVALID_VALUE; }
     }
     pass raw new_object(h, views, header);
+};
+
+// StringCreate stores only length. Reserve the complete initial table
+// with the object so a failure never publishes a half-built wrapper.
+func:string_object = ValueResult(Heap->:h, RootViews:views, ObjectHeader:header, Value:proto, Value:v) never fails {
+    int64:length = raw unit_count(h, v.handle);
+    if (length < 0i64) { pass INVALID_VALUE; }
+    if (!(raw charge_work(@h.work, 1i64))) { pass VALUE_LIMIT; }
+    RootScope:scope = raw begin_roots(h);
+    defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
+    Value[2]:args = [proto, v];
+    if (!(raw root_values(h, views, args[0i64...2i64]))) { pass raw allocation_refusal(h); }
+    HeapHandle?:name = raw intern_utf8(h, views, "length");
+    if (name == NIL) { pass raw allocation_refusal(h); }
+    Value:key = (raw reference_value(ValueKind.String, name ??! Unreachable)) ??! Unreachable;
+    Value[1]:pending = [key];
+    HeapHandle:ref = (raw reserve_object_slot(h, views, pending[0i64...1i64], #size_of<OwnEntry>())) ?? NO_HANDLE;
+    if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
+    DataProperty:data = DataProperty{ value: raw number_value(length =>! flt64), writable: false };
+    Property:p = Property{ body: PropertyBody.Data(data), enumerable: false, configurable: false };
+    List<OwnEntry>:items = raw list_init::<OwnEntry>(1i64);
+    drop list_push(@items, OwnEntry{ key: key, property: p });
+    int64:i = raw slot_index(h, ref, ValueKind.Object);
+    h.cells[i].fields = Fields.Ordinary(PropertyTable{ header: header, items: move(items) });
+    pass raw value_ok((raw reference_value(ValueKind.Object, ref)) ??! Unreachable);
 };
 
 // %Object.prototype% starts extensible, but its prototype stays null.
@@ -80,7 +109,7 @@ func:new_object = ValueResult(Heap->:h, RootViews:views, ObjectHeader:header) ne
 
 // Read positions only while the table is stable. A caller crossing into
 // guest code must snapshot the keys it needs and recheck each property.
-pub func:own_count = int64(Heap->:h, Value:owner) never fails {
+func:stored_count = int64(Heap->:h, Value:owner) never fails {
     if (owner.kind != ValueKind.Object) { pass -1i64; }
     int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
     if (i < 0i64) { pass -1i64; }
@@ -98,10 +127,37 @@ func:entry_at = OwnEntry(Fields:f, int64:at) never fails {
     }
 };
 
-pub func:own_key = Value(Heap->:h, Value:owner, int64:at) never fails {
-    if (at < 0i64 || at >= (raw own_count(h, owner))) { pass MISSING; }
+func:stored_key = Value(Heap->:h, Value:owner, int64:at) never fails {
+    if (at < 0i64 || at >= (raw stored_count(h, owner))) { pass MISSING; }
     int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
     pass (raw entry_at(h.cells[i].fields, at)).key;
+};
+
+// Virtual indices precede all stored keys. The stored table is already
+// ordered with out-of-range array indices before length and other names.
+func:prefix_count = int64(Heap->:h, Value:owner) never fails {
+    Value:v = raw boxed_value(h, owner);
+    pass is (v.kind == ValueKind.String) : raw unit_count(h, v.handle) : 0i64;
+};
+
+pub func:own_count = int64(Heap->:h, Value:owner) never fails {
+    int64:n = raw stored_count(h, owner);
+    int64:prefix = raw prefix_count(h, owner);
+    if (n < 0i64 || prefix < 0i64) { pass -1i64; }
+    pass n + prefix;
+};
+
+// An index key is allocated only when a caller asks to enumerate it.
+pub func:own_key = ValueResult(Heap->:h, RootViews:views, Value:owner, int64:at) never fails {
+    int64:prefix = raw prefix_count(h, owner);
+    if (prefix < 0i64) { pass INVALID_VALUE; }
+    if (at >= 0i64 && at < prefix) {
+        HeapHandle?:ref = raw intern_utf8(h, views, int_to_string(at));
+        if (ref == NIL) { pass raw allocation_refusal(h); }
+        pass raw value_ok((raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable);
+    }
+    if (at < 0i64) { pass raw value_ok(MISSING); }
+    pass raw value_ok(raw stored_key(h, owner, at - prefix));
 };
 
 // Array indices end at 2^32-2. The two remaining ranks group strings
@@ -117,10 +173,8 @@ fixed OwnResult:LOOKUP_LIMIT = OwnResult{ status: ValueStatus.Limit, at: -1i64, 
 
 // A miss supplies the insertion point. Count the lookup, every visited
 // entry and each potential full string comparison before doing the work.
-pub func:get_own = OwnResult(Heap->:h, Value:owner, Value:key) never fails {
-    int64:names = raw own_count(h, owner);
-    if (names < 0i64 || !(raw is_property_key(h, key))) { pass BAD_LOOKUP; }
-    if (!(raw charge_work(@h.work, 1i64))) { pass LOOKUP_LIMIT; }
+func:stored_own = OwnResult(Heap->:h, Value:owner, Value:key) never fails {
+    int64:names = raw stored_count(h, owner);
     int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
     int64:rank = raw key_rank(h, key);
     int64:at = 0i64;
@@ -145,36 +199,94 @@ pub func:get_own = OwnResult(Heap->:h, Value:owner, Value:key) never fails {
     pass OwnResult{ status: ValueStatus.Ok, at: at, property: NIL };
 };
 
-// Only the first descriptor matters for ordinary Get, HasProperty and
-// Set. Never pass a prototype's table position to a receiver edit.
-pub struct:PropertyLookup = { ValueStatus:status; Property?:property; };
+// No borrowed text or table reference escapes the lookup. Presence,
+// deletion and writes can act on the unit without allocating a string.
+#[derive(Copy)]
+pub struct:StringUnit = { int64:index; int64:code_unit; };
+pub enum:PropertyLookup = { Table(OwnResult); Unit(StringUnit); };
 
+func:lookup_own = PropertyLookup(Heap->:h, Value:owner, Value:key) never fails {
+    ObjectHeader?:state = raw object_header(h, owner);
+    if (!(raw is_property_key(h, key)) || state == NIL) { pass PropertyLookup.Table(BAD_LOOKUP); }
+    if (!(raw charge_work(@h.work, 1i64))) { pass PropertyLookup.Table(LOOKUP_LIMIT); }
+    Value:v = raw primitive_value((state ??! Unreachable).data);
+    if (v.kind == ValueKind.String) {
+        int64:n = raw unit_count(h, v.handle);
+        if (n < 0i64) { pass PropertyLookup.Table(BAD_LOOKUP); }
+        int64?:index = raw string_index(h, key, n);
+        if (index != NIL) {
+            int64:j = index ??! Unreachable;
+            pass PropertyLookup.Unit(StringUnit{ index: j, code_unit: raw unit_at(h, v.handle, j) });
+        }
+    }
+    pass PropertyLookup.Table(raw stored_own(h, owner, key));
+};
+
+// Materialize a descriptor only for reads. The unit can be zero or
+// either half of a surrogate pair, independent of its neighbours.
+pub func:read_lookup = OwnResult(Heap->:h, RootViews:views, PropertyLookup:lookup) never fails {
+    pick (lookup) {
+        (PropertyLookup.Table(entry)) { pass entry; },
+        (PropertyLookup.Unit(item)) {
+            uint16[1]:units = [item.code_unit =>! uint16];
+            HeapHandle?:ref = raw intern_string(h, views, units[0i64...1i64]);
+            if (ref == NIL) {
+                pass OwnResult{ status: (raw allocation_refusal(h)).status, at: -1i64, property: NIL };
+            }
+            Value:v = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
+            DataProperty:data = DataProperty{ value: v, writable: false };
+            Property:p = Property{ body: PropertyBody.Data(data), enumerable: true, configurable: false };
+            pass OwnResult{ status: ValueStatus.Ok, at: item.index, property: p };
+        }
+    }
+};
+
+// Public positions refer to own_key. Only table edits use stored positions.
+pub func:get_own = OwnResult(Heap->:h, RootViews:views, Value:owner, Value:key) never fails {
+    PropertyLookup:lookup = raw lookup_own(h, owner, key);
+    pick (lookup) {
+        (PropertyLookup.Table(entry)) {
+            if (entry.status != ValueStatus.Ok) { pass entry; }
+            pass OwnResult{ status: entry.status, at: entry.at + (raw prefix_count(h, owner)), property: entry.property };
+        },
+        (PropertyLookup.Unit(item)) { pass raw read_lookup(h, views, lookup); }
+    }
+};
+
+// Only the first descriptor matters. Never pass a prototype's table
+// position to a receiver edit.
 pub func:find_property = PropertyLookup(Heap->:h, Value:owner, Value:key) never fails {
     int64:left = h.live;
     while (left > 0i64) decreases left {
-        OwnResult:r = raw get_own(h, owner, key);
-        if (r.status != ValueStatus.Ok || r.property != NIL) {
-            pass PropertyLookup{ status: r.status, property: r.property };
+        PropertyLookup:r = raw lookup_own(h, owner, key);
+        pick (r) {
+            (PropertyLookup.Unit(item)) { pass r; },
+            (PropertyLookup.Table(entry)) {
+                if (entry.status != ValueStatus.Ok || entry.property != NIL) { pass r; }
+            }
         }
         owner = raw prototype_value((raw object_header(h, owner)) ??! Unreachable);
-        if (owner.kind == ValueKind.Null) { pass PropertyLookup{ status: ValueStatus.Ok, property: NIL }; }
+        if (owner.kind == ValueKind.Null) { pass r; }
         left -= 1i64;
     }
-    // A longer chain implies a cycle or a broken heap.
-    pass PropertyLookup{ status: ValueStatus.Invalid, property: NIL };
+    pass PropertyLookup.Table(BAD_LOOKUP);
 };
 
 pub func:ordinary_has = ValueResult(Heap->:h, Value:owner, Value:key) never fails {
-    PropertyLookup:r = raw find_property(h, owner, key);
-    if (r.status != ValueStatus.Ok) { pass ValueResult{ status: r.status, value: EMPTY_COMPLETION }; }
-    pass raw value_ok(raw boolean_value(r.property != NIL));
+    pick (raw find_property(h, owner, key)) {
+        (PropertyLookup.Unit(item)) { pass raw value_ok(raw boolean_value(true)); },
+        (PropertyLookup.Table(r)) {
+            if (r.status != ValueStatus.Ok) { pass ValueResult{ status: r.status, value: EMPTY_COMPLETION }; }
+            pass raw value_ok(raw boolean_value(r.property != NIL));
+        }
+    }
 };
 
 // Replace zero or one entries at a known position. The published vector
 // and header stay intact until both the work and the full copy fit.
 func:publish = ValueResult(Heap->:h, RootViews:views, Value:owner, ObjectHeader:header,
     int64:at, int64:removed, OwnEntry?:incoming) never fails {
-    int64:count = (raw own_count(h, owner)) - removed;
+    int64:count = (raw stored_count(h, owner)) - removed;
     Value[4]:edges = [raw prototype_value(header), UNDEFINED, UNDEFINED, UNDEFINED];
     if (incoming != NIL) {
         count += 1i64;
@@ -206,7 +318,10 @@ func:publish = ValueResult(Heap->:h, RootViews:views, Value:owner, ObjectHeader:
 };
 
 pub func:define_own = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:key, Descriptor:d) never fails {
-    pass raw apply_definition(h, views, owner, key, d, raw get_own(h, owner, key));
+    pick (raw lookup_own(h, owner, key)) {
+        (PropertyLookup.Unit(item)) { pass raw compatible_unit(h, item.code_unit, d); },
+        (PropertyLookup.Table(r)) { pass raw apply_definition(h, views, owner, key, d, r); }
+    }
 };
 
 // OrdinarySet has already established that the inherited descriptor
@@ -214,7 +329,11 @@ pub func:define_own = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:
 // now. Even a configurable accessor on the receiver blocks this write.
 pub func:write_own_data = ValueResult(Heap->:h, RootViews:views, Value:receiver, Value:key, Value:v) never fails {
     if (!(raw is_guest(v))) { pass INVALID_VALUE; }
-    OwnResult:found = raw get_own(h, receiver, key);
+    OwnResult:found;
+    pick (raw lookup_own(h, receiver, key)) {
+        (PropertyLookup.Unit(item)) { pass raw value_ok(raw boolean_value(false)); },
+        (PropertyLookup.Table(r)) { found = r; }
+    }
     if (found.status != ValueStatus.Ok) { pass ValueResult{ status: found.status, value: EMPTY_COMPLETION }; }
     Descriptor:d = EMPTY_DESCRIPTOR;
     d.value = v;
@@ -253,14 +372,18 @@ func:apply_definition = ValueResult(Heap->:h, RootViews:views, Value:owner, Valu
             }
         }
         removed = 1i64;
-        key = raw own_key(h, owner, found.at);
+        key = raw stored_key(h, owner, found.at);
     }
     OwnEntry:entry = OwnEntry{ key: key, property: r.property ??! Unreachable };
     pass raw publish(h, views, owner, header, found.at, removed, entry);
 };
 
 pub func:delete_own = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:key) never fails {
-    OwnResult:found = raw get_own(h, owner, key);
+    OwnResult:found;
+    pick (raw lookup_own(h, owner, key)) {
+        (PropertyLookup.Unit(item)) { pass raw value_ok(raw boolean_value(false)); },
+        (PropertyLookup.Table(r)) { found = r; }
+    }
     if (found.status != ValueStatus.Ok) { pass ValueResult{ status: found.status, value: EMPTY_COMPLETION }; }
     if (found.property == NIL) { pass raw value_ok(raw boolean_value(true)); }
     if (!(found.property ??! Unreachable).configurable) { pass raw value_ok(raw boolean_value(false)); }

@@ -208,6 +208,19 @@ def wrapper_programs():
                "N(x.saved())", "p.valueOf=x.saved;delete x.valueOf;0", "N(x)"]
 
 
+def string_programs():
+    # A saved wrapper and its prototype survive between script entries.
+    # Check shadowing of inherited indices and strict assignment failures.
+    for value, key, op, mode, dynamic in product(
+            ("''", "'42'", "'1'+'2'", "'🌍'"), ("'0'", "1", "2", "'length'", "'01'"),
+            ("s[k]=7", "delete s[k]", "s[k]??=8"), ("", "'use strict';"), (False, True)):
+        setup = f"let s=Object({value}),k={key},p=s.constructor.prototype;0"
+        edit = mode + op + ";0"
+        if dynamic:
+            edit = "eval(" + json.dumps(edit) + ")"
+        yield [setup, "p[k]=3;0", "k in s?1:0", edit, "s.length", "+s[k]", "+p[k]"]
+
+
 def accessor_programs():
     # Install the very same functions in each engine. Only the host
     # definition step differs until JS descriptor conversion is ready.
@@ -259,9 +272,9 @@ process.stdout.write(JSON.stringify(results));
 def main():
     cases = [*programs(), *dynamic_programs(), *deletion_programs(), *member_programs(),
              *console_programs(), *optional_programs(), *presence_programs(), *accessor_programs(),
-             *length_programs(), *wrapper_programs()]
-    if len(cases) != 5152 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 5,152 distinct sessions")
+             *length_programs(), *wrapper_programs(), *string_programs()]
+    if len(cases) != 5392 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 5,392 distinct sessions")
     oracle = subprocess.run(["node", "-e", REFERENCE], input=json.dumps(cases), text=True,
                             stdout=subprocess.PIPE, check=True, timeout=30)
     expected = json.loads(oracle.stdout)

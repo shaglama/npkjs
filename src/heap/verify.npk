@@ -4,6 +4,7 @@ use "../value/value.npk".*;
 use "../contracts.npk".*;
 use "../value/limbs.npk".*;
 use "../value/symbol.npk".*;
+use "../value/numeric_text.npk".*;
 use "../object/property.npk".*;
 use "../object/descriptor.npk".*;
 use "../object/ordinary.npk".*;
@@ -51,6 +52,11 @@ func:check_table = bool(Heap->:h, PropertyTable:table, int64:bytes) never fails 
     if (n <= 0i64 || n > 4294967295i64 || n != table.items.cap || n * #size_of<OwnEntry>() != bytes) {
         pass false;
     }
+    Value:payload = raw primitive_value(table.header.data);
+    bool:wrapped = payload.kind == ValueKind.String;
+    int64:length = is (wrapped) : raw unit_count(h, payload.handle) : 0i64;
+    bool:found_length = false;
+    if (length < 0i64) { pass false; }
     int64:previous = -1i64;
     int64:first = 0i64;
     for (int64:j in 0i64...n) {
@@ -58,13 +64,29 @@ func:check_table = bool(Heap->:h, PropertyTable:table, int64:bytes) never fails 
         if (!(raw is_property_key(h, item.key)) || !(raw valid_property(h, item.property))) { pass false; }
         int64:rank = raw key_rank(h, item.key);
         if (rank < previous) { pass false; }
+        if (wrapped) {
+            // The virtual prefix can never also have stored entries.
+            if ((raw string_index(h, item.key, length)) != NIL) { pass false; }
+            if (!found_length && rank == 4294967295i64) {
+                if (!(raw ascii_matches(h, item.key.handle, 0i64, raw unit_count(h, item.key.handle), "length"))
+                    || item.property.enumerable || item.property.configurable) { pass false; }
+                pick (item.property.body) {
+                    (PropertyBody.Accessor(pair)) { pass false; },
+                    (PropertyBody.Data(data)) {
+                        if (data.writable || data.value.kind != ValueKind.Number
+                            || data.value.number != (length =>! flt64)) { pass false; }
+                    }
+                }
+                found_length = true;
+            }
+        }
         if (rank != previous) { first = j; }
         for (int64:k in first...j) {
             if (raw same_property_key(h, table.items[k].key, item.key)) { pass false; }
         }
         previous = rank;
     }
-    pass true;
+    pass !wrapped || found_length;
 };
 
 // Reuse the nonnegative pin counts after checking them. Each walk marks
@@ -124,7 +146,8 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
             pass h.cells[i].has_text && info.hash >= 0i64 && (raw text_hash(h.cells[i].text)) == info.hash;
         },
         (Fields.EmptyObject(header)) {
-            pass raw check_header(h, i, header) && h.cells[i].aux_bytes == 0i64;
+            pass raw check_header(h, i, header) && h.cells[i].aux_bytes == 0i64
+                && (raw primitive_value(header.data)).kind != ValueKind.String;
         },
         (Fields.Ordinary(table)) {
             pass raw check_header(h, i, table.header) && raw check_table(h, table, h.cells[i].aux_bytes);

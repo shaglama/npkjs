@@ -31,7 +31,7 @@ func:done = ValueResult(WriteStep:step) never fails {
 };
 
 func:data = bool(Heap->:h, Value:owner, Value:k, flt64:n, bool:writable, bool:enumerable, bool:configurable) never fails {
-    OwnResult:r = raw get_own(h, owner, k);
+    OwnResult:r = raw get_own(h, NO_ROOTS, owner, k);
     if (r.status != ValueStatus.Ok || r.property == NIL) { pass false; }
     Descriptor:d = raw describe_property(r.property ??! Unreachable);
     pass d.value.kind == ValueKind.Number && d.value.number == n && (d.writable ??! Unreachable) == writable
@@ -229,7 +229,7 @@ func:pressure = int32() never fails {
     h.work = raw new_work(DEFAULT_WORK_LIMIT);
     if (!(raw collect_heap(@h, live)) || h.live != 5i64 || !(raw verify_heap(@h))
         || !(raw data(@h, base, k, 3.0f64, true, false, false))) { pass 45i32; }
-    OwnResult:found = raw get_own(@h, child, k);
+    OwnResult:found = raw get_own(@h, NO_ROOTS, child, k);
     if (found.status != ValueStatus.Ok || found.property == NIL
         || (raw describe_property(found.property ??! Unreachable)).value.handle.slot.index != arg.handle.slot.index
         || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64 || h.aux_bytes != 0i64) { pass 46i32; }

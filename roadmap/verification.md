@@ -165,7 +165,7 @@ Each of these changes in a disposable copy failed the [fixture](../tests/unit/se
 * In [dispatch](../src/vm/run.npk) change the test that selects `child.outer` to `goal.kind == SourceKind.Direct || globals != NIL`. Indirect eval and the constructor see the caller's 7 in place of the global 40. The sum changes from 87 to 21 and `compilation` returns 53.
 * In [global_target](../src/vm/lookup.npk) pass `operands: NIL` when pinning a new global. The last call in `generated_scopes` relies on the operand stack to keep its callee alive through 64 new names. The fixture returns 70.
 
-Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Node.js v22.22.1 agreed on 36,064 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion, 720 with optional chains, 256 with console changes, 128 with array length conversions and 96 with wrapper prototype edits. Host errors and unexpected values fail the comparison.
+Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Node.js v22.22.1 agreed on 37,744 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion, 720 with optional chains, 256 with console changes, 128 with array length conversions, 96 with wrapper prototype edits and 240 with String wrappers. Host errors and unexpected values fail the comparison.
 
 ### Guest source
 
@@ -422,7 +422,7 @@ function f(x){let a=arguments,o=Object();o.n=42;o[7]=x;delete a[0];delete o[7n];
 
 Both builds returned 42 with 254 work units and 6,840 peak bytes. Run with each `--work-limit` from 0 through 254. For `--heap-bytes` start at 0, advance by 37 below the peak and include 6,839 and 6,840. Check that smaller allowances exit 6 with no stdout and both exact limits succeed. Require zero live cells after the final collection.
 
-In disposable copies run `check_presence` at both optimization levels. Replace the prototype walk in `ordinary_has` with `get_own` and require exit 22. Separately, in `edit_elements` advance the source past a removed entry only when a replacement is present. Retaining the old mapping must give exit 13.
+In disposable copies run `check_presence` at both optimization levels. Replace `find_property` in `ordinary_has` with `lookup_own` and require exit 22. Separately, in `edit_elements` advance the source past a removed entry only when a replacement is present. Retaining the old mapping must give exit 13.
 
 ### Name deletion
 
@@ -583,6 +583,33 @@ let n=Object(0).constructor;new n(Object(42n)).valueOf()
 In `python3 -B tests/cli/differential.py`, the 636 boxing programs compare the three kinds, method borrowing, conversion order, side effects and guest error classes. The 352 numeric cases cover both directions of explicit conversion, including values one unit either side of a midpoint and both signs at overflow. Run `python3 -B tests/cli/session_matrix.py` for 96 sequences retaining a wrapper and a saved method across property changes, collection, eval and generated functions.
 
 In a disposable copy of [ordinary storage](../src/object/ordinary.npk), set `header.data = PrimitiveData.None;` immediately before installing `Fields.Ordinary`. Under forced collection, `let x=Object(40n+2n);x.k=1;try{x.valueOf()}catch{0}` must change from `42n` to `0` at both optimization levels.
+
+### String exotic objects
+
+Run `scripts/test.sh`. The [shell fixtures](../tests/cli/boxing.py) cover empty strings, NUL, lone surrogates, both halves of a pair, conversion hints, strict errors and ordinary keys outside the string. The last index of a 32,768-unit string must be readable within 81,920 heap bytes. The [native fixtures](../tests/unit/ordinary_tests.npk) check key order, exact attributes, compatible definitions on a non-extensible wrapper, inherited reads, allocation refusal and stale payloads. [Realm tests](../tests/unit/realms.npk) check prototype isolation and distinguish an explicit Symbol input from construction and conversion through an object.
+
+Run each program separately with `--gc-stress --stats -p` at both levels. Expect `42` with one collection per request and zero live cells on exit. Set `--work-limit` and `--heap-bytes` to the listed boundaries and then raise both by one. Hold the other budget fixed and try each lower work limit, then heap limits from zero in increments of 17 and one byte below the peak. Every refusal must give exit 6, LimitError, empty stdout and zero live cells. For the first case, the [native sweep](../tests/unit/eval_source.npk) additionally refuses individual requests, reruns on the same heap and checks the code budget.
+
+| Program | Work | Peak bytes | Reservations |
+| --- | ---: | ---: | ---: |
+| Compile while computing a key | 457 | 12,718 | 73 |
+| Read a low surrogate | 421 | 8,414 | 65 |
+| Remove an ordinary index and refuse an in-range overwrite | 443 | 8,416 | 68 |
+| Compile in the fallback method of a constructor argument | 529 | 12,714 | 75 |
+
+```js
+let s=Object('1'+'2'),k=Object();k.toString=()=>eval('1');40+(+s[k])
+
+let s=Object('A🌍');s[2]==='\udf0d'&&s.length===3?42:0
+
+let s=Object('ab');s[2]=s;delete s[2];s[0]='x';s[0]==='a'?42:0
+
+let S=Object('').constructor,k=Object();k.toString=()=>k;k.valueOf=()=>eval('42');+new S(k)
+```
+
+Run `python3 -B tests/cli/differential.py` for 1,612 [String wrapper programs](../tests/cli/differential.py). Compare lone surrogates inside the guest before the UTF-8 output boundary. Run `python3 -B tests/cli/session_matrix.py` for 240 additional sequences with prototype writes across scripts. After changing descriptor or property lookup, also run `python3 -B tests/unit/descriptor_model.py` and `python3 -B tests/unit/property_model.py`.
+
+In a disposable copy of [String creation](../src/object/ordinary.npk), calculate the stored length by advancing by `point_at(...).width` and counting each point once. Run `--gc-stress -p 'let s=Object("A🌍");s.length'`. At both levels the result changes from 3 to 2 and the independent heap verifier reports `invalid heap at teardown` with exit 70. The original exits 0.
 
 ## Values and heap checkpoint
 

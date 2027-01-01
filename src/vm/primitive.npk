@@ -243,7 +243,8 @@ pub func:object_method = ValueResult(Heap->:h, RootViews:views, Builtin:kind, Va
     else if ((raw indexed_kind(h, owner)) != IndexedKind.None) { tag = "[object Arguments]"; }
     else {
         Value:data = raw boxed_value(h, owner);
-        if (data.kind == ValueKind.Boolean) { tag = "[object Boolean]"; }
+        if (data.kind == ValueKind.String) { tag = "[object String]"; }
+        else if (data.kind == ValueKind.Boolean) { tag = "[object Boolean]"; }
         else if (data.kind == ValueKind.Number) { tag = "[object Number]"; }
         // Until @@toStringTag lookup, include the unboxed prototype
         // that supplies the initial BigInt tag to its instances.

@@ -3,6 +3,36 @@
 
 def check_boxing(check, fail):
     for source, expected in (
+        ("Object('cat')[1]", "a"),
+        ("let s=Object('A🌍');s.length", "3"),
+        ("let s=Object('ab');s[0]='x';s[0]", "a"),
+        ("let s=new Object('');s.length===0&&s!==Object('')&&Object(s)===s&&!(0 in s)", "true"),
+        (r"let s=Object('A🌍\0\ud800');s.length===5&&s[1]==='\ud83c'&&s[2]==='\udf0d'"
+         r"&&s[3]==='\0'&&s[4]==='\ud800'&&s[5]===undefined", "true"),
+        ("let s=Object('AB');s[-0]==='A'&&s[1n]==='B'&&s['-0']===undefined", "true"),
+        ("let s=Object('AB');s['01']=3;s['-0']=4;s[2]=5;s.length=0;"
+         "s['01']+s['-0']+s[2]+s.length", "14"),
+        ("let s=Object('abc');s[0]+=s[1];let x=s[2]++;s[0]==='a'&&s[2]==='c'&&x!==x", "true"),
+        ("let s=Object('abc');(s[0]='x')==='x'&&!(delete s[0])&&!(delete s.length)&&s[0]==='a'", "true"),
+        ("let s=Object('ab');s[2]=3;delete s[2];1 in s&&!(2 in s)&&'length' in s&&s?.[1]==='b'", "true"),
+        ("let s=Object('ab');s.name=s;delete s.name;s.valueOf()===s.toString()&&s+'c'==='abc'", "true"),
+        ("let s=Object('42');s.valueOf=()=>1;let a=Object();a[s]=41;a[42]+s", "42"),
+        ("let s=Object('xy'),p=s.constructor.prototype;p[0]=4;p[2]=7;"
+         "s[0]==='x'&&s[2]===7&&Object('')[0]===4&&p.valueOf()===''&&p.length===0", "true"),
+        ("let s=Object('42');s.constructor.prototype.valueOf=()=>1;+s", "1"),
+        ("let s=Object('x');s.tag=Object.prototype.toString;s.tag()", "[object String]"),
+        ("let S=Object('').constructor;S.name==='String'&&S.length===1&&S.prototype.constructor===S"
+         "&&S.prototype.toString.length===0&&S.prototype.valueOf.name==='valueOf'", "true"),
+        ("let S=Object('').constructor;S()===''&&S(undefined)==='undefined'&&S(null)==='null'"
+         "&&new S().valueOf()===''&&S(-0)==='0'&&new S(42n).valueOf()==='42'", "true"),
+        ("let x=Object('ab'),S=x.constructor;let y=new S(x);y!==x&&y[1]==='b'&&S(y)==='ab'", "true"),
+        ("let S=Object('').constructor,k=Object(),log='';k.toString=()=>{log+='s';return k};"
+         "k.valueOf=()=>{log+='v';return eval('42')};new S(k,log+='a').valueOf()+log", "42asv"),
+        ("'use strict';let o=Object('x'),k=Object();k.toString=()=>eval('42');k.valueOf=()=>missing;"
+         "function f(){return o.constructor(k)}f()", "42"),
+        ("let k=Object(),S=Object('').constructor;k.toString=()=>{throw 42};try{S(k)}catch(e){e}", "42"),
+        ("let s=Object('1'+'2'),k=Object();k.toString=()=>eval('1');40+(+s[k])", "42"),
+        ("let a=Object(42);a.f=Object('x').toString;try{a.f()}catch{42}", "42"),
         ("Object(41)+1", "42"),
         ("let b=new Object(false);b.valueOf()===false&&b!==Object(false)&&Object(b)===b", "true"),
         ("Object(40n)+2n", "42n"),
@@ -60,6 +90,13 @@ def check_boxing(check, fail):
     ):
         for flags in ([], ["--gc-stress"]):
             check([*flags, "--stats", "-p", source], (expected + "\n").encode(), stats={})
+
+    # A long String still needs only one stored property at creation.
+    program = "let x=Object('" + "x" * 32768 + "');x.length===32768&&x[32767]==='x'"
+    check(["--heap-bytes", "81920", "--gc-stress", "--stats", "-p", program], b"true\n", stats={})
+    fail("'use strict';let s=Object('x');s.length=0", 33, "assignment to read-only property", 1, "TypeError")
+    fail("'use strict';let s=Object('x');delete s[0]", 40, "cannot delete non-configurable property", 1, "TypeError")
+    fail("let s=Object('Z'), f=s.valueOf;f()", 33, "incompatible primitive receiver", 1, "TypeError")
 
     for value, tag in (("true", "Boolean"), ("-0", "Number"), ("42n", "BigInt")):
         for suffix in ("", ".constructor.prototype"):

@@ -34,7 +34,11 @@ func:request_setter = WriteStep(Heap->:h, RootViews:views, Value:setter, Value:r
 // The caller decides whether a false result becomes a strict-mode throw.
 pub func:ordinary_set = WriteStep(Heap->:h, RootViews:views, Value:owner, Value:key, Value:v, Value:receiver) never fails {
     if (!(raw ready_value(h, v)) || !(raw ready_value(h, receiver))) { pass WriteStep.Done(INVALID_VALUE); }
-    PropertyLookup:r = raw find_property(h, owner, key);
+    OwnResult:r;
+    pick (raw find_property(h, owner, key)) {
+        (PropertyLookup.Unit(item)) { pass raw refused(); },
+        (PropertyLookup.Table(entry)) { r = entry; }
+    }
     if (r.status != ValueStatus.Ok) { pass WriteStep.Done(ValueResult{ status: r.status, value: EMPTY_COMPLETION }); }
     if (r.property != NIL) {
         pick ((r.property ??! Unreachable).body) {
