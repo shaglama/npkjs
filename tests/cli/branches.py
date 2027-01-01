@@ -67,8 +67,9 @@ def check_branches(check, fail):
     for source in ("'use strict'; undefined ??= 5", "'use strict'; NaN ||= 5", "'use strict'; Infinity &&= 2"):
         fail(source, source.rindex("=") - 1, "assignment to read-only global", 1, "TypeError")
     for source in ("false && f.x()", "true || f.x()", "true ? 0 : f.x()", "false ? f.x() : 0"):
-        prefix = "console.log(7); "
-        fail(prefix + source, len(prefix) + source.index("f.x()") + 1, "unsupported token", 4, "Unsupported")
+        program = "console.log(7); " + source
+        check(["-e", program], b"7\n")
+        fail(program.replace("f.x()", "/x/"), program.index("f.x()") + 1, "unsupported token", 4, "Unsupported")
     check(["-p", "console.log('a') || (console.log('b'), 0) || (console.log('c'), 7)"], b"a\nb\nc\n7\n")
     check(["-p", "let x=1; (console.log(x++),x) ? console.log(x++) : console.log(4); x"], b"1\n2\n3\n")
     check(["-p", "true ? 0 :\n  missing"], b"0\n")

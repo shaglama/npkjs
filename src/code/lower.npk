@@ -94,7 +94,7 @@ func:logical_code = Op?(Kind:k) never fails {
 };
 
 #[derive(Copy)]
-enum:Role = { Value; Assign; Modify; Query; Delete; Method; Console; Hidden; Log; Branch; Unsupported; };
+enum:Role = { Value; Assign; Modify; Query; Delete; Method; Pair; Console; Hidden; Log; Branch; Unsupported; };
 
 struct:Emission = {
     RootViews:live;
@@ -108,7 +108,7 @@ struct:Emission = {
 };
 
 func:member_access = bool(Node:n) never fails {
-    pass !n.chain && (n.kind == Expr.Index || n.kind == Expr.Member);
+    pass n.kind == Expr.Index || n.kind == Expr.Member;
 };
 
 // Parent nodes determine whether an identifier yields a value or a
@@ -130,7 +130,7 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
         drop list_push(@e.after, -1i64);
         // Mark the last node of each left subtree. Its parent knows
         // which instruction goes between it and the next subtree.
-        if (n.kind == Expr.Sequence || n.kind == Expr.Branches) {
+        if (n.chain || n.kind == Expr.Sequence || n.kind == Expr.Branches) {
             e.after[n.left] = i;
         } else if (n.kind == Expr.Conditional || ((n.kind == Expr.Binary || n.kind == Expr.Assignment)
             && (raw logical_code(n.token.kind)) != NIL)) {
@@ -141,14 +141,16 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
             e.roles[p.nodes[n.left].left] = Role.Console;
             e.roles[n.left] = Role.Hidden;
             e.roles[i] = Role.Log;
-        } else if (n.kind == Expr.Call && !n.chain) {
+        } else if (n.kind == Expr.Call) {
             int64:id = n.left;
             while (p.nodes[id].kind == Expr.Group) decreases id { id = p.nodes[id].left; }
             Node:base = p.nodes[id];
             // Grouping preserves a property reference. Sequence,
             // conditional and assignment expressions yield just a value.
             if (raw member_access(base)) {
-                e.roles[id] = Role.Method;
+                // (a?.m)() ends the chain before the argument list.
+                // Join the two receiver/callee pairs before saving one.
+                e.roles[id] = is (base.chain && id != n.left) : Role.Pair : Role.Method;
                 e.roles[i] = Role.Method;
             } else if (base.kind == Expr.Reference) {
                 // A with reference needs its receiver. An eval reference
@@ -168,13 +170,14 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
             }
         } else if (raw member_access(n)) {
             Node:base = p.nodes[n.left];
+            // A missing base is a runtime ReferenceError, possibly on
+            // a path skipped by an earlier guard. Keep the explicit
+            // unsupported diagnostic for the pending Symbol intrinsic.
             if (!p.plan.eval_code && base.kind == Expr.Reference && base.right == UNRESOLVED
                 && !p.plan.scopes[GLOBAL_OBJECT].eval_visible
-                && (raw global_kind(raw name_value(s, base.token))) == BindingKind.Implicit) {
+                && string_equals(raw name_value(s, base.token), "Symbol")) {
                 e.roles[n.left] = Role.Unsupported;
             }
-        } else if (n.kind == Expr.Member || n.kind == Expr.Index || n.kind == Expr.Call) {
-            if (p.nodes[n.left].kind == Expr.Reference) { e.roles[n.left] = Role.Unsupported; }
         } else if (n.kind == Expr.Assignment || n.kind == Expr.Prefix || n.kind == Expr.Postfix
             || (n.kind == Expr.Unary && (raw is_word(s, n.token, "typeof") || raw is_word(s, n.token, "delete")))) {
             // Grouping preserves a reference. A comma or conditional
@@ -304,17 +307,45 @@ func:patch_end = NIL(Chunk->:c, Emission->:e) never fails {
 
 // Branches nest in postorder. At ':' the jump over the false arm
 // replaces the pending '?' whose destination is now known.
-func:between = NIL(Chunk->:c, Emission->:e, Node:parent, Token:left) never fails {
+func:between = NIL(Chunk->:c, Emission->:e, Node:parent, Role:role, Token:left) never fails {
     if (parent.kind == Expr.Sequence) { pass raw emit(c, Op.Pop, 0i64, left.lo, left.hi); }
     Token:t = parent.token;
     int64:pc = c.instructions.count;
     Op:op;
-    if (parent.kind == Expr.Conditional) { op = Op.JumpFalse; }
+    if (parent.chain) {
+        if (t.kind != Kind.OptionalChain) { pass NIL; }
+        op = is (parent.kind == Expr.Call && role == Role.Method) : Op.OptionalMethod : Op.OptionalBase;
+    } else if (parent.kind == Expr.Conditional) { op = Op.JumpFalse; }
     else if (parent.kind == Expr.Branches) { op = Op.Jump; }
     else { op = (raw logical_code(t.kind)) ??! Unreachable; }
     drop emit(c, op, -1i64, t.lo, t.hi);
     if (op == Op.Jump) { drop patch_end(c, e); }
     drop list_push(@e.pending, pc);
+    pass NIL;
+};
+
+// All guards on one uninterrupted suffix share a fallback. By the
+// time the last node is emitted any chains inside keys or arguments
+// have closed. Walk just this left spine, once per chain.
+func:end_chain = NIL(Script->:p, Chunk->:c, Emission->:e, int64:last) never fails {
+    Token:t = p.nodes[last].token;
+    int64:jump = c.instructions.count;
+    drop emit(c, Op.Jump, -1i64, t.lo, t.hi);
+    int64:i = last;
+    while (p.nodes[i].chain) decreases i {
+        if (p.nodes[i].token.kind == Kind.OptionalChain) { drop patch_end(c, e); }
+        i = p.nodes[i].left;
+    }
+    Role:role = e.roles[last];
+    if (role == Role.Delete) {
+        drop emit(c, Op.Const, c.constants.count, t.lo, t.hi);
+        drop list_push(@c.constants, raw boolean_value(true));
+    } else {
+        drop emit(c, Op.Undefined, 0i64, t.lo, t.hi);
+        if (role == Role.Pair) { drop emit(c, Op.Undefined, 0i64, t.lo, t.hi); }
+    }
+    c.instructions[jump].operand = c.instructions.count;
+    if (role == Role.Pair) { drop emit(c, Op.BindMethod, 0i64, t.lo, t.hi); }
     pass NIL;
 };
 
@@ -433,6 +464,7 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission-
                 if (role == Role.Modify) { drop emit(c, Op.Read, 0i64, t.lo, t.hi); }
                 output = false;
             } else if (role == Role.Delete) { op = Op.DeleteElement; }
+            else if (role == Role.Pair) { op = Op.GetPair; }
             else { op = is (role == Role.Method) : Op.GetMethod : Op.GetElement; }
         } else if (role == Role.Branch) {
             if (n.kind == Expr.Assignment) { drop emit(c, Op.Store, 0i64, t.lo, t.hi); }
@@ -467,7 +499,7 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission-
         } else if (n.kind == Expr.Function) {
             op = Op.Closure;
             arg = p.statements[p.statements[n.left].c].scope;
-        } else if ((n.kind == Expr.Call && !n.chain) || n.kind == Expr.Construct || n.kind == Expr.New) {
+        } else if (n.kind == Expr.Call || n.kind == Expr.Construct || n.kind == Expr.New) {
             op = is (role == Role.Method) : Op.CallMethod : Op.Call;
             if (n.kind != Expr.Call) { op = Op.Construct; }
             int64:item = n.right;
@@ -479,7 +511,9 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission-
             output = false;
         } else { pass raw diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token"); }
         if (output) { drop emit(c, op, arg, t.lo, t.hi); }
-        if (e.after[i] >= 0i64) { drop between(c, e, p.nodes[e.after[i]], t); }
+        int64:parent = e.after[i];
+        if (n.chain && (parent < 0i64 || !p.nodes[parent].chain)) { drop end_chain(p, c, e, i); }
+        if (parent >= 0i64) { drop between(c, e, p.nodes[parent], e.roles[parent], t); }
     }
     if (e.pending.count != 0i64) { pass raw diagnose(@p.diag, INTERNAL, p.nodes[root].token.lo, "open branch"); }
     pass NIL;

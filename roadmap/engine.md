@@ -156,6 +156,8 @@ The current instruction record contains an opcode, one signed operand and a span
 | `Construct n` | callee and n arguments → value | Consume an ordinary value and its arguments. `Function` returns a fresh closure. `Object` accepts object or nullish arguments. User constructors remain pending. |
 | `LoadMethod b` | empty → receiver, callee | Keep a name reference for object environment lookup or a possible direct eval. Save its receiver or undefined. |
 | `GetMethod n` | n operands → receiver, callee | Read the property once and protect the pair through argument evaluation. |
+| `GetPair n` | n operands → receiver, callee | Read the last member of a grouped chain for a following call. |
+| `BindMethod` | unchanged | Protect the receiver and callee after both paths join. |
 | `CallMethod n` | receiver, callee and n arguments → value | Consume the matching method reference. Keep the receiver live through entry, defaults and execution. |
 | `Return` | saved slot and value → value | Run intervening finalizers before publishing the result to the caller. |
 | `Try s` | previous → undefined | Enter the protected block and clear the saved result. |
@@ -176,6 +178,7 @@ The current instruction record contains an opcode, one signed operand and a span
 | `Enter s`, `Leave s` | unchanged | Push or pop exactly the next nested block record. |
 | `Init b` | value → empty | Initialize a lexical or parameter slot in the current record. |
 | `Load b`, `LoadType b` | empty → value | Read a visible binding. Only `LoadType` immediately before `TypeOf` tolerates a missing name. |
+| `DeleteName b` | empty → Boolean | Resolve the name once and delete the selected binding or property in non-strict code. |
 | `Target b` | unchanged | Push the resolved reference on a separate target stack. |
 | `GetElement n` | n operands → value | Read `length` with a receiver alone or use a receiver and computed key. |
 | `Has` | key, object → Boolean | Check the right operand before converting the key. Search ordinary prototypes without reading a property value. |
@@ -189,6 +192,8 @@ The current instruction record contains an opcode, one signed operand and a span
 | `BitAnd`, `BitOr`, `BitXor`, `ShiftLeft`, `ShiftRight`, `UnsignedShiftRight` | a b → result | Use 32-bit patterns for Numbers. Preserve arbitrary precision for BigInts. |
 | `Equal`, `NotEqual`, `StrictEqual`, `StrictNotEqual`, `Less`, `Greater`, `LessEq`, `GreaterEq` | a b → Boolean | Compare after evaluating both operands. |
 | `Jump p` | unchanged | Transfer to PC p. |
+| `OptionalBase p` | value → value or empty | Pop a nullish base and transfer to the chain fallback at p. |
+| `OptionalMethod p` | receiver, callee → unchanged or empty | On a nullish callee, discard both operands and their method marker and transfer to p. |
 | `JumpFalse p` | test → empty | Consume the test on both paths. Transfer to p when falsy. |
 | `And p`, `Or p`, `Coalesce p` | a → a or empty | Jump with a intact when falsy, truthy or non-nullish respectively. Otherwise drop a and fall through. |
 | `AndAssign p`, `OrAssign p`, `CoalesceAssign p` | a → a or empty | Same choice. Drop the read reference on the jump. Retain it for `Store` on fallthrough. |
@@ -208,13 +213,21 @@ The script starts at PC zero and ends at `End`. [Lowering](../src/code/lower.npk
 
 For a function with defaults the [structural pass](../src/code/chunk.npk) requires `Argument` and `Init` pairs in binding order and a single `StartBody` transition. Each optional `IfDefined` must target its own `Init`. Parameter expressions use the parameter record for visibility checks. Both arms must leave one value above the completion slot. No outstanding reference or intermediate value may cross into the next parameter or the body.
 
-The worklist starts each entry with zero operands and no pending references. Each PC gets one entry map. Height −1 denotes unreachable code. A target index names the `Target`, `ElementTarget`, `GetMethod`, `LoadMethod` or `Read` instruction that produced the current reference. Following its entry map recovers the saved base and preceding state. Every later edge to that PC must agree on height and the same reference chain. This keeps the maps linear in the size of the chunk. Check underflow on each reachable path and reserve the maximum operand depth. Report verifier failure as an engine defect before any guest effect.
+The worklist starts each entry with zero operands and no pending references. Each PC gets one entry map. Height −1 denotes unreachable code. A target index names the `Target`, `ElementTarget`, `GetMethod`, `LoadMethod`, `BindMethod` or `Read` instruction that produced the current reference. Following its entry map recovers the saved base and preceding state. Every later edge to that PC must agree on height and the same reference chain. This keeps the maps linear in the size of the chunk. Check underflow on each reachable path and reserve the maximum operand depth. Report verifier failure as an engine defect before any guest effect.
 
 For `a[i++] += f()`, [resolve the element](../src/vm/elements.npk) once. Both the original receiver and computed key stay on the operand stack while the callee runs, even if it overwrites `a`. On a store, update or taken logical assignment guard, replace those operands and the result with just the result. Both outgoing edges must agree at the join.
 
 For `(a[i])(x, y)`, [classification](../src/code/lower.npk) looks through groups around the callee and marks both the member and its call. A comma, assignment or conditional stops that search. `GetMethod` replaces the key with the selected function, or pushes the function for a named `length` access. The protected height is the original height minus the member width plus two. `LoadMethod` consumes no operands and increases the protected height by two. `CallMethod` requires exactly the declared argument count above that height. A plain call, store or branch join cannot consume the pair. The [trace fixture](../tests/unit/receivers.npk) checks a branch with two pending methods and an assignment.
 
 The [VM](../src/vm/run.npk) charges each dispatched instruction, including every backward jump. [Branch tests](../tests/unit/branches.npk) compare the source span, PC, successor and taken flag with the expected path. They check outgoing operand and reference depths against the verifier maps for the current frame.
+
+### Optional chains
+
+[ChainEvaluation](https://262.ecma-international.org/17.0/#sec-optional-chains) can return a reference or a value. In the [tree](../src/syntax/tree.npk), `Kind.OptionalChain` identifies each guard and `Node.chain` includes the ordinary steps after it. A group ends propagation. Emit each guard immediately after its base, before computing a key or evaluating arguments. An optional call on a saved method tests only the callee. The taken edge consumes its own method marker and pair, keeping all outer references intact.
+
+The [lowerer](../src/code/lower.npk) patches each uninterrupted chain once, at its last node. All guards on that left spine lead to the same fallback. Nested chains in keys and arguments have already closed. The fallback pushes `undefined` or, for a property deletion, true. The normal path jumps over it. The existing reverse walk for tail calls follows that jump to a return.
+
+For `(a?.m)()` the outer call always runs. On success `GetPair` leaves the original receiver and selected function on the operand stack, even if a getter ran. On a short circuit two `Undefined` instructions supply the missing pair. The [verifier](../src/code/chunk.npk) checks this sequence and its private jump destinations. Both edges join at `BindMethod` at the same height with the same enclosing target. Only then does the VM save a method marker through argument evaluation. A subsequent optional call can discard that pair as usual.
 
 ### Execution traces
 
@@ -246,7 +259,7 @@ The [declaration pass](../src/syntax/declarations.npk) records whether each deco
 
 [Script entry](../src/vm/run.npk) installs the function for an implicit global eval binding or its explicit global `var` redeclaration. A local variable or hoisted function keeps its own value. Without a prepared realm, only a script needing the intrinsic requests it. A standalone execution roots the object for its own lifetime. In a [Program](../src/code/program.npk) the program scope owns one function shared across entries, including generated scripts. Assigning to a particular script's binding cannot change that identity. The callee and all arguments remain on the operand stack until the call.
 
-Apply the [direct eval test](https://262.ecma-international.org/17.0/#sec-function-calls-runtime-semantics-evaluation) to the loaded function, even when a later argument changes the binding. The call must consume a reference, its stack map must point to `LoadMethod` for the decoded name `eval`, and the function must be this realm's intrinsic. A plain call may have a pending reference from an enclosing expression. An indexed method has a property reference. Both calls are indirect. Calls on non-strings return through the caller's existing stack without entering a new frame. For strings, pass the directness and inherited strictness to the deferred compiler.
+Apply the [direct eval test](https://262.ecma-international.org/17.0/#sec-function-calls-runtime-semantics-evaluation) to the loaded function, even when a later argument changes the binding. The call must consume a reference, its stack map must point to `LoadMethod` for the decoded name `eval`, and the function must be this realm's intrinsic. An immediately following `OptionalMethod` guard makes the call indirect, including `(eval)?.(source)`. A plain call may have a pending reference from an enclosing expression. An indexed method has a property reference. Both calls are indirect. Calls on non-strings return through the caller's existing stack without entering a new frame. For strings, pass the directness and inherited strictness to the deferred compiler.
 
 ### Executing eval source
 

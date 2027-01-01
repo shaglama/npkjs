@@ -22,7 +22,7 @@ use "./session.npk".*;
 pub struct:Located = { int64:code_index; Reference:ref; };
 
 #[derive(Copy)]
-pub enum:Target = { Name(Located); Element(ElementRef); WithLength(Value); Unresolvable; };
+pub enum:Target = { Name(Located); Element(ElementRef); WithLength(Value); Method; Unresolvable; };
 
 pub func:find_code = int64(Dispatch->:code, int64:active, int32:owner) never fails {
     if ((raw view_code(code, active)).chunk.plan.owner == owner) { pass active; }

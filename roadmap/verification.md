@@ -165,7 +165,7 @@ Each of these changes in a disposable copy failed the [fixture](../tests/unit/se
 * In [dispatch](../src/vm/run.npk) change the test that selects `child.outer` to `goal.kind == SourceKind.Direct || globals != NIL`. Indirect eval and the constructor see the caller's 7 in place of the global 40. The sum changes from 87 to 21 and `compilation` returns 53.
 * In [global_target](../src/vm/lookup.npk) pass `operands: NIL` when pinning a new global. The last call in `generated_scopes` relies on the operand stack to keep its callee alive through 64 new names. The fixture returns 70.
 
-Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Node.js v22.22.1 agreed on 27,664 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion and 576 with name deletion. Host errors and unexpected values fail the comparison.
+Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Node.js v22.22.1 agreed on 32,704 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion and 720 with optional chains. Host errors and unexpected values fail the comparison.
 
 ### Guest source
 
@@ -441,6 +441,24 @@ try { f() } catch { Object }
 ```
 
 The target was already missing when the assignment began. [PutValue](https://tc39.es/ecma262/multipage/ecmascript-data-types-and-values.html#sec-putvalue) throws for the saved strict reference and the catch reads 2. Node.js v22.22.1 stores 9 and completes the script with `undefined`. This is the same distinction as the earlier [eval lookup case](#eval-name-lookup).
+
+### Optional chains
+
+Run `scripts/test.sh`. The [CLI cases](../tests/cli/optional.py) check skipped keys, nested arguments, grouped calls, optional deletion, indirect eval, `with`, parameter defaults, pending assignments, 2,000 strict tail calls and 4,096 consecutive guards. A missing name used as a base throws only when reached. Keep a separate unsupported syntax case in every skipped arm. The [diagnostic checks](../tests/cli/diagnostics.py) preserve the two-byte `?.` span when a call fails or a strict deletion is refused.
+
+In [the native tests](../tests/unit/chains.npk), compile `this.length=(this?.length)?.(null?.x)` and compare the outgoing trace of each jump with its destination map. Keep the assignment target live through both guards. Reject backward guards, out-of-range destinations, branches into the middle of a pair, a join with the wrong target, and a base guard consuming a saved method. A malformed pair must fail before any instruction executes.
+
+The accessor test obtains the method from a getter, releases the name for the receiver, then compiles a script while evaluating arguments. Require 42 under both collection modes. In a disposable copy of [dispatch](../src/vm/run.npk), make the guards check only for `undefined`. The skipped-key check on a null base must return fixture code 14. Passing the prototype as the receiver of an inherited getter must still give code 2 in `check_accessors`.
+
+Run the following program with `--gc-stress --stats -p` at both optimization levels.
+
+```js
+function pack(...a){return a}function f(){return this[1]}let a=pack(f,42);(a?.[0])?.(a=null,pack(),a?.[missing])
+```
+
+Run `--work-limit` from 0 through 60. Separately, run `--heap-bytes` from 0 in steps of 17 below 2,816, then 2,815 and 2,816. Both exact limits give 42 in 34 instructions with 20 collections. Smaller allowances tested give exit 6, a limit diagnostic and empty stdout. Require zero live cells in every run. The native retry fixture isolates dispatch on the existing chunk. Refuse each of its 12 reservations and all work allowances below 50, then retry on the same heap.
+
+With Node.js, run `python3 -B tests/cli/session_matrix.py`. The 720 optional cases vary five getter outcomes, three bases, twelve expressions, strictness and direct or generated code. Compare key, getter, argument and method order, receiver identity, rebinding and later property state. In `python3 -B tests/cli/differential.py`, the 640 optional chains vary indexed bases, grouped method calls, a second computed key after the call, nullish results and deletion. Compare output order, result and exception class under forced collection.
 
 ## Values and heap checkpoint
 

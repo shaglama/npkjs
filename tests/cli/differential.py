@@ -886,6 +886,24 @@ for _ in range(400):
                      "let a=pack(run,3),b=pack(run,5);console.log(" + store + nested + ");a[1]+b[1]")
 compare_effects("receiver", receivers)
 
+# Skip an uninterrupted suffix as a unit. A grouped call still keeps
+# its receiver, but grouping the result ends the earlier short circuit.
+chains = []
+for base in ("null", "undefined", "pack(null)", "pack(0)", "pack(f)"):
+    for call in ("a?.[key()](arg())", "a[key()]?.(arg())", "a?.[key()]?.(arg())",
+                 "(a?.[key()])(arg())", "(a?.[key()])?.(arg())", "(0,a?.[key()])?.(arg())",
+                 "(a?.[key()]??f)(arg())", "a?.[key()](a?.[1]??arg())"):
+        for tail in (call + "[last()]", call + "?.[last()]", "(" + call + ")[last()]",
+                     "(" + call + ")?.[last()]"):
+            for result in ("pack(v)", "null"):
+                for operation in ("", "delete "):
+                    chains.append("function pack(...xs){return xs}function key(){console.log(1);return 0}"
+                                  "function arg(){console.log(2);a=null;return 42}"
+                                  "function f(v){'use strict';console.log(this===saved);return " + result + "}"
+                                  "function last(){console.log(3);return 0}"
+                                  "let a=" + base + ",saved=a;" + operation + tail)
+compare_effects("optional chain", chains)
+
 arrow_signatures = set()
 for outer in ("", "'use strict';"):
     for head in ("x", "async", "eval", "arguments", "yield", "let", "await", "(x)", "()", "(x,)", "(x,y)",

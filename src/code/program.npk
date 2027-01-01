@@ -95,7 +95,7 @@ pub func:needs_compiler = bool(Chunk->:c) never fails {
         Instruction:ins = c.instructions[i];
         Op:op = ins.op;
         if (op == Op.This) { ordinary = true; }
-        if (ins.operand == 2i64 && (op == Op.GetElement || op == Op.GetMethod || op == Op.ElementTarget)) {
+        if (ins.operand == 2i64 && (op == Op.GetElement || op == Op.GetMethod || op == Op.GetPair || op == Op.ElementTarget)) {
             member = true;
         }
         if (op == Op.Call || op == Op.CallMethod || op == Op.Construct) { call = true; }
