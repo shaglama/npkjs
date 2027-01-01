@@ -66,7 +66,7 @@ func:tag = string(Heap->:h, Value:v, Value:normal, Value:throwing) never fails {
 };
 
 func:state = string(Heap->:h, Value:o, Value:key, Endpoints:f) never fails {
-    OwnResult:r = raw get_own(h, o, key);
+    OwnResult:r = raw get_own(h, NO_ROOTS, o, key);
     if (r.status != ValueStatus.Ok) { !!! Unreachable; }
     if (r.property == NIL) { pass "-"; }
     Descriptor:d = raw describe_property(r.property ??! Unreachable);

@@ -13,6 +13,7 @@ use "../../src/object/property.npk".*;
 use "../../src/value/value.npk".*;
 use "../../src/value/compare.npk".*;
 use "../../src/value/number_bigint.npk".*;
+use "../../src/value/symbol.npk".*;
 use "../../src/vm/realm.npk".*;
 use "../../src/vm/run.npk".*;
 use "../../src/vm/session.npk".*;
@@ -79,9 +80,9 @@ func:parent = bool(Heap->:h, Value:owner, Value:expected) never fails {
 func:property_at = bool(Heap->:h, Value:owner, int64:at, string:name,
     Value:value, bool:writable, bool:configurable) never fails {
     Value:k = raw key(h, name);
-    OwnResult:found = raw get_own(h, owner, k);
+    OwnResult:found = raw get_own(h, NO_ROOTS, owner, k);
     if (found.status != ValueStatus.Ok || found.property == NIL || found.at != at
-        || !(raw same(h, raw own_key(h, owner, at), k))) { pass false; }
+        || !(raw same(h, (raw own_key(h, NO_ROOTS, owner, at)).value, k))) { pass false; }
     Descriptor:d = raw describe_property(found.property ??! Unreachable);
     pass raw same(h, d.value, value) && !(d.enumerable ??! Unreachable)
         && (d.writable ??! Unreachable) == writable && (d.configurable ??! Unreachable) == configurable;
@@ -98,7 +99,7 @@ func:function_shape = bool(Heap->:h, Value:fn, Builtin:target, string:name, Valu
 };
 
 func:object_method_at = bool(Heap->:h, Intrinsics:b, int64:at, string:name, Builtin:kind) never fails {
-    OwnResult:r = raw get_own(h, b.object_prototype, raw key(h, name));
+    OwnResult:r = raw get_own(h, NO_ROOTS, b.object_prototype, raw key(h, name));
     if (r.status != ValueStatus.Ok || r.property == NIL) { pass false; }
     Descriptor:d = raw describe_property(r.property ??! Unreachable);
     Value:fn = d.value;
@@ -157,8 +158,18 @@ func:native_calls = int32(bool:stress) never fails {
     v = raw invoke(@p, b.object_constructor, "var f; f(1)", @d);
     if (d.code != OK || !(raw same(@p.heap, raw boxed_value(@p.heap, v), raw number_value(1.0f64)))
         || !(raw parent(@p.heap, v, p.builtins.numbers.prototype))) { pass 18i32; }
-    discard(raw invoke(@p, b.object_constructor, "var f; f('text')", @d));
-    if (d.code != UNSUPPORTED || !(raw graph(@p)) || !(raw clean(@p))
+    v = raw invoke(@p, b.object_constructor, "var f; f('te'+'xt')", @d);
+    if (d.code != OK || !(raw parent(@p.heap, v, p.builtins.strings.prototype))
+        || (raw unit_count(@p.heap, (raw boxed_value(@p.heap, v)).handle)) != 4i64) { pass 19i32; }
+    // Only a direct Symbol argument to the call form is descriptive.
+    Value:sym = (raw new_symbol(@p.heap, NO_ROOTS, raw key(@p.heap, "x"))).value;
+    Value[1]:pending = [sym];
+    if (!(raw root_values(@p.heap, NO_ROOTS, pending[0i64...1i64]))) { pass 20i32; }
+    string:s = "var f;let S=Object('').constructor,k=Object(),n=0;k.toString=()=>f;"
+        + "try{new S(f)}catch{++n}try{S(k)}catch{++n}S(f)==='Symbol(x)'&&n===2";
+    v = raw invoke(@p, sym, s, @d);
+    if (d.code != OK || v.kind != ValueKind.Boolean || !v.boolean
+        || !(raw graph(@p)) || !(raw clean(@p))
         || (raw prepare_realm(@p)) != ValueStatus.Invalid) { pass 17i32; }
     pass 0i32;
 };
@@ -185,7 +196,7 @@ func:wrapper_edges = int32(bool:stress) never fails {
         || !(raw same(@h, raw boxed_value(@h, obj), big))) { pass 62i32; }
     h.alloc.fail_at = h.alloc.requests + 1i64;
     if ((raw write_own_data(@h, NO_ROOTS, obj, k, JS_NULL)).status != ValueStatus.Limit) { pass 63i32; }
-    OwnResult:prior = raw get_own(@h, obj, k);
+    OwnResult:prior = raw get_own(@h, NO_ROOTS, obj, k);
     if (prior.property == NIL || !(raw same(@h, (raw describe_property(prior.property ??! Unreachable)).value, obj))) {
         pass 63i32;
     }
@@ -225,6 +236,12 @@ func:independent = int32(bool:stress) never fails {
         || !(raw parent(@a.program.heap, a.program.builtins.numbers.prototype, original.object_prototype))
         || !(raw function_shape(@b.program.heap, b.program.builtins.numbers.constructor,
             Builtin.Number, "Number", b.program.builtins.function_prototype))) { pass 28i32; }
+    discard(raw execute_script(@a, "edit string", "Object('').constructor.prototype[1]=40;0", @d));
+    if (d.code != OK || !(raw collect_heap(@a.program.heap, NO_ROOTS))) { pass 29i32; }
+    string:index = "Object('ab')[1]==='b'&&Object('a')[1]===40";
+    changed = raw execute_script(@a, "shadow", index, @d);
+    unchanged = raw execute_script(@b, "isolated", index, @d);
+    if (d.code != OK || !changed.boolean || unchanged.kind != ValueKind.Boolean || unchanged.boolean) { pass 30i32; }
     Value:k = raw key(@a.program.heap, "constructor");
     if (!(raw accepted(raw delete_own(@a.program.heap, NO_ROOTS, original.object_prototype, k)))
         || !(raw accepted(raw delete_own(@a.program.heap, NO_ROOTS, original.function_prototype, k)))) { pass 22i32; }
@@ -377,7 +394,7 @@ func:console_retry = int32(bool:stress, int64:refusal, int64:budget, Cost->:cost
         pass 53i32;
     }
     Value:k = raw key(@p.heap, "log");
-    OwnResult:found = raw get_own(@p.heap, obj, k);
+    OwnResult:found = raw get_own(@p.heap, NO_ROOTS, obj, k);
     if (found.status != ValueStatus.Ok || found.property == NIL) { pass 54i32; }
     Descriptor:d = raw describe_property(found.property ??! Unreachable);
     Value:fn = d.value;

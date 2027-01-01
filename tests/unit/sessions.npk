@@ -76,10 +76,10 @@ func:receiver_properties = int32(bool:stress) never fails {
     d.value = raw number_value(42.0f64);
     ValueResult:r = raw define_own(@a.program.heap, NO_ROOTS, a.program.receiver, x, d);
     if (r.status != ValueStatus.Ok || !r.value.boolean) { pass 72i32; }
-    OwnResult:other = raw get_own(@b.program.heap, b.program.receiver, y);
+    OwnResult:other = raw get_own(@b.program.heap, NO_ROOTS, b.program.receiver, y);
     if (other.status != ValueStatus.Ok || other.property != NIL || !(raw finish(@b))) { pass 73i32; }
     if (!(raw number(@a, "globalThis=7; this===root ? globalThis : 0", 7.0f64))) { pass 74i32; }
-    OwnResult:found = raw get_own(@a.program.heap, a.program.receiver, x);
+    OwnResult:found = raw get_own(@a.program.heap, NO_ROOTS, a.program.receiver, x);
     if (found.status != ValueStatus.Ok || found.property == NIL
         || (raw describe_property(found.property ??! Unreachable)).value.number != 42.0f64
         || !(raw finish(@a))) { pass 75i32; }

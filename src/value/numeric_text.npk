@@ -118,18 +118,27 @@ pub func:canonical_numeric_index = ValueResult(Heap->:h, Value:v) never fails {
     pass raw value_ok(UNDEFINED);
 };
 
-// Ordinary array indices have canonical decimal spellings in [0, 2^32-2].
-// Reject long input before accumulation and avoid floating-point rounding.
-pub func:array_index = int64?(Heap->:h, Value:key) never fails {
+// The nonnegative integer keys below a string's length are precisely
+// canonical decimal spellings, excluding "-0". At most 16 digits can
+// contribute. Accumulate exactly before checking the requested bound.
+func:decimal_index = int64?(Heap->:h, Value:key, int64:digits, int64:bound) never fails {
     if (key.kind != ValueKind.String) { pass NIL; }
     int64:n = raw unit_count(h, key.handle);
-    if (n <= 0i64 || n > 10i64 || (n > 1i64 && (raw unit_at(h, key.handle, 0i64)) == 48i64)) { pass NIL; }
+    if (n <= 0i64 || n > digits || (n > 1i64 && (raw unit_at(h, key.handle, 0i64)) == 48i64)) { pass NIL; }
     int64:index = 0i64;
     for (int64:i in 0i64...n) {
         int64:c = raw unit_at(h, key.handle, i);
         if (c < 48i64 || c > 57i64) { pass NIL; }
         index = index * 10i64 + c - 48i64;
     }
-    if (index >= 4294967295i64) { pass NIL; }
+    if (index >= bound) { pass NIL; }
     pass index;
+};
+
+pub func:string_index = int64?(Heap->:h, Value:key, int64:length) never fails {
+    pass raw decimal_index(h, key, 16i64, length);
+};
+
+pub func:array_index = int64?(Heap->:h, Value:key) never fails {
+    pass raw decimal_index(h, key, 10i64, 4294967295i64);
 };

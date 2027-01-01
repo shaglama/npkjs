@@ -76,7 +76,7 @@ func:stored = string(Heap->:h, RootViews:views, Value:key, Property?:current,
     }
     if (!extensible && !(raw prevent_extensions(h, views, o)).value.boolean) { !!! Unreachable; }
     ValueResult:r = raw define_own(h, views, o, key, update);
-    OwnResult:after = raw get_own(h, o, key);
+    OwnResult:after = raw get_own(h, NO_ROOTS, o, key);
     if (after.status != ValueStatus.Ok || !(raw verify_heap(h))) { !!! Unreachable; }
     string:state = "000000";
     if (after.property != NIL) {

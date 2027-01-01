@@ -54,6 +54,7 @@ pub enum:Builtin = {
     None; ScriptRunner; Eval; Function; Object; FunctionPrototype; ConsoleLog; ObjectValueOf; ObjectToString;
     Boolean; Number; BigInt; BooleanValueOf; NumberValueOf; BigIntValueOf;
     BooleanToString; NumberToString; BigIntToString;
+    String; StringValueOf; StringToString;
 };
 
 // A non-strict eval can extend one invocation's variable record.

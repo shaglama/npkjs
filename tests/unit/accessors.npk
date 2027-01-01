@@ -225,9 +225,9 @@ func:length_conversion = int32(bool:stress) never fails {
     pass 0i32;
 };
 
-// Numeric constructors and radix methods installed as setters have a
+// Wrapper constructors and radix methods installed as setters have a
 // single pending argument. Preserve the original RHS through reentry.
-func:numeric_setter = int32(bool:stress) never fails {
+func:wrapper_setter = int32(bool:stress) never fails {
     Session:s = (raw new_session(262144i64)) ??! Unreachable;
     s.program.heap.alloc.stress = stress;
     if (!(raw install_endpoint(@s, "size", "Object(0).constructor", false))
@@ -236,6 +236,8 @@ func:numeric_setter = int32(bool:stress) never fails {
         || !(raw number(@s, "(a.size=k)===k?n:0", 2.0f64))
         || !(raw number(@s, "k.valueOf=()=>undefined;try{a.size=k}catch{42}", 42.0f64))
         || !(raw number(@s, "k.toString=()=>'size';a[k]=undefined;42", 42.0f64))
+        || !(raw install_endpoint(@s, "size", "Object('').constructor", false))
+        || !(raw number(@s, "k.toString=()=>eval('++n');(a.size=k)===k?n:0", 3.0f64))
         || !(raw install_endpoint(@s, "size", "Object(0n).constructor", false))
         || !(raw number(@s, "k.valueOf=()=>{throw k};try{a.size=k}catch(e){e===k?42:0}", 42.0f64))
         || !(raw number(@s, "k.valueOf=()=>1.5;try{a.size=k}catch{42}", 42.0f64))
@@ -288,7 +290,7 @@ func:detach = int32(bool:read) never fails {
     Value:fn = (raw allocate_builtin(@h, NO_ROOTS, Builtin.FunctionPrototype)).value;
     if (!(raw install(@h, proto, "x", fn, read))) { pass 41i32; }
     Value:owner = (raw ordinary_object(@h, NO_ROOTS, proto)).value;
-    Value:k = raw own_key(@h, proto, 0i64);
+    Value:k = (raw own_key(@h, NO_ROOTS, proto, 0i64)).value;
     drop list_push(@vm.operands, owner);
     drop list_push(@vm.operands, k);
     ElementRef:ref = ElementRef{ slot: 0i64, width: 2i64, at: 0i64, strict: true };
@@ -372,7 +374,7 @@ pub func:check_accessors = int32() never fails {
         if (r != 0i32) { pass r; }
         r = raw conversion(stress);
         if (r != 0i32) { pass r; }
-        r = raw numeric_setter(stress);
+        r = raw wrapper_setter(stress);
         if (r != 0i32) { pass r; }
         r = raw length_conversion(stress);
         if (r != 0i32) { pass r; }

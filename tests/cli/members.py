@@ -103,7 +103,7 @@ def check_members(check, fail):
     fail("'use strict';delete Object.prototype", 27, "cannot delete non-configurable property", 1, "TypeError")
     check(["-p", "this in Object()"], b"false\n")
     check(["-p", "delete this[this]"], b"true\n")
-    fail("Object('x')", 7, "unsupported primitive boxing", 4, "Unsupported")
+    fail("'use strict';let s=Object('x');s[0]=1", 33, "assignment to read-only property", 1, "TypeError")
     check(["-p", "this[this]=console.log(1)"], b"1\nundefined\n")
     check(["-p", "this[this]+=console.log(1)"], b"1\nNaN\n")
     fail("null.x=console.log(1)", 5, "cannot set property of null or undefined", 1, "TypeError", b"1\n")

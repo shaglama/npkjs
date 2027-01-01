@@ -12,24 +12,29 @@ The [CI bootstrap](https://github.com/shaglama/npkjs/pull/1) and [plan](https://
 
 [Array length conversion](https://github.com/shaglama/npkjs/pull/77) runs two independent number-hint lookups. [The two differences](verification.md#array-length-conversion) with Node.js v22.22.1 involve a first result of −1, which wraps to 4,294,967,295. Skipping the second lookup changed 21 and 23 to 11 and undefined at both optimization levels.
 
-On `feat/primitive-boxing`, all three [boxing probes](../tests/cli/boxing.py) now return `42`, `true` and `42n`. [Realm setup](../src/vm/realm.npk) lazily installs per-kind prototypes and constructors. The [ordinary header](../src/object/property.npk) retains the wrapped value through property edits. Moving the weak atom links into [the string payload](../src/heap/slots.npk) keeps the cell at 128 bytes. [Dispatch](../src/vm/wrappers.npk) implements the reachable constructors, `valueOf` and `toString`. Keep the global constructor names in 06.01. See [primitive boxing](engine.md#primitive-boxing) for the BigInt prototype exception and the temporary tag handling.
+[Number, Boolean and BigInt wrappers](https://github.com/shaglama/npkjs/pull/78) share per-kind prototypes and constructors within a realm. The [ordinary header](../src/object/property.npk) retains the payload through edits. Weak atom links live in the string payload, keeping the heap cell at 128 bytes. See [primitive boxing](engine.md#primitive-boxing) for the BigInt prototype exception and temporary tag handling.
 
-[Verification](verification.md#primitive-boxing) includes four budget sweeps, same-heap retries, stale references and realm isolation. Clearing the payload on the first property edit changed `42n` to `0` at both optimization levels. Both builds passed 1,024 additional signed integer and binary64 checks against Python with seed 503.
+On `feat/string-wrappers`, the [three String probes](../tests/cli/boxing.py) now return `a`, `3` and `a`. [Storage](../src/object/ordinary.npk) reserves one table entry for length and traces the original string. [String exotic objects](engine.md#string-exotic-objects) expose virtual UTF-16 indices. Both `get_own` and `own_key` now take root views. Only value reads and key enumeration need to create strings. Use `own_key` positions for enumeration and physical positions for table edits. Constructors remain available through `.constructor`. Global names follow in milestone 06.
 
-`scripts/test.sh` passed at O0 and O2 with 4,104 CLI cases and 1,200 generated traces per build. The Test262 baselines are unchanged. `python3 -B tests/limits/replay.py` matched six observations per build and `python3 -B tests/cli/trace_matrix.py` matched 360 traces. `python3 -B tests/cli/session_matrix.py` matched 36,064 observations across 5,152 sessions per build. Thirteen selected [differential groups](../tests/cli/differential.py) matched Node.js v22.22.1 on 11,517 programs per build, including 636 boxing cases and 352 explicit numeric conversions. Keep the nine documented differences separate.
+[Verification](verification.md#string-exotic-objects) covers all four budget sweeps, allocation refusals and retries, inherited indices, prototype edits in isolated realms and a 32,768-unit wrapper under 80 KiB. Counting code points changed `Object("A🌍").length` from 3 to 2 at both levels and produced exit 70 at teardown. The independent verifier detected the inconsistent length.
 
-Next, implement [String exotic objects](https://262.ecma-international.org/17.0/#sec-string-exotic-objects) through `Object` and `new Object`. These probes exit 4 with `unsupported primitive boxing` at both levels. Node.js v22.22.1 returns `a`, `3` and `a`.
+`scripts/test.sh` passed at O0 and O2 with 4,154 CLI cases and 1,200 generated traces per build. The Test262 baselines are unchanged. `python3 -B tests/limits/replay.py` matched six observations per build and `python3 -B tests/cli/trace_matrix.py` matched 360 traces.
+
+`python3 -B tests/unit/descriptor_model.py` and `python3 -B tests/unit/property_model.py` matched Node.js v22.22.1 on 66,402 descriptor transitions and 6,075 property cases per build. `python3 -B tests/cli/session_matrix.py` matched 37,744 observations across 5,392 sessions per build. Fourteen selected [differential groups](../tests/cli/differential.py) agreed on 13,129 programs per build, including 1,612 new String wrapper cases. Keep the nine documented differences separate.
+
+Next, implement property access on primitive receivers. The following probes currently exit 4 with `unsupported property access`. Node.js v22.22.1 returns `a`, `ff`, `number` and `object`.
 
 ```sh
-build/O2/npkjs -p 'Object("cat")[1]'
-build/O2/npkjs -p 'let s=Object("A🌍");s.length'
-build/O2/npkjs -p 'let s=Object("ab");s[0]="x";s[0]'
+build/O2/npkjs -p '"cat"[1]'
+build/O2/npkjs -p '(255).toString(16)'
+build/O2/npkjs -p 'let p=Object(0).constructor.prototype;p.who=function(){"use strict";return typeof this};(1).who()'
+build/O2/npkjs -p 'let p=Object(0).constructor.prototype;p.who=function(){return typeof this};(1).who()'
 ```
 
-1. Replace the [string refusal](../tests/cli/members.py) with tests for identity, empty strings, NUL, unpaired surrogates, both halves of a supplementary character, strict and sloppy writes and deletion. Include `"-0"`, `"01"`, out-of-bounds keys and a numeric key that converts to `"0"`.
-2. Extend the existing header with a traced string reference. Add the per-realm constructor and empty-string prototype, `valueOf` and `toString`. Keep a computed string alive through lazy setup and guest edits. Test first-use allocation refusals, retry and realm teardown.
-3. In [own property lookup](../src/object/ordinary.npk), expose a non-enumerable length and enumerable in-range indices. Both are non-writable and non-configurable. Preserve compatible redefinitions, key order and ordinary properties outside the range. Lookup currently takes no root views. Plan for allocation when producing a one-unit string from [UTF-16](../src/heap/utf16.npk), including during inherited reads. Avoid allocating every index on construction. As a fault, count code points instead of code units.
-4. Continue 05.03 with primitive property receivers, Symbols, `Symbol.toPrimitive` and `Symbol.toStringTag`. Keep array, arguments and function prototype behavior distinct.
+1. Replace the [numeric member refusals](../tests/cli/check.py) for `1?.x` and `1..x` with undefined results. Test String indices, length, missing and inherited keys, optional chains, detached calls, strict writes, deletion, exceptions and getter effects. Keep the right-hand side of `in` object-only.
+2. In [member lookup](../src/vm/elements.npk), keep the original primitive as the reference base and receiver. Use [ToObject](https://262.ecma-international.org/17.0/#sec-toobject) for lookup and deletion. Pass the primitive receiver into [ordinary set](../src/object/property_write.npk) so an inherited setter runs but a data write cannot persist. Root temporary objects and converted keys across reservations and preserve compound reference order.
+3. In [call entry](../src/vm/run.npk), strict functions see the primitive and non-strict functions get a fresh wrapper. Check captured `this`, parameter defaults, tail calls and native methods, including borrowed Object prototype methods. Test collection and refusal at first-use prototype setup. As a fault, pass the temporary wrapper as `this` to a strict function.
+4. Continue 05.03 with Symbol boxing, `Symbol.toPrimitive` and `Symbol.toStringTag`. Keep the array, arguments and function prototype cases distinct.
 
 ### Dynamic code and follow-up work
 

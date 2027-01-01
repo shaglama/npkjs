@@ -967,10 +967,10 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         }
         if (access == Access.None && !converted_argument && length.kind == ValueKind.Missing) {
             int64:operand = argument;
-            if (invoke) { operand = raw wrapper_operand(h, @vm, ins); }
+            Hint:hint = is (source_call) : Hint.String : raw preferred(op);
+            if (invoke) { operand = raw wrapper_operand(h, @vm, ins, @hint); }
             else if (!source_call) { operand = raw conversion_slot(@vm, @targets, ins); }
             OperandAction:action = OperandAction.Replace;
-            Hint:hint = is (source_call) : Hint.String : raw preferred(op);
             if (op == Op.Store) {
                 // Convert a key at the bracket before deciding whether
                 // this store also needs to convert the assigned value.
@@ -1248,16 +1248,17 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             drop list_push(@vm.operands, r.value);
         }
         if (access == Access.Setter) {
-            // A numeric native setter may call guest conversion methods.
+            // A native setter may call guest conversion methods.
             // Convert only its argument, leaving the assignment result intact.
             call_site = raw write_site(view, at);
             Instruction:method = ins;
             method.op = Op.CallMethod;
             method.operand = 1i64;
-            int64:operand = is (converted_argument) : -1i64 : raw wrapper_operand(h, @vm, method);
+            Hint:hint = Hint.Number;
+            int64:operand = is (converted_argument) : -1i64 : raw wrapper_operand(h, @vm, method, @hint);
             if (operand >= 0i64) {
                 drop begin_operand(h, c, @vm, @conversions, frames.count, operand, call_site,
-                    Hint.Number, OperandAction.Setter, d);
+                    hint, OperandAction.Setter, d);
                 if (d.code != OK) { continue; }
                 access = Access.Conversion;
                 ins.lo = c.instructions[call_site].lo;
@@ -1291,7 +1292,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                         if (r.status != ValueStatus.Ok) { drop failure(h, d, ins, r.status); continue; }
                         first = r.value;
                     } else if (first.kind != ValueKind.Object) {
-                        if (first.kind == ValueKind.String || first.kind == ValueKind.Symbol) {
+                        if (first.kind == ValueKind.Symbol) {
                             drop diagnose(d, UNSUPPORTED, ins.lo, "unsupported primitive boxing");
                             continue;
                         }

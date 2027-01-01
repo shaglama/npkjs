@@ -607,6 +607,27 @@ for shift in (1, 2, 29, 30, 31, 60, 61, 121, 512, 970, 971):
             numeric_cases.append(f"Object(0n).constructor({sign}{integer!r})")
 compare_effects("numeric wrappers", numeric_cases)
 
+# Compare individual UTF-16 units by equality so a lone surrogate never
+# passes through either shell's UTF-8 output encoder.
+strings_boxed = []
+for text in ("", "az", "A🌍", "\0x\ud800", "\udc00\ud800"):
+    for key in ("0", "-0", "1", "2n", "3", "'-0'", "'01'", "'1.0'", "'length'", "Object(1)", "4294967295"):
+        setup = (f"let s=Object({json.dumps(text)}),k={key},p=s.constructor.prototype;"
+                 "function show(v){if(v==='\\ud83c')return 'high';if(v==='\\udf0d')return 'low';"
+                 "if(v==='\\ud800')return 'lead';if(v==='\\udc00')return 'trail';return v}")
+        for proto in ("", "p[k]='p';"):
+            for action in ("show(s[k])", "k in s", "delete s[k]", "s[k]='y';show(s[k])",
+                           "s[k]??='y';show(s[k])", "show(s?.[k])", "show(s[k]++)"):
+                for strict in ("", "'use strict';"):
+                    strings_boxed.append(strict + setup + proto + action)
+for first in ("return this", "return 'x'", "return 40n", "return eval('42')", "throw 1", "return undefined"):
+    for second in ("return 1", "return this", "throw 2"):
+        for call in ("S(k)", "new S(k).valueOf()", "o.S(k,console.log(3))", "new o.S(k).length"):
+            strings_boxed.append("let S=Object('').constructor,k=Object(),o=Object();o.S=S;"
+                                 "k.toString=function(){console.log(1);" + first + "};"
+                                 "k.valueOf=function(){console.log(2);" + second + "};" + call)
+compare_effects("String wrappers", strings_boxed)
+
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
     for expr in ("x++", "--x", "++(x)", "(x)--", "x+=x++", "x*=(x=3)", "x+=(x=5n)", "x=(x++,x)"):
