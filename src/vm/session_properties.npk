@@ -1,0 +1,138 @@
+mod:session_properties;
+
+use "../work.npk".*;
+use "../resolve/layout.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/allocate.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/utf16.npk".*;
+use "../object/ordinary.npk".*;
+use "../object/property.npk".*;
+use "../value/value.npk".*;
+
+// Each binding has a single winning declaration. Only record a write
+// for a function or an absent var. An existing var can even be an
+// accessor, and declaring it must not invoke either endpoint.
+#[derive(Copy)]
+struct:Edit = { int64:id; int64:position; Value:key; bool:configurable; };
+
+pub struct:Declarations = { List<Edit>:edits; int64:added; };
+
+pub func:new_declarations = Declarations() never fails {
+    pass Declarations{ edits: raw list_init::<Edit>(0i64), added: 0i64 };
+};
+
+pub func:session_key = ValueResult(Heap->:h, RootViews:views, string:name) never fails {
+    HeapHandle?:ref = raw intern_utf8(h, views, name);
+    if (ref == NIL) { pass raw allocation_refusal(h); }
+    pass raw value_ok((raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable);
+};
+
+// Check the own descriptor only. An inherited setter does not intercept
+// a declaration. No guest code may run between this and publication.
+pub func:plan_declaration = ValueStatus(Heap->:h, Declarations->:plan, Value:receiver,
+    Value:key, Plan->:q, int64:id) never fails {
+    OwnResult:r = raw get_own(h, NO_ROOTS, receiver, key);
+    if (r.status != ValueStatus.Ok) { pass r.status; }
+    bool:configurable = q.eval_code;
+    int64:position = -1i64;
+    if (r.property == NIL) {
+        ObjectHeader:header = (raw object_header(h, receiver)) ??! Unreachable;
+        if (!header.extensible) { pass ValueStatus.TypeError; }
+        plan.added += 1i64;
+    } else {
+        if (q.bindings[id].kind != BindingKind.Function) { pass ValueStatus.Ok; }
+        Property:prior = r.property ??! Unreachable;
+        if (!prior.configurable) {
+            if (!prior.enumerable) { pass ValueStatus.TypeError; }
+            pick (prior.body) {
+                (PropertyBody.Data(data)) { if (!data.writable) { pass ValueStatus.TypeError; } },
+                (*) { pass ValueStatus.TypeError; }
+            }
+            configurable = false;
+        }
+        position = r.at;
+    }
+    drop list_push(@plan.edits, Edit{ id: id, position: position, key: key, configurable: configurable });
+    pass ValueStatus.Ok;
+};
+
+func:definition = OwnEntry(Heap->:h, Value:ctx, Binding:b, Edit:e) never fails {
+    Value:v = UNDEFINED;
+    if (b.kind == BindingKind.Function) {
+        Value:cell = raw context_link(h, ctx, b.cell + 1i64);
+        int64:i = raw slot_index(h, cell.handle, ValueKind.Captured);
+        v = raw field_at(h.cells[i].fields, 0i64);
+    }
+    Property:p = Property{ enumerable: true, configurable: e.configurable,
+        body: PropertyBody.Data(DataProperty{ value: v, writable: true }) };
+    pass OwnEntry{ key: e.key, property: p };
+};
+
+// Preserve original positions on replacement. Insert newly declared
+// strings before any Symbols. Reserve the entire replacement while the
+// original object, keys and all hoisted functions are still rooted.
+pub func:commit_declarations = ValueStatus(Heap->:h, RootViews:views, Value:receiver,
+    Plan->:q, Value:ctx, Declarations->:plan) never fails {
+    if (plan.edits.count == 0i64) { pass ValueStatus.Ok; }
+    ObjectHeader:header = (raw object_header(h, receiver)) ??! Unreachable;
+    int64:count = (raw own_count(h, receiver)) + plan.added;
+    if (count > 4294967295i64 || !(raw charge_work(@h.work, count + plan.edits.count))) {
+        pass ValueStatus.Limit;
+    }
+    int64:bytes = count * #size_of<OwnEntry>();
+    Value[1]:edges = [UNDEFINED];
+    if (!(raw reserve_table_edit(h, views, receiver.handle, edges[0i64...0i64], bytes))) {
+        pass (raw allocation_refusal(h)).status;
+    }
+    // From here on no allocation on the guest heap or refusal is possible.
+    int64:owner = raw slot_index(h, receiver.handle, ValueKind.Object);
+    List<OwnEntry>:items = raw list_init::<OwnEntry>(count);
+    int64:prefix = 0i64;
+    pick (h.cells[owner].fields) {
+        (Fields.Ordinary(table)) {
+            for (int64:i in 0i64...table.items.count) {
+                if (table.items[i].key.kind == ValueKind.Symbol) { break; }
+                drop list_push(@items, table.items[i]);
+                prefix += 1i64;
+            }
+        },
+        (*) {}
+    }
+    // Binding order is the first occurrence. For new functions use
+    // the source order of the winning bodies, then add remaining vars.
+    List<int64>:functions = raw list_init::<int64>(0i64);
+    for (int64:i in 0i64...plan.edits.count) {
+        Edit:e = plan.edits[i];
+        Binding:b = q.bindings[e.id];
+        if (e.position >= 0i64) {
+            items[e.position] = raw definition(h, ctx, b, e);
+        } else if (b.kind == BindingKind.Function) {
+            if (functions.count == 0i64) {
+                drop list_reserve(@functions, q.scopes.count);
+                for (int64:j in 0i64...q.scopes.count) { drop list_push(@functions, -1i64); }
+            }
+            functions[b.function] = i;
+        }
+    }
+    for (int64:i in 0i64...functions.count) {
+        if (functions[i] < 0i64) { continue; }
+        Edit:e = plan.edits[functions[i]];
+        drop list_push(@items, raw definition(h, ctx, q.bindings[e.id], e));
+    }
+    for (int64:i in 0i64...plan.edits.count) {
+        Edit:e = plan.edits[i];
+        if (e.position < 0i64 && q.bindings[e.id].kind != BindingKind.Function) {
+            drop list_push(@items, raw definition(h, ctx, q.bindings[e.id], e));
+        }
+    }
+    pick (h.cells[owner].fields) {
+        (Fields.Ordinary(table)) {
+            for (int64:i in prefix...table.items.count) { drop list_push(@items, table.items[i]); }
+        },
+        (*) {}
+    }
+    h.cells[owner].fields = Fields.Ordinary(PropertyTable{ header: header, items: move(items) });
+    if (!(raw try_table_bytes(h, receiver.handle, bytes))) { !!! Unreachable; }
+    pass ValueStatus.Ok;
+};

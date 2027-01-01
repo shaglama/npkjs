@@ -202,21 +202,6 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
     pass move(e);
 };
 
-func:global_kind = BindingKind(string:w) never fails {
-    if (string_equals(w, "eval")) { pass BindingKind.Eval; }
-    if (string_equals(w, "console")) { pass BindingKind.Console; }
-    if (string_equals(w, "Object")) { pass BindingKind.ObjectConstructor; }
-    if (string_equals(w, "Reflect")) { pass BindingKind.Reflect; }
-    if (string_equals(w, "Array")) { pass BindingKind.ArrayConstructor; }
-    if (string_equals(w, "Symbol")) { pass BindingKind.SymbolConstructor; }
-    if (string_equals(w, "Function")) { pass BindingKind.Constructor; }
-    if (string_equals(w, "globalThis")) { pass BindingKind.GlobalThis; }
-    if (string_equals(w, "undefined")) { pass BindingKind.Undefined; }
-    if (string_equals(w, "NaN")) { pass BindingKind.NaN; }
-    if (string_equals(w, "Infinity")) { pass BindingKind.Infinity; }
-    pass BindingKind.Implicit;
-};
-
 // The chunk owns its executable layouts. Source spans remain useful
 // after the syntax tree and the compiler's name index have been dropped.
 func:copy_layouts = NIL(Script->:p, Chunk->:c, SourceView->:s) never fails {

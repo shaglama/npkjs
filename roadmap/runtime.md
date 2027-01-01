@@ -377,7 +377,11 @@ Each property starts writable and enumerable and cannot be deleted or converted 
 
 An existing script declaration is also visible to generated functions and global eval. Non-strict eval can replace a writable declaration with a function. A conflicting read-only property blocks the entire declaration list before any replacement. Local declarations, including strict eval declarations, can shadow the global. The original receiver remains accessible through top-level `this` even when a lexical variable shadows `globalThis`.
 
-This covers ordinary names in a single entry script. Persistent sessions, implicit global assignments, names introduced by eval and existing realm names other than `Reflect` still need [global environment work](STATUS.md#next-for-0506).
+In [persistent sessions](engine.md#persistent-script-sessions), an older closure sees properties added by later scripts. A plain `var` preserves an own property without calling a getter. An initializer uses the current setter if present. A function can replace a configurable property or a writable, enumerable data property. A blocked function throws `TypeError` before any new declaration takes effect. A lexical declaration can shadow a configurable property. Redeclaring a lexical binding or trying to shadow a non-configurable own property throws `SyntaxError`.
+
+Session identifier lookup also follows inherited properties. Getters and setters receive the global object. A sloppy assignment or a non-strict global eval declaration can introduce a configurable property. Deleting it through either the identifier or the object reveals any inherited value. A strict assignment to an unresolved name throws `ReferenceError` even if evaluation of the right operand creates the property.
+
+The shell still needs [implicit names and new global eval declarations](STATUS.md#next-for-0506) to use the same property model. Built-in names other than `Reflect` need this work in both entry points.
 
 ### Eval calls
 

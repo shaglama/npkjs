@@ -139,6 +139,8 @@ pub func:enter_linked_body = ValueStatus(Heap->:h, RootViews:views, Plan->:q, in
 
 // A saved target holds a handle or an active record index. The current
 // frame roots its context until all its outstanding targets are consumed.
+// Sessions can instead supply a pinned String handle. Lookup dispatches
+// these keys through the receiver before invoking the cell operations.
 #[derive(Copy)]
 pub struct:Reference = { int64:record; int64:binding; bool:strict; bool:deletable; HeapHandle:context; };
 

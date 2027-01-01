@@ -162,6 +162,104 @@ func:dynamic_number = bool(Session->:s, string:source, flt64:expected) never fai
     pass d.code == OK && v.kind == ValueKind.Number && v.number == expected && raw between(s);
 };
 
+// Each helper collects and verifies between Scripts. Old closures
+// must see new properties, including after deletion and recreation.
+func:global_properties = int32(bool:stress) never fails {
+    Session:s = raw fresh(stress);
+    if (!(raw number(@s, "let read=()=>x;0", 0.0f64))
+        || !(raw number(@s, "var x=40;0", 0.0f64))
+        || !(raw number(@s, "this.x+=2;read()===this.x&&!delete x?x:0", 42.0f64))) { pass 80i32; }
+    if (!(raw number(@s, "function f(){return 0}let saved=f;0", 0.0f64))
+        || !(raw number(@s, "function f(){return 42}0", 0.0f64))
+        || !(raw number(@s, "f===this.f?this.f()+saved():0", 42.0f64))) { pass 81i32; }
+    if (!(raw number(@s, "this.y=40;0", 0.0f64)) || !(raw number(@s, "var y;0", 0.0f64))
+        || !(raw number(@s, "y===40&&delete this.y&&typeof y==='undefined'?42:0", 42.0f64))
+        || !(raw number(@s, "this.y=42;let get=()=>y;get()", 42.0f64))
+        || !(raw number(@s, "delete y&&typeof y==='undefined'?42:0", 42.0f64))
+        || !(raw number(@s, "var y=42;!delete y?get():0", 42.0f64))) { pass 82i32; }
+    if (!(raw number(@s, "Object.defineProperty(this,'locked',{value:42});0", 0.0f64))
+        || !(raw number(@s, "var locked;locked", 42.0f64))
+        || !(raw reject(@s, "let locked=0", GuestError.Syntax))
+        || !(raw reject(@s, "function f(){return 0}var leak;function locked(){}", GuestError.Type))
+        || !(raw number(@s, "!Object.hasOwn(this,'leak')&&locked===42?f():0", 42.0f64))) { pass 83i32; }
+    if (!(raw dynamic_number(@s, "eval('function x(){return 42}');0", 0.0f64))
+        || !(raw number(@s, "this.x===read()?x():0", 42.0f64))
+        || !(raw dynamic_number(@s, "try{eval('function f(){return 0}var leak;function locked(){}')}catch{f()}", 42.0f64))
+        || !(raw number(@s, "let leak=42;!Object.hasOwn(this,'leak')?leak:0", 42.0f64))) { pass 84i32; }
+    if (!(raw number(@s, "Object.preventExtensions(this);0", 0.0f64))
+        || !(raw reject(@s, "function extra(){}0", GuestError.Type))
+        || !(raw reject(@s, "var extra;let locked=1", GuestError.Syntax))
+        || !(raw number(@s, "typeof extra==='undefined'?42:0", 42.0f64))
+        || !(raw number(@s, "function f(){return 42}Object.freeze(this);0", 0.0f64))
+        || !(raw reject(@s, "'use strict';f=0", GuestError.Type))
+        || !(raw number(@s, "f=0;this.f()", 42.0f64)) || !(raw finish(@s))) { pass 85i32; }
+    pass 0i32;
+};
+
+func:global_order = int32(bool:stress) never fails {
+    Session:s = raw fresh(stress);
+    if (!(raw number(@s, "let k=Symbol();this.first=40;this[k]=2;0", 0.0f64))
+        || !(raw number(@s, "var a;function z(){}var b;function m(){}function z(){}0", 0.0f64))
+        || !(raw number(@s, "let keys=Object.keys(this);keys[0]==='first'&&keys[1]+keys[2]+keys[3]+keys[4]==='mzab'"
+            + "&&Reflect.ownKeys(this)[6]===k?this.first+this[k]:0", 42.0f64))) { pass 86i32; }
+    if (!(raw number(@s, "let hits=0;Object.defineProperty(this,'access',{configurable:true,"
+            + "get(){hits++;return 40},set(v){if(this===globalThis)hits+=v}});0", 0.0f64))
+        || !(raw number(@s, "var access;hits", 0.0f64))
+        || !(raw number(@s, "access+=1;hits", 42.0f64))
+        || !(raw number(@s, "function access(){return 42}this.access()", 42.0f64))
+        || !(raw number(@s, "!delete access?hits:0", 42.0f64)) || !(raw finish(@s))) { pass 87i32; }
+    pass 0i32;
+};
+
+func:global_reentry = int32(bool:stress) never fails {
+    Session:s = raw fresh(stress);
+    // Read the accessor once, then discard it on the RHS. Store the
+    // computed value using the descriptor that now exists (none).
+    if (!(raw number(@s, "let n=0;Object.defineProperty(this,'x',{get(){n++;return 40},"
+            + "set(v){n+=v},configurable:true});0", 0.0f64))
+        || !(raw dynamic_number(@s, "x+=eval('delete this.x;2');x===42?n+41:0", 42.0f64))
+        || !(raw number(@s, "'use strict';try{x=(delete this.x,0)}catch{42}", 42.0f64))
+        || !(raw number(@s, "'use strict';try{x=(this.x=42)}catch{x}", 42.0f64))) { pass 89i32; }
+    if (!(raw number(@s, "delete x;let get=()=>x;Object.setPrototypeOf(this,"
+            + "{get x(){return this.y},set x(v){this.y=v}});0", 0.0f64))
+        || !(raw number(@s, "x=40;x+=2;!Object.hasOwn(this,'x')?get():0", 42.0f64))
+        || !(raw dynamic_number(@s, "eval('var x=42');Object.hasOwn(this,'x')&&delete x?get():0", 42.0f64))
+        || !(raw dynamic_number(@s, "(0,eval)('function f(){return 42}');0", 0.0f64))
+        || !(raw number(@s, "this.f===f&&Reflect.deleteProperty(this,'f')&&typeof f==='undefined'?42:0",
+            42.0f64))) { pass 90i32; }
+    if (!(raw number(@s, "Object.preventExtensions(this);0", 0.0f64))
+        || !(raw dynamic_number(@s, "try{(0,eval)('var z=1')}catch{typeof z==='undefined'?42:0}", 42.0f64))
+        || !(raw number(@s, "z=42;typeof z==='undefined'?42:0", 42.0f64))
+        || !(raw finish(@s))) { pass 91i32; }
+    // Redeclaring Reflect with var must preserve its existing descriptor
+    // and only create a new non-configurable property if deleted first.
+    Session:t = raw fresh(stress);
+    if (!(raw number(@t, "var Reflect;0", 0.0f64))
+        || !(raw number(@t, "let d=Object.getOwnPropertyDescriptor(this,'Reflect');"
+            + "typeof Reflect==='object'&&d.configurable&&!d.enumerable&&d.writable?42:0", 42.0f64))
+        || !(raw number(@t, "Reflect=42;0", 0.0f64))
+        || !(raw number(@t, "var Reflect;Reflect", 42.0f64))
+        || !(raw number(@t, "delete this.Reflect;0", 0.0f64))
+        || !(raw number(@t, "var Reflect;0", 0.0f64))
+        || !(raw number(@t, "d=Object.getOwnPropertyDescriptor(this,'Reflect');"
+            + "Reflect===undefined&&d.writable&&d.enumerable&&!d.configurable?42:0", 42.0f64))
+        || !(raw finish(@t))) { pass 92i32; }
+    Session:u = raw fresh(stress);
+    if (!(raw dynamic_number(@u, "eval('Reflect=42');0", 0.0f64))
+        || !(raw number(@u, "Object.defineProperty(this,'Reflect',{writable:false,configurable:false});0", 0.0f64))
+        || !(raw number(@u, "var Reflect;Reflect", 42.0f64))
+        || !(raw reject(@u, "function Reflect(){}0", GuestError.Type))
+        || !(raw reject(@u, "let Reflect=0", GuestError.Syntax))
+        || !(raw number(@u, "Reflect", 42.0f64))
+        || !(raw finish(@u))) { pass 93i32; }
+    Session:v = raw fresh(stress);
+    if (!(raw number(@v, "delete this.Reflect;Object.preventExtensions(this);0", 0.0f64))
+        || !(raw reject(@v, "var Reflect;0", GuestError.Type))
+        || !(raw number(@v, "!Object.hasOwn(this,'Reflect')?42:0", 42.0f64))
+        || !(raw finish(@v))) { pass 94i32; }
+    pass 0i32;
+};
+
 // Measure the second declaration pass, then deny each reservation and
 // work charge. Before dispatch the old function must remain intact. Once
 // evaluation begins, all declarations have already been installed.
@@ -194,6 +292,10 @@ func:retry = int32(bool:stress, bool:dynamic, int64:budget, int64:refusal,
         if (!dynamic && !entered && s.program.heap.work.instructions > 0i64) { pass 41i32; }
         s.program.heap.alloc.fail_at = 0i64;
         s.program.heap.work = raw new_work(DEFAULT_WORK_LIMIT);
+        // Check the receiver after collection as well as the binding
+        // table. A partial publication must not survive a refusal.
+        if (!(raw number(@s, "this.f===f&&Object.hasOwn(this,'a')===Object.hasOwn(this,'i')"
+            + "?Object.hasOwn(this,'a')?this.f():-this.f():0", is (entered) : 42.0f64 : -1.0f64))) { pass 88i32; }
         if (entered) {
             if (!(raw number(@s, "read()", 42.0f64))) { pass 36i32; }
             if (dynamic) {
@@ -358,6 +460,12 @@ pub func:check_sessions = int32() never fails {
         r = raw generated_globals(stress);
         if (r != 0i32) { pass r; }
         r = raw generated_scopes(stress);
+        if (r != 0i32) { pass r; }
+        r = raw global_properties(stress);
+        if (r != 0i32) { pass r; }
+        r = raw global_reentry(stress);
+        if (r != 0i32) { pass r; }
+        r = raw global_order(stress);
         if (r != 0i32) { pass r; }
         r = raw sweep(stress, false);
         if (r != 0i32) { pass r; }
