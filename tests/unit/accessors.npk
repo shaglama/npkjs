@@ -639,16 +639,26 @@ pub func:check_accessors = int32() never fails {
         if (r != 0i32) { pass r; }
         r = raw detach(i == 0i64);
         if (r != 0i32) { pass r; }
+    }
+    pass 0i32;
+};
+
+pub func:check_accessor_sweeps = int32(int64:shard, int64:groups) never fails {
+    for (int64:i in 0i64...2i64) {
+        bool:stress = i == 1i64;
+        int32:r;
         Cost:cost = Cost{ requests: 0i64, work: 0i64 };
         r = raw retry(stress, @cost, 0i64, DEFAULT_WORK_LIMIT);
         if (r != 0i32) { pass r; }
         int64:n = cost.requests;
         for (int64:j in 1i64...(n + 1i64)) {
+            if (shard >= 0i64 && j % groups != shard) { continue; }
             r = raw retry(stress, @cost, j, DEFAULT_WORK_LIMIT);
             if (r != 0i32) { pass r; }
         }
         int64:used = cost.work;
         for (int64:j in 0i64...used) {
+            if (shard >= 0i64 && j % groups != shard) { continue; }
             r = raw retry(stress, @cost, 0i64, j);
             if (r != 0i32) { pass r; }
         }

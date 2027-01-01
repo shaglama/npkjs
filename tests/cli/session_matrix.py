@@ -723,6 +723,44 @@ def bulk_descriptor_programs(mapped_checks):
         yield case
 
 
+def definition_programs():
+    # Retain definitions after dropping the key object, input descriptor
+    # and public methods. Each entry runs after a full collection.
+    calls = ("put(o,key,p)", "attempt(o,key,p)", "put.call(null,o,key,p)", "attempt.bind(null,o,key)(p)")
+    for desc, call, edit, dynamic in product(
+            ("{}", "{value:42}", "{value:undefined,writable:true}", "{value:{n:42},configurable:true}",
+             "{get(){return 42}}", "{set(v){this.n=v}}", "{get(){return this.n},set(v){this.n=v+1}}",
+             "{get:undefined}", "{get value(){return {n:42}},get writable(){return eval('true')}}",
+             "Object.create({get value(){return 40}})", "{get value(){throw 7}}", "{get get(){return ()=>42}}",
+             "{get enumerable(){this.value=42;return true}}", "{get value(){put(o,k,{value:41});return 42}}",
+             "{value:1,set:undefined}", "{get:0,get set(){throw 7}}"),
+            calls, ("o[k]=2", "delete o[k]", "attempt(o,k,{writable:false})", "put(o,k,{value:0})"), (False, True)):
+        if dynamic:
+            call = "eval(" + json.dumps(call) + ")"
+        yield ["let o={n:40},k=Symbol(),key={[Symbol.toPrimitive](){return k}},p=" + desc
+               + ",put=Object.defineProperty,attempt=Reflect.defineProperty;0",
+               "let r=" + call + ";r===o?1:r?2:3",
+               "p=key=null;delete Object.defineProperty;delete Reflect.defineProperty;Object.hasOwn(o,k)?1:0",
+               "function read(){let v=o[k];return v?.n??v}read()", edit + ";0",
+               "put=attempt=null;read()", "o.n"]
+
+    # The host fixture establishes descriptors before the first script.
+    # Observe each result even after an earlier attempt failed or threw.
+    for args, mode, key, desc, method, dynamic in product(
+            (False, True), ("locked", "frozen", "hidden", "fixed", "closed", "read", "pair", "empty"),
+            ("1", "'length'"), ("{value:0}", "{writable:false}", "{get(){return 42}}", "{configurable:true}"),
+            ("Object", "Reflect"), (False, True)):
+        prefix = (["--arguments", mode, "let hits=0;function f(x,y){return arguments}let a=f(40,1);"]
+                  if args else ["--array", mode])
+        call = method + ".defineProperty(a,k,p)"
+        if dynamic:
+            call = "eval(" + json.dumps(call) + ")"
+        yield [*prefix, "let k=" + key + ",p=" + desc + ";hits",
+               "let r=" + call + ";r===a?1:r?2:3", "p=null;hits", "a[1]", "a.length",
+               "let d=Object.getOwnPropertyDescriptor(a,k);d?(d.configurable?1:0)+(d.writable?2:0)"
+               "+(d.enumerable?4:0)+(d.get?8:0):-1", "hits"]
+
+
 def prototype_change_programs():
     # Keep the parent alive only through the child. Exercise edits,
     # detachment and restoration even after deleting both public methods.
@@ -1013,9 +1051,9 @@ def main():
              *argument_descriptor_programs(), *callee_programs(), *argument_iterator_programs(), *function_call_programs(),
              *function_apply_programs(), *function_bind_programs(), *forwarding_accessors(), *object_query_programs(),
              *prototype_read_programs(), *prototype_change_programs(), *own_descriptor_programs(),
-             *bulk_descriptor_programs(mapped_checks)]
-    if len(cases) != 24876 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 24,876 distinct sessions")
+             *bulk_descriptor_programs(mapped_checks), *definition_programs()]
+    if len(cases) != 25900 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 25,900 distinct sessions")
     # Bound the number of VM contexts in a single reference process as
     # the matrix grows. Each sequence still runs in one shared realm.
     expected = []

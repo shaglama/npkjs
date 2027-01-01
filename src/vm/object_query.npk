@@ -265,8 +265,7 @@ pub func:finish_query = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsic
         if (r.status != ValueStatus.Ok || r.value.boolean || enumerable) { pass r; }
     }
     // Guarded intrinsics are present, but their values are unavailable.
-    bool:pending = ((raw builtin_of(h, base)) == Builtin.FunctionPrototype && (raw function_member(h, key)) != PendingMember.None)
-        || (base.handle.slot.index == b.arrays.prototype.handle.slot.index && raw pending_array_member(h, key));
+    bool:pending = raw pending_descriptor(h, b, base, key);
     if (!inspect) { pass raw value_ok(raw boolean_value(pending)); }
     if (pending) {
         drop diagnose(d, UNSUPPORTED, at, "unsupported intrinsic descriptor");

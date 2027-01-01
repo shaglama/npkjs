@@ -23,7 +23,10 @@ for mode in O0 O2; do
     # binary. Read the count from the fixture to keep both sides in sync.
     shards=$(sed -n 's/^pub fixed int64:SWEEP_SHARDS = \([0-9]*\)i64;$/\1/p' tests/unit/eval_source.npk)
     [[ "$shards" =~ ^[1-9][0-9]*$ ]]
-    groups=(base objects)
+    object_shards=$(sed -n 's/^fixed int64:OBJECT_SHARDS = \([0-9]*\)i64;$/\1/p' tests/unit/core.npk)
+    [[ "$object_shards" =~ ^[1-9][0-9]*$ ]]
+    groups=(base)
+    for ((i = 0; i < object_shards; i++)); do groups+=("objects-$i"); done
     for ((i = 0; i < shards; i++)); do groups+=("sweep-$i"); done
     for group in "${groups[@]}"; do
         timeout 10s "build/$mode/core" "$group" < build/identifier-flags.bin \
