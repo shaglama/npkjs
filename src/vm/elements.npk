@@ -6,6 +6,7 @@ use "../code/program.npk".*;
 use "../value/symbol.npk".*;
 use "../code/chunk.npk".*;
 use "../object/ordinary.npk".*;
+use "../object/array_own.npk".*;
 use "../object/property.npk".*;
 use "../object/descriptor.npk".*;
 use "../object/property_read.npk".*;
@@ -265,9 +266,8 @@ pub func:property_test = Value(Heap->:h, RootViews:views, Intrinsics->:b, Value:
         else if ((raw indexed_kind(h, owner)) != IndexedKind.None) {
             // A lookup may have selected an inherited key. Delete can
             // only affect an own entry, never either prototype.
-            Value:table = raw indexed_names(h, owner);
-            if (table.kind == ValueKind.Missing || k.index >= 0i64) { r = raw value_ok(raw boolean_value(true)); }
-            else { r = raw delete_own(h, views, table, k.name); }
+            if (k.index >= 0i64) { r = raw value_ok(raw boolean_value(true)); }
+            else { r = raw delete_indexed_name(h, views, owner, k.name); }
         } else {
             if ((raw builtin_of(h, owner)) == Builtin.FunctionPrototype
                 && (raw function_member(h, k.name)) != PendingMember.None) {

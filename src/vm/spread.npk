@@ -60,6 +60,7 @@ func:copy_indexed = ValueStatus(Heap->:h, RootViews:views, Value:target, Value:s
 // arguments length as enumerable or move it into a new name table.
 func:snapshot_indexed = ValueResult(Heap->:h, RootViews:views, Value:source, Spread->:job) never fails {
     int64:n = raw element_count(h, source);
+    if ((raw initial_callee(h, source)) != NIL) { n += 1i64; }
     int64:count = raw indexed_own_count(h, source);
     if ((raw indexed_kind(h, source)) == IndexedKind.Array) { count -= 1i64; }
     if (n <= 0i64 || count < n) { pass INVALID_VALUE; }
@@ -69,7 +70,7 @@ func:snapshot_indexed = ValueResult(Heap->:h, RootViews:views, Value:source, Spr
     int64:i = raw slot_index(h, source.handle, ValueKind.Object);
     List<Value>:keys = raw list_init::<Value>(count);
     for (int64:j in 0i64...n) {
-        int64:index = raw element_index(raw enumerated_element(h.cells[i].fields, j));
+        int64:index = raw initial_key(h.cells[i].fields, j);
         drop list_push(@keys, raw number_value(index =>! flt64));
     }
     Value:table = raw indexed_names(h, source);
@@ -166,6 +167,7 @@ pub func:spread_object = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:
                     operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
                 int64:index = key.number =>! int64;
                 string:name = is (index == LENGTH_KEY) : "length" : int_to_string(index);
+                if (index == CALLEE_KEY) { name = "callee"; }
                 HeapHandle?:ref = raw intern_utf8(h, views, name);
                 if (ref == NIL) {
                     drop property_error(h, d, at, (raw allocation_refusal(h)).status);

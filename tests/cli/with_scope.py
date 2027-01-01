@@ -22,7 +22,6 @@ def check_with(check, fail):
         fail(f"function f(...a){{with(a){{return {key}}}}}let {key}=7;f()", 33,
              "unsupported with property", 4, "Unsupported")
     check(["-p", "function f(...a){with(a){return constructor}}let constructor=7;f()===Array"], b"true\n")
-    fail("function f(){with(arguments){return callee}}f()", 37, "unsupported with property", 4, "Unsupported")
 
     for key in ("at", "copyWithin", "entries", "fill", "find", "findIndex", "findLast", "findLastIndex",
                 "flat", "flatMap", "includes", "keys", "toReversed", "toSorted", "toSpliced", "values"):
@@ -62,6 +61,12 @@ def check_with(check, fail):
         ("function f(...a){with(a){return function(){'use strict';return ++length}}}f(1,2)()", "3"),
         ("function run(eval,...a){with(a){return eval(3)}}run(n=>n+1)", "4"),
         ("function f(...a){let map=9;with(arguments){return map}}f(1,2)", "9"),
+        ("function f(){with(arguments){return callee===f}}f()", "true"),
+        ("function f(){with(arguments){callee=42}return arguments.callee}f()", "42"),
+        ("function f(){let callee=42;with(arguments){delete callee;return callee}}f()", "42"),
+        ("function f(x=1){with(arguments){return delete callee}}f()", "false"),
+        ("function f(x=1){with(arguments){try{return callee}catch{return 42}}}f()", "42"),
+        ("function f(x=1){let i=0;with(arguments){try{callee=(i=40)}catch{return i+2}}}f()", "42"),
         ("function f(...a){let callee=9;with(a){return callee}}f(1,2)", "9"),
         ("function f(...a){with(a){return function(){return arguments[0]}}}f(7)(8)", "8"),
         ("function f(x){with(arguments){arguments[0]=7;return x+length}}f(1)", "8"),

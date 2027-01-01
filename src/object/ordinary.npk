@@ -179,6 +179,11 @@ func:prefix_count = int64(Heap->:h, Value:owner) never fails {
     pass is (v.kind == ValueKind.String) : raw unit_count(h, v.handle) : 0i64;
 };
 
+pub func:callee_name = bool(Heap->:h, Value:key) never fails {
+    pass key.kind == ValueKind.String && raw ascii_matches(h, key.handle, 0i64,
+        raw unit_count(h, key.handle), "callee");
+};
+
 pub func:length_name = bool(Heap->:h, Value:key) never fails {
     pass key.kind == ValueKind.String && raw ascii_matches(h, key.handle, 0i64,
         raw unit_count(h, key.handle), "length");
@@ -426,7 +431,11 @@ pub func:indexed_entry = OwnResult(Heap->:h, Value:owner, Value:key) never fails
         pass OwnResult{ status: ValueStatus.Ok, at: -1i64, property: raw indexed_property(h, owner, index ??! Unreachable) };
     }
     Value:table = raw indexed_names(h, owner);
-    if (table.kind == ValueKind.Missing) { pass OwnResult{ status: ValueStatus.Ok, at: -1i64, property: NIL }; }
+    if (table.kind == ValueKind.Missing) {
+        Property?:p = NIL;
+        if (raw callee_name(h, key)) { p = raw initial_callee(h, owner); }
+        pass OwnResult{ status: ValueStatus.Ok, at: -1i64, property: p };
+    }
     pick (raw lookup_own(h, table, key)) {
         (PropertyLookup.Table(entry)) { pass entry; },
         (*) { pass BAD_LOOKUP; }
@@ -456,7 +465,8 @@ pub func:find_explicit = PropertyLookup(Heap->:h, Value:owner, Value:key, bool:r
         }
         ObjectHeader:header = (raw object_header(h, owner)) ??! Unreachable;
         if (realm) {
-            if (header.object_parent || (raw builtin_of(h, owner)) == Builtin.FunctionPrototype) { <-tail = owner; pass r; }
+            if (header.object_parent || (raw builtin_of(h, owner)) == Builtin.FunctionPrototype
+                || (raw builtin_of(h, owner)) == Builtin.ThrowTypeError) { <-tail = owner; pass r; }
             pick (header.data) {
                 (ObjectData.Closure(_)) {
                     if (raw null_ref(header.prototype)) { <-tail = owner; pass r; }

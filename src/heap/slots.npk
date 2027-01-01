@@ -66,9 +66,12 @@ pub enum:IndexedKind = { None; Array; Arguments; MappedArguments; };
 // transfers any arguments length to it in string creation order.
 // Its edge follows the indexed entries and is never itself an index.
 pub struct:Elements = {
-    IndexedKind:kind; bool:fixed_length; bool:closed; bool:custom;
+    IndexedKind:kind; bool:fixed_length; bool:closed; bool:custom; bool:late_length;
     int64:length;
     HeapHandle:names;
+    // Until the first named edit, keep the mapped closure or the
+    // restricted accessor here. This edge and names are exclusive.
+    HeapHandle:callee;
     List<Element>:items;
 };
 
@@ -85,7 +88,7 @@ pub struct:SavedError = {
 
 #[derive(Copy)]
 pub enum:Builtin = {
-    None; ScriptRunner; Eval; Function; Object; Array; ArrayIsArray; FunctionPrototype; HasInstance; ConsoleLog; ObjectValueOf; ObjectToString;
+    None; ScriptRunner; Eval; Function; Object; Array; ArrayIsArray; FunctionPrototype; ThrowTypeError; HasInstance; ConsoleLog; ObjectValueOf; ObjectToString;
     ArrayValues; ArrayKeys; ArrayEntries; ArrayNext; StringIterator; StringNext; IteratorIdentity;
     Boolean; Number; BigInt; BooleanValueOf; NumberValueOf; BigIntValueOf;
     BooleanToString; NumberToString; BigIntToString;
@@ -467,7 +470,7 @@ pub func:field_count = int64(Fields:f) never fails {
         (Fields.EmptyObject(header)) { pass raw header_edges(header); },
         (Fields.InitialFunction(fn)) { pass 3i64; },
         (Fields.Ordinary(table)) { pass (raw header_edges(table.header)) + 3i64 * table.items.count; },
-        (Fields.Indexed(a)) { pass a.items.count + (is (raw absent_handle(a.names)) : 0i64 : 1i64); },
+        (Fields.Indexed(a)) { pass a.items.count + (is ((raw absent_handle(a.names)) && raw absent_handle(a.callee)) : 0i64 : 1i64); },
         (Fields.Exception(info)) { pass 0i64; },
         (Fields.Extensions(names)) { pass names.count; },
         (Fields.Context(ctx)) { pass ctx.links.count; },
@@ -497,8 +500,9 @@ pub func:field_at = Value(Fields:f, int64:i) never fails {
             pass raw entry_edge(table.items[edge / 3i64], edge % 3i64);
         },
         (Fields.Indexed(a)) {
-            if (i == a.items.count) { pass (raw reference_value(ValueKind.Object, a.names)) ??! Unreachable; }
-            pass a.items[i].value;
+            if (i < a.items.count) { pass a.items[i].value; }
+            HeapHandle:edge = is (raw absent_handle(a.names)) : a.callee : a.names;
+            pass (raw reference_value(ValueKind.Object, edge)) ??! Unreachable;
         },
         (Fields.Exception(info)) { !!! Unreachable; },
         (Fields.Extensions(names)) { pass names[i].cell; },

@@ -9,6 +9,8 @@ use "./slots.npk".*;
 use "./allocate.npk".*;
 use "./collect.npk".*;
 
+// Enumeration only. Unlike length, callee never occupies an element.
+pub fixed int64:CALLEE_KEY = -2i64;
 pub fixed int64:LENGTH_KEY = -1i64;
 pub fixed int64:MAX_LENGTH = 4294967295i64;
 
@@ -30,7 +32,8 @@ pub func:publish_array = NIL(Heap->:h, Value:owner, int64:length, move List<Elem
     int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
     if (i < 0i64 || h.cells[i].aux_bytes != items.cap * #size_of<Element>()) { !!! Unreachable; }
     h.cells[i].fields = Fields.Indexed(Elements{ kind: IndexedKind.Array,
-        fixed_length: false, closed: false, custom: false, length: length, names: NO_HANDLE, items: move(items) });
+        fixed_length: false, closed: false, custom: false, length: length, names: NO_HANDLE,
+        callee: NO_HANDLE, late_length: false, items: move(items) });
     pass NIL;
 };
 
@@ -59,7 +62,8 @@ pub func:initial_elements = Elements(fixed Value[]:values, IndexedKind:kind) nev
     for (int64:j in 0i64...values.len) {
         drop list_push(@items, raw plain_element(j, values[j]));
     }
-    pass Elements{ kind: kind, fixed_length: false, closed: false, custom: false, length: values.len, names: NO_HANDLE, items: move(items) };
+    pass Elements{ kind: kind, fixed_length: false, closed: false, custom: false, length: values.len,
+        names: NO_HANDLE, callee: NO_HANDLE, late_length: false, items: move(items) };
 };
 
 pub func:rest_array = ValueResult(Heap->:h, RootViews:views, fixed Value[]:values) never fails {
@@ -196,6 +200,40 @@ pub func:enumerated_element = Element(Fields:f, int64:at) never fails {
     }
 };
 
+// Hidden initially, but an earlier getter can delete and recreate it.
+// A recreated sparse length follows callee in string creation order.
+pub func:initial_key = int64(Fields:f, int64:at) never fails {
+    pick (f) {
+        (Fields.Indexed(a)) {
+            if (!(raw absent_handle(a.callee))) {
+                int64:pos = a.items.count - (is (a.late_length) : 1i64 : 0i64);
+                if (at == pos) { pass CALLEE_KEY; }
+                if (at > pos) { pass LENGTH_KEY; }
+            }
+            pass raw element_index(raw enumerated_element(f, at));
+        },
+        (*) { !!! Unreachable; }
+    }
+};
+
+pub func:initial_callee = Property?(Heap->:h, Value:owner) never fails {
+    int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
+    if (i < 0i64 || owner.kind != ValueKind.Object) { pass NIL; }
+    pick (h.cells[i].fields) {
+        (Fields.Indexed(a)) {
+            if (raw absent_handle(a.callee)) { pass NIL; }
+            Value:fn = (raw reference_value(ValueKind.Object, a.callee)) ??! Unreachable;
+            if (a.kind == IndexedKind.MappedArguments) {
+                DataProperty:data = DataProperty{ value: fn, writable: true };
+                pass Property{ body: PropertyBody.Data(data), enumerable: false, configurable: true };
+            }
+            AccessorProperty:pair = AccessorProperty{ getter: fn, setter: fn };
+            pass Property{ body: PropertyBody.Accessor(pair), enumerable: false, configurable: false };
+        },
+        (*) { pass NIL; }
+    }
+};
+
 // Keep ordinary data inline. An accessor owns one private, traced pair.
 // Never expose that storage as a guest value.
 pub func:element_property = Property?(Heap->:h, Element:item) never fails {
@@ -252,7 +290,7 @@ pub func:indexed_state = IndexedState(Heap->:h, Value:owner) never fails {
 };
 
 #[derive(Copy)]
-enum:EditMode = { Preserve; LockLength; Close; };
+enum:EditMode = { Preserve; LockLength; Close; DropCallee; };
 
 func:edit_result = ValueResult(ValueStatus:s, bool:ok) never fails {
     if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
@@ -473,6 +511,13 @@ pub func:indexed_delete = ValueResult(Heap->:h, RootViews:views, Value:owner, in
     pass raw value_ok(raw boolean_value(true));
 };
 
+pub func:delete_initial_callee = ValueResult(Heap->:h, RootViews:views, Value:owner) never fails {
+    IndexedKind:kind = raw indexed_kind(h, owner);
+    if (kind != IndexedKind.MappedArguments) { pass raw value_ok(raw boolean_value(false)); }
+    pass raw edit_result(raw edit_elements(h, views, owner, kind, raw stored_length(h, owner),
+        raw element_count(h, owner), -1i64, 0i64, NIL, MISSING, EditMode.DropCallee), true);
+};
+
 // Publish the first named property together with the edge to its
 // complete table. Drop the migrated length only at the commit point.
 pub func:attach_names = ValueStatus(Heap->:h, RootViews:views, Value:owner, Value:names) never fails {
@@ -500,13 +545,27 @@ func:edit_elements = ValueStatus(Heap->:h, RootViews:views, Value:owner, Indexed
     int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
     List<Element>:items = raw list_init::<Element>(count);
     HeapHandle:names = table.handle;
+    HeapHandle:callee = NO_HANDLE;
+    bool:late = false;
     Value:binding = MISSING;
     bool:locked = mode == EditMode.LockLength;
     bool:closed = mode == EditMode.Close;
     bool:custom = false;
     pick (h.cells[i].fields) {
         (Fields.Indexed(a)) {
-            if (table.kind == ValueKind.Missing) { names = a.names; }
+            if (table.kind == ValueKind.Missing) {
+                names = a.names;
+                if (mode != EditMode.DropCallee && !(raw absent_handle(a.callee))) {
+                    callee = a.callee;
+                    late = a.late_length;
+                    if (at == 0i64 && item != NIL && (item ??! Unreachable).ordinal == 0u32 && removed == 0i64) {
+                        late = true;
+                    }
+                    if (at == 0i64 && removed != 0i64 && item == NIL && a.items[0i64].ordinal == 0u32) {
+                        late = false;
+                    }
+                }
+            }
             locked = locked || a.fixed_length;
             closed = closed || a.closed;
             int64:source = 0i64;
@@ -543,7 +602,7 @@ func:edit_elements = ValueStatus(Heap->:h, RootViews:views, Value:owner, Indexed
         h.cells[cell].fields = Fields.Captured(incoming[0i64]);
     }
     h.cells[i].fields = Fields.Indexed(Elements{ kind: kind, fixed_length: locked,
-        closed: closed, custom: custom, length: length, names: names, items: move(items) });
+        closed: closed, custom: custom, length: length, names: names, callee: callee, late_length: late, items: move(items) });
     if (!(raw try_table_bytes(h, owner.handle, bytes))) { !!! Unreachable; }
     pass ValueStatus.Ok;
 };

@@ -9,6 +9,7 @@ use "../../src/heap/indexed.npk".*;
 use "../../src/heap/utf16.npk".*;
 use "../../src/heap/verify.npk".*;
 use "../../src/object/array_own.npk".*;
+use "../../src/object/property.npk".*;
 use "../../src/object/descriptor.npk".*;
 use "../../src/value/value.npk".*;
 use "../../src/object/ordinary.npk".*;
@@ -149,9 +150,10 @@ func:copies = int32(Session->:s) never fails {
     if (d.code != OK || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, a, 0i64, desc), true))
         || !(raw key_at(@s.program.heap, a, 0i64, "0")) || !(raw key_at(@s.program.heap, a, 2i64, "length"))
         || !(raw number(s, "let out={...src};1 in out||2 in out||'first' in out?0:out[0]+out.length", 42.0f64))
-        || (raw indexed_own_count(@s.program.heap, a)) != 4i64
-        || !(raw key_at(@s.program.heap, a, 2i64, "first"))
-        || !(raw key_at(@s.program.heap, a, 3i64, "length"))) { pass 20i32; }
+        || (raw indexed_own_count(@s.program.heap, a)) != 5i64
+        || !(raw key_at(@s.program.heap, a, 2i64, "callee"))
+        || !(raw key_at(@s.program.heap, a, 3i64, "first"))
+        || !(raw key_at(@s.program.heap, a, 4i64, "length"))) { pass 20i32; }
 
     // Accessors on length itself must work before and after the move.
     Value:b = raw execute_script(s, "length", "let box=f(40),calls=0;box", @d);
@@ -226,6 +228,81 @@ func:promoted = int32(Session->:s) never fails {
     pass 0i32;
 };
 
+// Retrieve the key afresh after collection. Before migration the
+// owner holds the function, but the spelling may be interned weakly.
+func:callee_key = Value(Heap->:h) never fails {
+    HeapHandle:ref = (raw intern_utf8(h, NO_ROOTS, "callee")) ??! Unreachable;
+    pass (raw reference_value(ValueKind.String, ref)) ??! Unreachable;
+};
+
+func:restricted = bool(Heap->:h, Value:a, Value:fn) never fails {
+    Definition:r = raw indexed_get_own(h, a, raw callee_key(h));
+    if (r.status != ValueStatus.Ok || r.property == NIL) { pass false; }
+    Property:p = r.property ??! Unreachable;
+    Descriptor:d = raw describe_property(p);
+    if (p.configurable || p.enumerable || (raw builtin_of(h, fn)) != Builtin.ThrowTypeError
+        || d.getter.handle.slot.index != fn.handle.slot.index || d.setter.handle.slot.index != fn.handle.slot.index
+        || !(raw answer(raw indexed_define_own(h, NO_ROOTS, a, JS_NULL, raw callee_key(h), d), true))) {
+        pass false;
+    }
+    d.setter = UNDEFINED;
+    pass raw answer(raw indexed_define_own(h, NO_ROOTS, a, JS_NULL, raw callee_key(h), d), false)
+        && raw answer(raw delete_indexed_name(h, NO_ROOTS, a, raw callee_key(h)), false) && raw live(h);
+};
+
+func:callees = int32(Session->:s) never fails {
+    Diagnostic:d = raw no_error();
+    Value:a = raw execute_script(s, "order", "let ordered=f(1);ordered", @d);
+    if (d.code != OK || !(raw key_at(@s.program.heap, a, 1i64, "length"))
+        || !(raw key_at(@s.program.heap, a, 2i64, "callee"))
+        || !(raw number(s, "delete ordered.length;ordered.length=42", 42.0f64))
+        || !(raw key_at(@s.program.heap, a, 1i64, "callee"))
+        || !(raw key_at(@s.program.heap, a, 2i64, "length"))) { pass 40i32; }
+    Definition:r = raw indexed_get_own(@s.program.heap, a, raw callee_key(@s.program.heap));
+    Property:p = r.property ??! Unreachable;
+    Descriptor:desc = raw describe_property(p);
+    if (!p.configurable || p.enumerable || !(desc.writable ?? false) || (raw closure_of(@s.program.heap, desc.value)) == NIL
+        || !(raw answer(raw indexed_prevent_extensions(@s.program.heap, NO_ROOTS, a), true))
+        || !(raw number(s, "ordered.callee=40;'callee' in {...ordered}?0:ordered.callee+2", 42.0f64))
+        || !(raw key_at(@s.program.heap, a, 1i64, "callee"))
+        || !(raw key_at(@s.program.heap, a, 2i64, "length"))) { pass 41i32; }
+    desc = EMPTY_DESCRIPTOR;
+    desc.enumerable = true;
+    if (!(raw answer(raw indexed_define_own(@s.program.heap, NO_ROOTS, a, JS_NULL, raw callee_key(@s.program.heap), desc), true))
+        || !(raw number(s, "({...ordered}).callee+2", 42.0f64))
+        || !(raw number(s, "delete ordered.callee;ordered.callee=0;'callee' in ordered?0:42", 42.0f64))) { pass 42i32; }
+
+    // The snapshot must include a hidden callee even if the first
+    // indexed getter creates the table and changes its descriptor.
+    Value:b = raw execute_script(s, "copy", "let changing=f(1);changing", @d);
+    desc = EMPTY_DESCRIPTOR;
+    desc.getter = raw execute_script(s, "move", "(function(){delete this.callee;this.n=0;this.callee=2;return 40})", @d);
+    if (d.code != OK || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, b, 0i64, desc), true))
+        || !(raw number(s, "let moved={...changing};'n' in moved?0:moved[0]+moved.callee", 42.0f64))) { pass 43i32; }
+
+    Value:fn = s.program.builtins.throw_type_error;
+    Value:c = raw execute_script(s, "restricted", "let blocked=(function(x=1){return arguments})();blocked", @d);
+    if (d.code != OK || !(raw restricted(@s.program.heap, c, fn))
+        || !(raw number(s, "blocked.n=2;try{blocked.callee}catch{40+blocked.n}", 42.0f64))
+        || !(raw restricted(@s.program.heap, c, fn))) { pass 44i32; }
+    Value:e = raw execute_script(s, "strict", "let locked=strict(1);locked", @d);
+    if (d.code != OK || !(raw restricted(@s.program.heap, e, fn))
+        || ((raw object_header(@s.program.heap, fn)) ??! Unreachable).extensible
+        || (raw own_count(@s.program.heap, fn)) != 2i64) { pass 45i32; }
+    for (int64:j in 0i64...2i64) {
+        ValueResult:key = raw own_key(@s.program.heap, NO_ROOTS, fn, j);
+        OwnResult:entry = raw get_own(@s.program.heap, NO_ROOTS, fn, key.value);
+        Property:item = entry.property ??! Unreachable;
+        Descriptor:dsc = raw describe_property(item);
+        if (item.configurable || item.enumerable || (dsc.writable ?? true)) { pass 46i32; }
+        if (j == 0i64 && (dsc.value.kind != ValueKind.Number || dsc.value.number != 0.0f64)) { pass 47i32; }
+        if (j == 1i64 && (dsc.value.kind != ValueKind.String || (raw unit_count(@s.program.heap, dsc.value.handle)) != 0i64)) {
+            pass 48i32;
+        }
+    }
+    pass 0i32;
+};
+
 pub func:check_argument_descriptors = int32() never fails {
     for (int64:mode in 0i64...2i64) {
         Session:s = (raw new_session(262144i64)) ??! Unreachable;
@@ -239,6 +316,8 @@ pub func:check_argument_descriptors = int32() never fails {
         status = raw copies(@s);
         if (status != 0i32) { pass status; }
         status = raw closed(@s);
+        if (status != 0i32) { pass status; }
+        status = raw callees(@s);
         if (status != 0i32) { pass status; }
         if (!(raw close_session(@s)) || !(raw live(@s.program.heap)) || s.program.heap.live != 0i64
             || s.program.heap.aux_bytes != 0i64) { pass 99i32; }
