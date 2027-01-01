@@ -128,7 +128,7 @@ func:install_method = ValueStatus(Heap->:h, RootViews:views, Value:owner, Value:
     Value:fn = UNDEFINED;
     ValueStatus:s = raw protect(h, views, raw allocate_builtin(h, views, kind), @fn);
     if (s != ValueStatus.Ok) { pass s; }
-    bool:unary = kind == Builtin.ArrayIsArray || kind == Builtin.NumberToString
+    bool:unary = kind == Builtin.FunctionCall || kind == Builtin.ArrayIsArray || kind == Builtin.NumberToString
         || kind == Builtin.SymbolFor || kind == Builtin.SymbolKeyFor;
     flt64:length = is (unary) : 1.0f64 : 0.0f64;
     s = raw install_function(h, views, fn, parent, name, length);
@@ -431,11 +431,22 @@ pub func:function_member = PendingMember(Heap->:h, Value:key) never fails {
     if (raw ascii_matches(h, key.handle, 0i64, n, "caller") || raw ascii_matches(h, key.handle, 0i64, n, "arguments")) {
         pass PendingMember.Restricted;
     }
-    if (raw ascii_matches(h, key.handle, 0i64, n, "toString") || raw ascii_matches(h, key.handle, 0i64, n, "call")
+    if (raw ascii_matches(h, key.handle, 0i64, n, "toString")
         || raw ascii_matches(h, key.handle, 0i64, n, "apply") || raw ascii_matches(h, key.handle, 0i64, n, "bind")) {
         pass PendingMember.Method;
     }
     pass PendingMember.None;
+};
+
+// Materialize the descriptor only when lookup reaches Function.prototype.
+// The flag survives deletion without retaining a deleted function. A
+// refused definition leaves first use available to a later script.
+pub func:ensure_function_method = ValueStatus(Heap->:h, RootViews:views, Intrinsics->:b, Value:key) never fails {
+    if (b.call_installed || key.kind != ValueKind.String
+        || !(raw ascii_matches(h, key.handle, 0i64, raw unit_count(h, key.handle), "call"))) { pass ValueStatus.Ok; }
+    ValueStatus:s = raw install_method(h, views, b.function_prototype, b.function_prototype, Builtin.FunctionCall, "call", false);
+    if (s == ValueStatus.Ok) { b.call_installed = true; }
+    pass s;
 };
 
 // The realm roots Function.prototype even if its public binding changes.
@@ -444,8 +455,11 @@ pub func:function_member = PendingMember(Heap->:h, Value:key) never fails {
 func:function_lookup = PropertyLookup(Heap->:h, RootViews:views, Intrinsics->:b, Value:tail, Value:key,
     PropertyLookup:found, PendingMember->:pending) never fails {
     bool:guest = (raw builtin_of(h, tail)) != Builtin.FunctionPrototype;
+    bool:installed = b.call_installed;
+    ValueStatus:s = raw ensure_function_method(h, views, b, key);
+    if (s != ValueStatus.Ok) { pass PropertyLookup.Table(OwnResult{ status: s, at: -1i64, property: NIL }); }
     PendingMember:member = raw function_member(h, key);
-    if (guest) {
+    if (guest || installed != b.call_installed) {
         OwnResult:entry = raw get_own(h, views, b.function_prototype, key);
         if (entry.status != ValueStatus.Ok || entry.property != NIL) { pass PropertyLookup.Table(entry); }
     }

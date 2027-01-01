@@ -236,7 +236,7 @@ func:instance_stack = int32() never fails {
 // Each shard checks both collection modes against the same successful
 // counters. Interleave the more expensive late cutoffs evenly. With no
 // shard selected, run the original exhaustive sequence in one process.
-pub fixed int64:SWEEP_SHARDS = 64i64;
+pub fixed int64:SWEEP_SHARDS = 256i64;
 
 func:sweep = int32(int64:shard, string:s) never fails {
     Cost:cost = Cost{ work: 0i64, requests: 0i64, bytes: 0i64 };
@@ -386,6 +386,13 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     // migration and the first call that constructs the iterator chain.
     status = raw sweep(shard, "function f(x){return arguments}let a=f(42),k=Symbol.iterator;"
         + "a[k]=eval('a[k]');a[k]().next().value");
+    if (status != 0i32) { pass status; }
+    // Preserve the outer argument list across nested forwarding,
+    // a default parameter and a wrapper conversion that reenters eval.
+    status = raw sweep(shard, "let c=Function.prototype.call;function f(x=eval('this.n')){return x+arguments[1]}"
+        + "c.call(f,{n:40},undefined,2)");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let c=Function.prototype.call;c.call((1).constructor,null,{valueOf(){return eval('42')}})");
     if (status != 0i32) { pass status; }
     // Exercise lazy installation without Symbol, then reenter through
     // an inherited getter while both original operands are live.

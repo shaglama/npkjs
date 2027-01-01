@@ -196,7 +196,15 @@ Functions are truthy. `typeof` reports `"function"` and equality between two fun
 
 [Guest functions](engine.md#guest-function-properties) support assignment, update, presence tests, deletion, object spread and inherited properties through `Function.prototype`. An inherited method or accessor receives the original base. A function can supply its own `Symbol.iterator`, `Symbol.toStringTag` or `Symbol.toPrimitive`. The [function length](engine.md#function-length) counts formal positions before the first default or rest parameter. It is initially read-only, configurable and non-enumerable. Deleting it exposes the current inherited value. The [function name](engine.md#function-names) starts with the same attributes. Named expressions retain their explicit identifier. An anonymous definition can take its name from the surrounding binding, assignment, default or property. Otherwise its name is empty. Functions produced by `Function` start with `"anonymous"`.
 
-Each ordinary guest function starts with a writable, non-enumerable, non-configurable [`prototype`](engine.md#constructor-prototypes). Its initial value inherits from `Object.prototype` and has a writable, configurable, non-enumerable `constructor` pointing to the function. Replacing either property leaves the other unchanged. Arrows, methods and accessors start without this own property. Assigning one to any of them leaves `new` throwing `TypeError`. The built-in `call`, `apply` and `bind` methods are pending.
+Each ordinary guest function starts with a writable, non-enumerable, non-configurable [`prototype`](engine.md#constructor-prototypes). Its initial value inherits from `Object.prototype` and has a writable, configurable, non-enumerable `constructor` pointing to the function. Replacing either property leaves the other unchanged. Arrows, methods and accessors start without this own property. Assigning one to any of them leaves `new` throwing `TypeError`.
+
+### Function.prototype.call
+
+[`fn.call(receiver, arg1, arg2)`](engine.md#functionprototypecall) evaluates all supplied arguments before checking whether `fn` is callable. The first argument supplies the receiver and defaults to `undefined`. Only the remaining arguments count toward the target’s `arguments.length`. Pass them individually because spread in call expressions is still pending.
+
+A strict ordinary function sees the exact receiver. A non-strict function substitutes the realm’s global object for `null` or `undefined` and boxes other primitives once. Arrows keep their lexical receiver. Built-ins perform their own checks, so `Object.prototype.toString.call(null)` returns `"[object Null]"`. Calling `eval` this way is always indirect.
+
+The method has name `"call"` and length 1. It is writable, configurable and non-enumerable. Constructing it, detaching it and calling it as a plain function, or using a non-callable target throws `TypeError`. The built-in `apply` and `bind` methods are pending.
 
 ### Eval calls
 

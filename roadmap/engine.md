@@ -375,6 +375,18 @@ A single execution has one global receiver. [`global_receiver`](../src/vm/run.np
 
 An ordinary method call uses the receiver immediately below the callee. This applies to ordinary objects, arrays and arguments objects in both strict and sloppy code. A plain call reads `undefined` when the callee's body layout is strict and the global receiver otherwise. The body layout also identifies the function during parameter evaluation. A strict script still uses the global object at top level. For [primitive receivers](#primitive-receivers), the callee's strictness controls boxing.
 
+### Function.prototype.call
+
+[ECMA-262 20.2.3.3](https://262.ecma-international.org/17.0/#sec-function.prototype.call) forwards the supplied receiver unchanged. The target determines how to use it. For a sloppy ordinary function, `call_receiver` substitutes the global receiver for either nullish value. Frame entry boxes a primitive once, before parameter defaults or captures run.
+
+On the first lookup reaching `Function.prototype` for `call`, [install the method](../src/vm/realm.npk) on that prototype. The same rule covers an initial presence check, assignment or deletion. Set `call_installed` only after the complete descriptor is visible. Preserve this flag after deletion. The prototype owns the function through the ordinary data property, so deleting the last reference releases it. In 05.06 account for lazy properties before exposing own-key order or preventing extensions.
+
+[Dispatch](../src/vm/run.npk) resolves a chain such as `c.call(f, o, x)` with `c = f.call` by advancing a cursor. Each hop checks the current receiver for callability, selects it as the next target and consumes one argument for the new receiver if available. Each hop costs one work unit. An empty list supplies `undefined`. This also bounds a chain that ends with `call` itself.
+
+A [wrapper argument](../src/vm/wrappers.npk) may need a guest conversion. Use the resolved receiver and first argument for this decision. Leave every original operand and reference in place across suspension so the same verified instruction can resume. Its trace retains the original operand count. After conversion, resolve again from these saved values. A guest edit to a public method cannot change the saved target.
+
+Once ready, `place_call` turns `[f, call, o, x]` into `[o, f, x]`. Move the suffix once, charging one unit per argument moved. Keep the original frame destination, handler site and any setter continuation. Dispatch the new target as a call with the explicit receiver. This keeps `eval` indirect, lets strict tail calls replace the caller and preserves the outer constructor’s saved receiver. [Verification](verification.md#functionprototypecall) covers these paths and implicit calls through conversion hooks.
+
 ### Eval identity and references
 
 The [declaration pass](../src/syntax/declarations.npk) records whether each decoded name is `eval`. The [lowerer](../src/code/lower.npk) records the same bit on an implicit global. Grouping preserves the reference. A call through that identifier uses `LoadMethod` and `CallMethod`, including for an escaped spelling or a local parameter. The [verifier](../src/code/chunk.npk) allows this pair for a name crossing a `with` scope, a binding named `eval` or a free name in eval that might select an outer object environment. It rejects a second global eval binding, a synthetic receiver marked as eval, and a plain call that would consume the pair.

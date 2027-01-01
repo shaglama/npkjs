@@ -602,6 +602,44 @@ def argument_iterator_programs():
                "let copy={__proto__:null,...t};(k in copy?10:0)+(t[k]===f()[k]?1:0)"]
 
 
+def function_call_programs():
+    # Preserve a second reference to the original method across scripts.
+    # Its behavior must survive changes to both prototype and own properties.
+    for target, receiver, edit, argument, dynamic in product(
+            ("function(x){return take(this,x)}", "function(x){'use strict';return take(this,x)}",
+             "function(x=this){return take(this,x===this?7:x)}", "x=>take(this,x)"),
+            ("null", "undefined", "42", "o"),
+            ("delete p.call", "p.call=()=>17", "f.call=()=>19", "delete p.call;Object.prototype.call=f.saved"),
+            ("2", "undefined", "++n", "missing"),
+            (False, True)):
+        init = ("let n=0,o={n:40},f=" + target + ";function take(t,x){n++;"
+                "return (t===globalThis?1:t===null?2:t===undefined?3:t===o?4:typeof t==='number'?5:6)*10+x}0")
+        call = f"f.call({receiver},{argument})"
+        saved = f"f.saved({receiver},{argument})"
+        if dynamic:
+            call = "eval(" + json.dumps(call) + ")"
+            saved = "eval(" + json.dumps(saved) + ")"
+        yield [init, "let p=Function.prototype;f.saved=f.call;f.saved===p.call?1:0", edit + ";0",
+               call, "n", saved, "n*100+('call' in f?10:0)+(f.call===f.saved?1:0)"]
+
+    # Use the intrinsic itself as an accessor. Setter forwarding consumes
+    # the assigned value as thisArg. A tag read nests inside a native call.
+    for body, strict, dynamic in product(
+            ("return this===undefined?1:2", "return this===globalThis?3:4", "return 'tag'", "throw 7"),
+            ("", "'use strict';"), (False, True)):
+        init = "let n=0;function f(){" + strict + "n++;" + body + "}f.t=Object.prototype.toString;0"
+        getter = "(v=>typeof v==='number'?v:0)(f.x)"
+        setter = "f.x=42"
+        tag = "f.t()==='[object tag]'?1:0"
+        if dynamic:
+            getter, setter, tag = ("eval(" + json.dumps(s) + ")" for s in (getter, setter, tag))
+        edit = "delete Function.prototype.call;0"
+        yield ["--accessor", "Function.prototype.call", "Function.prototype.call",
+               init, getter, setter, "n", edit, getter, "n"]
+        yield ["--tag", "Function.prototype.call",
+               init, tag, "n", edit, tag, "n", "Object.prototype.toString()"]
+
+
 def argument_descriptor_programs():
     # The parameter changes before the definition, then again after it.
     # Observe the cell, entries and spread independently across collections.
@@ -749,14 +787,15 @@ def main():
              *array_spread_programs(), *string_iterator_programs(), *function_property_programs(),
              *function_length_programs(), *function_name_programs(), *constructor_prototype_programs(),
              *guest_construction_programs(), *new_target_programs(), *instance_programs(), *argument_member_programs(),
-             *argument_descriptor_programs(), *callee_programs(), *argument_iterator_programs()]
-    if len(cases) != 19300 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 19,300 distinct sessions")
+             *argument_descriptor_programs(), *callee_programs(), *argument_iterator_programs(), *function_call_programs()]
+    if len(cases) != 19844 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 19,844 distinct sessions")
     # Bound the number of VM contexts in a single reference process as
     # the matrix grows. Each sequence still runs in one shared realm.
     expected = []
-    for start in range(0, len(cases), 4096):
-        batch = cases[start:start + 4096]
+    batch_size = 1024
+    for start in range(0, len(cases), batch_size):
+        batch = cases[start:start + batch_size]
         oracle = subprocess.run(["node", "-e", REFERENCE], input=json.dumps(batch), text=True,
                                 stdout=subprocess.PIPE, check=True, timeout=30)
         expected.extend(json.loads(oracle.stdout))
