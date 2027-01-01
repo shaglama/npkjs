@@ -145,11 +145,11 @@ pub func:allocate_builtin = ValueResult(Heap->:h, RootViews:views, Builtin:fn) n
 };
 
 pub func:allocate_closure = ValueResult(Heap->:h, RootViews:views, int32:owner, int64:body, int32:arity, Value:outer) never fails {
-    pass raw named_closure(h, views, owner, body, arity, outer, raw short_name(""));
+    pass raw named_closure(h, views, owner, body, arity, outer, raw short_name(""), false);
 };
 
 pub func:named_closure = ValueResult(Heap->:h, RootViews:views, int32:owner, int64:body, int32:arity,
-    Value:outer, FunctionName:name) never fails {
+    Value:outer, FunctionName:name, bool:constructor) never fails {
     if (owner <= 0i32 || owner > h.last_code || body < 0i64 || body > 2147483647i64
         || arity < 0i32 || (arity => int64) > MAX_SOURCE
         || (raw context_layout(h, outer)) < -1i64) { pass INVALID_VALUE; }
@@ -167,6 +167,7 @@ pub func:named_closure = ValueResult(Heap->:h, RootViews:views, int32:owner, int
     int64:i = raw slot_index(h, ref, ValueKind.Object);
     ObjectHeader:header = EMPTY_OBJECT;
     header.inline_length = arity;
+    header.initial_prototype = constructor;
     header.data = ObjectData.Closure(ClosureInfo{ owner: owner, body: body =>! int32, outer: raw object_ref(outer.handle) });
     h.cells[i].fields = Fields.InitialFunction(InitialFunction{ header: header, name: name });
     pass raw value_ok((raw reference_value(ValueKind.Object, ref)) ??! Unreachable);

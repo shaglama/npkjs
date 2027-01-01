@@ -204,7 +204,7 @@ func:constructor_stack = int32() never fails {
 // Each shard checks both collection modes against the same successful
 // counters. Interleave the more expensive late cutoffs evenly. With no
 // shard selected, run the original exhaustive sequence in one process.
-pub fixed int64:SWEEP_SHARDS = 16i64;
+pub fixed int64:SWEEP_SHARDS = 32i64;
 
 func:sweep = int32(int64:shard, string:s) never fails {
     Cost:cost = Cost{ work: 0i64, requests: 0i64, bytes: 0i64 };
@@ -328,6 +328,12 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     // must survive a collection before the snapshot vector is live.
     status = raw sweep(shard, "let f=eval('((x,y,...r)=>x)');f[0]=40;f.x=f;let b={...f};"
         + "let n=b.x.length;delete f.length;b[0]+n+f.length");
+    if (status != 0i32) { pass status; }
+    // Refuse the first read and the first unrelated write separately.
+    // Each can allocate both sides of the constructor cycle.
+    status = raw sweep(shard, "let F=eval('(function F(){return 42})');let p=F.prototype;F.prototype=0;p.constructor()");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let F=function(){return 40};F.x=eval('()=>2');F.prototype.constructor()+F.x()");
     if (status != 0i32) { pass status; }
     // The method alone retains its computed key. Refuse any step of
     // publishing name and the first new entry together after reentry.

@@ -635,7 +635,7 @@ func:check_function_length = int32() never fails {
 func:check_function_name = int32() never fails {
     Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
     int32:id = raw issue_code(@h);
-    Value:f = (raw named_closure(@h, NO_ROOTS, id, 1i64, 2i32, UNDEFINED, raw short_name("run"))).value;
+    Value:f = (raw named_closure(@h, NO_ROOTS, id, 1i64, 2i32, UNDEFINED, raw short_name("run"), false)).value;
     Value:name = raw key(@h, "name");
     Value:length = raw key(@h, "length");
     Value[2]:keys = [length, name];
@@ -670,6 +670,65 @@ func:check_function_name = int32() never fails {
     pass 0i32;
 };
 
+// Observe position and attributes before and after table promotion.
+// Presence and failed deletion cannot instantiate the default object.
+func:check_constructor = int32() never fails {
+    Heap:h = (raw new_heap(32768i64)) ??! Unreachable;
+    int32:id = raw issue_code(@h);
+    Value:f = (raw named_closure(@h, NO_ROOTS, id, 1i64, 1i32, UNDEFINED, raw short_name("F"), true)).value;
+    if (h.atoms != 0i64 || h.aux_bytes != 0i64 || h.live != 1i64) { pass 153i32; }
+    Value:name = raw key(@h, "name");
+    Value:len = raw key(@h, "length");
+    Value:k = raw key(@h, "prototype");
+    Value:index = raw key(@h, "1");
+    Value[4]:keys = [index, len, name, k];
+    int64:requests = h.alloc.requests;
+    Descriptor:edit = EMPTY_DESCRIPTOR;
+    edit.configurable = true;
+    if (!(raw answer(raw ordinary_has(@h, f, k), true)) || !(raw answer(raw delete_own(@h, NO_ROOTS, f, k), false))
+        || !(raw answer(raw define_own(@h, NO_ROOTS, f, k, edit), false))
+        || h.alloc.requests != requests || !(raw ordered(@h, f, keys[1i64...4i64]))) { pass 143i32; }
+    if (!(raw answer(raw write_own_data(@h, NO_ROOTS, f, index, f), true))
+        || !(raw ordered(@h, f, keys[0i64...4i64]))) { pass 144i32; }
+    OwnResult:r = raw get_own(@h, NO_ROOTS, f, k);
+    if (r.status != ValueStatus.Ok || r.at != 3i64 || r.property == NIL) { pass 145i32; }
+    Descriptor:d = raw describe_property(r.property ??! Unreachable);
+    if (d.value.kind != ValueKind.Object || !(d.writable ?? false)
+        || (d.enumerable ?? true) || (d.configurable ?? true)) { pass 146i32; }
+    Value:g = (raw named_closure(@h, NO_ROOTS, id, 1i64, 1i32, UNDEFINED, raw short_name("F"), true)).value;
+    fixed Value[3]:again = [len, k, name];
+    if (!(raw answer(raw delete_own(@h, NO_ROOTS, g, name), true))
+        || !(raw answer(raw write_own_data(@h, NO_ROOTS, g, name, g), true))
+        || !(raw ordered(@h, g, again[0i64...3i64]))) { pass 147i32; }
+    // Directly replacing an existing compact length or name keeps
+    // that entry ahead of prototype, unlike the recreated name above.
+    edit = EMPTY_DESCRIPTOR;
+    edit.value = raw number_value(42.0f64);
+    for (int64:i in 1i64...3i64) {
+        Value:fn = (raw named_closure(@h, NO_ROOTS, id, 1i64, 1i32, UNDEFINED, raw short_name("G"), true)).value;
+        if (!(raw answer(raw define_own(@h, NO_ROOTS, fn, keys[i], edit), true))
+            || !(raw ordered(@h, fn, keys[1i64...4i64])) || !(raw has_number(@h, fn, keys[i], 42.0f64))) { pass 154i32; }
+    }
+    Value:q = (raw named_closure(@h, NO_ROOTS, id, 1i64, 1i32, UNDEFINED, raw short_name("Q"), true)).value;
+    if (!(raw answer(raw prevent_extensions(@h, NO_ROOTS, q), true))) { pass 148i32; }
+    h.alloc.stress = true;
+    RootViews:views = RootViews{ constants: NIL, operands: keys[0i64...4i64], realms: NIL };
+    h.alloc.fail_at = h.alloc.requests + 1i64;
+    if ((raw get_own(@h, views, q, k)).status != ValueStatus.Limit || !(raw verify_heap(@h))
+        || !(raw ordered(@h, q, keys[1i64...4i64]))) { pass 149i32; }
+    h.alloc.fail_at = 0i64;
+    edit = EMPTY_DESCRIPTOR;
+    edit.writable = false;
+    if (!(raw answer(raw define_own(@h, views, q, k, edit), true))
+        || !(raw answer(raw write_own_data(@h, views, q, k, q), false))) { pass 150i32; }
+    r = raw get_own(@h, views, q, k);
+    if (r.status != ValueStatus.Ok || r.property == NIL) { pass 151i32; }
+    d = raw describe_property(r.property ??! Unreachable);
+    if (d.value.kind != ValueKind.Object || (d.writable ?? true) || !(raw verify_heap(@h))
+        || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64 || h.aux_bytes != 0i64) { pass 152i32; }
+    pass 0i32;
+};
+
 pub func:check_ordinary = int32() never fails {
     int32:status = raw check_frozen();
     if (status != 0i32) { pass status; }
@@ -698,6 +757,8 @@ pub func:check_ordinary = int32() never fails {
     status = raw check_function_length();
     if (status != 0i32) { pass status; }
     status = raw check_function_name();
+    if (status != 0i32) { pass status; }
+    status = raw check_constructor();
     if (status != 0i32) { pass status; }
     pass raw check_depth();
 };

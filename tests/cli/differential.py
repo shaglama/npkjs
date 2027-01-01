@@ -993,6 +993,24 @@ for expr in ("function named(){return 42}", "(function(){return 42})", "()=>42",
                         + "console.log(({...f}).name);f()")
 compare_effects("function name", function_names)
 
+# Vary whether the first operation reads, replaces or inherits a
+# prototype. A public property by that name does not imply construction.
+constructor_prototypes = []
+for expr in ("function F(){return 42}", "function(){return 42}", "(()=>function(){return 42})()",
+             "eval('(function(){return 42})')", "Function('return 42')", "()=>42", "({m(){return 42}}).m",
+             "eval('()=>42')"):
+    for setup in ("", "f.x=f;", "delete f.name;", "delete f.length;"):
+        for initial in ("", "saved=f.prototype;", "Function.prototype.prototype=9;", "f.prototype=undefined;"):
+            for edit in ("f.prototype=42", "child.prototype=42", "delete f.prototype", "f.prototype={}",
+                         "f.prototype=(delete f.prototype,42)", "f[0]=f"):
+                for strict in ("", "'use strict';"):
+                    constructor_prototypes.append(strict + f"let f={expr},child={{__proto__:f}},saved;"
+                        + setup + initial + "try{" + edit + "}catch(e){console.log(7)}"
+                        + "let p=f.prototype;console.log('prototype' in f);console.log(p===saved);"
+                        + "console.log(p!==undefined && p.constructor===f);console.log(child.prototype===p);"
+                        + "console.log('prototype' in {...f});f()")
+compare_effects("constructor prototype", constructor_prototypes)
+
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
     for expr in ("x++", "--x", "++(x)", "(x)--", "x+=x++", "x*=(x=3)", "x+=(x=5n)", "x=(x++,x)"):

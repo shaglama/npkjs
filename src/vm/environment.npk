@@ -346,7 +346,8 @@ pub func:create_function = ValueResult(Heap->:h, RootViews:views, Plan->:q, int6
             name = FunctionName.Key(NameKey{ key: ref ??! Unreachable, prefix: NamePrefix.None });
         }
     }
-    ValueResult:r = raw named_closure(h, views, q.owner, body, q.scopes[fn].arity, ctx, name);
+    ValueResult:r = raw named_closure(h, views, q.owner, body, q.scopes[fn].arity, ctx, name,
+        raw constructor_layout(q.scopes[fn]));
     if (named && r.status == ValueStatus.Ok) {
         if ((raw write_binding(h, q, l.first, r.value, true)) != ValueStatus.Ok) { pass INVALID_VALUE; }
     }

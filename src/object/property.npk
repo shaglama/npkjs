@@ -79,11 +79,15 @@ pub func:primitive_value = Value(ObjectData:data) never fails {
 // -1 means there is no inline descriptor. The table may own it instead.
 #[derive(Copy)]
 pub struct:ObjectHeader = {
-    ObjectRef:prototype; int32:inline_length; bool:extensible; bool:immutable_prototype; ObjectData:data;
+    ObjectRef:prototype; int32:inline_length; bool:extensible; bool:immutable_prototype;
+    // The public prototype is pending on a fresh constructor. Its
+    // default object inherits from the realm's Object.prototype.
+    bool:initial_prototype; bool:object_parent; ObjectData:data;
 };
 pub fixed ObjectHeader:EMPTY_OBJECT = ObjectHeader{
     prototype: ObjectRef{ slot: HeapSlot{ index: 0u32 }, generation: Generation{ serial: 0u32 } },
-    inline_length: -1i32, extensible: true, immutable_prototype: false, data: ObjectData.None
+    inline_length: -1i32, extensible: true, immutable_prototype: false,
+    initial_prototype: false, object_parent: false, data: ObjectData.None
 };
 
 // Before the first table edit a function has 24 free bytes beside its

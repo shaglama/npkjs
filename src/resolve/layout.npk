@@ -182,6 +182,12 @@ pub func:receiver_owner = int64(Plan->:q, int64:scope) never fails {
     pass fn;
 };
 
+// Public properties never determine whether a guest function can
+// construct. A split parameter list still uses the entry layout.
+pub func:constructor_layout = bool(Layout:l) never fails {
+    pass l.kind == RecordKind.Function && !l.arrow && !l.method;
+};
+
 // Return the closure's entry layout for a validated body or -1 for
 // malformed metadata. Layouts for one activation are contiguous.
 pub func:closure_entry = int64(Plan->:q, int64:body) never fails {
