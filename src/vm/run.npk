@@ -37,6 +37,9 @@ use "../value/print_number.npk".*;
 struct:Frame = {
     int64:code_index;
     int64:resume;
+    // For a store the suspended call can belong to the key or setter
+    // at the member, or to length conversion at the assignment.
+    int64:site;
     int64:callee;
     // A saved call reference leaves its receiver below the callee.
     // Both plain and method calls replace their first slot on return.
@@ -303,14 +306,14 @@ func:start_script = bool(Heap->:h, Chunk->:script, VmRoots->:vm, Entry:init, Int
 };
 
 func:call_frame = Frame(int64:active, int64:pc, int64:slot, int64:base, List<Target>->:targets,
-    int64:records, Op:op, Access:access) never fails {
+    int64:records, Op:op, Access:access, int64:site) never fails {
     int64:destination = slot;
     if (op == Op.CallMethod) {
         // Only the marker goes away. The operands root both values.
         discard(raw list_pop(targets));
     }
     if (op == Op.CallMethod || access != Access.None) { destination -= 1i64; }
-    pass Frame{ code_index: active, resume: pc, callee: slot, destination: destination, base: base,
+    pass Frame{ code_index: active, resume: pc, site: site, callee: slot, destination: destination, base: base,
         setter: access == Access.Setter, targets: targets.count, records: records };
 };
 
@@ -434,8 +437,8 @@ func:write_site = int64(CodeView:view, int64:site) never fails {
     pass site;
 };
 
-// Capture before unwinding even one frame. Each suspended caller points
-// just past its call instruction. The synthetic script has no BodyCode
+// Capture before unwinding even one frame. Each suspended caller
+// records its call site. The synthetic script has no BodyCode
 // in hand-built chunks, so never index the body table for that frame.
 func:capture_stack = NIL(Dispatch->:code, int64:code_index, List<Frame>->:frames,
     int64:pc, int32:generated, int64:offset, StackTrace->:trace) never fails {
@@ -456,9 +459,7 @@ func:capture_stack = NIL(Dispatch->:code, int64:code_index, List<Frame>->:frames
         depth -= 1i64;
         Frame:caller = (<-frames)[depth];
         code_index = caller.code_index;
-        pc = caller.resume - 1i64;
-        CodeView:parent = raw view_code(code, code_index);
-        if (caller.setter || parent.chunk.instructions[pc].op == Op.Store) { pc = raw write_site(parent, pc); }
+        pc = caller.site;
     }
     trace.truncated = true;
     pass NIL;
@@ -469,7 +470,7 @@ func:capture_stack = NIL(Dispatch->:code, int64:code_index, List<Frame>->:frames
 // until the first handler needs to retain it as a guest object.
 func:route_abrupt = int64(Heap->:h, Dispatch->:code, int64->:active, VmRoots->:vm,
     List<Frame>->:frames, List<Target>->:targets, List<SavedCompletion>->:pending,
-    int64->:base, int64:site, Completion:flow, Diagnostic->:d) never fails {
+    int64->:base, int64:site, int64:compile_site, Completion:flow, Diagnostic->:d) never fails {
     // A caller's finally can resume a throw from a different script.
     Chunk->:source = (raw view_code(code, flow.code_index)).chunk;
     Instruction:origin = source.instructions[flow.origin];
@@ -490,9 +491,10 @@ func:route_abrupt = int64(Heap->:h, Dispatch->:code, int64->:active, VmRoots->:v
     if (start.instructions[site].op == Op.Resume) { site = (<-initial)[site].entry; }
     else if (flow.kind == CompletionKind.Throw) {
         int64:at = site;
-        if (d.code == UNCAUGHT && (origin.op == Op.Store || raw is_update(origin.op))) {
+        if (generated != 0i32) { at = compile_site; }
+        else if (d.code == UNCAUGHT && (origin.op == Op.Store || raw is_update(origin.op))) {
             int64:target = raw write_site(first, site);
-            if (generated != 0i32 || start.instructions[target].lo == d.offset) { at = target; }
+            if (start.instructions[target].lo == d.offset) { at = target; }
         }
         drop capture_stack(code, <-active, frames, at, generated, d.offset, @d.trace);
     }
@@ -641,12 +643,14 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         // A nonnegative index starts a fresh argument conversion.
         // Otherwise any suspended conversion is waiting for a result.
         int64:argument = -1i64;
+        int64:compile_site = pc - 1i64;
         // Handle a paid call after the previous instruction's code view
         // expires. On failure route the diagnostic at that same call.
         if (request != NIL) {
             Request:job = request ??! Unreachable;
             request = NIL;
             Instruction:call = job.call;
+            compile_site = job.caller.site;
             int64:slot = job.caller.callee;
             Compilation:goal = job.goal;
             if (goal.kind == SourceKind.Dynamic) {
@@ -720,7 +724,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         if (d.code == UNCAUGHT) { flow = Completion{ kind: CompletionKind.Throw, code_index: active, origin: pc - 1i64 }; }
         if (flow.kind != CompletionKind.Normal) {
             int64:from = pc - 1i64;
-            pc = raw route_abrupt(h, code, @active, @vm, @frames, @targets, @pending, @base, from, flow, d);
+            pc = raw route_abrupt(h, code, @active, @vm, @frames, @targets, @pending, @base, from, compile_site, flow, d);
             if (pc < 0i64) { pass EMPTY_COMPLETION; }
             if (flow.kind == CompletionKind.Throw) {
                 drop discard_conversions(@conversions, frames.count);
@@ -746,12 +750,14 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         if (pc >= c.instructions.count) { break; }
         Completion:incoming = flow;
         flow = NORMAL;
+        int64:call_site = pc;
         Instruction:ins = c.instructions[pc];
         if (source_call) {
             // The original call already consumed its method target
             // and performed any tail replacement. Only borrow the
             // surviving instruction's location for this implicit call.
-            if (ins.op == Op.Store) { ins = c.instructions[raw write_site(view, pc)]; }
+            call_site = constructors[constructors.count - 1i64].caller.site;
+            ins = c.instructions[call_site];
             ins.op = Op.Call;
         }
         if (vm.operands.count + targets.count > MAX_STACK_SLOTS) {
@@ -943,37 +949,45 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         bool:invoke = !source_call && (op == Op.Call || op == Op.CallMethod || op == Op.Construct);
         int64:before = h.gc.cycles;
         int64:requests = h.alloc.requests;
-        // A store can call a conversion method for its computed key.
-        // Attribute that call to the bracket, just like a setter.
-        Instruction:site = ins;
-        if (op == Op.Store) { site.lo = c.instructions[raw write_site(view, at)].lo; }
+        Value:length = MISSING;
         if (resuming && argument < 0i64) {
-            if (!(raw resume_operand(h, c, @vm, @conversions, d, site.lo))) {
+            if (!(raw resume_operand(h, c, @vm, @conversions, d, @length))) {
                 access = Access.Conversion;
             } else if (source_call) {
                 // Resume string conversion outside this code view.
                 // After tail replacement the current source owns site.
                 Request:job = raw list_pop(@constructors);
-                job.call = site;
+                job.call = ins;
                 request = job;
                 continue;
             }
         }
-        if (access == Access.None) {
+        if (access == Access.None && length.kind == ValueKind.Missing) {
             int64:operand = is (source_call) : argument : raw conversion_slot(@vm, @targets, ins);
+            bool:resize = false;
+            if (op == Op.Store) {
+                // Convert a key at the bracket before deciding whether
+                // this store also needs to convert the assigned value.
+                if (operand >= 0i64) { call_site = raw write_site(view, at); }
+                else if (raw array_length_target(h, @vm, targets[targets.count - 1i64])) {
+                    resize = true;
+                    operand = vm.operands.count - 1i64;
+                }
+            }
             if (operand >= 0i64) {
                 if (builtins.object_prototype.kind == ValueKind.Undefined
                     && (raw object_header(h, vm.operands[operand])) != NIL) {
                     ValueStatus:s = raw ensure_realm(h, c, @vm, builtins);
-                    if (s != ValueStatus.Ok) { drop failure(h, d, site, s); continue; }
+                    if (s != ValueStatus.Ok) { drop failure(h, d, c.instructions[call_site], s); continue; }
                 }
-                drop begin_operand(h, c, @vm, @conversions, frames.count, operand, site, d);
+                drop begin_operand(h, c, @vm, @conversions, frames.count, operand, call_site, op, resize, d);
                 access = Access.Conversion;
             }
         }
         if (d.code != OK) { continue; }
         if (access == Access.Conversion) {
-            ins.lo = site.lo;
+            call_site = conversions[conversions.count - 1i64].site;
+            ins.lo = c.instructions[call_site].lo;
         } else if (compound != NIL) {
             access = raw read_member(h, c, @vm, compound ??! Unreachable, op, d);
             if (d.code != OK) { continue; }
@@ -1147,7 +1161,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             Target:target = raw list_pop(@targets);
             int64:top = vm.operands.count - 1i64;
             Value:previous = vm.operands[top];
-            Value:v = previous;
+            Value:v = is (length.kind == ValueKind.Missing) : previous : length;
             if (op != Op.Store) {
                 RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                     operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
@@ -1184,7 +1198,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     top = ref.slot;
                 }
             }
-            vm.operands[top] = is (op == Op.PostInc || op == Op.PostDec) : previous : v;
+            vm.operands[top] = is (op == Op.Store || op == Op.PostInc || op == Op.PostDec) : previous : v;
         } else if (op == Op.End) {
             Value:b = vm.operands[vm.operands.count - 1i64];
             if (frames.count > 0i64) {
@@ -1232,7 +1246,8 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 }
             }
             int64:slot = vm.operands.count - ins.operand - 1i64;
-            Frame:frame = raw call_frame(active, pc, slot, base, @targets, h.records.count, op, access);
+            if (access == Access.Setter) { call_site = raw write_site(view, at); }
+            Frame:frame = raw call_frame(active, pc, slot, base, @targets, h.records.count, op, access, call_site);
             Value:callee = vm.operands[slot];
             Closure?:fn = raw closure_of(h, callee);
             bool:tail = invoke && (<-view.maps)[at].tail;

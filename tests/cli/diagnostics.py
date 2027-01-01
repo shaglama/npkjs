@@ -70,6 +70,28 @@ def check_diagnostics(check, fail, work):
     uncaught("try{null[1]=2}catch(e){throw e}", "TypeError", "cannot set property of null or undefined",
              [(script, 8, 9, 1, 9)])
 
+    # The same store can suspend at the key or at the length conversion.
+    # Preserve the correct caller span even when the guest method throws.
+    for method, body, target, site in (
+        ("toString", "throw 42", "a[k]=k", "["),
+        ("valueOf", "if(++n===2)throw 42;return 2", "a['length']=k", "="),
+    ):
+        source = f"let k=Object(),n=0;k.{method}=()=>{{{body}}};function f(...a){{{target}}}f(1,2)"
+        throw, caller, call = source.index("throw"), source.rindex(site), source.rindex("(")
+        uncaught(source, "Uncaught", "42",
+                 [("<arrow>", throw, throw + 5, 1, throw + 1), ("f", caller, caller + 1, 1, caller + 1),
+                  (script, call, call + 1, 1, call + 1)])
+
+    # The method can tail-call Function, losing its own frame before
+    # parsing fails. The surviving caller still points at the assignment.
+    source = "'use strict';function f(...a){let k=Object(); k.valueOf=()=>Function(')'); a.length=k}f(42)"
+    caller, call = source.rindex("="), source.rindex("(")
+    frames = [("<generated>", 24, 24, 3, 1), ("f", caller, caller + 1, 1, caller + 1),
+              (script, call, call + 1, 1, call + 1)]
+    check([option, "--gc-stress", "-p", source], code=1,
+          error=record("SyntaxError", "expected expression", frames, label="<Function:1>",
+                       sources=["<Function:1>", "<eval>", "<eval>"]))
+
     for operation, token, message in (
         ("delete Object.prototype", ".", "cannot delete non-configurable property"),
         ("delete Object?.prototype", "?.", "cannot delete non-configurable property"),

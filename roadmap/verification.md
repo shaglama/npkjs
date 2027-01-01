@@ -165,7 +165,7 @@ Each of these changes in a disposable copy failed the [fixture](../tests/unit/se
 * In [dispatch](../src/vm/run.npk) change the test that selects `child.outer` to `goal.kind == SourceKind.Direct || globals != NIL`. Indirect eval and the constructor see the caller's 7 in place of the global 40. The sum changes from 87 to 21 and `compilation` returns 53.
 * In [global_target](../src/vm/lookup.npk) pass `operands: NIL` when pinning a new global. The last call in `generated_scopes` relies on the operand stack to keep its callee alive through 64 new names. The fixture returns 70.
 
-Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Node.js v22.22.1 agreed on 34,496 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion, 720 with optional chains and 256 with console changes. Host errors and unexpected values fail the comparison.
+Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Node.js v22.22.1 agreed on 35,392 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion, 720 with optional chains, 256 with console changes and 128 with array length conversions. Host errors and unexpected values fail the comparison.
 
 ### Guest source
 
@@ -527,6 +527,35 @@ Apply these faults separately in disposable copies at O0 and O2. The unmodified 
 
 1. Reverse the first candidate in [method lookup](../src/vm/primitive.npk). For `let a=Object();a.n=41;a.valueOf=function(){return this.n};a+1` expect `[object Object]1`.
 2. In [lowering](../src/code/lower.npk), mark the left subtree of binary `+` in `e.after`. In `between` emit `Op.Pos` for that parent to force numeric conversion before the right operand. For `let a=Object();a.valueOf=()=>1;a+(a.valueOf=()=>41,1)` expect `2`.
+
+### Array length conversion
+
+Run `scripts/test.sh`. The [rest cases](../tests/cli/rest.py) cover both method orders across the key and value, a replaced method, skipped assignments, nested writes, abrupt completion and retained side effects. The [diagnostic checks](../tests/cli/diagnostics.py) distinguish the bracket from the assignment even when a strict method tail-calls `Function`. The [trace check](../tests/cli/tracing.py) observes one length store and two method returns. The [native accessor](../tests/unit/accessors.npk) deletes its own getter and compiles a new method. The second lookup must see the fallback.
+
+Run each program below separately with `--gc-stress --stats -p` at O0 and O2. Expect `42` in all four. Use `--work-limit` and `--heap-bytes` together at the listed limits, then raise both by one. With the other limit held constant, try all smaller work limits, then heap limits from zero in increments of 17 and one byte below the peak. Each refusal must give exit 6, empty stdout and zero live cells after collection. The [retry fixture](../tests/unit/eval_source.npk) also refuses each guest reservation and work allowance during the second program and reruns it on the same heap. It checks the code budget boundary separately.
+
+| Program | Work | Peak bytes | Reservations |
+| --- | ---: | ---: | ---: |
+| Two calls | 314 | 7,370 | 57 |
+| Compile on the second call | 368 | 12,036 | 71 |
+| Preserve an edit across RangeError | 358 | 7,794 | 65 |
+| Tail-call a constructor and fall back twice | 580 | 12,362 | 88 |
+
+```js
+function f(...a){let k=Object();k.valueOf=()=>1;a.length=k;return a[0]}f(42,7)
+
+function f(...a){let k=Object(),n=0;k.valueOf=()=>++n===1?1:eval('1');return (a.length=k)===k&&a.length===1?a[0]+n:0}f(40,7)
+
+function f(...a){let k=Object(),n=0;k.valueOf=()=>{if(++n===2){a[6]=42;return 2}return 1};try{a.length=k}catch{return a[6]}}f(1,2,3)
+
+'use strict';function f(...a){let k=Object(),p=Object(),n=0;p.toString=()=> 'return 42';k.valueOf=()=>Function(p);k.toString=()=>++n===1?1:eval('1');a.length=k;return a[0]+n}f(40,7)
+```
+
+Run `python3 -B tests/cli/differential.py` for 768 programs with eight first results, twelve replacement methods and eight stores. Compare calls, assignment identity, exception class and the modified array. Run `python3 -B tests/cli/session_matrix.py` for 128 additional sequences that install the method, assign and read back state across scripts.
+
+Check two negative integer cases separately. When `valueOf` returns −1 first, [ToUint32](https://262.ecma-international.org/17.0/#sec-touint32) gives 4,294,967,295. For a second result of 0, [ArraySetLength](https://262.ecma-international.org/17.0/#sec-arraysetlength) must throw RangeError. For a second result of 4,294,967,295 it must succeed. Node.js v22.22.1 accepts the first reduced case and throws on the second. Both builds follow the specification. The shared comparison uses −1.25 to exercise truncation followed by wrapping.
+
+In a disposable copy of [`resume_operand`](../src/vm/primitive.npk), replace the body of the `LengthStep.Uint32` arm with `<-length = r; pass true;`. At both optimization levels the first two [object length cases](../tests/cli/rest.py) must change from `21` and `23` to `11` and `undefined` under forced collection.
 
 ## Values and heap checkpoint
 

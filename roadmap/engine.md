@@ -397,13 +397,21 @@ To compare a BigInt with a finite Number, handle signs first. Record whether the
 
 ### Ordinary object conversion
 
-[Operand conversion](../src/vm/primitive.npk) uses the same `PrimitiveRequest` as a pinned call. The original operand slot keeps the receiver live. A temporary root scope across guest code could release permanent roots installed by `eval`. Store only the request, frame depth, stack height, operand position, candidate number and whether a getter is running. A pending entry owns no heap pins or borrowed views.
+[Operand conversion](../src/vm/primitive.npk) uses the same `PrimitiveRequest` as a pinned call. The original operand slot keeps the receiver live. A temporary root scope across guest code could release permanent roots installed by `eval`. Save the request, frame depth, stack height, operand position, call site index, candidate number, getter state and any pending length conversion. A pending entry owns no heap pins or borrowed views.
 
 For [OrdinaryToPrimitive](https://262.ecma-international.org/17.0/#sec-ordinarytoprimitive), get `valueOf` before `toString` for number and default hints. Reverse the order for a string hint. Perform each lookup only when needed. A getter may delete the property, replace the other method or compile code. Call a callable result with the original receiver and no arguments. A missing or non-callable method and an object return advance to the next candidate. Exhaustion throws TypeError. Any abrupt completion stops lookup.
 
 Both operand expressions finish before the first conversion. Convert from left to right, including for `>` and `<=`. Identity, nullish equality, Boolean tests, `typeof` and `void` skip the calls. [Computed references](#saved-member-references) request the string hint. Validate the right operand of `in` and check nullish bases before attempting key conversion.
 
-Each implicit call appends a receiver and callee above the pending expression. It returns one value in their place. At the saved frame depth, [dispatch](../src/vm/run.npk) revisits the originating instruction, charges one work unit and continues without emitting another trace step. A primitive result passes through `finish_request` and replaces its own operand. Only then can the next operand start. A throw discards entries at and above the catching frame, along with the interrupted operands. A catch inside the method leaves the caller's request intact. Host failures release the whole dispatch stack.
+Each implicit call appends a receiver and callee above the pending expression. It returns one value in their place. At the saved frame depth, [dispatch](../src/vm/run.npk) revisits the originating instruction, charges one work unit and continues without emitting another trace step. For a single lookup sequence, a primitive result passes through `finish_request` and replaces its own operand. Only then can the next operand start. A throw discards entries at and above the catching frame, along with the interrupted operands. A catch inside the method leaves the caller's request intact. Host failures release the whole dispatch stack.
+
+### Array length conversion
+
+For [ArraySetLength](https://262.ecma-international.org/17.0/#sec-arraysetlength), finish a computed key before testing for an array and the exact name `length`. A `with` reference can select the same write. Keep the saved target and original right-hand side on the VM stacks. Ordinary properties, array indices and `arguments.length` store an object unchanged.
+
+For an object input, [the conversion job](../src/vm/primitive.npk) starts with the number hint. Apply [ToUint32](https://262.ecma-international.org/17.0/#sec-touint32) to the first primitive. Save the resulting number and restart at `valueOf` on the original object. The second lookup can find a new method. Apply ToNumber to its result and require SameValueZero with the saved number. Only then pass the unsigned length to [indexed storage](../src/heap/indexed.npk), which reads the array's current state. Keep returning the original right-hand side from the assignment. A primitive input has no observable calls, so [the write path](../src/vm/elements.npk) can convert once and check the exact unsigned range.
+
+The suspended frame records a call site separately from its resume position. Key conversion and setter calls point to the member. Value conversion points to the assignment operator. Tail replacement preserves this distinction even when a constructor fails before its generated code starts.
 
 ### Number conversion
 

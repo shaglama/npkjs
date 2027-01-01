@@ -202,6 +202,29 @@ func:conversion = int32(bool:stress) never fails {
     pass 0i32;
 };
 
+// The first getter removes itself before compiling the method. A fresh
+// lookup must now find the fallback. A second getter can also throw
+// after changing the length, without abandoning the caller's session.
+func:length_conversion = int32(bool:stress) never fails {
+    Session:s = (raw new_session(262144i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    if (!(raw number(@s, "function pack(...a){return a}let a=pack(40,5,6),k=Object();k.n=0;0", 0.0f64))) {
+        pass 81i32;
+    }
+    string:get = "(function(){delete Object.prototype.valueOf;return eval('(function(){this.n++;return 4294967297})')})";
+    if (!(raw install_endpoint(@s, "valueOf", get, true))
+        || !(raw install_endpoint(@s, "toString", "(function(){return function(){return this.n++}})", true))
+        || !(raw number(@s, "(a.length=k)===k&&a.length===1&&!(1 in a)?a[0]+k.n:0", 42.0f64))) {
+        pass 82i32;
+    }
+    get = "(function(){if(++this.n===4){a[1]=42;throw this}return function(){return 0}})";
+    if (!(raw install_endpoint(@s, "valueOf", get, true))
+        || !(raw number(@s, "try{a.length=k}catch(e){e===k?a[1]:0}", 42.0f64))
+        || !(raw number(@s, "a.length=k;a.length", 0.0f64))
+        || !(raw clean(@s))) { pass 83i32; }
+    pass 0i32;
+};
+
 // The session grant is checked before any conversion getter runs.
 // The getter can then delete itself and compile a method in a new chunk.
 // An earlier converted parameter must stay live through both calls.
@@ -330,6 +353,8 @@ pub func:check_accessors = int32() never fails {
         r = raw abrupt(stress);
         if (r != 0i32) { pass r; }
         r = raw conversion(stress);
+        if (r != 0i32) { pass r; }
+        r = raw length_conversion(stress);
         if (r != 0i32) { pass r; }
         r = raw constructor_input(stress);
         if (r != 0i32) { pass r; }

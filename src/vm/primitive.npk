@@ -13,6 +13,11 @@ use "../value/value.npk".*;
 use "../value/coerce.npk".*;
 use "./roots.npk".*;
 use "./lookup.npk".*;
+use "./elements.npk".*;
+use "../value/number.npk".*;
+
+#[derive(Copy)]
+enum:LengthStep = { None; Uint32; Number(flt64); };
 
 // An implicit call appends its receiver and callee above both original
 // operands. Its result replaces the pair. Save no code or stack views.
@@ -21,6 +26,8 @@ pub struct:Coercion = {
     int64:depth;
     int64:slot;
     int64:top;
+    int64:site;
+    hidden LengthStep:length;
     PrimitiveRequest:request;
     int64:attempt;
     bool:getter;
@@ -77,6 +84,20 @@ pub func:conversion_slot = int64(VmRoots->:vm, List<Target>->:targets, Instructi
     pass is (b == ValueKind.Object) : last : -1i64;
 };
 
+// Only ask after a computed key has become primitive. An ordinary
+// property, an array index and arguments.length all accept the RHS as is.
+pub func:array_length_target = bool(Heap->:h, VmRoots->:vm, Target:target) never fails {
+    if (vm.operands[vm.operands.count - 1i64].kind != ValueKind.Object) { pass false; }
+    pick (target) {
+        (Target.WithLength(owner)) { pass (raw indexed_kind(h, owner)) == IndexedKind.Array; },
+        (Target.Element(ref)) {
+            if ((raw indexed_kind(h, vm.operands[ref.slot])) != IndexedKind.Array) { pass false; }
+            pass ref.width == 1i64 || raw length_name(h, vm.operands[ref.slot + 1i64]);
+        },
+        (*) { pass false; }
+    }
+};
+
 func:preferred = Hint(Op:op) never fails {
     if (op == Op.Add || op == Op.Equal || op == Op.NotEqual) { pass Hint.Default; }
     // Function source arguments are the only implicit call operands
@@ -102,7 +123,8 @@ func:lookup = ReadStep(Heap->:h, Chunk->:c, VmRoots->:vm, PrimitiveRequest:reque
 // A getter may alter either property. Wait for its result before testing
 // callability, and look up the fallback only after the first attempt.
 func:advance = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, List<Coercion>->:jobs,
-    Coercion:job, Value:method, Diagnostic->:d, int64:at) never fails {
+    Coercion:job, Value:method, Diagnostic->:d) never fails {
+    int64:at = c.instructions[job.site].lo;
     for (int64:i in job.attempt...2i64) {
         job.attempt = i;
         if (!job.getter) {
@@ -135,47 +157,75 @@ func:advance = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, List<Coercion>->:jobs,
 };
 
 pub func:begin_operand = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, List<Coercion>->:jobs,
-    int64:depth, int64:slot, Instruction:ins, Diagnostic->:d) never fails {
+    int64:depth, int64:slot, int64:site, Op:op, bool:length, Diagnostic->:d) never fails {
     Value:receiver = vm.operands[slot];
     // Indexed objects and functions still need their own prototypes
     // and string conversion rules.
     if ((raw object_header(h, receiver)) == NIL || raw callable(h, receiver)) {
-        pass raw diagnose(d, UNSUPPORTED, ins.lo, "unsupported object conversion");
+        pass raw diagnose(d, UNSUPPORTED, c.instructions[site].lo, "unsupported object conversion");
     }
-    PrimitiveRequest:request = raw operand_conversion(receiver, raw preferred(ins.op));
-    Coercion:job = Coercion{ depth: depth, slot: slot, top: vm.operands.count,
-        request: request, attempt: 0i64, getter: false };
-    pass raw advance(h, c, vm, jobs, job, UNDEFINED, d, ins.lo);
+    Hint:hint = is (length) : Hint.Number : raw preferred(op);
+    Coercion:job = Coercion{ depth: depth, slot: slot, top: vm.operands.count, site: site,
+        request: raw operand_conversion(receiver, hint), attempt: 0i64, getter: false,
+        length: is (length) : LengthStep.Uint32 : LengthStep.None };
+    pass raw advance(h, c, vm, jobs, job, UNDEFINED, d);
+};
+
+// Keep the method result visible to the collector until conversion
+// finishes. End the operand view before writing the result or calling out.
+func:converted = Value(Heap->:h, Chunk->:c, VmRoots->:vm, Coercion:job, Value:v, Diagnostic->:d) never fails {
+    RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+        operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+    int64:at = c.instructions[job.site].lo;
+    pick (job.length) {
+        (LengthStep.Uint32) { pass raw length_number(h, views, Conversion.Uint32, v, d, at); },
+        (LengthStep.Number(_)) { pass raw length_number(h, views, Conversion.Number, v, d, at); },
+        (LengthStep.None) {
+            ValueResult:r = raw finish_request(h, views, job.request, raw value_ok(v));
+            if (r.status != ValueStatus.Ok) { drop diagnose(d, INTERNAL, at, "invalid primitive result"); }
+            pass r.value;
+        }
+    }
 };
 
 // True means the operand is ready. Otherwise the next implicit call
 // has been prepared, or a diagnostic supersedes the original operation.
 pub func:resume_operand = bool(Heap->:h, Chunk->:c, VmRoots->:vm, List<Coercion>->:jobs,
-    Diagnostic->:d, int64:at) never fails {
+    Diagnostic->:d, Value->:length) never fails {
     Coercion:job = raw list_pop(jobs);
+    int64:at = c.instructions[job.site].lo;
     if (vm.operands.count != job.top + 1i64) {
         drop diagnose(d, INTERNAL, at, "invalid conversion stack");
         pass false;
     }
-    Value:v = raw list_pop(@vm.operands);
-    if (!job.getter) {
-        if (v.kind != ValueKind.Object) {
-            ValueResult:r;
-            {
-                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
-                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-                r = raw finish_request(h, views, job.request, raw value_ok(v));
-            }
-            if (r.status != ValueStatus.Ok) {
-                drop diagnose(d, INTERNAL, at, "invalid primitive result");
+    Value:v = vm.operands[job.top];
+    if (!job.getter && v.kind != ValueKind.Object) {
+        Value:r = raw converted(h, c, vm, job, v, d);
+        if (d.code != OK) { pass false; }
+        discard(raw list_pop(@vm.operands));
+        // ArraySetLength leaves the original RHS rooted in job.slot
+        // for both method lookups and for the assignment result.
+        pick (job.length) {
+            (LengthStep.None) { vm.operands[job.slot] = r; pass true; },
+            (LengthStep.Uint32) {
+                job.length = LengthStep.Number(r.number);
+                job.attempt = 0i64;
+                drop advance(h, c, vm, jobs, job, UNDEFINED, d);
                 pass false;
+            },
+            (LengthStep.Number(first)) {
+                if (!(raw number_same_value_zero(first, r.number))) {
+                    drop uncaught(d, GuestError.Range, at, "invalid array length");
+                    pass false;
+                }
+                <-length = raw number_value(first);
+                pass true;
             }
-            vm.operands[job.slot] = r.value;
-            pass true;
         }
-        job.attempt += 1i64;
     }
-    drop advance(h, c, vm, jobs, job, v, d, at);
+    discard(raw list_pop(@vm.operands));
+    if (!job.getter) { job.attempt += 1i64; }
+    drop advance(h, c, vm, jobs, job, v, d);
     pass false;
 };
 

@@ -257,6 +257,21 @@ console.log(shipment.pears * crate)
 
 Arithmetic tries `valueOf` first and computed keys try `toString` first. If the first method is missing, is uncallable or returns another object, the engine tries the other method. If neither produces a primitive, the operation throws a catchable `TypeError`. A thrown exception stops conversion immediately. Converting functions, rest arrays and arguments objects is still pending.
 
+Assigning an ordinary object to a [rest array’s length](tests/cli/rest.py) converts it twice. Both calls can run guest code. In this example the first call returns 1 and the second returns 2. The write throws `RangeError` and the catch prints the unchanged length of 3.
+
+```js
+function resize(...items) {
+    let size = Object(), calls = 0
+    size.valueOf = () => ++calls
+    try {
+        items.length = size
+    } catch {
+        console.log(items.length)
+    }
+}
+resize(10, 20, 30)
+```
+
 The [station demo](examples/stations.js) uses two optional checks to decide when to take a sample.
 
 ```js
@@ -415,13 +430,13 @@ The [allocation tests](tests/unit/allocation.npk) force collection before every 
 
 Run `python3 -B tests/unit/bigint_model.py` for an optional [comparison with Python integers](tests/unit/bigint_model.py). It checks both builds on 15,667 cases, including signed division, shifts, powers, bitwise operations, width truncation and output in bases 2 through 36.
 
-For an optional [session comparison](tests/cli/session_matrix.py) with a local Node.js that supports `vm.constants.DONT_CONTEXTIFY`, run `python3 -B tests/cli/session_matrix.py`. It checks 4,928 sequences of seven scripts on each build. These include 768 assignments and updates on data properties, 128 method calls, 1,008 accessor cases, 256 sequences for property presence and deletion, 576 for name deletion, 720 for optional chains with inherited getters and 256 for console bindings and methods. The probe collects between scripts and before guest reservations.
+For an optional [session comparison](tests/cli/session_matrix.py) with a local Node.js that supports `vm.constants.DONT_CONTEXTIFY`, run `python3 -B tests/cli/session_matrix.py`. It checks 5,056 sequences of seven scripts on each build. These include 768 assignments and updates on data properties, 128 method calls, 1,008 accessor cases, 256 sequences for property presence and deletion, 576 for name deletion, 720 for optional chains with inherited getters, 256 for console bindings and methods and 128 for array length conversion. The probe collects between scripts and before guest reservations.
 
 The [trace model](tests/cli/trace_model.py) independently evaluates 1,200 generated programs in the CLI suite. It checks each result or throw, every branch decision and the order of handler entries and resumptions. To replay a seed, run `python3 -B tests/cli/trace_model.py build/O2/npkjs 411000`. See [trace verification](roadmap/verification.md#execution-traces) for the failure files.
 
 With Node.js installed, `python3 -B tests/unit/coercion_model.py` compares 14 [conversion results](tests/unit/coerceprobe.npk) per input for 3,540 UTF-16 strings. These include every midpoint for clamping a byte, strings containing unpaired surrogates and large signed numbers.
 
-After the suite passes, `python3 tests/cli/differential.py` optionally compares both builds with a locally installed Node.js. It checks 512 console cases, 672 ordinary object conversions, 1,101 binding cases, 1,280 expression branches, 1,255 statement cases, 1,020 call cases, 1,000 defaults, 1,000 rest cases, 128 indexed edits, 384 nested assignments, 1,177 `arguments` cases, 2,088 receiver cases, 640 optional chains, 1,920 arrow cases, 1,312 exception cases, 1,920 `finally` cases, 2,000 `with` cases, 1,216 non-string `eval` cases, 1,024 string `eval` cases, 1,288 name lookups, 1,608 declaration cases, 1,856 `Function` constructor cases, 768 object arguments to `Function` and 1,536 strict call cases under forced collection for matching results, output order and error classes. Seven results differ from Node.js v22.22.1. The comparison checks [two finalizers](roadmap/verification.md#finalizer-results), [one strict assignment](roadmap/verification.md#eval-name-lookup), [three declaration cases](roadmap/verification.md#eval-declarations) and [one computed key](roadmap/verification.md#ordinary-object-conversion) separately against ECMAScript. The suite covers primitive comparisons, shifts, BigInt operations and special powers, plus 3,000 arithmetic expressions, 94 identifier cases, 322 numeric spellings, 289 string and template cases, 1,017 expression syntax cases, 1,040 function expression syntax cases, 480 default parameter syntax cases, 512 rest signatures, 1,136 arrow syntax cases and 577 statement syntax cases. A [test-only reader](tests/unit/textprobe.npk) compares 1,200 raw and cooked UTF-16 values with Node.js. The script also compares the exact output bytes of 2,416 string expressions.
+After the suite passes, `python3 tests/cli/differential.py` optionally compares both builds with a locally installed Node.js. It checks 512 console cases, 672 ordinary object conversions, 1,101 binding cases, 1,280 expression branches, 1,255 statement cases, 1,020 call cases, 1,000 defaults, 1,000 rest cases, 128 indexed edits, 768 array length conversions, 384 nested assignments, 1,177 `arguments` cases, 2,088 receiver cases, 640 optional chains, 1,920 arrow cases, 1,312 exception cases, 1,920 `finally` cases, 2,000 `with` cases, 1,216 non-string `eval` cases, 1,024 string `eval` cases, 1,288 name lookups, 1,608 declaration cases, 1,856 `Function` constructor cases, 768 object arguments to `Function` and 1,536 strict call cases under forced collection for matching results, output order and error classes. Nine results differ from Node.js v22.22.1. The comparison checks [two finalizers](roadmap/verification.md#finalizer-results), [one strict assignment](roadmap/verification.md#eval-name-lookup), [three declaration cases](roadmap/verification.md#eval-declarations), [one computed key](roadmap/verification.md#ordinary-object-conversion) and [two array lengths](roadmap/verification.md#array-length-conversion) separately against ECMAScript. The suite covers primitive comparisons, shifts, BigInt operations and special powers, plus 3,000 arithmetic expressions, 94 identifier cases, 322 numeric spellings, 289 string and template cases, 1,017 expression syntax cases, 1,040 function expression syntax cases, 480 default parameter syntax cases, 512 rest signatures, 1,136 arrow syntax cases and 577 statement syntax cases. A [test-only reader](tests/unit/textprobe.npk) compares 1,200 raw and cooked UTF-16 values with Node.js. The script also compares the exact output bytes of 2,416 string expressions.
 
 The same script checks decimal output on both sides of every positive, representable power of two. A [Number probe](tests/unit/numberprobe.npk) compares arithmetic, equality and decimal round trips on 2,624 pairs of binary64 values, including subnormals, infinities and NaNs. An independent rational model checks nondecimal output. The script also checks agreement between builds on 1,000 byte inputs.
 
