@@ -976,6 +976,23 @@ for params in ("", "x", "x,y,z", "...r", "x,...r", "x=1,y", "x,y=1,z,...r", "x,y
                         + "console.log(({...f}).length);f()")
 compare_effects("function length", function_lengths)
 
+# Copy an existing closure to a computed property without renaming
+# it. Check inheritance and shadowing after editing the original.
+function_names = []
+for expr in ("function named(){return 42}", "(function(){return 42})", "()=>42", "(0,()=>42)",
+             "({[k](){return 42}})[k]", "({[k]:()=>42})[k]", "eval('let x=()=>42;x')",
+             "Function('return 42')"):
+    for key in ("'work'", "Symbol('work')", "Symbol()", "Symbol('')"):
+        for setup in ("", "delete f.name;", "delete Function.prototype.name;", "delete f.name;delete Function.prototype.name;"):
+            for edit in ("f.name='own'", "delete f.name", "child.name='child'", "f.name=(delete f.name,'next')",
+                         "f[0]=f", "f[k]=eval('2')"):
+                for strict in ("", "'use strict';"):
+                    function_names.append(strict + f"let k={key},f={expr},child={{__proto__:f}};"
+                        + "console.log(({[k]:f})[k].name);" + setup + "try{" + edit + "}catch(e){console.log(7)}"
+                        + "console.log('name' in f);console.log(f.name);console.log(child.name);"
+                        + "console.log(({...f}).name);f()")
+compare_effects("function name", function_names)
+
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
     for expr in ("x++", "--x", "++(x)", "(x)--", "x+=x++", "x*=(x=3)", "x+=(x=5n)", "x=(x++,x)"):

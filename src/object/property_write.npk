@@ -38,6 +38,7 @@ pub func:ordinary_set = WriteStep(Heap->:h, RootViews:views, Value:owner, Value:
     if (!(raw ready_value(h, v)) || !(raw ready_value(h, receiver))) { pass WriteStep.Done(INVALID_VALUE); }
     OwnResult:r;
     pick (raw find_property(h, owner, key)) {
+        (PropertyLookup.Name(item)) { pass raw refused(); },
         (PropertyLookup.Unit(item)) { pass raw refused(); },
         (PropertyLookup.Table(entry)) { r = entry; }
     }

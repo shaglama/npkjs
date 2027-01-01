@@ -86,6 +86,36 @@ pub fixed ObjectHeader:EMPTY_OBJECT = ObjectHeader{
     inline_length: -1i32, extensible: true, immutable_prototype: false, data: ObjectData.None
 };
 
+// Before the first table edit a function has 24 free bytes beside its
+// header. Keep short decoded identifiers here, or trace the converted
+// key. A long identifier uses a String key too.
+#[derive(Copy)]
+pub struct:ShortName = { uint8[15]:bytes; uint8:size; };
+#[derive(Copy)]
+pub enum:NamePrefix = { None; Get; Set; };
+#[derive(Copy)]
+pub struct:NameKey = { HeapHandle:key; NamePrefix:prefix; };
+#[derive(Copy)]
+pub enum:FunctionName = { Identifier(ShortName); Key(NameKey); };
+#[derive(Copy)]
+pub struct:InitialFunction = { ObjectHeader:header; FunctionName:name; };
+
+pub func:short_name = FunctionName(string:s) never fails {
+    if (s.len > 15i64) { !!! Unreachable; }
+    ShortName:name = ShortName{ bytes: [], size: s.len =>! uint8 };
+    for (int64:j in 0i64...s.len) { name.bytes[j] = s.ptr[j]; }
+    pass FunctionName.Identifier(name);
+};
+
+pub func:name_edge = Value(FunctionName:name) never fails {
+    pick (name) {
+        (FunctionName.Identifier(_)) { pass UNDEFINED; },
+        (FunctionName.Key(k)) {
+            pass Value{ kind: k.key.kind, handle: k.key, number: 0.0f64, boolean: false };
+        }
+    }
+};
+
 pub struct:PropertyTable = { ObjectHeader:header; List<OwnEntry>:items; };
 
 pub func:prototype_value = Value(ObjectHeader:header) never fails {

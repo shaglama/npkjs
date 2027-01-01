@@ -112,7 +112,7 @@ pub struct:IteratorCursor = { Value:source; int64:next; IterationKind:kind; };
 pub enum:Fields = {
     Cursor(IteratorCursor);
     Atom(Atom);
-    EmptyObject(ObjectHeader); Ordinary(PropertyTable);
+    EmptyObject(ObjectHeader); InitialFunction(InitialFunction); Ordinary(PropertyTable);
     Extensions(List<Extension>);
     Indexed(Elements);
     None; Strong(List<Value>); Name(Identity); BigInt(Integer);
@@ -462,6 +462,7 @@ pub func:field_count = int64(Fields:f) never fails {
     pick (f) {
         (Fields.Atom(info)) { pass 0i64; },
         (Fields.EmptyObject(header)) { pass raw header_edges(header); },
+        (Fields.InitialFunction(fn)) { pass 3i64; },
         (Fields.Ordinary(table)) { pass (raw header_edges(table.header)) + 3i64 * table.items.count; },
         (Fields.Indexed(a)) { pass a.items.count + (is (raw absent_handle(a.names)) : 0i64 : 1i64); },
         (Fields.Exception(info)) { pass 0i64; },
@@ -479,6 +480,10 @@ pub func:field_count = int64(Fields:f) never fails {
 pub func:field_at = Value(Fields:f, int64:i) never fails {
     pick (f) {
         (Fields.Atom(info)) { !!! Unreachable; },
+        (Fields.InitialFunction(fn)) {
+            if (i == 2i64) { pass raw name_edge(fn.name); }
+            pass is (i == 0i64) : raw prototype_value(fn.header) : raw object_payload(fn.header.data);
+        },
         (Fields.EmptyObject(header)) {
             pass is (i == 0i64) : raw prototype_value(header) : raw object_payload(header.data);
         },
@@ -559,6 +564,7 @@ pub func:closure_of = Closure?(Heap->:h, Value:v) never fails {
     ObjectHeader:header;
     pick (h.cells[i].fields) {
         (Fields.EmptyObject(state)) { header = state; },
+        (Fields.InitialFunction(fn)) { header = fn.header; },
         (Fields.Ordinary(table)) { header = table.header; },
         (*) { pass NIL; }
     }
@@ -658,6 +664,7 @@ pub func:try_table_bytes = bool(Heap->:h, HeapHandle:ref, int64:bytes) never fai
     if (i < 0i64 || bytes < 0i64) { pass false; }
     pick (h.cells[i].fields) {
         (Fields.EmptyObject(header)) { pass raw reserve_aux(h, i, bytes); },
+        (Fields.InitialFunction(fn)) { pass raw reserve_aux(h, i, bytes); },
         (Fields.Ordinary(table)) { pass raw reserve_aux(h, i, bytes); },
         (Fields.Indexed(a)) { pass raw reserve_aux(h, i, bytes); },
         (*) { pass false; }

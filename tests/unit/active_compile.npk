@@ -102,8 +102,8 @@ func:capability = int32(bool:stress) never fails {
 };
 
 // Costs for the retry fixture on the pinned x86-64 target.
-fixed int64:ENTRY_BYTES = 5915i64;
-fixed int64:PAIR_BYTES = 9902i64;
+fixed int64:ENTRY_BYTES = 6052i64;
+fixed int64:PAIR_BYTES = 10143i64;
 fixed int64:RUN_WORK = 76i64;
 fixed int64:RUN_REQUESTS = 20i64;
 

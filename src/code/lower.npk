@@ -220,6 +220,9 @@ func:global_kind = BindingKind(string:w) never fails {
 func:copy_layouts = NIL(Script->:p, Chunk->:c, SourceView->:s) never fails {
     c.plan.eval_code = p.plan.eval_code;
     c.plan.session = p.plan.session;
+    for (int64:i in 0i64...p.plan.identifiers.count) {
+        drop list_push(@c.plan.identifiers, string_concat("", p.plan.identifiers[i]));
+    }
     for (int64:i in 0i64...p.plan.scopes.count) {
         drop list_push(@c.plan.scopes, p.plan.scopes[i]);
         drop list_push(@c.bodies, BodyCode{ pc: -1i64, parameters: 0i64, name: SCRIPT_NAME });

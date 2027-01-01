@@ -547,7 +547,9 @@ func:check_function = int32() never fails {
     Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
     int32:id = raw issue_code(@h);
     Value:f = (raw allocate_closure(@h, NO_ROOTS, id, 7i64, 0i32, UNDEFINED)).value;
-    Value:k = raw key(@h, "self");
+    // Reuse the deleted key to create an ordinary self-reference.
+    Value:k = raw key(@h, "name");
+    if (!(raw answer(raw delete_own(@h, NO_ROOTS, f, k), true))) { pass 120i32; }
     int64:slot = raw slot_index(@h, f.handle, ValueKind.Object);
     int64:bytes = raw heap_bytes(@h);
     h.alloc.stress = true;
@@ -583,16 +585,17 @@ func:check_function_length = int32() never fails {
     Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
     int32:id = raw issue_code(@h);
     Value:f = (raw allocate_closure(@h, NO_ROOTS, id, 1i64, 3i32, UNDEFINED)).value;
-    if (h.atoms != 0i64 || h.aux_bytes != 0i64 || (raw own_count(@h, f)) != 1i64) { pass 126i32; }
+    if (h.atoms != 0i64 || h.aux_bytes != 0i64 || (raw own_count(@h, f)) != 2i64) { pass 126i32; }
     Value:k = raw key(@h, "length");
     Value:x = raw key(@h, "x");
     Value:index = raw key(@h, "4294967294");
     Value:s = (raw new_symbol(@h, NO_ROOTS, x)).value;
-    fixed Value[4]:keys = [index, k, x, s];
+    Value:name = raw key(@h, "name");
+    fixed Value[5]:keys = [index, k, name, x, s];
     if (!(raw answer(raw write_own_data(@h, NO_ROOTS, f, s, f), true))
         || !(raw answer(raw write_own_data(@h, NO_ROOTS, f, x, f), true))
         || !(raw answer(raw write_own_data(@h, NO_ROOTS, f, index, f), true))
-        || !(raw ordered(@h, f, keys[0i64...4i64]))) { pass 127i32; }
+        || !(raw ordered(@h, f, keys[0i64...5i64]))) { pass 127i32; }
     for (int64:j in 0i64...keys.len) {
         OwnResult:r = raw get_own(@h, NO_ROOTS, f, keys[j]);
         if (r.status != ValueStatus.Ok || r.at != j || r.property == NIL) { pass 128i32; }
@@ -614,16 +617,56 @@ func:check_function_length = int32() never fails {
     d = raw literal_data(raw number_value(42.0f64));
     h.alloc.fail_at = h.alloc.requests + 1i64;
     if ((raw define_own(@h, views, f, k, d)).status != ValueStatus.Limit
-        || !(raw has_number(@h, f, k, 3.0f64)) || !(raw ordered(@h, f, keys[0i64...4i64]))) { pass 132i32; }
+        || !(raw has_number(@h, f, k, 3.0f64)) || !(raw ordered(@h, f, keys[0i64...5i64]))) { pass 132i32; }
     h.alloc.fail_at = 0i64;
     if (!(raw answer(raw define_own(@h, views, f, k, d), true)) || !(raw has_number(@h, f, k, 42.0f64))
-        || !(raw ordered(@h, f, keys[0i64...4i64]))) { pass 133i32; }
-    fixed Value[4]:again = [index, x, k, s];
+        || !(raw ordered(@h, f, keys[0i64...5i64]))) { pass 133i32; }
+    fixed Value[5]:again = [index, name, x, k, s];
     h.alloc.stress = false;
     if (!(raw answer(raw delete_own(@h, views, f, k), true))
         || !(raw answer(raw ordinary_has(@h, f, k), false))
         || !(raw answer(raw write_own_data(@h, views, f, k, f), true))
-        || !(raw ordered(@h, f, again[0i64...4i64])) || !(raw callable(@h, f))) { pass 134i32; }
+        || !(raw ordered(@h, f, again[0i64...5i64])) || !(raw callable(@h, f))) { pass 134i32; }
+    pass 0i32;
+};
+
+// Replace either descriptor directly from compact storage. Even when
+// non-extensible, an existing configurable name remains replaceable.
+func:check_function_name = int32() never fails {
+    Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
+    int32:id = raw issue_code(@h);
+    Value:f = (raw named_closure(@h, NO_ROOTS, id, 1i64, 2i32, UNDEFINED, raw short_name("run"))).value;
+    Value:name = raw key(@h, "name");
+    Value:length = raw key(@h, "length");
+    Value[2]:keys = [length, name];
+    int64:requests = h.alloc.requests;
+    if (!(raw answer(raw ordinary_has(@h, f, name), true))
+        || !(raw answer(raw write_own_data(@h, NO_ROOTS, f, name, f), false))
+        || h.alloc.requests != requests || !(raw ordered(@h, f, keys[0i64...2i64]))) { pass 135i32; }
+    OwnResult:r = raw get_own(@h, NO_ROOTS, f, name);
+    if (r.status != ValueStatus.Ok || r.at != 1i64 || r.property == NIL) { pass 136i32; }
+    Descriptor:d = raw describe_property(r.property ??! Unreachable);
+    if ((d.enumerable ?? true) || (d.writable ?? true) || !(d.configurable ?? false)
+        || !(raw same_property_key(@h, d.value, raw key(@h, "run")))) { pass 137i32; }
+    Descriptor:edit = raw literal_data(raw number_value(42.0f64));
+    if (!(raw answer(raw prevent_extensions(@h, NO_ROOTS, f), true))) { pass 138i32; }
+    RootViews:views = RootViews{ constants: NIL, operands: keys[0i64...2i64], realms: NIL };
+    h.alloc.stress = true;
+    h.alloc.fail_at = h.alloc.requests + 1i64;
+    if ((raw define_own(@h, views, f, name, edit)).status != ValueStatus.Limit
+        || !(raw answer(raw ordinary_has(@h, f, name), true)) || !(raw verify_heap(@h))) { pass 139i32; }
+    h.alloc.fail_at = 0i64;
+    if (!(raw answer(raw define_own(@h, views, f, name, edit), true)) || !(raw has_number(@h, f, name, 42.0f64))
+        || !(raw ordered(@h, f, keys[0i64...2i64])) || !(raw callable(@h, f))) { pass 140i32; }
+    h.alloc.stress = false;
+    Value:g = (raw allocate_closure(@h, NO_ROOTS, id, 1i64, 2i32, UNDEFINED)).value;
+    if (!(raw answer(raw define_own(@h, NO_ROOTS, g, length, edit), true))
+        || !(raw ordered(@h, g, keys[0i64...2i64])) || !(raw has_number(@h, g, length, 42.0f64))) { pass 141i32; }
+    Value:q = (raw allocate_closure(@h, NO_ROOTS, id, 1i64, 2i32, UNDEFINED)).value;
+    fixed Value[2]:again = [name, length];
+    if (!(raw answer(raw delete_own(@h, NO_ROOTS, q, length), true))
+        || !(raw answer(raw define_own(@h, NO_ROOTS, q, length, edit), true))
+        || !(raw ordered(@h, q, again[0i64...2i64]))) { pass 142i32; }
     pass 0i32;
 };
 
@@ -653,6 +696,8 @@ pub func:check_ordinary = int32() never fails {
     status = raw check_function();
     if (status != 0i32) { pass status; }
     status = raw check_function_length();
+    if (status != 0i32) { pass status; }
+    status = raw check_function_name();
     if (status != 0i32) { pass status; }
     pass raw check_depth();
 };

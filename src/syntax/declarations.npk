@@ -6,6 +6,7 @@ use "../resolve/layout.npk".*;
 use "./tokens.npk".*;
 use "./scan.npk".*;
 use "./tree.npk".*;
+use "./early.npk".*;
 
 #[derive(Copy)]
 struct:Declared = {
@@ -321,6 +322,49 @@ func:capture_receivers = NIL(Script->:p, SourceView->:s, bool:can_eval) never fa
     pass NIL;
 };
 
+// Only parentheses preserve IsAnonymousFunctionDefinition. A sequence,
+// conditional, or assignment result has already produced a value.
+func:anonymous_scope = int64(Script->:p, int64:id) never fails {
+    while (id >= 0i64 && p.nodes[id].kind == Expr.Group) decreases id + 1i64 { id = p.nodes[id].left; }
+    if (id < 0i64 || p.nodes[id].kind != Expr.Function) { pass -1i64; }
+    Statement:fn = p.statements[p.nodes[id].left];
+    pass is (fn.a < 0i64) : fn.scope : -1i64;
+};
+
+pub func:identifier_name = NIL(Script->:p, SourceView->:s, int64:scope, Token:t) never fails {
+    if (scope < 0i64) { pass NIL; }
+    p.plan.scopes[scope].identifier = p.plan.identifiers.count;
+    drop list_push(@p.plan.identifiers, string_concat("", raw name_value(s, t)));
+    pass NIL;
+};
+
+// The inferred public name creates no lexical binding and does not
+// change the source span used in a stack trace.
+func:function_names = NIL(Script->:p, SourceView->:s) never fails {
+    for (int64:i in 0i64...p.statements.count) {
+        Statement:st = p.statements[i];
+        if (st.kind == Stmt.Function && st.a >= 0i64) {
+            drop identifier_name(p, s, st.scope, p.statements[st.a].token);
+        } else if (st.kind == Stmt.Binding && st.a >= 0i64) {
+            drop identifier_name(p, s, raw anonymous_scope(p, st.a), st.token);
+        }
+    }
+    for (int64:i in 0i64...p.nodes.count) {
+        Node:n = p.nodes[i];
+        if (n.kind == Expr.Assignment && p.nodes[n.left].kind == Expr.Reference) {
+            Kind:k = n.token.kind;
+            if (k == Kind.Assign || k == Kind.AndAssign || k == Kind.OrAssign || k == Kind.CoalesceAssign) {
+                drop identifier_name(p, s, raw anonymous_scope(p, n.right), p.nodes[n.left].token);
+            }
+        } else if (n.kind == Expr.Method || n.kind == Expr.Getter || n.kind == Expr.Setter
+            || (n.kind == Expr.Pair && !(raw prototype_key(p, s, p.nodes[n.left])))) {
+            int64:fn = raw anonymous_scope(p, n.right);
+            if (fn >= 0i64) { p.plan.scopes[fn].key_name = true; }
+        }
+    }
+    pass NIL;
+};
+
 pub func:check_declarations = NIL(Script->:p, SourceView->:s) never fails {
     List<Declared>:names = raw list_init::<Declared>(8i64);
     int64:global = raw add_layout(@p.plan, RecordKind.GlobalObject, -1i64, p.strict);
@@ -371,5 +415,6 @@ pub func:check_declarations = NIL(Script->:p, SourceView->:s) never fails {
     }
     drop capture_receivers(p, s, can_eval);
     drop link_captures(@p.plan);
+    drop function_names(p, s);
     pass NIL;
 };

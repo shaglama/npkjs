@@ -212,7 +212,9 @@ func:source_bytes = int64(Source->:src) never fails {
 };
 
 func:code_bytes = int64(Chunk->:c, List<StackMap>->:maps) never fails {
-    pass 2i64 * #size_of<CodeUnit>() + maps.cap * #size_of<StackMap>()
+    int64:names = c.plan.identifiers.cap * #size_of<string>();
+    for (int64:i in 0i64...c.plan.identifiers.count) { names += c.plan.identifiers[i].len; }
+    pass names + 2i64 * #size_of<CodeUnit>() + maps.cap * #size_of<StackMap>()
         + c.instructions.cap * #size_of<Instruction>() + c.constants.cap * #size_of<Value>()
         + c.bodies.cap * #size_of<BodyCode>() + c.handlers.cap * #size_of<Handler>()
         + c.plan.scopes.cap * #size_of<Layout>() + c.plan.bindings.cap * #size_of<Binding>()

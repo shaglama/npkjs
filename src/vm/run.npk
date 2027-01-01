@@ -12,6 +12,7 @@ use "../heap/slots.npk".*;
 use "../heap/allocate.npk".*;
 use "../heap/collect.npk".*;
 use "../object/ordinary.npk".*;
+use "../object/property.npk".*;
 use "../object/property_read.npk".*;
 use "./tags.npk".*;
 use "./operate.npk".*;
@@ -1241,7 +1242,15 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             {
                 RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                     operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-                r = raw make_closure(h, views, @c.plan, ins.operand);
+                NameKey?:name = NIL;
+                if (c.plan.scopes[raw closure_entry(@c.plan, ins.operand)].key_name) {
+                    Op:next = c.instructions[at + 1i64].op;
+                    NamePrefix:prefix = NamePrefix.None;
+                    if (next == Op.DefineGetter) { prefix = NamePrefix.Get; }
+                    if (next == Op.DefineSetter) { prefix = NamePrefix.Set; }
+                    name = NameKey{ key: vm.operands[vm.operands.count - 1i64].handle, prefix: prefix };
+                }
+                r = raw create_function(h, views, @c.plan, ins.operand, name);
             }
             if (r.status != ValueStatus.Ok) {
                 drop failure(h, d, ins, r.status);

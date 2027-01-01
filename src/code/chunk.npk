@@ -215,7 +215,10 @@ func:valid_layout = bool(Plan->:q, int64:i) never fails {
     if (l.extensible && (l.strict || !l.eval_visible
         || (l.kind != RecordKind.Function && l.kind != RecordKind.Variables))) { pass false; }
     if (l.arity < 0i32 || (l.arity != 0i32 && l.kind != RecordKind.Function)) { pass false; }
-    if (l.method && (l.kind != RecordKind.Function || l.arrow)) { pass false; }
+    if (l.identifier < -1i64 || l.identifier >= q.identifiers.count) { pass false; }
+    if (l.identifier >= 0i64 && (l.kind != RecordKind.Function || l.key_name)) { pass false; }
+    if (l.key_name && l.kind != RecordKind.Function) { pass false; }
+    if (l.method && (!l.key_name || l.arrow)) { pass false; }
     if (l.arrow && (l.kind != RecordKind.Function || l.arguments != -1i64)) { pass false; }
     if (l.receiver != -1i64) {
         if (l.arrow || (i != GLOBAL_OBJECT && (l.kind != RecordKind.Function || l.last != l.receiver))
@@ -241,7 +244,7 @@ func:valid_layout = bool(Plan->:q, int64:i) never fails {
     bool:site = statement || raw separate_vars(q, l.parent);
     if (l.kind == RecordKind.Function) {
         int64:body = is (raw separate_vars(q, i)) : i + 2i64 : i + 1i64;
-        pass l.variable == i && (site || (!l.arrow && !l.method && p.kind == RecordKind.FunctionName && l.parent == i - 1i64
+        pass l.variable == i && (site || (!l.arrow && l.identifier >= 0i64 && p.kind == RecordKind.FunctionName && l.parent == i - 1i64
             && p.strict == l.strict)) && (raw closure_entry(q, body)) == i;
     }
     if (l.kind == RecordKind.Variables) {
@@ -297,7 +300,7 @@ func:valid_binding = bool(Plan->:q, Binding:b, Layout:l, int64:parameters) never
         int64:site = is (variable) : b.owner + 1i64 : b.owner;
         int64:fn = raw closure_entry(q, b.function);
         pass (variable || l.kind == RecordKind.Block) && fn >= 0i64
-            && q.scopes[fn].parent == site && !q.scopes[fn].arrow && !q.scopes[fn].method;
+            && q.scopes[fn].parent == site && !q.scopes[fn].arrow && q.scopes[fn].identifier >= 0i64;
     }
     if (b.function != -1i64) { pass false; }
     if (b.kind == BindingKind.Var) { pass variable; }
@@ -315,7 +318,16 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
     Plan->:q = @c.plan;
     if (c.bodies.count != 0i64 && c.bodies.count != q.scopes.count) { pass false; }
     if (q.session && (q.eval_code || q.scopes.count == 0i64)) { pass false; }
-    if (q.scopes.count == 0i64) { pass q.bindings.count == 0i64; }
+    // A non-ASCII identifier in guest source can take up to three
+    // UTF-8 bytes per UTF-16 code unit. Name sites are disjoint.
+    if (q.identifiers.count > q.scopes.count) { pass false; }
+    int64:remaining_names = 3i64 * source_len;
+    for (int64:i in 0i64...q.identifiers.count) {
+        int64:n = q.identifiers[i].len;
+        if (n == 0i64 || n > remaining_names) { pass false; }
+        remaining_names -= n;
+    }
+    if (q.scopes.count == 0i64) { pass q.bindings.count == 0i64 && q.identifiers.count == 0i64; }
     if (q.scopes.count < 2i64) { pass false; }
     buffer:cells = buffer_new(q.bindings.count);
     for (int64:i in 0i64...cells.len) { cells[i] = 0u8; }
@@ -666,6 +678,7 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             // No branch may enter between these two instructions.
             Op:next = c.instructions[pc + 1i64].op;
             if (layout.method != (raw method_definition(next))) { pass false; }
+            if (layout.key_name && !layout.method && next != Op.DefineData) { pass false; }
             if (next == Op.DefineGetter && c.bodies[arg].parameters != 0i64) { pass false; }
             if (next == Op.DefineSetter && (c.bodies[arg].parameters != 1i64 || layout.rest >= 0i64)) { pass false; }
             int64:parent = layout.parent;
@@ -993,6 +1006,8 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
             target = (<-maps)[target].target;
         } else if (op == Op.Const || op == Op.Undefined || op == Op.This || op == Op.Load
             || op == Op.LoadType || op == Op.DeleteName || op == Op.Closure) {
+            if (op == Op.Closure && c.plan.scopes[raw closure_entry(@c.plan, ins.operand)].key_name
+                && (!key || height != base)) { pass 0i64; }
             height += 1i64;
         } else if (op == Op.NewObject || op == Op.NewArray || op == Op.ArrayBuilder) {
             target = pc;
