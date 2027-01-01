@@ -87,13 +87,14 @@ pub func:primitive_value = Value(ObjectData:data) never fails {
 pub struct:ObjectHeader = {
     ObjectRef:prototype; int32:inline_length; bool:extensible; bool:immutable_prototype;
     // The public prototype is pending on a fresh constructor. Its
-    // default object inherits from the realm's Object.prototype.
-    bool:initial_prototype; bool:object_parent; ObjectData:data;
+    // default object inherits from Object.prototype. A fresh closure
+    // inherits from Function.prototype. Both links can be replaced.
+    bool:initial_prototype; bool:implicit_parent; ObjectData:data;
 };
 pub fixed ObjectHeader:EMPTY_OBJECT = ObjectHeader{
     prototype: ObjectRef{ slot: HeapSlot{ index: 0u32 }, generation: Generation{ serial: 0u32 } },
     inline_length: -1i32, extensible: true, immutable_prototype: false,
-    initial_prototype: false, object_parent: false, data: ObjectData.None
+    initial_prototype: false, implicit_parent: false, data: ObjectData.None
 };
 
 // Before the first table edit a function has 24 free bytes beside its

@@ -15,6 +15,7 @@ use "../object/ordinary.npk".*;
 use "../object/constructor.npk".*;
 use "../object/property.npk".*;
 use "../object/property_read.npk".*;
+use "../object/property_write.npk".*;
 use "./tags.npk".*;
 use "./instance.npk".*;
 use "./operate.npk".*;
@@ -1231,6 +1232,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             if (d.code == OK) { drop list_push(@targets, target); }
             continue;
         }
+        Access:access = Access.None;
         ElementRef?:compound = NIL;
         if (op == Op.Load || op == Op.LoadType || op == Op.LoadMethod || op == Op.Read) {
             Target:target;
@@ -1246,13 +1248,33 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 },
                 (Target.Name(name)) {
                     Chunk->:owner = (raw view_code(code, name.code_index)).chunk;
-                    ValueResult:r = raw load_name(h, @owner.plan, name.ref, builtins, op == Op.LoadType);
-                    if (r.status == ValueStatus.Limit) { drop property_error(h, d, ins.lo, r.status); continue; }
-                    if (r.status != ValueStatus.Ok) {
-                        drop binding_error(@owner.plan, d, ins.lo, name.ref.binding, name.ref.deletable, r.status);
-                        continue;
+                    if (name.ref.binding >= 0i64 && owner.plan.bindings[name.ref.binding].reflect_name) {
+                        OwnResult:entry = raw reflect_entry(h, builtins);
+                        if (entry.status != ValueStatus.Ok) { drop property_error(h, d, ins.lo, entry.status); continue; }
+                        if (entry.property == NIL && op != Op.LoadType) {
+                            drop uncaught(d, GuestError.Reference, ins.lo, "name is not defined");
+                            continue;
+                        }
+                        if (op == Op.LoadMethod) {
+                            drop list_push(@targets, Target.Method);
+                            drop list_push(@vm.operands, UNDEFINED);
+                        }
+                        ReadStep:step;
+                        {
+                            RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                                operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                            step = raw read_result(h, views, entry, builtins.global_object);
+                        }
+                        access = raw push_read(h, @vm, step, ins.lo, d);
+                        if (access == Access.None || d.code != OK) { continue; }
+                    } else {
+                        ValueResult:r = raw read_reference(h, @owner.plan, name.ref, op == Op.LoadType);
+                        if (r.status != ValueStatus.Ok) {
+                            drop binding_error(@owner.plan, d, ins.lo, name.ref.binding, name.ref.deletable, r.status);
+                            continue;
+                        }
+                        value = r.value;
                     }
-                    value = r.value;
                 },
                 (Target.Named(property)) {
                     if (property.value.kind == ValueKind.Empty) {
@@ -1269,7 +1291,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 (Target.Method) { !!! Unreachable; },
                 (Target.Element(ref)) { compound = ref; }
             }
-            if (compound == NIL) {
+            if (compound == NIL && access == Access.None) {
                 if (op == Op.LoadMethod) {
                     drop list_push(@targets, Target.Method);
                     drop list_push(@vm.operands, receiver);
@@ -1287,7 +1309,6 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             }
             continue;
         }
-        Access:access = Access.None;
         bool:invoke = !forwarding && !iterating && !source_call && (op == Op.Call || op == Op.CallMethod || op == Op.Construct);
         int64:before = h.gc.cycles;
         int64:requests = h.alloc.requests;
@@ -1399,7 +1420,9 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 (Target.Name(name)) {
                     Chunk->:owner = (raw view_code(code, name.code_index)).chunk;
                     if (owner.plan.bindings[name.ref.binding].reflect_name) {
-                        r = raw edit_reflect(h, c, @vm, builtins, MISSING, false);
+                        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                        r = raw delete_own(h, views, builtins.global_object, builtins.reflect_key);
                     } else { r = raw delete_reference(h, @owner.plan, name.ref); }
                 },
                 (Target.WithLength(owner)) {
@@ -1634,9 +1657,11 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     if (owner.plan.bindings[name.ref.binding].reflect_name) {
                         bool:protect = op != Op.Store && v.kind == ValueKind.BigInt;
                         if (protect) { drop list_push(@vm.operands, v); }
-                        status = (raw edit_reflect(h, c, @vm, builtins, v, name.ref.strict)).status;
+                        WriteStep:step = raw write_reflect(h, c, @vm, builtins, v, name.ref.strict);
                         if (protect) { discard(raw list_pop(@vm.operands)); }
-                        if (status == ValueStatus.Limit) { drop property_error(h, d, ins.lo, status); continue; }
+                        access = raw push_write(h, @vm, step, name.ref.strict, ins.lo, d);
+                        if (d.code != OK) { continue; }
+                        status = ValueStatus.Ok;
                     } else { status = raw write_reference(h, @owner.plan, name.ref, v, false); }
                     if (status != ValueStatus.Ok) {
                         drop binding_error(@owner.plan, d, ins.lo, name.ref.binding, name.ref.deletable, status);

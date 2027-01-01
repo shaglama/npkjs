@@ -1596,6 +1596,66 @@ Run the [unscored object probe](../tests/test262/README.md#optional-object-and-f
 | Object.create | 640 | 14 | 296 | 256 | 74 | 0 | 0 |
 | Full object probe | 2,475 | 647 | 921 | 494 | 289 | 2 | 122 |
 
+### Prototype changes
+
+Run `scripts/test.sh`. The [CLI checks](../tests/cli/prototype_changes.py) include the 21 programs from [the previous handoff](https://github.com/shaglama/npkjs/blob/4bd1491917931529ff41fb59dcc65a701724d247/roadmap/STATUS.md#next-for-0506). Before the change, the guarded cycle check on line 7 returned `0` and the others threw `TypeError`. All 56 positive cases now return `42` in fresh Node.js v22.22.1 Script contexts and both builds with and without forced collection. Seven negative cases check invalid targets, invalid parents, cycles, the immutable Object prototype and construction. Two more check the current `Unsupported` diagnostic for engine errors as targets and parents. Revisit both when implementing Error objects in 05.12. [Realm checks](../tests/unit/realms.npk) exercise method attributes, parent lifetime, failure during replacement and same-parent success after preventing extensions. [Source sweeps](../tests/unit/eval_source.npk) cover getter reentry, mapped arguments and a cycle through a function.
+
+Run each row with `--stats --gc-stress -p` at default limits, at the exact work and heap limits below and with both raised by one. Both builds returned `42` with identical counters, a collection per request and zero live cells after teardown. Hold one limit exact and try every smaller work budget or heap sizes starting at zero in steps of 17 below peak, plus the last byte below peak. Each build reported 8,918 clean refusals with `LimitError`, exit 6, no stdout and an empty heap.
+
+| Program | Work | Peak bytes | Requests |
+| --- | ---: | ---: | ---: |
+| `let a=[,2];Object.setPrototypeOf(a,{get 0(){Object.setPrototypeOf(this,null);return eval('40')}});a[0]+a[1]` | 732 | 14,926 | 114 |
+| `function f(x){let p={n:2};Reflect.setPrototypeOf(arguments,p);arguments[0]=40;return eval('x+arguments.n')}f(0)` | 596 | 13,340 | 86 |
+| `let a={n:40},f=function(){};f.x=2;Object.setPrototypeOf(f,a);Reflect.setPrototypeOf(a,f)?0:eval('f.x+f.n')` | 653 | 13,512 | 82 |
+| `let a=[];!Reflect.setPrototypeOf(Array.prototype,a)&&Array.prototype.isPrototypeOf(a)?42:0` | 881 | 15,868 | 115 |
+| `let f=()=>42;Object.setPrototypeOf(f,null);let g=Function.prototype.bind.call(f,0);Object.getPrototypeOf(g)===null?g():0` | 681 | 13,216 | 75 |
+| `let n=40;delete this.Reflect;Object.setPrototypeOf(this,{get Reflect(){return n},set Reflect(v){n=v}});Reflect+=2;n` | 484 | 12,148 | 71 |
+
+For a fault check in a disposable build, break out of the cycle walk in [change_prototype](../src/object/ordinary.npk) immediately before following an array's implicit parent. Run the fourth row in isolation. It returned `0` with the fault and `42` in the clean build at each optimization level. Discard both faulty binaries.
+
+Compare these three loops at 100 and 10,000 iterations using `--stats --heap-bytes 32768 -p` with and without `--gc-stress`. Each ended at `42`. The longer forced runs peaked at 14,826, 15,314 and 7,688 bytes. Both builds agreed on all counters and retained no cells at teardown.
+
+```js
+let a=[,2],p={0:40},set=Object.setPrototypeOf;for(let i=0;i<10000;i++){set(a,p);if(a[0]+a[1]!==42)throw 1;set(a,null)}42
+let a={},b=[],set=Reflect.setPrototypeOf;set(a,b);for(let i=0;i<10000;i++){if(set(b,a))throw 1}42
+let f=()=>42;for(let i=0;i<10000;i++){Object.setPrototypeOf(f,{n:i});if(f.n!==i)throw 1}f()
+```
+
+Use default limits and `--stats --gc-stress -p` for the two deep chains. The first rejects a cycle through alternating array and ordinary links. The second invokes a getter through a chain of holes and detaches the receiver during the read. Both builds matched Node.js at `42`. They spent 185,292 and 40,830 work units respectively and finished with no live cells.
+
+```js
+let a=[],p=a;for(let i=0;i<4096;i++){let q=i%2?[]:{};Object.setPrototypeOf(p,q);p=q}p.n=42;!Reflect.setPrototypeOf(p,a)&&p.isPrototypeOf(a)?a.n:0
+let a=[,2],p=a;for(let i=0;i<1024;i++){let q=[];Object.setPrototypeOf(p,q);p=q}Object.setPrototypeOf(p,{get 0(){Object.setPrototypeOf(a,null);return this[1]+40}});let v=a[0];Object.getPrototypeOf(a)===null&&!(0 in a)?v:0
+```
+
+Save this script under `build/`. Run it as a file in Node.js and both builds, first with default limits and then in npkjs with `--gc-stress --heap-bytes 32768 --stats`. This checks repeated edits across nine receivers. After each attempt, confirm the immediate parent and membership, change one own property and read through a separately chosen receiver. All runs printed `579 689538`. Each forced run used 486,086 work units and 20,438 collections, peaked at 31,668 bytes and released every cell.
+
+```js
+let a=[{},Object.create(null),[],[,2],function F(){},(()=>1).bind(null),(function(x){return arguments})(1),Object('x'),[].keys()]
+let seed=811,checksum=0,refused=0
+function pick(){seed=seed*48271%2147483647;return seed}
+for(let i=0;i<2000;i++){
+  let o=a[pick()%9],p=a[pick()%10]??null,old=Object.getPrototypeOf(o)
+  let ok=Reflect.setPrototypeOf(o,p)
+  if(!ok)refused++
+  if(Object.getPrototypeOf(o)!==(ok?p:old))throw i
+  if(p&&(Object.prototype.isPrototypeOf.call(p,o)!==ok))throw i
+  if(pick()%2)o.x=i;else delete o.x
+  checksum=(checksum*31+(a[pick()%9].x??0))%1000003
+}
+console.log(refused,checksum)
+```
+
+The [effect comparison](../tests/cli/differential.py) exercises eight targets, eight parents, four call forms, four reads or writes and both direct and evaluated calls for 2,048 changes. Another 384 programs try five cyclic paths or the existing parent and check the final link even on throw. A further 384 checks delete `keys`, `values`, `entries` or `Symbol.iterator` before or after editing the parent of `Array.prototype`. Verify own presence, inherited presence and the final read separately. This catches a deleted method incorrectly reported as an unimplemented built-in by `Object.hasOwn`. The [session matrix](../tests/cli/session_matrix.py) adds 512 sequences. Save both methods, change the parent, delete the public methods and clear the parent binding. Read again in later scripts, try to form a cycle and restore the original parent.
+
+Compare the [optional object probe](../tests/test262/README.md#optional-object-and-function-probe) by path and variant against [#109](https://github.com/shaglama/npkjs/pull/109). All 2,475 earlier verdicts match. The two added directories contribute 52 variants. Ten now pass. Four construction tests reach a missing `TypeError` global. Across all 28 runtime mismatches the tests need `TypeError`, `Proxy` or `Object.preventExtensions`. Leave the scored baselines unchanged.
+
+| Selection | Variants | Pass | Runtime mismatch | Unsupported in test | Unsupported in helper | Helper threw | Async skipped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Object.setPrototypeOf | 24 | 4 | 12 | 2 | 6 | 0 | 0 |
+| Reflect.setPrototypeOf | 28 | 6 | 16 | 0 | 6 | 0 | 0 |
+| Full object probe | 2,527 | 657 | 949 | 496 | 301 | 2 | 122 |
+
 ## Values and heap checkpoint
 
 Run `python3 -B tests/limits/replay.py` immediately after `scripts/test.sh` to capture the [milestone 03 results](../research/values.md). The [CLI cases](../tests/cli/limits.py) enforce exact counters, positions, exit codes and output around both boundaries. The [Nitpick checks](../tests/limits/budgets.npk) exercise each intermediate work cutoff, verify constant and result types, force reclamation during evaluation and check that a final collection removes every cell. Refusing one charge must leave the accepted total unchanged. The [allocation checks](../tests/unit/allocation.npk) ensure that a retry never repeats a work charge.

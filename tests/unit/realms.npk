@@ -102,7 +102,8 @@ func:check_function = bool(Heap->:h, Value:fn, Builtin:target, string:name, Valu
     int64:count = is (target == Builtin.Eval || target == Builtin.ArrayIsArray || target == Builtin.HasInstance || method) : 2i64 : 3i64;
     if (target == Builtin.FunctionCall || target == Builtin.FunctionBind) { count = 2i64; }
     if (target == Builtin.FunctionApply || target == Builtin.ObjectIs || target == Builtin.ObjectHasOwn
-        || target == Builtin.ObjectCreate) {
+        || target == Builtin.ObjectCreate || target == Builtin.ObjectSetPrototypeOf
+        || target == Builtin.ReflectSetPrototypeOf) {
         count = 2i64;
         length = 2.0f64;
     }
@@ -749,10 +750,42 @@ func:prototype_reads = int32(bool:stress) never fails {
     pass 0i32;
 };
 
+// Keep only the indexed child rooted between scripts. A refused
+// replacement must preserve both its old parent and its own properties.
+func:prototype_changes = int32(bool:stress) never fails {
+    Session:s = (raw new_session(131072i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    Value:a = raw execute_script(@s, "attach", "let a=[2];a.n=40;"
+        + "Object.setPrototypeOf(a,{get x(){return this.n+this[0]}});Reflect.setPrototypeOf(a,a);a", @d);
+    if (d.code != OK || (raw indexed_kind(@s.program.heap, a)) != IndexedKind.Array) { pass 74i32; }
+    Intrinsics:b = s.program.builtins;
+    Value:p = raw indexed_parent(@s.program.heap, a);
+    if (p.kind != ValueKind.Object || !(raw collect_heap(@s.program.heap, NO_ROOTS)) || !(raw verify_heap(@s.program.heap))
+        || !(raw method_at(@s.program.heap, b, b.object_constructor, 3i64, "setPrototypeOf", Builtin.ObjectSetPrototypeOf))
+        || !(raw method_at(@s.program.heap, b, b.reflect, 1i64, "setPrototypeOf", Builtin.ReflectSetPrototypeOf))) { pass 75i32; }
+    s.program.heap.alloc.fail_at = s.program.heap.alloc.requests + 1i64;
+    ValueResult:r = raw change_prototype(@s.program.heap, NO_ROOTS, raw realm_parents(@b), a, JS_NULL);
+    s.program.heap.alloc.fail_at = 0i64;
+    if (r.status != ValueStatus.Limit || !(raw same(@s.program.heap, p, raw indexed_parent(@s.program.heap, a)))
+        || !(raw verify_heap(@s.program.heap))) { pass 76i32; }
+    Value:v = raw execute_script(@s, "inherit", "a.x", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64) { pass 77i32; }
+    if (!(raw accepted(raw change_prototype(@s.program.heap, NO_ROOTS, raw realm_parents(@b), a, JS_NULL)))
+        || !(raw collect_heap(@s.program.heap, NO_ROOTS)) || raw valid_value(@s.program.heap, p)
+        || !(raw accepted(raw indexed_prevent_extensions(@s.program.heap, NO_ROOTS, a)))) { pass 78i32; }
+    v = raw execute_script(@s, "closed", "Reflect.setPrototypeOf(a,null)&&!Reflect.setPrototypeOf(a,{})"
+        + "&&!('x' in a)?a.n+a[0]:0", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64 || !(raw finish(@s))) { pass 79i32; }
+    pass 0i32;
+};
+
 pub func:check_realms = int32() never fails {
     for (int64:i in 0i64...2i64) {
         bool:stress = i == 1i64;
-        int32:r = raw prototype_reads(stress);
+        int32:r = raw prototype_changes(stress);
+        if (r != 0i32) { pass r; }
+        r = raw prototype_reads(stress);
         if (r != 0i32) { pass r; }
         r = raw query_methods(stress);
         if (r != 0i32) { pass r; }

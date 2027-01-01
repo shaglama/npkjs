@@ -422,6 +422,17 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     if (status != 0i32) { pass status; }
     status = raw sweep(shard, "eval('var Reflect');Reflect.getPrototypeOf(Object.getPrototypeOf('a'))===Object.prototype?42:0");
     if (status != 0i32) { pass status; }
+    // Reparent while an accessor is active. Refuse publication on
+    // ordinary and indexed owners, then retry from a clean entry.
+    status = raw sweep(shard, "let a=[,2];Object.setPrototypeOf(a,{get 0(){"
+        + "Object.setPrototypeOf(this,null);return eval('40')}});a[0]+a[1]");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "function f(x){let p={n:2};Reflect.setPrototypeOf(arguments,p);"
+        + "arguments[0]=40;return eval('x+arguments.n')}f(0)");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let a={n:40},f=function(){};f.x=2;Object.setPrototypeOf(f,a);"
+        + "Reflect.setPrototypeOf(a,f)?0:eval('f.x+f.n')");
+    if (status != 0i32) { pass status; }
     // Bound edges survive metadata allocation, ordinary property edits,
     // nested calls, construction and the instance check on the result.
     status = raw sweep(shard, "function f(x,y){return this.n+x.n+y}let g=f.bind({n:38},{n:2}).bind(0);"

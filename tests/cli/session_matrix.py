@@ -640,6 +640,23 @@ def function_bind_programs():
                "v.n=4;f=o=v=null;n", call, "100*n+10*g.length+(g.name==='bound f'?1:0)"]
 
 
+def prototype_change_programs():
+    # Keep the parent alive only through the child. Exercise edits,
+    # detachment and restoration even after deleting both public methods.
+    for base, parent, change, dynamic in product(
+            ("{}", "[,2]", "(function(){return arguments})()", "Object.create(null)", "function F(){}",
+             "(()=>0).bind(null)", "[].entries()", "Object(1)"),
+            ("{x:42}", "{get x(){return this.n+2}}", "Object.create(null)", "{get x(){throw 1}}",
+             "{get x(){return this[0]}}", "[42]", "{get x(){return this===o?42:0}}", "{0:42}"),
+            ("set(o,p)", "change(o,p)", "set.apply(0,[o,p])", "change.bind(null,o)(p)"), (False, True)):
+        if dynamic:
+            change = "eval(" + json.dumps(change) + ")"
+        yield ["let o=" + base + ",p=" + parent + ",set=Reflect.setPrototypeOf,change=Object.setPrototypeOf,"
+               "get=Object.getPrototypeOf,prev=get(o);o.n=40;0",
+               change + ";get(o)===p?1:0", "delete Reflect.setPrototypeOf;delete Object.setPrototypeOf;p=null;0",
+               "o.x", "0 in o?o[0]:-1", "let q=get(o);set(q,o)?0:42", "change(o,prev);get(o)===prev?42:0"]
+
+
 def prototype_read_programs():
     # The saved parent must survive replacement of the public method,
     # the constructor or the entire namespace between script entries.
@@ -911,9 +928,9 @@ def main():
              *guest_construction_programs(), *new_target_programs(), *instance_programs(), *argument_member_programs(),
              *argument_descriptor_programs(), *callee_programs(), *argument_iterator_programs(), *function_call_programs(),
              *function_apply_programs(), *function_bind_programs(), *forwarding_accessors(), *object_query_programs(),
-             *prototype_read_programs()]
-    if len(cases) != 22316 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 22,316 distinct sessions")
+             *prototype_read_programs(), *prototype_change_programs()]
+    if len(cases) != 22828 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 22,828 distinct sessions")
     # Bound the number of VM contexts in a single reference process as
     # the matrix grows. Each sequence still runs in one shared realm.
     expected = []

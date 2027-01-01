@@ -39,7 +39,7 @@ pub func:default_prototype = ValueResult(Heap->:h, RootViews:views, Value:owner)
     HeapHandle:ref = (raw reserve_object_slot(h, views, edges[0i64...2i64], #size_of<OwnEntry>())) ?? NO_HANDLE;
     if (raw absent_handle(ref)) { pass raw allocation_refusal(h); }
     ObjectHeader:header = EMPTY_OBJECT;
-    header.object_parent = true;
+    header.implicit_parent = true;
     DataProperty:data = DataProperty{ value: owner, writable: true };
     Property:p = Property{ body: PropertyBody.Data(data), enumerable: false, configurable: true };
     List<OwnEntry>:items = raw list_init::<OwnEntry>(1i64);

@@ -467,48 +467,57 @@ pub func:query_own = ValueResult(Heap->:h, Value:owner, Value:key, bool:enumerab
     }
 };
 
-// Stop at a deferred intrinsic only after checking for shadows. Native
-// lookup follows the explicit chain with no realm or deferred owner.
-pub func:find_explicit = PropertyLookup(Heap->:h, Value:owner, Value:key, bool:realm, uint32:deferred,
-    Value->:tail) never fails {
-    <-tail = MISSING;
-    int64:left = h.live;
-    while (left > 0i64) decreases left {
-        if ((raw indexed_kind(h, owner)) != IndexedKind.None) {
-            OwnResult:entry = raw indexed_entry(h, owner, key);
-            if (entry.status == ValueStatus.Ok && entry.property == NIL) { <-tail = owner; }
-            pass PropertyLookup.Table(entry);
-        }
-        PropertyLookup:r = raw lookup_own(h, owner, key);
-        pick (r) {
-            (PropertyLookup.Prototype(_)) { pass r; },
-            (PropertyLookup.Name(_)) { pass r; },
-            (PropertyLookup.Unit(item)) { pass r; },
-            (PropertyLookup.Table(entry)) {
-                if (entry.status != ValueStatus.Ok || entry.property != NIL) { pass r; }
-            }
-        }
-        ObjectHeader:header = (raw object_header(h, owner)) ??! Unreachable;
-        if (realm) {
-            if (owner.handle.slot.index == deferred || header.object_parent || (raw builtin_of(h, owner)) == Builtin.FunctionPrototype
-                || (raw builtin_of(h, owner)) == Builtin.ThrowTypeError) { <-tail = owner; pass r; }
-            pick (header.data) {
-                (ObjectData.Closure(_)) {
-                    if (raw null_ref(header.prototype)) { <-tail = owner; pass r; }
-                },
-                (*) {}
-            }
-        }
-        owner = raw prototype_value(header);
-        if (owner.kind == ValueKind.Null) { pass r; }
-        left -= 1i64;
+// Native operations follow only stored edges. The VM supplies the
+// realm parents for unmodified indexed objects and closures.
+#[derive(Copy)]
+pub struct:Parents = { Value:object; Value:function; Value:arrays; };
+pub fixed Parents:NO_PARENTS = Parents{ object: MISSING, function: MISSING, arrays: MISSING };
+
+pub func:effective_parent = Value(Heap->:h, Parents:parents, Value:owner) never fails {
+    IndexedKind:kind = raw indexed_kind(h, owner);
+    if (kind != IndexedKind.None) {
+        Value:parent = raw indexed_parent(h, owner);
+        if (parent.kind != ValueKind.Missing) { pass parent; }
+        if (kind == IndexedKind.Array && parents.arrays.kind == ValueKind.Object
+            && parents.arrays.handle.slot.index != owner.handle.slot.index) { pass parents.arrays; }
+        pass parents.object;
     }
-    pass PropertyLookup.Table(BAD_LOOKUP);
+    ObjectHeader?:state = raw object_header(h, owner);
+    if (state == NIL) { pass parents.object; }
+    ObjectHeader:header = state ??! Unreachable;
+    if (header.implicit_parent) {
+        if ((raw closure_of(h, owner)) != NIL) { pass parents.function; }
+        pass parents.object;
+    }
+    if ((raw builtin_of(h, owner)) == Builtin.ThrowTypeError) { pass parents.function; }
+    pass raw prototype_value(header);
+};
+
+pub func:lookup_member = PropertyLookup(Heap->:h, Value:owner, Value:key) never fails {
+    if ((raw indexed_kind(h, owner)) == IndexedKind.None) { pass raw lookup_own(h, owner, key); }
+    // Ordinary lookups already charge each hop. An indexed object
+    // with no named table must not allow unmetered chains of misses.
+    if ((raw indexed_parent(h, owner)).kind != ValueKind.Missing && !(raw charge_work(@h.work, 1i64))) {
+        pass PropertyLookup.Table(LOOKUP_LIMIT);
+    }
+    pass PropertyLookup.Table(raw indexed_entry(h, owner, key));
+};
+
+pub func:lookup_missed = bool(PropertyLookup:r) never fails {
+    pick (r) {
+        (PropertyLookup.Table(entry)) { pass entry.status == ValueStatus.Ok && entry.property == NIL; },
+        (*) { pass false; }
+    }
 };
 
 pub func:find_property = PropertyLookup(Heap->:h, Value:owner, Value:key) never fails {
-    Value:tail = MISSING;
-    pass raw find_explicit(h, owner, key, false, 0u32, @tail);
+    for (int64:i in 0i64...h.live) {
+        PropertyLookup:r = raw lookup_member(h, owner, key);
+        if (!(raw lookup_missed(r))) { pass r; }
+        owner = raw effective_parent(h, NO_PARENTS, owner);
+        if (owner.kind != ValueKind.Object) { pass r; }
+    }
+    pass PropertyLookup.Table(BAD_LOOKUP);
 };
 
 pub func:ordinary_has = ValueResult(Heap->:h, Value:owner, Value:key) never fails {
@@ -778,28 +787,36 @@ pub func:prevent_extensions = ValueResult(Heap->:h, RootViews:views, Value:owner
 };
 
 pub func:set_prototype = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:proto) never fails {
-    ObjectHeader?:state = raw object_header(h, owner);
-    if (state == NIL || !(raw valid_prototype(h, proto))) { pass INVALID_VALUE; }
-    ObjectHeader:header = state ??! Unreachable;
-    if (!(raw valid_prototype(h, raw prototype_value(header)))) { pass INVALID_VALUE; }
-    // Both handles are live in this heap, or the null sentinel.
-    if (!header.object_parent && header.prototype.slot.index == proto.handle.slot.index) { pass raw value_ok(raw boolean_value(true)); }
-    if (!header.extensible || header.immutable_prototype) { pass raw value_ok(raw boolean_value(false)); }
+    pass raw change_prototype(h, views, NO_PARENTS, owner, proto);
+};
+
+// The same effective links drive cycle checks, membership and property
+// lookup. Walk without allocating. Only the final publication can edit
+// the owner, and both table implementations protect the new parent.
+pub func:change_prototype = ValueResult(Heap->:h, RootViews:views, Parents:parents, Value:owner, Value:proto) never fails {
+    if (owner.kind != ValueKind.Object || !(raw valid_prototype(h, owner))
+        || !(raw valid_prototype(h, proto))) { pass INVALID_VALUE; }
+    Value:current = raw effective_parent(h, parents, owner);
+    if (current.kind == proto.kind && current.handle.slot.index == proto.handle.slot.index) { pass raw value_ok(raw boolean_value(true)); }
+    bool:indexed = (raw indexed_kind(h, owner)) != IndexedKind.None;
+    ObjectHeader:header = EMPTY_OBJECT;
+    if (indexed) {
+        if (!(raw indexed_state(h, owner)).extensible) { pass raw value_ok(raw boolean_value(false)); }
+    } else {
+        header = (raw object_header(h, owner)) ??! Unreachable;
+        if (!header.extensible || header.immutable_prototype) { pass raw value_ok(raw boolean_value(false)); }
+    }
     Value:cursor = proto;
     int64:left = h.live;
-    while (cursor.kind != ValueKind.Null) decreases left {
-        if (left == 0i64) { pass INVALID_VALUE; }
+    while (cursor.kind == ValueKind.Object) decreases left {
+        if (left == 0i64 || !(raw valid_prototype(h, cursor))) { pass INVALID_VALUE; }
         if (!(raw charge_work(@h.work, 1i64))) { pass VALUE_LIMIT; }
-        // Both arrays and arguments have fixed intrinsic parents.
-        // Neither can point back to this child through its prototype.
-        if ((raw indexed_kind(h, cursor)) != IndexedKind.None) { break; }
-        ObjectHeader?:parent = raw object_header(h, cursor);
-        if (parent == NIL) { pass INVALID_VALUE; }
         if (owner.handle.slot.index == cursor.handle.slot.index) { pass raw value_ok(raw boolean_value(false)); }
-        cursor = raw prototype_value(parent ??! Unreachable);
+        cursor = raw effective_parent(h, parents, cursor);
         left -= 1i64;
     }
-    header.object_parent = false;
+    if (indexed) { pass raw publish_indexed_parent(h, views, owner, proto); }
+    header.implicit_parent = false;
     header.prototype = raw object_ref(proto.handle);
     pass raw publish(h, views, owner, header, 0i64, 0i64, NIL);
 };

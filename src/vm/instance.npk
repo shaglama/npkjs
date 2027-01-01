@@ -12,29 +12,12 @@ use "../value/value.npk".*;
 use "../work.npk".*;
 use "./realm.npk".*;
 
-// Follow the same implicit links as realm_lookup. An Array prototype
-// that has never been exposed cannot be the object we are looking for.
-pub func:parent_of = Value(Heap->:h, Intrinsics->:b, Value:owner) never fails {
-    if ((raw indexed_kind(h, owner)) == IndexedKind.Array) {
-        Value:proto = b.arrays.prototype;
-        if (proto.kind == ValueKind.Object && proto.handle.slot.index != owner.handle.slot.index) { pass proto; }
-        pass b.object_prototype;
-    }
-    ObjectHeader?:header = raw object_header(h, owner);
-    // Arguments inherit directly from Object.prototype, even after
-    // they acquire a private table of named properties.
-    if (header == NIL) { pass b.object_prototype; }
-    ObjectHeader:state = header ??! Unreachable;
-    if (state.object_parent) { pass b.object_prototype; }
-    if ((raw null_ref(state.prototype)) && (raw closure_of(h, owner)) != NIL) { pass b.function_prototype; }
-    pass raw prototype_value(state);
-};
-
 // Membership tests can skip an unexposed Array prototype. A direct
 // read must return that identity even before the first Array binding.
 // An indexed owner is still rooted in the original argument slot.
 pub func:observable_parent = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b, Value:owner) never fails {
-    if ((raw indexed_kind(h, owner)) == IndexedKind.Array && b.arrays.prototype.kind == ValueKind.Undefined) {
+    if ((raw indexed_kind(h, owner)) == IndexedKind.Array && b.arrays.prototype.kind == ValueKind.Undefined
+        && (raw indexed_parent(h, owner)).kind == ValueKind.Missing) {
         ValueResult:r = raw array_constructor(h, views, b);
         if (r.status != ValueStatus.Ok) { pass r; }
     }

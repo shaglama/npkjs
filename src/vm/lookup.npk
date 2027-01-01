@@ -69,18 +69,11 @@ pub func:added_index = int64(Heap->:h, List<Source>->:sources, List<AddedName>->
 // Scope resolution still chooses the binding, including a lexical
 // shadow from another script. A resolved Reflect global uses the
 // receiver's descriptor so property and identifier edits agree.
-pub func:load_name = ValueResult(Heap->:h, Plan->:q, Reference:r, Intrinsics->:b, bool:query) never fails {
-    if (r.binding < 0i64 || !q.bindings[r.binding].reflect_name) { pass raw read_reference(h, q, r, query); }
-    OwnResult:entry = raw read_lookup(h, NO_ROOTS, raw find_property(h, b.global_object, b.reflect_key));
-    if (entry.status != ValueStatus.Ok) { pass ValueResult{ status: entry.status, value: EMPTY_COMPLETION }; }
-    if (entry.property == NIL) {
-        if (query) { pass raw value_ok(UNDEFINED); }
-        pass REFERENCE_ERROR;
-    }
-    pick ((entry.property ??! Unreachable).body) {
-        (PropertyBody.Data(data)) { pass raw value_ok(data.value); },
-        (PropertyBody.Accessor(_)) { pass INVALID_VALUE; }
-    }
+// The key is already rooted. A presence check must not call an
+// inherited getter before an assignment evaluates its right side.
+pub func:reflect_entry = OwnResult(Heap->:h, Intrinsics->:b) never fails {
+    PendingMember:pending = PendingMember.None;
+    pass raw read_lookup(h, NO_ROOTS, raw realm_lookup(h, NO_ROOTS, b, b.global_object, b.reflect_key, false, @pending));
 };
 
 // A host input or hoisted function replaces the initial property.
@@ -114,25 +107,12 @@ pub func:declare_reflect = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Intrin
     pass r.status;
 };
 
-pub func:edit_reflect = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, Value:v, bool:strict) never fails {
+pub func:write_reflect = WriteStep(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, Value:v, bool:strict) never fails {
+    OwnResult:entry = raw reflect_entry(h, b);
+    if (entry.status == ValueStatus.Ok && strict && entry.property == NIL) { pass WriteStep.Done(REFERENCE_ERROR); }
     RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
         operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-    if (v.kind == ValueKind.Missing) { pass raw delete_own(h, views, b.global_object, b.reflect_key); }
-    if (strict) {
-        ValueResult:present = raw ordinary_has(h, b.global_object, b.reflect_key);
-        if (present.status != ValueStatus.Ok) { pass present; }
-        if (!present.value.boolean) { pass REFERENCE_ERROR; }
-    }
-    pick (raw ordinary_set(h, views, b.global_object, b.reflect_key, v, b.global_object)) {
-        (WriteStep.Done(r)) {
-            if (strict && r.status == ValueStatus.Ok && !r.value.boolean) { pass TYPE_ERROR; }
-            pass r;
-        },
-        (WriteStep.Call(call)) {
-            discard(raw release_setter(h, call));
-            pass INVALID_VALUE;
-        }
-    }
+    pass raw set_result(h, views, b.global_object, b.reflect_key, v, b.global_object, entry);
 };
 
 func:global_location = Located(GlobalSlot:entry, bool:strict) never fails {
@@ -294,6 +274,21 @@ func:with_name = Value(Heap->:h, RootViews:views, Dispatch->:code, Plan->:q, int
     pass (raw reference_value(ValueKind.String, key ??! Unreachable)) ??! Unreachable;
 };
 
+// The built-in unscopables mask belongs to Array.prototype, even
+// when inherited through a different kind of object. Untouched arrays
+// can answer before the intrinsic graph has been materialized.
+func:array_path = bool(Heap->:h, Intrinsics->:b, Value:owner) never fails {
+    for (int64:i in 0i64...h.live) {
+        if (owner.kind != ValueKind.Object) { pass false; }
+        if ((raw indexed_kind(h, owner)) == IndexedKind.Array
+            && (owner.handle.slot.index == b.arrays.prototype.handle.slot.index
+                || (raw indexed_parent(h, owner)).kind == ValueKind.Missing)) { pass true; }
+        if (!(raw charge_work(@h.work, 1i64))) { pass false; }
+        owner = raw parent_of(h, b, owner);
+    }
+    pass false;
+};
+
 func:with_target = Target?(Heap->:h, Dispatch->:code, Chunk->:c, VmRoots->:vm, Intrinsics->:builtins,
     Value:ctx, int64:id, bool:strict, int64:at, Diagnostic->:d) never fails {
     Value:base = raw with_base(h, ctx);
@@ -324,7 +319,13 @@ func:with_target = Target?(Heap->:h, Dispatch->:code, Chunk->:c, VmRoots->:vm, I
                 pass Target.Unresolvable;
             }
         }
-        if (kind == IndexedKind.Array && key == WithKey.Blocked) { pass NIL; }
+        bool:array_member = kind == IndexedKind.Array;
+        if ((key == WithKey.Blocked || key == WithKey.ArrayMember || key == WithKey.ObjectMember)
+            && (raw indexed_parent(h, base)).kind != ValueKind.Missing) {
+            array_member = raw array_path(h, builtins, base);
+            if (h.work.denied) { drop property_error(h, d, at, ValueStatus.Limit); pass Target.Unresolvable; }
+        }
+        if (array_member && key == WithKey.Blocked) { pass NIL; }
         if (key != WithKey.Length || !(raw indexed_has(h, base, LENGTH_KEY)).value.boolean) {
             Value:name = raw with_name(h, views, code, @c.plan, id, at, d);
             if (d.code != OK) { pass Target.Unresolvable; }
@@ -352,7 +353,12 @@ func:with_target = Target?(Heap->:h, Dispatch->:code, Chunk->:c, VmRoots->:vm, I
             // A deleted built-in can expose an outer binding. Keep
             // reporting unsupported methods that were never installed.
             if (key == WithKey.Constructor || key == WithKey.Callee || key == WithKey.ObjectQuery) { pass NIL; }
-            if (kind != IndexedKind.Array && key == WithKey.ObjectMember) {
+            if (key == WithKey.ArrayMember) {
+                if (!array_member) { pass NIL; }
+                drop diagnose(d, UNSUPPORTED, at, "unsupported with property");
+                pass Target.Unresolvable;
+            }
+            if (!array_member && key == WithKey.ObjectMember) {
                 int64:n = raw unit_count(h, name.handle);
                 if (raw ascii_matches(h, name.handle, 0i64, n, "toString")
                     || raw ascii_matches(h, name.handle, 0i64, n, "valueOf")) { pass NIL; }
@@ -602,9 +608,13 @@ pub func:name_target = Target(Heap->:h, Dispatch->:code, int64:active, Chunk->:c
             (Target.Name(name)) {
                 Chunk->:owner = (raw view_code(code, name.code_index)).chunk;
                 if (name.ref.deletable) {
-                    ValueResult:current = raw load_name(h, @owner.plan, name.ref, builtins, false);
-                    if (current.status == ValueStatus.Limit) { drop property_error(h, d, ins.lo, current.status); }
-                    if (current.status == ValueStatus.ReferenceError) { pass Target.Unresolvable; }
+                    if (owner.plan.bindings[name.ref.binding].reflect_name) {
+                        OwnResult:entry = raw reflect_entry(h, builtins);
+                        if (entry.status != ValueStatus.Ok) { drop property_error(h, d, ins.lo, entry.status); }
+                        if (entry.property == NIL) { pass Target.Unresolvable; }
+                    } else if ((raw read_reference(h, @owner.plan, name.ref, false)).status == ValueStatus.ReferenceError) {
+                        pass Target.Unresolvable;
+                    }
                 }
             },
             (*) {}

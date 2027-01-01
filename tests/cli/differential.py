@@ -1295,6 +1295,56 @@ for parent, call, operation, dynamic in product(
     created_objects.append("let make=Object.create,p=" + parent + ",o=" + call + ";o.y=42;" + operation)
 compare_effects("object creation", created_objects)
 
+# Observe the original receiver, including through inherited getters,
+# index holes and a setter that replaces the parent during the write.
+prototype_targets = ("{}", "[]", "[,2]", "(function(){return arguments})()", "Object.create(null)",
+                     "function F(){}", "(()=>0).bind(null)", "Object('a')")
+prototype_calls = ("Object.setPrototypeOf(o,p)", "Reflect.setPrototypeOf(o,p)",
+                   "change.call(0,o,p)", "set.bind(null,o)(p)")
+changed_objects = []
+for target, parent, call, operation, dynamic in product(
+        prototype_targets, ("null", "{}", "[40]", "{0:40,x:41}", "{get 0(){console.log(1);return this.n}}",
+                            "{get x(){console.log(2);return this.n}}",
+                            "{set x(v){console.log(v);Object.setPrototypeOf(this,null);this.n=v}}",
+                            "{get x(){throw 1}}"),
+        prototype_calls, ("o.x", "o.x=41;o.n", "0 in o?o[0]:42", "o[0]=2;Object.hasOwn(o,0)"),
+        (False, True)):
+    if dynamic:
+        call = "eval(" + json.dumps(call) + ")"
+    changed_objects.append("let o=" + target + ",p=" + parent
+                           + ",change=Object.setPrototypeOf,set=Reflect.setPrototypeOf;o.n=40;let r=" + call
+                           + ";console.log(r===o);console.log(Object.getPrototypeOf(o)===p);" + operation)
+compare_effects("prototype changes", changed_objects)
+
+prototype_cycles = []
+for target, parent, call, dynamic in product(
+        prototype_targets, ("o", "Object.create(o)", "Object.create(Object.create(o))", "Object.setPrototypeOf([],o)",
+                            "Object.setPrototypeOf(()=>1,o)", "Object.getPrototypeOf(o)"),
+        prototype_calls, (False, True)):
+    if dynamic:
+        call = "eval(" + json.dumps(call) + ")"
+    prototype_cycles.append("let o=" + target + ",p=" + parent
+                            + ",change=Object.setPrototypeOf,set=Reflect.setPrototypeOf,prev=Object.getPrototypeOf(o);"
+                            + "try{let r=" + call + ";console.log(r===o||r===true)}"
+                            + "finally{console.log(prev===Object.getPrototypeOf(o))}")
+compare_effects("prototype cycles", prototype_cycles)
+
+# Delete an installed iterator method, then distinguish an absent
+# property from a value inherited by Array.prototype itself.
+deleted_iterators = []
+for key, parent, receiver, edit, dynamic in product(
+        ("'entries'", "'keys'", "'values'", "Symbol.iterator"),
+        ("null", "{}", "{[k]:40}", "{get [k](){return this.n}}"),
+        ("p", "[]", "Object.create([])"),
+        ("delete p[k];Object.setPrototypeOf(p,q)", "Reflect.setPrototypeOf(p,q);delete p[k]",
+         "delete p[k];Object.setPrototypeOf(p,q);p[k]=41", "Object.setPrototypeOf(p,q);p[k]=41;delete p[k]"),
+        (False, True)):
+    if dynamic:
+        edit = "eval(" + json.dumps(edit) + ")"
+    deleted_iterators.append("let p=Array.prototype,k=" + key + ",q=" + parent + ",a=" + receiver
+                             + ";a.n=42;" + edit + ";console.log(Object.hasOwn(p,k));console.log(k in a);a[k]")
+compare_effects("deleted array iterators", deleted_iterators)
+
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
     for expr in ("x++", "--x", "++(x)", "(x)--", "x+=x++", "x*=(x=3)", "x+=(x=5n)", "x=(x++,x)"):
