@@ -148,7 +148,7 @@ pub func:link_script = NIL(Heap->:h, Dispatch->:code, int64:code_index, GlobalTa
             if (cell.kind != ValueKind.Captured) { pass raw diagnose(d, INTERNAL, b.token.lo, "invalid global cell"); }
             if (prior < 0i64 || lexical) { drop list_push(@pins, cell); }
             // Script functions and newly created var properties are
-            // non-configurable. A var for eval, Function or globalThis
+            // non-configurable. A var for a writable intrinsic
             // reuses a configurable intrinsic even on the first entry.
             bool:restricted = b.kind == BindingKind.Function || (b.kind == BindingKind.Var && !b.eval_name);
             GlobalSlot:entry = GlobalSlot{ code_index: code_index, binding: binding, cell: cell, restricted: restricted,

@@ -103,11 +103,11 @@ The engine implements the core of [CreateIntrinsics](https://262.ecma-internatio
 1. Create the receiver, `Object.prototype`, the callable `Function.prototype`, both constructors and `eval`. Protect each new identity in a nested scope before allocating the next one.
 2. Link the receiver and `Function.prototype` to `Object.prototype`. Link the two constructors and `eval` to `Function.prototype`. Define non-enumerable `length` and `name` on each function in that order. Both are configurable and read-only. Each constructor’s `prototype` property is fixed. Each reverse `constructor` property is writable and configurable.
 
-On success [commit the scope](../src/heap/slots.npk) to the program. Only the six identities have permanent pins. The collector follows all other edges from those objects. On failure release the temporary pins and leave the program’s identities unset. A registered script retains its code and source ID for diagnostics. The failed entry has run no instructions and installed no bindings.
+On success [commit the scope](../src/heap/slots.npk) to the enclosing execution or program. Only the identities need permanent roots. The collector follows the remaining edges from those objects. If initial session preparation fails, release the temporary pins and leave the identities unset. A registered script retains its code and source ID for diagnostics. The failed session entry has run no instructions and installed no bindings.
 
-The CLI, standalone bytecode and unprepared native programs still allocate only the identities needed by the current language subset. Standalone invocations have separate identities even within one heap. The minimal receiver and native functions have null prototypes. Preparing a realm after any of these objects have escaped would change observable identity, so the host API refuses it. Before enabling ordinary member access in 05.02, select the full graph at entry for code that can observe it, including through dynamic compilation. Preserve the exact small-heap cases for scripts that cannot.
+The shell, standalone execution and unprepared native programs can issue a minimal receiver, `eval` or `Function` before any property lookup. Installing the global `Object` binding or reaching the first ordinary member operation [completes the graph](../src/vm/realm.npk). Reuse those early handles in place. Check their empty headers before linking and expose the active constant pool, operands and realm cells at every allocation. No guest code runs during setup. On a failed link, restore the original empty headers and release their table charges before dropping the new identities. Host code that edits the initial objects must call `prepare_realm` before first execution. Standalone runs keep separate identities even on the same heap.
 
-The internal [Object call](https://262.ecma-international.org/17.0/#sec-object-value) returns an object argument by identity and creates a fresh ordinary object for a nullish argument. Primitive boxing belongs to 05.03. [Function.prototype](https://262.ecma-international.org/17.0/#sec-properties-of-the-function-prototype-object) returns `undefined` when called and rejects construction. The shell has no `Object` global yet. Global properties and binding records still need to converge in 05.06. The remaining built-in descriptors and realm hooks belong to 05.12.
+The [Object call](https://262.ecma-international.org/17.0/#sec-object-value) returns an object argument by identity and creates a fresh ordinary object for a nullish argument. Construction currently follows the same path. Primitive boxing belongs to 05.03. [Function.prototype](https://262.ecma-international.org/17.0/#sec-properties-of-the-function-prototype-object) returns `undefined` when called and rejects construction. Global properties and binding records still need to converge in 05.06. The remaining built-in descriptors and realm hooks belong to 05.12.
 
 ### Persistent script sessions
 
@@ -153,9 +153,9 @@ The current instruction record contains an opcode, one signed operand and a span
 | `StartBody b` | unchanged | Release the argument list and enter the variable and declarative records for b. |
 | `Closure b` | empty → function | Allocate a fresh closure over the active lexical context. Initialize the private name if present. |
 | `Call n` | callee and n arguments → value | Enter the closure with the last n operands as arguments. Resume at the next PC with one result. |
-| `Construct n` | callee and n arguments → value | Consume an ordinary value and its arguments. The Function intrinsic returns a fresh closure. General object construction remains pending. |
+| `Construct n` | callee and n arguments → value | Consume an ordinary value and its arguments. `Function` returns a fresh closure. `Object` accepts object or nullish arguments. User constructors remain pending. |
 | `LoadMethod b` | empty → receiver, callee | Keep a name reference for object environment lookup or a possible direct eval. Save its receiver or undefined. |
-| `GetMethod n` | n operands → receiver, callee | Read the indexed property once and protect the pair through argument evaluation. |
+| `GetMethod n` | n operands → receiver, callee | Read the property once and protect the pair through argument evaluation. |
 | `CallMethod n` | receiver, callee and n arguments → value | Consume the matching method reference. Keep the receiver live through entry, defaults and execution. |
 | `Return` | saved slot and value → value | Run intervening finalizers before publishing the result to the caller. |
 | `Try s` | previous → undefined | Enter the protected block and clear the saved result. |
@@ -178,9 +178,9 @@ The current instruction record contains an opcode, one signed operand and a span
 | `Load b`, `LoadType b` | empty → value | Read a visible binding. Only `LoadType` immediately before `TypeOf` tolerates a missing name. |
 | `Target b` | unchanged | Push the resolved reference on a separate target stack. |
 | `GetElement n` | n operands → value | Read `length` with a receiver alone or use a receiver and computed key. |
-| `ElementTarget n` | unchanged | Save the receiver position and resolved key. Protect all n operands across the right side. |
+| `ElementTarget n` | unchanged | Save the receiver position, width, source offset and strictness. Protect all n operands across the right side. |
 | `Read` | empty → value | Read the most recent target, retaining the reference. |
-| `Store` | value → value | Pop the target and write once. A failed write produces a guest error. |
+| `Store` | value → value | Pop the target and write once. A rejected property write throws only in strict code. |
 | `PreInc`, `PreDec`, `PostInc`, `PostDec` | value → result | Convert the old value with ToNumeric. Pop the target and write the new Number or BigInt. Return the new value for prefix and the old numeric value for postfix. |
 | `Pos`, `Neg`, `Not`, `BitNot`, `Void`, `TypeOf` | a → result | Apply one unary operator after evaluating the operand. |
 | `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Power` | a b → result | Pop right then left. Apply primitive conversions in source order. |
@@ -236,7 +236,7 @@ Each case test has its own expression root in `Clause.a`. Emit all case tests be
 
 A single execution has one global receiver. [`global_receiver`](../src/vm/run.npk) reuses the [prepared](#realm-initialization) object or allocates a slot on demand. Entry zero in `vm.realms` holds it during execution. Script entry initializes any `GlobalThis` binding and any hidden script receiver before guest code. Otherwise the first direct read or capture of the global receiver requests the object. A top-level `var globalThis` reuses the writable binding. A function declaration can replace it, and lexical declarations can shadow it. The realm table keeps the original object alive independently of the binding.
 
-An ordinary method call uses the object immediately below the callee. This applies to both rest arrays and arguments objects and to both strict and sloppy code. A plain call reads `undefined` when the callee's body layout is strict and the global receiver otherwise. The body layout also identifies the function during parameter evaluation. A strict script still uses the global object at top level. General properties and primitive receivers follow in 05.
+An ordinary method call uses the object immediately below the callee. This applies to ordinary objects, rest arrays and arguments objects in both strict and sloppy code. A plain call reads `undefined` when the callee's body layout is strict and the global receiver otherwise. The body layout also identifies the function during parameter evaluation. A strict script still uses the global object at top level. Primitive receivers follow in 05.03.
 
 ### Eval identity and references
 
@@ -248,7 +248,7 @@ Apply the [direct eval test](https://262.ecma-international.org/17.0/#sec-functi
 
 ### Executing eval source
 
-The [CLI](../src/npkjs.npk) uses `needs_compiler` after lowering. Scripts with an implicit `eval` or `Function` binding or a global `var` redeclaration of either use [register_entry](../src/code/program.npk) to publish their existing chunk, label and line index. Other scripts use the single-chunk VM entry. Both paths parse the entry once. The shell and its traced entry point enable string compilation during dispatch. A [session host](#persistent-script-sessions) can opt in per entry. The ordinary native program and standalone execution paths still refuse strings. The shell grants no runner and only prints the outer completion for `-p`.
+The [CLI](../src/npkjs.npk) uses `needs_compiler` after lowering. Scripts with an implicit `eval` or `Function` binding or a global `var` redeclaration of either use [register_entry](../src/code/program.npk) to publish their existing chunk, label and line index. The CLI also registers scripts that combine a possible ordinary receiver (`this`, `globalThis` or `Object`), a two-operand property reference and a call or construction. A computed key may reach `Function` through `constructor`. Other scripts use the single-chunk VM entry. Both paths parse the entry once. The shell and its traced entry point enable string compilation during dispatch. A [session host](#persistent-script-sessions) can opt in per entry. The ordinary native program and standalone execution paths still refuse strings. The shell grants no runner and only prints the outer completion for `-p`.
 
 The [VM](../src/vm/run.npk) suspends the call after argument effects. It records a compilation goal, the instruction and the surviving caller's frame. The next iteration calls the [guest compiler](#compilation-during-execution) after the caller's code view expires. A strict direct call starts the parser in strict mode, including the final check of literals and identifiers. The string can also supply a strict directive. Indirect calls start with no inherited strictness. See [PerformEval](https://262.ecma-international.org/17.0/#sec-performeval).
 
@@ -264,7 +264,7 @@ A generated global context has a parent link when the script needs outside stora
 
 [Lookup](../src/vm/lookup.npk) starts with the static fallback and checks any nearer `with` records. For a free eval name, follow the parent links, checking object environments and probing the index of each captured scope. Decode identifiers from their own source, using owner IDs to find sources even after failed compilations. A saved target keeps the selected code index, cell location and use-site strictness across RHS calls. Reacquire its plan before reading or writing. This also preserves the receiver for a call through a `with` property.
 
-An absent global falls back to the generated slot. A non-strict assignment target for a new name or a write to an otherwise unmentioned `globalThis`, `eval` or `Function` roots that cell in the program for sessions or in `VmRoots.realms` after the receiver for the shell. The execution keeps the source index, spelling token and hash for each added name. Only the cell survives independently of the generating context. A failed RHS leaves an implicit slot absent. A strict assignment to an unresolved name keeps an unresolvable reference through RHS effects. See the [lookup tests](verification.md#eval-name-lookup).
+An absent global falls back to the generated slot. A non-strict assignment target for a new name or a write to an otherwise unmentioned `globalThis`, `eval`, `Object` or `Function` roots that cell in the program for sessions or in `VmRoots.realms` after the receiver for the shell. The execution keeps the source index, spelling token and hash for each added name. Only the cell survives independently of the generating context. A failed RHS leaves an implicit slot absent. A strict assignment to an unresolved name keeps an unresolvable reference through RHS effects. See the [lookup tests](verification.md#eval-name-lookup).
 
 ### Eval declarations
 
@@ -503,6 +503,12 @@ The [write operation](../src/object/property_write.npk) implements [OrdinarySetW
 A [getter request](../src/object/property_read.npk) pins the selected function and receiver. A setter request also pins its argument. Finish each request exactly once with `finish_getter` or `finish_setter`, including on abrupt return. The holder, key and old descriptor can disappear during the call. The native tests model these calls. VM frames will execute them in 05.02.
 
 Keep an ordinary `false` result separate from an abrupt completion. [PutValue](https://262.ecma-international.org/17.0/#sec-putvalue) handles strict-mode rejection. The assignment expression needs its own right-hand side independently of the Boolean result. For [computed access](https://262.ecma-international.org/17.0/#sec-evaluate-property-access-with-expression-key), preserve the key expression’s value in the reference. In `a[b] = c` evaluate `b` before `c` and defer key conversion until the write. A compound assignment first reads the property, so [GetValue](https://262.ecma-international.org/17.0/#sec-getvalue) converts and saves the key before the right-hand side.
+
+### Saved member references
+
+[Lowering](../src/code/lower.npk) decodes a dot name and emits its interned string as a constant. This gives `a.x` the same two-slot stack map as `a["x"]`. The single-slot `.length` form avoids allocating a string for indexed objects. [ElementRef](../src/vm/elements.npk) stores the position and width of those slots. It takes strictness from the verified body layout, including on a default parameter path.
+
+On a compound read, replace the key operand with the converted string, Symbol or numeric index. Keep the original base in its slot. A reentrant call may grow the stack or replace the registered code table. Neither operation changes these indices. Only the store looks up the current descriptor again. A rejected sloppy write keeps the assignment result, while a strict write raises a catchable TypeError. For methods, save the selected function beside the receiver before evaluating any argument. A property containing `eval` always calls it indirectly.
 
 ### Further heap work
 

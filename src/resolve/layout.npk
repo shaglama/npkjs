@@ -18,7 +18,7 @@ pub enum:RecordKind = { GlobalObject; Function; Variables; FunctionName; Declara
 #[derive(Copy)]
 pub enum:BindingKind = {
     Var; Let; Const; Parameter; Arguments; Receiver; Function; FunctionName; Catch;
-    Implicit; GlobalThis; Eval; Constructor; ConstructorVar; Undefined; NaN; Infinity; WithBase;
+    Implicit; GlobalThis; Eval; Constructor; ConstructorVar; ObjectConstructor; ObjectVar; Undefined; NaN; Infinity; WithBase;
 };
 
 // Distinguish the indexed objects' supported own property from names
@@ -92,6 +92,10 @@ pub func:eval_binding = bool(Binding:b) never fails {
 // Only the explicit global var form can be a native input slot.
 pub func:constructor_binding = bool(Binding:b) never fails {
     pass b.kind == BindingKind.Constructor || b.kind == BindingKind.ConstructorVar;
+};
+
+pub func:object_binding = bool(Binding:b) never fails {
+    pass b.kind == BindingKind.ObjectConstructor || b.kind == BindingKind.ObjectVar;
 };
 
 pub struct:Plan = {
@@ -205,7 +209,7 @@ pub func:free_eval_name = bool(Plan->:q, Binding:b) never fails {
 
 pub func:writable_global = bool(BindingKind:k) never fails {
     pass k == BindingKind.Implicit || k == BindingKind.Eval || k == BindingKind.Constructor
-        || k == BindingKind.GlobalThis;
+        || k == BindingKind.ObjectConstructor || k == BindingKind.GlobalThis;
 };
 
 // Return the matching bucket or the first free bucket. Inputs are the

@@ -79,16 +79,28 @@ pub func:close_program = bool(Program->:p) never fails {
     pass true;
 };
 
-// Keep the single-chunk path and its allocation costs for scripts
-// with no way to obtain either compilation intrinsic.
-pub func:needs_compiler = bool(Plan->:q) never fails {
-    int64:id = q.scopes[GLOBAL_OBJECT].first;
-    while (id >= 0i64) decreases q.bindings.count - id {
-        Binding:b = q.bindings[id];
-        if (raw eval_binding(b) || raw constructor_binding(b)) { pass true; }
-        id = b.next;
+// A computed property can also reach Function, for example through
+// this.constructor.constructor. Preserve the single-chunk path when
+// no call can obtain a compiler intrinsic via an ordinary object.
+pub func:needs_compiler = bool(Chunk->:c) never fails {
+    bool:ordinary = false;
+    for (int64:i in 0i64...c.plan.bindings.count) {
+        Binding:b = c.plan.bindings[i];
+        if (b.owner == GLOBAL_OBJECT && (raw eval_binding(b) || raw constructor_binding(b))) { pass true; }
+        if (raw object_binding(b) || b.kind == BindingKind.GlobalThis || b.kind == BindingKind.Receiver) { ordinary = true; }
     }
-    pass false;
+    bool:member = false;
+    bool:call = false;
+    for (int64:i in 0i64...c.instructions.count) {
+        Instruction:ins = c.instructions[i];
+        Op:op = ins.op;
+        if (op == Op.This) { ordinary = true; }
+        if (ins.operand == 2i64 && (op == Op.GetElement || op == Op.GetMethod || op == Op.ElementTarget)) {
+            member = true;
+        }
+        if (op == Op.Call || op == Op.CallMethod || op == Op.Construct) { call = true; }
+    }
+    pass ordinary && member && call;
 };
 
 #[derive(Copy)]
@@ -111,7 +123,7 @@ pub func:input_binding = int64(Program->:p, int64:index, string:name) never fail
     int64:id = q.scopes[GLOBAL_OBJECT].first;
     while (id >= 0i64) decreases q.bindings.count - id {
         Binding:b = q.bindings[id];
-        if ((b.kind == BindingKind.Var || b.kind == BindingKind.ConstructorVar)
+        if ((b.kind == BindingKind.Var || b.kind == BindingKind.ConstructorVar || b.kind == BindingKind.ObjectVar)
             && string_equals(raw name_value(@s, b.token), name)) {
             pass id;
         }
@@ -261,7 +273,7 @@ pub func:register_entry = int64(Program->:p, string:label, string:text, List<int
 // Keep a spelling index only for plans that a later eval can search.
 // A generated plan's free names are fallback slots, never declarations
 // that could shadow a binding in the next enclosing plan.
-func:publish_names = NIL(Plan->:q, SourceView->:s) never fails {
+func:publish_names = NIL(Plan->:q, SourceView->:s, bool:compiler) never fails {
     if (q.eval_code) {
         if (!q.scopes[GLOBAL_OBJECT].eval_visible) { pass NIL; }
     } else if (q.session) {
@@ -272,7 +284,7 @@ func:publish_names = NIL(Plan->:q, SourceView->:s) never fails {
             if (q.scopes[i].eval_visible) { local = true; break; }
         }
         if (!local) { pass NIL; }
-    } else if (!(raw needs_compiler(q))) { pass NIL; }
+    } else if (!compiler) { pass NIL; }
     int64:size = 2i64 * q.bindings.count + 1i64;
     drop list_reserve(@q.index, size);
     for (int64:i in 0i64...size) { drop list_push(@q.index, -1i64); }
@@ -297,7 +309,7 @@ func:publish_chunk = int64(CodeTable->:table, List<Source>->:sources, Heap->:h, 
     int64:length = is (src.guest) : src.units.count : src.text.len;
     {
         SourceView:s = raw source_view(@src);
-        drop publish_names(@c.plan, @s);
+        drop publish_names(@c.plan, @s, raw needs_compiler(@c));
     }
     // Lowering can add implicit globals after capture analysis. A foreign
     // call cannot fall back to the caller's record zero for these names.

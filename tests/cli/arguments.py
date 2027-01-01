@@ -94,7 +94,7 @@ def check_arguments(check, fail):
     for op in ("=3", "++", " += 2"):
         fail("function f(){'use strict';arguments" + op + "}", 27, "restricted target in strict mode")
     fail("function f(x){return arguments[0]()}f(2)", 34, "value is not callable", 1, "TypeError")
-    fail("function f(){return arguments.callee}f()", 21, "unsupported token", 4, "Unsupported")
+    fail("function f(){return arguments.callee}f()", 30, "unsupported property key", 4, "Unsupported")
     fail("function f(){return arguments['callee']}f()", 30, "unsupported property key", 4, "Unsupported")
 
     # A callback closes over a parameter and survives in a new entry of

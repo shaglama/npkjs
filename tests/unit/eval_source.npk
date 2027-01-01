@@ -17,7 +17,7 @@ func:entry = bool(Program->:p, string:s, Diagnostic->:d) never fails {
     List<int64>:starts = raw list_init::<int64>(4i64);
     drop index_source(s, @starts, d);
     Chunk:c = raw compile(@p.heap, s);
-    if (!(raw needs_compiler(@c.plan))) { pass false; }
+    if (!(raw needs_compiler(@c))) { pass false; }
     pass (raw register_entry(p, "eval.js", s, @starts, move(c), d)) == 0i64 && d.code == OK;
 };
 

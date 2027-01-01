@@ -120,9 +120,9 @@ The [native fixture](../tests/unit/diagnostic_tests.npk) rejects out-of-range na
 
 The [CLI cases](../tests/cli/diagnostics.py) compare exact JSON bytes at both optimization levels, including CRLF, U+2028, astral columns, escaped identifiers, invalid filename bytes, normal and overriding finalizers, earlier stdout, and stats order. A script plus 15 calls fits. One more call sets `truncated`. Check the deepest permitted recursion too. A host refusal during thrown-value display must leave no guest frames. The [driver tests](../tests/cli/check.py) send diagnostics to `/dev/full` and require exit 3.
 
-Run `python3 -B tests/cli/trace_matrix.py` after `scripts/test.sh` for an optional [cross-build comparison](../tests/cli/trace_matrix.py). It generates 300 call chains with distinct names, CRLF separators and an astral character on each function line. The generator computes offsets and columns while assembling each source. In 120 chains, all or alternating callers use strict tail calls. Omit replaced frames before applying the 16-frame limit. It checks the entire diagnostic against those locations and requires zero live cells after collection for every build and collection mode.
+Run `python3 -B tests/cli/trace_matrix.py` after `scripts/test.sh` for an optional [cross-build comparison](../tests/cli/trace_matrix.py). It generates 360 call chains with distinct names, CRLF separators and an astral character on each function line. The generator computes offsets and columns while assembling each source. In 144 chains, all or alternating callers use strict tail calls. Omit replaced frames before applying the 16-frame limit. It checks the entire diagnostic against those locations and requires zero live cells after collection for every build and collection mode.
 
-The native conversion test exercises an abrupt `Conversion.String` request. While named properties are pending, a guest array holds a method called `toString` at index zero. Calling it explicitly must print 91 and throw 92. Throwing the array must produce `[Array]` with no stdout. For the 04.08 fault in a disposable copy, change [dispatch](../src/vm/run.npk) immediately before the `Throw` case to replace a thrown array with its first element and execute `Call` with zero arguments. Require the unexpected 91 and the changed exception on both builds. Add a named method and a throwing getter when general property access lands.
+The native conversion test exercises an abrupt `Conversion.String` request. The [diagnostic tests](../tests/cli/diagnostics.py) install a function called `toString` at array index zero and as a named method on an ordinary object. Calling it explicitly must print 91 and throw 92. Throwing the container must produce `[Array]` or `[Object]` with no stdout. For the 04.08 fault in a disposable copy, change [dispatch](../src/vm/run.npk) immediately before the `Throw` case to replace a thrown array with its first element and execute `Call` with zero arguments. Require the unexpected 91 and the changed exception on both builds. Repeat with a throwing getter when accessor calls land.
 
 To repeat the 04.08 memory check, use `ulimit -v 65536` in a subshell for each build. Both runs must print the iteration count and report `liveAfterGC` of zero. Expect allocation retries in the longer run.
 
@@ -165,7 +165,7 @@ Each of these changes in a disposable copy failed the [fixture](../tests/unit/se
 * In [dispatch](../src/vm/run.npk) change the test that selects `child.outer` to `goal.kind == SourceKind.Direct || globals != NIL`. Indirect eval and the constructor see the caller's 7 in place of the global 40. The sum changes from 87 to 21 and `compilation` returns 53.
 * In [global_target](../src/vm/lookup.npk) pass `operands: NIL` when pinning a new global. The last call in `generated_scopes` relies on the operand stack to keep its callee alive through 64 new names. The fixture returns 70.
 
-Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Node.js v22.22.1 agreed on 8,512 observations per build across 640 ordinary sequences, 256 with generated reads and 320 with generated declarations or writes. Host errors and unexpected values fail the comparison.
+Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Node.js v22.22.1 agreed on 14,784 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with property assignments and updates and 128 with property calls. Host errors and unexpected values fail the comparison.
 
 ### Guest source
 
@@ -341,6 +341,24 @@ Run `scripts/test.sh`. The [write fixtures](../tests/unit/property_sets.npk) cov
 Run `python3 -B tests/unit/property_model.py` with Node.js. The [driver](../tests/unit/property_model.py) varies nine descriptor states, six receivers, extensibility and three keys including a Symbol and the last array index. The [probe](../tests/unit/propertyprobe.npk) checks the getter and setter requests against the expected receiver and argument, then supplies normal or throwing results. Compare presence, read and write outcomes, all three objects’ own descriptors, deletion and subsequent presence. Reject malformed input records with exit 2.
 
 In disposable copies, run `check_ordinary` and `check_property_sets` at both optimization levels. In the returned getter request substitute the receiver’s prototype for the receiver. Require exit 33. Make the same substitution in the setter request alone and require exit 23. Separately pass the lookup start to `write_own_data` in place of the receiver. Require exit 14.
+
+### Saved member checks
+
+Run `scripts/test.sh`. The [shell cases](../tests/cli/members.py) cover inherited data and methods, an argument replacing a callee, a detached method, strict and sloppy writes, computed keys, an indirect eval method and dynamic access to the Function constructor. Check that a simple store runs its right side before object key conversion, while a compound read fails first. A skipped member access with a 1 KiB heap must succeed. Reaching the same member must refuse allocation and release all guest cells.
+
+For a local budget replay, run the following with `--stats --gc-stress -p` at both optimization levels.
+
+```js
+let Make=Object;Make.prototype.read=function(){return this.total};let a=Make();a.total=40;let b=a;let key="total";a[key]+=eval("a=Make();key=0;2");b.read()
+```
+
+Each build returned 42 with 347 work units and 7,006 peak bytes. Sweep work limits from 0 through 347, then heap limits from 0 in steps of 37 below the peak plus 7,005 and 7,006. Each smaller limit gave exit 6 with no output on stdout. Both exact limits succeeded. Every run finished with zero live cells.
+
+The [diagnostic tests](../tests/cli/diagnostics.py) catch and rethrow strict writes to read-only properties. For compound assignments and updates, walk from the store through the `Read` map to the original member span. Using the operator span alone made a caught update fail the saved error's offset check.
+
+The [realm checks](../tests/unit/realms.npk) also expose the receiver, `Function` and `eval` before a later script first reads a property. Refuse every allocation and each smaller work allowance for that script. Check that setup either committed completely or left all three identities untouched. Collect and retry on the same program. In disposable copies at both optimization levels, skipping restoration of the Function constructor made `check_realms` exit 54. Inverting the strictness check in `write_member` made the sloppy `Function.length++` case exit 1.
+
+Run `python3 -B tests/cli/session_matrix.py` for [cross-script comparisons](../tests/cli/session_matrix.py). The member cases combine six keys, four initial property states, eight operations, two strictness modes and direct or evaluated source. The right side can rebind the base and key and overwrite the old property. Compare the expression result, call count, original and replacement objects and inherited value after intervening collections. For method calls, vary grouping, strictness, inheritance and argument effects. Check the receiver of the original call and invoke the current method again through both aliases.
 
 ## Values and heap checkpoint
 

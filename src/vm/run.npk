@@ -59,9 +59,8 @@ func:global_receiver = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm) never fail
     if (vm.realms.count != 0i64) { pass raw value_ok(vm.realms[0i64]); }
     RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
         operands: vm.operands[0i64...vm.operands.count], realms: NIL };
-    // Sessions already have a complete prototype chain. The shell and
-    // standalone bytecode cannot yet observe ordinary properties, so
-    // keep their demand-allocated receiver for small heaps.
+    // Link the prototype chain on first ordinary access. Scripts that
+    // only compare receivers keep their single allocation.
     ValueResult:r = raw ordinary_object(h, views, JS_NULL);
     if (r.status == ValueStatus.Ok) { drop list_push(@vm.realms, r.value); }
     pass r;
@@ -85,6 +84,15 @@ func:intrinsic = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Builtin:kind, Va
     pass r;
 };
 
+func:ensure_realm = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:builtins) never fails {
+    if (builtins.object_prototype.kind == ValueKind.Object) { pass ValueStatus.Ok; }
+    ValueResult:r = raw global_receiver(h, c, vm);
+    if (r.status != ValueStatus.Ok) { pass r.status; }
+    RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+        operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+    pass raw build_realm(h, views, @r.value, builtins);
+};
+
 func:install_globals = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:builtins, Value:inherited) never fails {
     int64:id = c.plan.scopes[GLOBAL_OBJECT].first;
     while (id >= 0i64) decreases c.plan.bindings.count - id {
@@ -98,6 +106,10 @@ func:install_globals = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics
             r = raw global_receiver(h, c, vm);
         } else if (raw eval_binding(b)) {
             r = raw intrinsic(h, c, vm, Builtin.Eval, @builtins.evaluator);
+        } else if (raw object_binding(b)) {
+            ValueStatus:s = raw ensure_realm(h, c, vm, builtins);
+            if (s != ValueStatus.Ok) { pass s; }
+            r = raw value_ok(builtins.object_constructor);
         } else if (raw constructor_binding(b)) {
             r = raw intrinsic(h, c, vm, Builtin.Function, @builtins.function_constructor);
         } else { continue; }
@@ -171,10 +183,10 @@ func:show = NIL(Heap->:h, RootViews:views, Value:v, Instruction:ins, Diagnostic-
                 line = (raw guest_category(info.guest)) + ": " + info.message;
             } else if (kind == IndexedKind.None) {
                 fixed Value[]:realms = views.realms ??! Unreachable;
-                if (realms.len == 0i64 || realms[0i64].handle.slot.index != v.handle.slot.index) {
-                    pass raw diagnose(d, INTERNAL, ins.lo, "unexpected object for display");
-                }
-                line = "[globalThis]";
+                if (realms.len > 0i64 && realms[0i64].handle.slot.index == v.handle.slot.index) {
+                    line = "[globalThis]";
+                } else if ((raw object_header(h, v)) != NIL) { line = "[Object]"; }
+                else { pass raw diagnose(d, INTERNAL, ins.lo, "unexpected object for display"); }
             } else { line = is (kind == IndexedKind.Array) : "[Array]" : "[Arguments]"; }
         } else if (v.kind != ValueKind.Undefined) {
             pass raw diagnose(d, INTERNAL, ins.lo, "unexpected completion value");
@@ -419,13 +431,14 @@ func:route_abrupt = int64(Heap->:h, Dispatch->:code, int64->:active, VmRoots->:v
     // its enclosing scope, never in the range that caused this cleanup.
     if (start.instructions[site].op == Op.Resume) { site = (<-initial)[site].entry; }
     else if (flow.kind == CompletionKind.Throw) {
-        // A nullish assignment reports the member access after its RHS
-        // has run. Use that saved target span, not the later store token.
+        // Failed property writes can report the member span. A
+        // compound assignment or update has a Read above its target.
         int64:at = site;
-        int64:target = (<-initial)[site].target;
-        if (d.code == UNCAUGHT && origin.op == Op.Store && target >= 0i64
-            && start.instructions[target].op == Op.ElementTarget && start.instructions[target].lo == d.offset) {
-            at = target;
+        if (d.code == UNCAUGHT && (origin.op == Op.Store || raw is_update(origin.op))) {
+            int64:target = (<-initial)[site].target;
+            if (target >= 0i64 && start.instructions[target].op == Op.Read) { target = (<-initial)[target].target; }
+            if (target >= 0i64 && start.instructions[target].op == Op.ElementTarget
+                && start.instructions[target].lo == d.offset) { at = target; }
         }
         drop capture_stack(code, <-active, frames, at, generated, d.offset, @d.trace);
     }
@@ -796,7 +809,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     value = raw indexed_get(h, owner, LENGTH_KEY);
                 },
                 (Target.Element(ref)) {
-                    value = raw read_element(h, vm.operands[ref.slot], ref, d);
+                    value = raw read_element(h, c, @vm, ref, d);
                     if (d.code != OK) { continue; }
                 }
             }
@@ -845,20 +858,22 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             }
             drop list_push(@vm.operands, r.value);
         } else if (op == Op.GetElement || op == Op.ElementTarget || op == Op.GetMethod) {
-            ElementRef:ref;
-            {
-                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
-                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-                ref = raw resolve_element(h, views, ins.operand, d, ins.lo);
+            int64:slot = vm.operands.count - ins.operand;
+            if (builtins.object_prototype.kind == ValueKind.Undefined
+                && (raw object_header(h, vm.operands[slot])) != NIL) {
+                ValueStatus:s = raw ensure_realm(h, c, @vm, builtins);
+                if (s != ValueStatus.Ok) { drop failure(h, d, ins, s); continue; }
             }
-            if (d.code != OK) { continue; }
+            int64:body = (<-view.maps)[at].body;
+            ElementRef:ref = ElementRef{ slot: slot, width: ins.operand, at: ins.lo,
+                strict: body < c.plan.scopes.count && c.plan.scopes[body].strict };
             // Keep each pending member reference on the same stack as
             // assignments, so trace depths agree with the verifier.
             if (op != Op.GetElement) { drop list_push(@targets, Target.Element(ref)); }
             if (op != Op.ElementTarget) {
                 // Load before evaluating arguments, even when they will
                 // replace the property or reassign the original base.
-                Value:v = raw read_element(h, vm.operands[ref.slot], ref, d);
+                Value:v = raw read_element(h, c, @vm, ref, d);
                 if (d.code != OK) { continue; }
                 drop list_truncate(@vm.operands, ref.slot + (is (op == Op.GetMethod) : 1i64 : 0i64));
                 drop list_push(@vm.operands, v);
@@ -1135,7 +1150,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     {
                         RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                             operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-                        drop write_element(h, views, vm.operands[ref.slot], ref.key, ref.at, v, d, ins.lo);
+                        drop write_member(h, views, vm.operands[ref.slot], ref, v, d, ins.lo);
                     }
                     if (d.code != OK) { continue; }
                     top = ref.slot;

@@ -44,13 +44,18 @@ def check_diagnostics(check, fail, work):
 
     ref = "name is not defined"
     script = "<script>"
-    # An indexed method stands in for the conversion hook until named
-    # object properties land. Calling it prints and throws. Displaying
-    # the containing array must do neither.
+    # The method prints and throws only on explicit invocation.
+    # Rendering an uncaught object must never call guest code.
     hook = "function box(...a){return a}function toString(){console.log(91);throw 92}"
     uncaught(hook + "throw box(toString)", "Uncaught", "[Array]", [(script, 73, 78, 1, 74)])
     uncaught(hook + "box(toString)[0]()", "Uncaught", "92",
              [("toString", 64, 69, 1, 65), (script, 89, 90, 1, 90)], output=b"91\n")
+    named = hook + "let o=Object();o.toString=toString;"
+    at = len(named)
+    uncaught(named + "throw o", "Uncaught", "[Object]", [(script, at, at + 5, 1, at + 1)])
+    call = at + len("o.toString")
+    uncaught(named + "o.toString()", "Uncaught", "92",
+             [("toString", 64, 69, 1, 65), (script, call, call + 1, 1, call + 1)], output=b"91\n")
     uncaught(source, "ReferenceError", ref, frames)
     uncaught("let f=(function 内(){\u2028'😃';missing});\r\nf()", "ReferenceError", ref,
              [("内", 32, 39, 2, 6), (script, 45, 46, 3, 2)])
@@ -64,6 +69,11 @@ def check_diagnostics(check, fail, work):
              [("f", 17, 18, 1, 18), (script, 24, 25, 1, 25)])
     uncaught("try{null[1]=2}catch(e){throw e}", "TypeError", "cannot set property of null or undefined",
              [(script, 8, 9, 1, 9)])
+
+    for operation in ("Object.length++", "++Object['length']", "Object.length+=1", "Object.name&&='x'"):
+        source = "'use strict';try{" + operation + "}catch(e){throw e}"
+        lo = source.index("Object") + len("Object")
+        uncaught(source, "TypeError", "assignment to read-only property", [(script, lo, lo + 1, 1, lo + 1)])
 
     # VM errors retain their creation sites. A new throw of a caught
     # primitive has its own stack. A normal cleanup loses neither trace.
