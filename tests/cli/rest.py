@@ -168,9 +168,10 @@ def check_rest(check, fail):
         fail(prefix + suffix, len(prefix) + 1, reason, 1, category)
     prefix = make + "collect(1)"
     for key in ("4294967295", "1.5", "NaN", "-1", "'01'", "'-0'", "'other'"):
-        fail(prefix + "[" + key + "]", len(prefix) + 1, "unsupported property key", 4, "Unsupported")
+        check(["-p", prefix + "[" + key + "]"], b"undefined\n")
+        check(["--gc-stress", "-p", make + f"let a=collect(1);a[{key}]=41;a[{key}]+a.length"], b"42\n")
     fail(prefix + "[collect()]", len(prefix) + 1, "unsupported object conversion", 4, "Unsupported")
-    fail(prefix + ".other", len(prefix) + 1, "unsupported property key", 4, "Unsupported")
+    check(["-p", prefix + ".other"], b"undefined\n")
     check(["-e", "console.log(7);function f(...a){return a.other}"], b"7\n")
     fail("let f=function(){}; f.length", 22, "unsupported property access", 4, "Unsupported")
     fail("function f(...x){return +x} f()", 25, "unsupported object conversion", 4, "Unsupported")

@@ -2,9 +2,8 @@ mod:with_names;
 
 use "../resolve/layout.npk".*;
 
-// Only length is an executable named property on the current indexed
-// objects. Recognize other standard names so lookup cannot silently
-// select a shadowed outer variable before prototypes are installed.
+// Recognize standard names so lookup cannot silently select a
+// shadowed outer variable before all prototypes are installed.
 pub func:with_key = WithKey(string:w) never fails {
     if (string_equals(w, "length")) { pass WithKey.Length; }
     if (string_equals(w, "callee")) { pass WithKey.Callee; }

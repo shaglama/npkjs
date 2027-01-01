@@ -123,6 +123,27 @@ func:check_header = bool(Heap->:h, int64:i, ObjectHeader:header) never fails {
     pass h.cells[i].native == Builtin.None && !header.immutable_prototype && raw valid_value(h, v);
 };
 
+// A named array table cannot duplicate a sparse index or the
+// non-configurable length. Validate the key before reading its units.
+func:check_array_names = bool(Heap->:h, HeapHandle:ref) never fails {
+    int64:i = raw slot_index(h, ref, ValueKind.Object);
+    if (i < 0i64) { pass false; }
+    pick (h.cells[i].fields) {
+        (Fields.EmptyObject(header)) { pass (raw primitive_value(header.data)).kind == ValueKind.Missing; },
+        (Fields.Ordinary(t)) {
+            if ((raw primitive_value(t.header.data)).kind != ValueKind.Missing) { pass false; }
+            for (int64:j in 0i64...t.items.count) {
+                Value:key = t.items[j].key;
+                if (!(raw is_property_key(h, key)) || (raw array_index(h, key)) != NIL) { pass false; }
+                if (key.kind == ValueKind.String && raw ascii_matches(h, key.handle, 0i64,
+                    raw unit_count(h, key.handle), "length")) { pass false; }
+            }
+            pass true;
+        },
+        (*) { pass false; }
+    }
+};
+
 func:check_payload = bool(Heap->:h, int64:i) never fails {
     if (h.cells[i].native != Builtin.None) {
         pick (h.cells[i].fields) {
@@ -163,6 +184,7 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
                 || h.cells[i].aux_bytes != a.items.cap * #size_of<Element>()) { pass false; }
             if (a.kind == IndexedKind.None) { pass false; }
             bool:args = a.kind != IndexedKind.Array;
+            if (!(raw absent_handle(a.names)) && (args || !(raw check_array_names(h, a.names)))) { pass false; }
             if (a.enumerable_length && (!args || a.items.count == 0i64 || a.items[0i64].index != -1i64)) { pass false; }
             // Arguments indices and their length property are deletable.
             // The original count still bounds the surviving parameter map.

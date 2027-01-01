@@ -33,6 +33,9 @@ pub struct:Coercion = {
     int64:site;
     hidden OperandAction:action;
     PrimitiveRequest:request;
+    // Only arrays can start lookup at the realm prototype. The realm
+    // owns this handle for the entire call, even during guest reentry.
+    HeapHandle:array_proto;
     int64:attempt;
     bool:getter;
 };
@@ -123,7 +126,18 @@ pub func:preferred = Hint(Op:op) never fails {
     pass Hint.Number;
 };
 
-func:lookup = ReadStep(Heap->:h, Chunk->:c, VmRoots->:vm, PrimitiveRequest:request, int64:attempt) never fails {
+func:lookup = ReadStep(Heap->:h, Chunk->:c, VmRoots->:vm, Coercion:job, Diagnostic->:d, int64:at) never fails {
+    PrimitiveRequest:request = job.request;
+    int64:attempt = job.attempt;
+    Value:holder = request.receiver;
+    bool:on_array = !(raw absent_handle(job.array_proto));
+    if (on_array) {
+        // A prior getter or method may have created the first own name.
+        holder = raw array_names(h, request.receiver);
+        if (holder.kind == ValueKind.Missing) {
+            holder = (raw reference_value(ValueKind.Object, job.array_proto)) ??! Unreachable;
+        }
+    }
     RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
         operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
     if (attempt == 0i64) {
@@ -132,7 +146,7 @@ func:lookup = ReadStep(Heap->:h, Chunk->:c, VmRoots->:vm, PrimitiveRequest:reque
         HeapHandle:key = h.known[(WellKnown.ToPrimitive =>! int32) => int64];
         if (raw absent_handle(key)) { pass ReadStep.Done(raw value_ok(UNDEFINED)); }
         Value:v = (raw reference_value(ValueKind.Symbol, key)) ??! Unreachable;
-        pass raw ordinary_get(h, views, request.receiver, v, request.receiver);
+        pass raw ordinary_get(h, views, holder, v, request.receiver);
     }
     // OrdinaryToPrimitive uses number order for the default hint.
     bool:text = request.hint == Hint.String;
@@ -141,7 +155,21 @@ func:lookup = ReadStep(Heap->:h, Chunk->:c, VmRoots->:vm, PrimitiveRequest:reque
     HeapHandle?:ref = raw intern_utf8(h, views, name);
     if (ref == NIL) { pass ReadStep.Done(raw allocation_refusal(h)); }
     Value:k = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
-    pass raw ordinary_get(h, views, request.receiver, k, request.receiver);
+    if (on_array && text) {
+        // The default Array.prototype.toString requires join. Do not
+        // accidentally use Object.prototype.toString in its place.
+        if (holder.handle.slot.index == job.array_proto.slot.index) {
+            drop diagnose(d, UNSUPPORTED, at, "unsupported object conversion");
+            pass ReadStep.Done(INVALID_VALUE);
+        }
+        OwnResult:own = raw get_own(h, views, holder, k);
+        if (own.status != ValueStatus.Ok) { pass ReadStep.Done(ValueResult{ status: own.status, value: EMPTY_COMPLETION }); }
+        if (own.property == NIL) {
+            drop diagnose(d, UNSUPPORTED, at, "unsupported object conversion");
+            pass ReadStep.Done(INVALID_VALUE);
+        }
+    }
+    pass raw ordinary_get(h, views, holder, k, request.receiver);
 };
 
 // A getter can return a closure with no other owner. Put the method
@@ -170,7 +198,8 @@ func:advance = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, List<Coercion>->:jobs,
         }
         job.attempt = i;
         if (!job.getter) {
-            ReadStep:step = raw lookup(h, c, vm, job.request, i);
+            ReadStep:step = raw lookup(h, c, vm, job, d, at);
+            if (d.code != OK) { pass NIL; }
             pick (step) {
                 (ReadStep.Done(r)) {
                     if (r.status == ValueStatus.Limit) { pass raw diagnose_limit(h, d, at, "conversion exceeds budget"); }
@@ -208,14 +237,16 @@ func:advance = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, List<Coercion>->:jobs,
 };
 
 pub func:begin_operand = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, List<Coercion>->:jobs,
-    int64:depth, int64:slot, int64:site, Hint:hint, OperandAction:action, Diagnostic->:d) never fails {
+    Value:proto, int64:depth, int64:slot, int64:site, Hint:hint, OperandAction:action, Diagnostic->:d) never fails {
     Value:receiver = vm.operands[slot];
-    // Indexed objects and guest functions still need their own prototypes.
-    if ((raw object_header(h, receiver)) == NIL) {
+    HeapHandle:array_proto = NO_HANDLE;
+    if (proto.kind == ValueKind.Object && (raw indexed_kind(h, receiver)) == IndexedKind.Array) {
+        array_proto = proto.handle;
+    } else if ((raw object_header(h, receiver)) == NIL) {
         pass raw diagnose(d, UNSUPPORTED, c.instructions[site].lo, "unsupported object conversion");
     }
     Coercion:job = Coercion{ depth: depth, slot: slot, top: vm.operands.count, site: site,
-        request: raw operand_conversion(receiver, hint), attempt: 0i64, getter: false,
+        request: raw operand_conversion(receiver, hint), array_proto: array_proto, attempt: 0i64, getter: false,
         action: action };
     pass raw advance(h, c, vm, jobs, job, UNDEFINED, d);
 };

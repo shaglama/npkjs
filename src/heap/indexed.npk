@@ -27,7 +27,7 @@ pub func:publish_array = NIL(Heap->:h, Value:owner, int64:length, move List<Elem
     int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
     if (i < 0i64 || h.cells[i].aux_bytes != items.cap * #size_of<Element>()) { !!! Unreachable; }
     h.cells[i].fields = Fields.Indexed(Elements{ kind: IndexedKind.Array,
-        enumerable_length: false, length: length, items: move(items) });
+        enumerable_length: false, length: length, names: NO_HANDLE, items: move(items) });
     pass NIL;
 };
 
@@ -54,7 +54,7 @@ pub func:initial_elements = Elements(fixed Value[]:values, IndexedKind:kind) nev
     for (int64:j in 0i64...values.len) {
         drop list_push(@items, Element{ index: j, value: values[j] });
     }
-    pass Elements{ kind: kind, enumerable_length: false, length: values.len, items: move(items) };
+    pass Elements{ kind: kind, enumerable_length: false, length: values.len, names: NO_HANDLE, items: move(items) };
 };
 
 pub func:rest_array = ValueResult(Heap->:h, RootViews:views, fixed Value[]:values) never fails {
@@ -72,6 +72,27 @@ pub func:indexed_kind = IndexedKind(Heap->:h, Value:v) never fails {
     pick (h.cells[i].fields) {
         (Fields.Indexed(a)) { pass a.kind; },
         (*) { pass IndexedKind.None; }
+    }
+};
+
+pub func:array_names = Value(Heap->:h, Value:owner) never fails {
+    if (owner.kind != ValueKind.Object) { pass MISSING; }
+    int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
+    if (i < 0i64) { pass MISSING; }
+    pick (h.cells[i].fields) {
+        (Fields.Indexed(a)) { pass (raw reference_value(ValueKind.Object, a.names)) ?? MISSING; },
+        (*) { pass MISSING; }
+    }
+};
+
+// Trace edges also include the optional property table. Array edits
+// and enumeration must count just the physical index entries.
+pub func:element_count = int64(Heap->:h, Value:owner) never fails {
+    int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
+    if (i < 0i64) { pass -1i64; }
+    pick (h.cells[i].fields) {
+        (Fields.Indexed(a)) { pass a.items.count; },
+        (*) { pass -1i64; }
     }
 };
 
@@ -127,7 +148,7 @@ pub func:indexed_set = ValueStatus(Heap->:h, RootViews:views, Value:owner, int64
     if (kind == IndexedKind.None || key < LENGTH_KEY || key >= MAX_LENGTH
         || !(raw is_guest(v)) || !(raw valid_value(h, v))) { pass ValueStatus.Invalid; }
     int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
-    int64:count = raw field_count(h.cells[i].fields);
+    int64:count = raw element_count(h, owner);
     int64:length;
     int64:at = -1i64;
     Value:prior = MISSING;
@@ -160,7 +181,7 @@ pub func:indexed_set = ValueStatus(Heap->:h, RootViews:views, Value:owner, int64
         pass ValueStatus.Ok;
     }
     int64:removed = is (insert) : 0i64 : 1i64;
-    pass raw edit_elements(h, views, owner, kind, length, count, at, removed, Element{ index: key, value: v });
+    pass raw edit_elements(h, views, owner, kind, length, count, at, removed, Element{ index: key, value: v }, MISSING);
 };
 
 // Presence depends on the entry, even when its value is undefined or
@@ -196,27 +217,39 @@ pub func:indexed_delete = ValueResult(Heap->:h, RootViews:views, Value:owner, in
         },
         (*) { pass INVALID_VALUE; }
     }
-    ValueStatus:s = raw edit_elements(h, views, owner, kind, length, count, at, 1i64, NIL);
+    ValueStatus:s = raw edit_elements(h, views, owner, kind, length, count, at, 1i64, NIL, MISSING);
     if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
     pass raw value_ok(raw boolean_value(true));
+};
+
+// Publish the first named property together with the edge to its
+// complete table. A failed reservation leaves the old array intact.
+pub func:attach_names = ValueStatus(Heap->:h, RootViews:views, Value:owner, Value:names) never fails {
+    int64:length = raw array_length(h, owner);
+    if (length < 0i64 || (raw array_names(h, owner)).kind != ValueKind.Missing
+        || names.kind != ValueKind.Object || !(raw valid_value(h, names))) { pass ValueStatus.Invalid; }
+    pass raw edit_elements(h, views, owner, IndexedKind.Array, length, raw element_count(h, owner),
+        -1i64, 0i64, NIL, names);
 };
 
 // Array resizing copies a prefix (at == -1). Removing an entry keeps
 // length unchanged and drops any map edge without writing its cell.
 func:edit_elements = ValueStatus(Heap->:h, RootViews:views, Value:owner, IndexedKind:kind, int64:length,
-    int64:count, int64:at, int64:removed, Element?:item) never fails {
+    int64:count, int64:at, int64:removed, Element?:item, Value:table) never fails {
     if (!(raw charge_work(@h.work, count))) { pass ValueStatus.Limit; }
     int64:bytes = raw element_bytes(count);
-    Value[1]:incoming = [UNDEFINED];
+    Value[1]:incoming = [table];
     if (item != NIL) { incoming[0i64] = (item ??! Unreachable).value; }
     if (!(raw reserve_table_edit(h, views, owner.handle, incoming[0i64...1i64], bytes))) {
         pass (raw allocation_refusal(h)).status;
     }
     int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
     List<Element>:items = raw list_init::<Element>(count);
+    HeapHandle:names = table.handle;
     bool:enumerable = false;
     pick (h.cells[i].fields) {
         (Fields.Indexed(a)) {
+            if (table.kind == ValueKind.Missing) { names = a.names; }
             enumerable = a.enumerable_length;
             if (kind != IndexedKind.Array && at == 0i64) {
                 if (item != NIL && (item ??! Unreachable).index == LENGTH_KEY) {
@@ -235,7 +268,7 @@ func:edit_elements = ValueStatus(Heap->:h, RootViews:views, Value:owner, Indexed
         },
         (*) { !!! Unreachable; }
     }
-    h.cells[i].fields = Fields.Indexed(Elements{ kind: kind, enumerable_length: enumerable, length: length, items: move(items) });
+    h.cells[i].fields = Fields.Indexed(Elements{ kind: kind, enumerable_length: enumerable, length: length, names: names, items: move(items) });
     if (!(raw try_table_bytes(h, owner.handle, bytes))) { !!! Unreachable; }
     pass ValueStatus.Ok;
 };

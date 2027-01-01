@@ -43,7 +43,13 @@ pub enum:IndexedKind = { None; Array; Arguments; MappedArguments; };
 // the original number of actuals. Their writable length is entry -1.
 // Deleting arguments.length and assigning it again creates an
 // enumerable own property. Changing its original value does not.
-pub struct:Elements = { IndexedKind:kind; bool:enumerable_length; int64:length; List<Element>:items; };
+// An array's first named or Symbol write attaches an ordinary table.
+// Its edge follows the indexed entries and is never itself an index.
+pub struct:Elements = {
+    IndexedKind:kind; bool:enumerable_length; int64:length;
+    HeapHandle:names;
+    List<Element>:items;
+};
 
 // The slot owns the UTF-8 message in text and an exact-sized vector of
 // source spans. Neither contains a guest edge. Keep the slot size fixed.
@@ -422,7 +428,7 @@ pub func:field_count = int64(Fields:f) never fails {
         (Fields.Atom(info)) { pass 0i64; },
         (Fields.EmptyObject(header)) { pass raw header_edges(header); },
         (Fields.Ordinary(table)) { pass (raw header_edges(table.header)) + 3i64 * table.items.count; },
-        (Fields.Indexed(a)) { pass a.items.count; },
+        (Fields.Indexed(a)) { pass a.items.count + (is (raw absent_handle(a.names)) : 0i64 : 1i64); },
         (Fields.Exception(info)) { pass 0i64; },
         (Fields.Closure(fn)) { pass 1i64; },
         (Fields.Extensions(names)) { pass names.count; },
@@ -447,7 +453,10 @@ pub func:field_at = Value(Fields:f, int64:i) never fails {
             if (edge < 0i64) { pass raw primitive_value(table.header.data); }
             pass raw entry_edge(table.items[edge / 3i64], edge % 3i64);
         },
-        (Fields.Indexed(a)) { pass a.items[i].value; },
+        (Fields.Indexed(a)) {
+            if (i == a.items.count) { pass (raw reference_value(ValueKind.Object, a.names)) ??! Unreachable; }
+            pass a.items[i].value;
+        },
         (Fields.Exception(info)) { !!! Unreachable; },
         (Fields.Closure(fn)) { pass fn.outer; },
         (Fields.Extensions(names)) { pass names[i].cell; },

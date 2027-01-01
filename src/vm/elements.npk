@@ -3,6 +3,9 @@ mod:elements;
 use "./roots.npk".*;
 use "./realm.npk".*;
 use "../code/program.npk".*;
+use "../code/with_names.npk".*;
+use "../resolve/layout.npk".*;
+use "../value/symbol.npk".*;
 use "../code/chunk.npk".*;
 use "../object/ordinary.npk".*;
 use "../object/descriptor.npk".*;
@@ -116,6 +119,27 @@ func:element_key = int64?(Heap->:h, Value:key) never fails {
     pass raw array_index(h, key);
 };
 
+// Untouched arrays need no realm setup for indices or length. Other
+// keys may resolve through the realm's shared Object.prototype.
+pub func:array_needs_realm = bool(Heap->:h, VmRoots->:vm, int64:slot, int64:width) never fails {
+    pass width == 2i64 && (raw indexed_kind(h, vm.operands[slot])) == IndexedKind.Array
+        && (raw element_key(h, vm.operands[slot + 1i64])) == NIL;
+};
+
+// Never silently return undefined or a different inherited method for
+// an unimplemented Array.prototype member. Own definitions still win.
+func:pending_array_member = bool(Heap->:h, Value:key) never fails {
+    if (key.kind == ValueKind.Symbol) {
+        pass key.handle.slot.index == h.known[(WellKnown.Iterator =>! int32) => int64].slot.index
+            || key.handle.slot.index == h.known[(WellKnown.Unscopables =>! int32) => int64].slot.index;
+    }
+    if ((raw unit_count(h, key.handle)) > 24i64) { pass false; }
+    string:w = (raw to_utf8(h, key.handle, Utf8Policy.Strict)) ?? "";
+    WithKey:kind = raw with_key(w);
+    pass kind == WithKey.ArrayMember || kind == WithKey.Blocked
+        || (kind == WithKey.ObjectMember && !string_equals(w, "valueOf"));
+};
+
 // A missing name selects the indexed path. Width one means the
 // implicit "length" key and never needs a string for indexed storage.
 #[derive(Copy)]
@@ -123,7 +147,8 @@ struct:MemberKey = { Value:holder; Value:name; int64:index; };
 
 func:resolve_key = MemberKey(Heap->:h, RootViews:views, Value:owner, ElementRef:ref, Diagnostic->:d) never fails {
     MemberKey:k = MemberKey{ holder: owner, name: MISSING, index: LENGTH_KEY };
-    bool:indexed = (raw indexed_kind(h, owner)) != IndexedKind.None;
+    IndexedKind:kind = raw indexed_kind(h, owner);
+    bool:indexed = kind != IndexedKind.None;
     if (!indexed && (raw object_header(h, owner)) == NIL) {
         drop diagnose(d, UNSUPPORTED, ref.at, "unsupported property access");
         pass k;
@@ -137,11 +162,15 @@ func:resolve_key = MemberKey(Heap->:h, RootViews:views, Value:owner, ElementRef:
     }
     fixed Value[]:values = views.operands ??! Unreachable;
     Value:key = values[ref.slot + 1i64];
-    if (!indexed && key.kind == ValueKind.Object) {
+    if (indexed) {
+        int64?:index = raw element_key(h, key);
+        if (index != NIL) { k.index = index ??! Unreachable; pass k; }
+    }
+    if (key.kind == ValueKind.Object) {
         drop diagnose(d, UNSUPPORTED, ref.at, "unsupported object conversion");
         pass k;
     }
-    if (key.kind == ValueKind.BigInt || (!indexed && key.kind != ValueKind.String && key.kind != ValueKind.Symbol)) {
+    if (key.kind != ValueKind.String && key.kind != ValueKind.Symbol) {
         ValueResult:r = raw convert_primitive(h, views, Conversion.PropertyKey, key);
         if (r.status != ValueStatus.Ok) {
             if (r.status == ValueStatus.Limit) { drop diagnose_limit(h, d, ref.at, "property key exceeds budget"); }
@@ -150,12 +179,17 @@ func:resolve_key = MemberKey(Heap->:h, RootViews:views, Value:owner, ElementRef:
         }
         key = r.value;
     }
-    if (!indexed) { k.name = key; }
-    else {
+    if (indexed) {
+        // A BigInt must be converted to its canonical decimal spelling.
         int64?:index = raw element_key(h, key);
-        if (index == NIL) { drop diagnose(d, UNSUPPORTED, ref.at, "unsupported property key"); }
-        else { k.index = index ??! Unreachable; }
+        if (index != NIL) { k.index = index ??! Unreachable; pass k; }
+        if (kind != IndexedKind.Array) {
+            drop diagnose(d, UNSUPPORTED, ref.at, "unsupported property key");
+            pass k;
+        }
+        k.holder = raw array_names(h, owner);
     }
+    k.name = key;
     pass k;
 };
 
@@ -170,7 +204,24 @@ pub func:property_error = NIL(Heap->:h, Diagnostic->:d, int64:at, ValueStatus:s)
 // converted key can allocate while the wrapper has no other owner.
 func:resolve_member = MemberKey(Heap->:h, RootViews:views, Intrinsics->:b, Value:receiver,
     ElementRef:ref, Diagnostic->:d) never fails {
-    if (!(raw boxable(receiver))) { pass raw resolve_key(h, views, receiver, ref, d); }
+    if (!(raw boxable(receiver))) {
+        MemberKey:k = raw resolve_key(h, views, receiver, ref, d);
+        if (d.code != OK || (raw indexed_kind(h, receiver)) != IndexedKind.Array) { pass k; }
+        if (k.name.kind != ValueKind.Missing) {
+            if (k.holder.kind == ValueKind.Missing) { k.holder = b.object_prototype; }
+        } else if (k.index >= 0i64 && raw has_index_keys(h, b.object_prototype)
+            && (raw indexed_get(h, receiver, k.index)).kind == ValueKind.Missing) {
+            // A hole can inherit a value or an accessor. Use the public
+            // receiver for calls and any eventual own index creation.
+            HeapHandle?:name = raw intern_utf8(h, views, int_to_string(k.index));
+            if (name == NIL) { drop diagnose_limit(h, d, ref.at, "property key exceeds budget"); }
+            else {
+                k.name = (raw reference_value(ValueKind.String, name ??! Unreachable)) ??! Unreachable;
+                k.holder = b.object_prototype;
+            }
+        }
+        pass k;
+    }
     ValueResult:r = raw box_primitive(h, views, b, receiver);
     MemberKey:empty = MemberKey{ holder: MISSING, name: MISSING, index: LENGTH_KEY };
     if (r.status != ValueStatus.Ok) {
@@ -206,10 +257,14 @@ pub func:property_test = Value(Heap->:h, RootViews:views, Intrinsics->:b, Value:
     ValueResult:r;
     if (op == Op.Has) {
         if (k.name.kind == ValueKind.Missing) { r = raw indexed_has(h, owner, k.index); }
-        else { r = raw ordinary_has(h, owner, k.name); }
+        else if ((raw indexed_kind(h, owner)) == IndexedKind.Array && raw pending_array_member(h, k.name)) {
+            r = raw value_ok(raw boolean_value(true));
+        } else { r = raw ordinary_has(h, k.holder, k.name); }
     } else {
         if (k.name.kind == ValueKind.Missing) { r = raw indexed_delete(h, views, owner, k.index); }
-        else { r = raw delete_own(h, views, k.holder, k.name); }
+        else if ((raw indexed_kind(h, owner)) == IndexedKind.Array && k.holder.handle.slot.index == b.object_prototype.handle.slot.index) {
+            r = raw value_ok(raw boolean_value(true));
+        } else { r = raw delete_own(h, views, k.holder, k.name); }
         if (r.status == ValueStatus.Ok && !r.value.boolean && ref.strict) {
             drop uncaught(d, GuestError.Type, ref.at, "cannot delete non-configurable property");
         }
@@ -248,6 +303,19 @@ func:read_element = ReadStep(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, 
     if (ref.width == 2i64) { vm.operands[ref.slot + 1i64] = k.name; }
     RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
         operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+    if ((raw indexed_kind(h, owner)) == IndexedKind.Array && raw pending_array_member(h, k.name)) {
+        Value:table = raw array_names(h, owner);
+        bool:found = false;
+        if (table.kind == ValueKind.Object) {
+            OwnResult:own = raw get_own(h, views, table, k.name);
+            if (own.status != ValueStatus.Ok) { pass ReadStep.Done(ValueResult{ status: own.status, value: EMPTY_COMPLETION }); }
+            found = own.property != NIL;
+        }
+        if (!found) {
+            drop diagnose(d, UNSUPPORTED, ref.at, "unsupported array prototype property");
+            pass ReadStep.Done(INVALID_VALUE);
+        }
+    }
     pass raw ordinary_get(h, views, k.holder, k.name, owner);
 };
 

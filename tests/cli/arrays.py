@@ -5,6 +5,59 @@ from pathlib import Path
 
 def check_arrays(check, fail):
     for source, expected in (
+        ("let a=[];a[4294967295]=42;a.length===0?a[4294967295]:0", "42"),
+        ("let a=[40];a['01']=2;a.length===1?a[0]+a['01']:0", "42"),
+        ("let a=[40];a.x=2;a.length=0;let b={...a};'0' in b?0:b.x+40", "42"),
+        ("let a=[40],k=Symbol();a[k]=2;let b={...a};b[0]+b[k]", "42"),
+        ("function f(...a){a.other=2;return a[0]+a.other}f(40)", "42"),
+        ("let a=[40];a.f=function(){return this[0]+2};a.f()", "42"),
+        ("let a=[];a[-0]=40;a['-0']=2;a.length===1?a[0]+a['-0']:0", "42"),
+        ("let a=[];a['00']=1;a['1e0']=1;a['1.0']=40;a.length+a['00']+a['1e0']+a['1.0']", "42"),
+        ("let a=[];a[-1]=40;a[1.5]=2;a.length+a['-1']+a['1.5']", "42"),
+        ("let a=[];a[NaN]=40;a[Infinity]=2;a.NaN+a.Infinity+a.length", "42"),
+        ("let a=[];a[null]=40;a[false]=1;a[undefined]=1;a.null+a.false+a.undefined", "42"),
+        ("let a=[];a[4294967295n]=2;a[4294967294n]=40;a.length===4294967295?"
+         "a[4294967295]+a[4294967294]:0", "42"),
+        ("let a=[];a['4294967295']=42;a[4294967294]=0;a.length=0;"
+         "4294967294 in a?0:a[4294967295n]", "42"),
+        ("let a=[];a[-1n]=42;a[-1]", "42"),
+        ("let a=[],k=Symbol('x');a[k]=42;a[Symbol('x')]=1;let b={...a};"
+         "delete a[k]&&!(k in a)&&k in b?b[k]:0", "42"),
+        ("let a=[];a.x=undefined;let b={...a};delete a.x;!('x' in a)&&'x' in b&&b.x===undefined", "true"),
+        ("let a=[];a.x=40;a[2]=1;delete a[2];a.length=0;a.x+=2;a?.x", "42"),
+        ("let a=[];a.x=42;a.x||=missing;a.x??=missing;delete a.x;a.x??=42", "42"),
+        ("let a=[];a.self=a;let b={...a};b.self===a&&a.self===a", "true"),
+        ("let a=[];a.map=function(){return this===a?42:0};a.map()", "42"),
+        ("let a=[];a[Symbol.toStringTag]='Named';a.tag=Object.prototype.toString;a.tag()", "[object Named]"),
+        ("let a=[42];Object.prototype.valueOf=function(){return this[0]};+a", "42"),
+        ("let a=[42];Object.prototype[Symbol.toPrimitive]=function(){return this[0]};+a", "42"),
+        ("let a=[42];Object.prototype.valueOf=function(){this.toString=()=>42;return this};+a", "42"),
+        ("let a=[42];a.valueOf=function(){return this[0]};+a", "42"),
+        ("let a=[42];a.toString=function(){return this[0]};''+a", "42"),
+        ("let a=[42],k=[];k[Symbol.toPrimitive]=function(h){return h==='string'?'x':'y'};a[k]=a[0];a.x", "42"),
+        ("let a=[],n=0,k={toString(){n++;return 'x'}};a.x=40;a[k]+=(delete a.x,1);a.x+n", "42"),
+        ("let a=[],n=0,k={toString(){throw ++n}};try{a[k]=(n=41)}catch(e){e}", "42"),
+        ("let a=[];Object.prototype.z=40;a.x=2;delete a.z&&'z' in a&&!('z' in {__proto__:null,...a})?a.z+a.x:0", "42"),
+        ("let a=[,];Object.prototype[0]=40;let b={__proto__:null,...a};a[0]+=2;!(0 in b)&&0 in a?a[0]:0", "42"),
+        ("let a=[40];Object.prototype[0]=2;let x=a[0];delete a[0];0 in a?x+a[0]:0", "42"),
+        ("let a=[];Object.prototype[7]=1;a[4]=42;4 in a&&a.length===5?a[4]:0", "42"),
+        ("let a=[];a.x=40;with(a){x+=2}a.x", "42"),
+        ("let a=[];Object.prototype.x=40;with(a){x+=2}a.x", "42"),
+        ("let a=[];a.x=41;let f;with(a){f=()=>++x}f()", "42"),
+        ("let a=[];a.x=40;with(a){x+=(delete x,eval('2'))}a.x", "42"),
+        ("let a=[];a.x=40;with(a){eval('x+=2')}a.x", "42"),
+        # The saved environment survives deletion on the right side.
+        ("let a=[],x=8;a.x=40;with(a){x+=(delete a.x,2)}x===8?a.x:0", "42"),
+        ("let a=[],x=7;a.x=40;with(a){try{(function(){'use strict';x+=(delete a.x,2)})();0}"
+         "catch(e){'x' in a?0:x+35}}", "42"),
+        ("let a=[],x=7;a.x=40;with(a){try{eval(\"'use strict';x+=(delete a.x,2)\");0}"
+         "catch(e){'x' in a?0:x+35}}", "42"),
+        ("let a=[];Object.prototype.x=1;a.x=40;with(a){(function(){'use strict';x+=(delete a.x,2)})()}a.x", "42"),
+        ("let a=[40];a.f=function(){return this[0]+2};with(a){f()}", "42"),
+        ("let a=[],x=42;a.x=1;with(a){delete x;x}", "42"),
+        ("let a=[],at=42;a.at=0;with(a){at}", "42"),
+        ("let a=[];a.x=41n;with(a){++x}a.x===42n", "true"),
+        ("let a=[];a.map=42;with(a){map}", "42"),
         ("([,42])[1]", "42"),
         ("let a=[,undefined,];a.length===2&&!(0 in a)&&1 in a?42:0", "42"),
         ("let a=[1,2,3];a.length=1;a.length=3;2 in a?0:42", "42"),
@@ -61,7 +114,13 @@ def check_arrays(check, fail):
     fail("[,missing]", 3, "name is not defined", 1, "ReferenceError")
     fail("[...[]]", 2, "unsupported token", 4, "Unsupported")
     fail("console.log(1);[,...[]]", 18, "unsupported token", 4, "Unsupported")
-    fail("let a=[];a[4294967295]=42", 11, "unsupported property key", 4, "Unsupported")
+    fail("let a=[];a.x=1;delete a.x;a.x()", 30, "value is not callable", 1, "TypeError")
+    fail("let a=[];a.x=1;+a", 16, "unsupported object conversion", 4, "Unsupported")
+    fail("let a=[];a[Symbol.unscopables]={};with(a){length}", 43, "unsupported with unscopables", 4, "Unsupported")
+    fail("let a=[];a[Symbol.iterator]", 11, "unsupported array prototype property", 4, "Unsupported")
+    fail("let a=[],x=42;a.x=40;with(a){(function(){'use strict';x+=(delete a.x,2)})()}",
+         56, "name is not defined", 1, "ReferenceError")
+    fail("let a=[];a.map", 11, "unsupported array prototype property", 4, "Unsupported")
 
     demo = Path("examples/routes.js").resolve()
     expected = (b"Market -> Pier -> Orchard = 3\n"
