@@ -29,6 +29,15 @@ func:keep_key = ValueStatus(Heap->:h, RootViews:views, Value:key) never fails {
     pass ValueStatus.Ok;
 };
 
+// Publish global Reflect before opening a temporary scope. Its two
+// persistent pins must stay in the realm and out of the key vector.
+pub func:prepare_own_keys = ValueStatus(Heap->:h, RootViews:views, Intrinsics->:b, Value:owner) never fails {
+    if (owner.handle.slot.index == b.global_object.handle.slot.index && b.reflect.kind == ValueKind.Undefined) {
+        pass (raw reflect_object(h, views, b)).status;
+    }
+    pass ValueStatus.Ok;
+};
+
 // Numeric keys precede the original names. The remaining table keys
 // follow in their stored order, including recreated names and Symbols.
 pub func:snapshot_own_keys = ValueStatus(Heap->:h, RootViews:views, Intrinsics->:b,
@@ -72,4 +81,29 @@ pub func:snapshot_own_keys = ValueStatus(Heap->:h, RootViews:views, Intrinsics->
     }
     keys.count = h.roots.count - keys.start;
     pass ValueStatus.Ok;
+};
+
+// A caller that can invoke guest code must release its temporary root
+// scope first. Copy the snapshot into one immutable, traced vector.
+pub func:save_own_keys = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b,
+    Value:owner, int64->:count) never fails {
+    ValueStatus:ready = raw prepare_own_keys(h, views, b, owner);
+    if (ready != ValueStatus.Ok) { pass ValueResult{ status: ready, value: EMPTY_COMPLETION }; }
+    RootScope:scope = raw begin_roots(h);
+    defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
+    KeySnapshot:keys = KeySnapshot{ start: 0i64, count: 0i64 };
+    ValueStatus:s = raw snapshot_own_keys(h, views, b, owner, @keys);
+    if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
+    <-count = keys.count;
+    if (keys.count == 0i64) { pass raw value_ok(UNDEFINED); }
+    if (keys.count > MAX_LENGTH || !(raw charge_work(@h.work, keys.count))) { pass VALUE_LIMIT; }
+    HeapHandle?:ref = raw allocate_slot(h, views, ValueKind.Object, keys.count * #size_of<Value>());
+    if (ref == NIL) { pass raw allocation_refusal(h); }
+    List<Value>:saved = raw list_init::<Value>(keys.count);
+    for (int64:i in 0i64...keys.count) {
+        drop list_push(@saved, raw snapshot_key(h, keys, i));
+    }
+    HeapHandle:handle = ref ??! Unreachable;
+    h.cells[raw slot_index(h, handle, ValueKind.Object)].fields = Fields.Strong(move(saved));
+    pass raw value_ok((raw reference_value(ValueKind.Object, handle)) ??! Unreachable);
 };

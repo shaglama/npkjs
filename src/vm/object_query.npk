@@ -30,7 +30,7 @@ pub func:is_query = bool(Builtin:fn) never fails {
         || fn == Builtin.PropertyIsEnumerable || fn == Builtin.IsPrototypeOf
         || raw descriptor_query(fn) || fn == Builtin.ObjectGetOwnPropertyDescriptors
         || fn == Builtin.ObjectSetPrototypeOf || fn == Builtin.ReflectSetPrototypeOf
-        || fn == Builtin.ObjectGetPrototypeOf || fn == Builtin.ReflectGetPrototypeOf || fn == Builtin.ObjectCreate;
+        || fn == Builtin.ObjectGetPrototypeOf || fn == Builtin.ReflectGetPrototypeOf;
 };
 
 // Static Object queries box before key conversion. Reflect requires an object.
@@ -70,24 +70,9 @@ pub func:start_query = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics
         pass TYPE_ERROR;
     }
     if (fn == Builtin.ObjectGetPrototypeOf || fn == Builtin.ReflectGetPrototypeOf
-        || fn == Builtin.ObjectCreate || fn == Builtin.ObjectGetOwnPropertyDescriptors) {
+        || fn == Builtin.ObjectGetOwnPropertyDescriptors) {
         RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
             operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-        if (fn == Builtin.ObjectCreate) {
-            if (x.kind != ValueKind.Null && x.kind != ValueKind.Object) {
-                drop uncaught(d, GuestError.Type, at, "prototype must be an object or null");
-                pass TYPE_ERROR;
-            }
-            if (y.kind != ValueKind.Undefined) {
-                drop diagnose(d, UNSUPPORTED, at, "unsupported Object.create descriptors");
-                pass INVALID_VALUE;
-            }
-            if (!(raw valid_prototype(h, x))) {
-                drop diagnose(d, UNSUPPORTED, at, "unsupported prototype");
-                pass INVALID_VALUE;
-            }
-            pass raw ordinary_object(h, views, x);
-        }
         if (fn == Builtin.ReflectGetPrototypeOf && x.kind != ValueKind.Object) {
             drop uncaught(d, GuestError.Type, at, "Reflect.getPrototypeOf requires an object");
             pass TYPE_ERROR;
@@ -189,12 +174,8 @@ func:all_descriptors = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b,
         drop diagnose(d, UNSUPPORTED, at, "unsupported intrinsic descriptor");
         pass INVALID_VALUE;
     }
-    // The global namespace's persistent pins belong to the realm, not
-    // to the temporary scope used for the result and key snapshot.
-    if (base.handle.slot.index == b.global_object.handle.slot.index && b.reflect.kind == ValueKind.Undefined) {
-        ValueResult:r = raw reflect_object(h, views, b);
-        if (r.status != ValueStatus.Ok) { pass r; }
-    }
+    ValueStatus:ready = raw prepare_own_keys(h, views, b, base);
+    if (ready != ValueStatus.Ok) { pass ValueResult{ status: ready, value: EMPTY_COMPLETION }; }
     RootScope:scope = raw begin_roots(h);
     defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
     Value[1]:pin = [base];

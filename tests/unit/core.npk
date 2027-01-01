@@ -101,6 +101,88 @@ func:check_objects = int32(int64:shard) never fails {
     pass 0i32;
 };
 
+func:check_script_tests = int32() never fails {
+    int32:source_status = raw check_eval_source();
+    if (source_status != 0i32) { pass (raw report(source_status, "eval source fixture failed")); }
+    int32:eval_status = raw check_eval();
+    if (eval_status != 0i32) { pass (raw report(eval_status, "eval fixture failed")); }
+    int32:active_status = raw check_active_compile();
+    if (active_status != 0i32) { pass (raw report(active_status, "active compilation fixture failed")); }
+    int32:guest_status = raw check_guest_source();
+    if (guest_status != 0i32) { pass (raw report(guest_status, "guest source fixture failed")); }
+    int32:sessions = raw check_sessions();
+    if (sessions != 0i32) { pass (raw report(sessions, "script session fixture failed")); }
+    int32:owners = raw check_ownership();
+    if (owners != 0i32) { pass (raw report(owners, "code ownership fixture failed")); }
+    int32:dynamic = raw check_with_scopes();
+    if (dynamic != 0i32) { pass (raw report(dynamic, "with fixture failed")); }
+    int32:diagnostics = raw check_diagnostics();
+    if (diagnostics != 0i32) { pass (raw report(diagnostics, "diagnostic fixture failed")); }
+    int32:finalizers = raw check_finalizers();
+    if (finalizers != 0i32) { pass (raw report(finalizers, "finalizer fixture failed")); }
+    int32:exceptions = raw check_exceptions();
+    if (exceptions != 0i32) { pass (raw report(exceptions, "exception fixture failed")); }
+    pass 0i32;
+};
+
+func:check_execution_tests = int32() never fails {
+    int32:arrows = raw check_arrows();
+    if (arrows != 0i32) { pass (raw report(arrows, "arrow fixture failed")); }
+    int32:receivers = raw check_receivers();
+    if (receivers != 0i32) { pass (raw report(receivers, "receiver fixture failed")); }
+    int32:args = raw check_arguments();
+    if (args != 0i32) { pass (raw report(args, "arguments fixture failed")); }
+    int32:rest = raw check_rest();
+    if (rest != 0i32) { pass rest; }
+    int32:params = raw check_parameters();
+    if (params != 0i32) { pass params; }
+    int32:call_status = raw check_calls();
+    if (call_status != 0i32) { pass call_status; }
+    int32:closures = raw check_closures();
+    if (closures != 0i32) { pass closures; }
+    int32:captures = raw check_captures();
+    if (captures != 0i32) { pass captures; }
+    int32:flow_status = raw check_flow();
+    if (flow_status != 0i32) { pass flow_status; }
+    int32:branch_status = raw check_branches();
+    if (branch_status != 0i32) { pass branch_status; }
+    int32:ref_status = raw check_references();
+    if (ref_status != 0i32) { pass ref_status; }
+    int32:environment_status = raw check_environments();
+    if (environment_status != 0i32) { pass environment_status; }
+    pass 0i32;
+};
+
+func:check_data_tests = int32(flt64:zero) never fails {
+    int32:budget_status = raw check_budgets();
+    if (budget_status != 0i32) { pass budget_status; }
+    int32:values = raw check_values();
+    if (values != 0i32) { pass values; }
+    int32:binary64 = raw check_binary64(zero);
+    if (binary64 != 0i32) { pass binary64; }
+    int32:equality = raw check_number_equality();
+    if (equality != 0i32) { pass equality; }
+    int32:converted = raw check_conversion();
+    if (converted != 0i32) { pass converted; }
+    int32:heap_status = raw check_heap();
+    if (heap_status != 0i32) { pass heap_status; }
+    int32:allocation_status = raw check_allocation();
+    if (allocation_status != 0i32) { pass allocation_status; }
+    int32:symbol_status = raw check_symbols();
+    if (symbol_status != 0i32) { pass symbol_status; }
+    int32:big_status = raw check_bigints();
+    if (big_status != 0i32) { pass big_status; }
+    int32:coerced = raw check_coercions();
+    if (coerced != 0i32) { pass coerced; }
+    int32:operators_status = raw check_operators();
+    if (operators_status != 0i32) { pass operators_status; }
+    int32:guest_text = raw check_guest_strings();
+    if (guest_text != 0i32) { pass guest_text; }
+    int32:collection_status = raw check_collection();
+    if (collection_status != 0i32) { pass collection_status; }
+    pass 0i32;
+};
+
 func:main = int32(cstring[]:argv) {
     // The default entry still runs everything. Reject misspelled
     // selectors so a missing test cannot silently pass in CI.
@@ -111,7 +193,13 @@ func:main = int32(cstring[]:argv) {
     for (int64:i in 0i64...OBJECT_SHARDS) {
         if (string_equals(group, "objects-" + int_to_string(i))) { exit (raw check_objects(i)); }
     }
-    if (!string_equals(group, "core") && !string_equals(group, "base")) {
+    int64:argc = is (all) : 1i64 : 2i64;
+    flt64:zero = (argv.len - argc) =>! flt64;
+    if (string_equals(group, "scripts")) { exit (raw check_script_tests()); }
+    if (string_equals(group, "execution")) { exit (raw check_execution_tests()); }
+    if (string_equals(group, "data")) { exit (raw check_data_tests(zero)); }
+    bool:syntax = string_equals(group, "syntax");
+    if (!syntax && !string_equals(group, "core") && !string_equals(group, "base")) {
         int64:shard = -1i64;
         if (!all) {
             for (int64:i in 0i64...SWEEP_SHARDS) {
@@ -123,81 +211,18 @@ func:main = int32(cstring[]:argv) {
         if (status != 0i32) { exit (raw report(status, "source sweep failed")); }
         if (!all) { exit 0i32; }
     }
-    int32:source_status = raw check_eval_source();
-    if (source_status != 0i32) { exit (raw report(source_status, "eval source fixture failed")); }
-    int32:eval_status = raw check_eval();
-    if (eval_status != 0i32) { exit (raw report(eval_status, "eval fixture failed")); }
-    int32:active_status = raw check_active_compile();
-    if (active_status != 0i32) { exit (raw report(active_status, "active compilation fixture failed")); }
-    int32:guest_status = raw check_guest_source();
-    if (guest_status != 0i32) { exit (raw report(guest_status, "guest source fixture failed")); }
-    int32:sessions = raw check_sessions();
-    if (sessions != 0i32) { exit (raw report(sessions, "script session fixture failed")); }
-    int32:owners = raw check_ownership();
-    if (owners != 0i32) { exit (raw report(owners, "code ownership fixture failed")); }
-    int32:dynamic = raw check_with_scopes();
-    if (dynamic != 0i32) { exit (raw report(dynamic, "with fixture failed")); }
-    int32:diagnostics = raw check_diagnostics();
-    if (diagnostics != 0i32) { exit (raw report(diagnostics, "diagnostic fixture failed")); }
-    int32:finalizers = raw check_finalizers();
-    if (finalizers != 0i32) { exit (raw report(finalizers, "finalizer fixture failed")); }
-    int32:exceptions = raw check_exceptions();
-    if (exceptions != 0i32) { exit (raw report(exceptions, "exception fixture failed")); }
-    int32:arrows = raw check_arrows();
-    if (arrows != 0i32) { exit (raw report(arrows, "arrow fixture failed")); }
-    int32:receivers = raw check_receivers();
-    if (receivers != 0i32) { exit (raw report(receivers, "receiver fixture failed")); }
-    int32:args = raw check_arguments();
-    if (args != 0i32) { exit (raw report(args, "arguments fixture failed")); }
-    int32:rest = raw check_rest();
-    if (rest != 0i32) { exit rest; }
-    int32:params = raw check_parameters();
-    if (params != 0i32) { exit params; }
-    int32:call_status = raw check_calls();
-    if (call_status != 0i32) { exit call_status; }
-    int32:closures = raw check_closures();
-    if (closures != 0i32) { exit closures; }
-    int32:captures = raw check_captures();
-    if (captures != 0i32) { exit captures; }
-    int32:flow_status = raw check_flow();
-    if (flow_status != 0i32) { exit flow_status; }
-    int32:branch_status = raw check_branches();
-    if (branch_status != 0i32) { exit branch_status; }
-    int32:ref_status = raw check_references();
-    if (ref_status != 0i32) { exit ref_status; }
-    int32:environment_status = raw check_environments();
-    if (environment_status != 0i32) { exit environment_status; }
-    int32:budget_status = raw check_budgets();
-    if (budget_status != 0i32) { exit budget_status; }
-    int32:values = raw check_values();
-    if (values != 0i32) { exit values; }
-    int64:argc = is (all) : 1i64 : 2i64;
-    int32:binary64 = raw check_binary64((argv.len - argc) =>! flt64);
-    if (binary64 != 0i32) { exit binary64; }
-    int32:equality = raw check_number_equality();
-    if (equality != 0i32) { exit equality; }
-    int32:converted = raw check_conversion();
-    if (converted != 0i32) { exit converted; }
-    int32:heap_status = raw check_heap();
-    if (heap_status != 0i32) { exit heap_status; }
-    int32:allocation_status = raw check_allocation();
-    if (allocation_status != 0i32) { exit allocation_status; }
-    int32:symbol_status = raw check_symbols();
-    if (symbol_status != 0i32) { exit symbol_status; }
-    int32:big_status = raw check_bigints();
-    if (big_status != 0i32) { exit big_status; }
-    int32:coerced = raw check_coercions();
-    if (coerced != 0i32) { exit coerced; }
-    int32:operators_status = raw check_operators();
-    if (operators_status != 0i32) { exit operators_status; }
-    if (!string_equals(group, "base")) {
-        int32:objects = raw check_objects(-1i64);
-        if (objects != 0i32) { exit objects; }
+    if (!syntax) {
+        int32:scripts = raw check_script_tests();
+        if (scripts != 0i32) { exit scripts; }
+        int32:execution = raw check_execution_tests();
+        if (execution != 0i32) { exit execution; }
+        int32:data = raw check_data_tests(zero);
+        if (data != 0i32) { exit data; }
+        if (!string_equals(group, "base")) {
+            int32:objects = raw check_objects(-1i64);
+            if (objects != 0i32) { exit objects; }
+        }
     }
-    int32:guest_text = raw check_guest_strings();
-    if (guest_text != 0i32) { exit guest_text; }
-    int32:collection_status = raw check_collection();
-    if (collection_status != 0i32) { exit collection_status; }
     int32:names = raw check_identifiers();
     if (names != 0i32) { exit names; }
     int32:lex = raw check_lexical();

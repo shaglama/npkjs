@@ -4,7 +4,7 @@
 
 Run `scripts/test.sh` from a clean checkout. It checks the roadmap and [Test262 inventory](../tests/test262/README.md), then runs the byte seed, Nitpick core tests, generated arithmetic and CLI fixtures at both optimization levels. A separate [lexical selection](../tests/test262/README.md#parse-only-checks) compares parser observations, repaired controls and reconciled variant counts in both builds. Parse checks alone give no execution credit. The [execution selection](../tests/test262/README.md#script-execution) checks actual Script completions, parse negatives and separate controls under forced collection. The optional `python3 tests/cli/differential.py` uses a local Node.js as a second opinion. To exercise all downloads locally without installing packages, use `NPKJS_CI_SKIP_APT=1 .github/ci/setup-tools.sh` first. The default local toolchain script only bootstraps Nitpick. Local LLVM must already be present. Delete only the affected ignored cache under `.tools/` after diagnosing a mismatch. Changing a pin requires rebuilding cold, confirming provenance and comparing results with the old pin.
 
-[The core binary](../tests/unit/core.npk) without arguments runs all checks in one process. The [gate](../scripts/test.sh) gives each group ten seconds. Run `build/O0/core base < build/identifier-flags.bin` for the base checks and `build/O0/core objects` for object and realm fixtures. The `core` selector still runs both together. The gate runs `objects-0` through `objects-7` separately. Group zero includes all fixed object fixtures. Each group measures the successful realm and accessor runs before testing every allocation index and work allowance whose remainder modulo eight matches that group. The combined `objects` selector runs every cutoff. Run `build/O0/core sweep-0` through `sweep-255` separately for the [source refusal sweeps](../tests/unit/eval_source.npk), then repeat at O2. Each sweep group measures the successful execution in both collection modes. Assign every work allowance, allocation index and code limit to the group matching its remainder modulo 256. This interleaves the more expensive late cutoffs. Require silent success from the object fixtures and each sweep, and `5` from the base checks. An unknown selector must exit 2.
+[The core binary](../tests/unit/core.npk) without arguments runs all checks in one process. The [gate](../scripts/test.sh) gives each group ten seconds. Run `build/O0/core base < build/identifier-flags.bin` for the base checks and `build/O0/core objects` for object and realm fixtures. The `core` selector still runs both together. CI runs `base` in four invocations. `scripts` covers dynamic compilation, sessions and exception handling. `execution` checks functions, calls and control flow. `data` covers values, budgets and heap operations. `syntax` consumes the identifier flags and checks the parser and bytecode, including the expected output `5`. The gate runs `objects-0` through `objects-7` separately. Group zero includes all fixed object fixtures. Each group measures the successful realm and accessor runs before testing every allocation index and work allowance whose remainder modulo eight matches that group. The combined `objects` selector runs every cutoff. Run `build/O0/core sweep-0` through `sweep-255` separately for the [source refusal sweeps](../tests/unit/eval_source.npk), then repeat at O2. Each sweep group measures the successful execution in both collection modes. Assign every work allowance, allocation index and code limit to the group matching its remainder modulo 256. This interleaves the more expensive late cutoffs. Require silent success from the object fixtures and each sweep, and `5` from the base checks. An unknown selector must exit 2.
 
 [Builds](../scripts/build.sh) check the LLVM IR emitted by Nitpick and the output of `opt` before lowering. The [flag check](../scripts/check-fp.awk) rejects [LLVM fast-math flags](https://releases.llvm.org/20.1.0/docs/LangRef.html#fast-math-flags) and function attributes that relax floating-point behavior. It targets the textual form emitted by the pinned tools. Run `bash tests/unit/check-fp.sh` to exercise the policy. For a failing build, inspect the reported IR line and compare it with the unoptimized file.
 
@@ -1793,6 +1793,48 @@ Compare the [optional object probe](../tests/test262/README.md#optional-object-a
 | Object.defineProperty | 2,250 | 686 | 524 | 240 | 800 | 0 | 0 |
 | Reflect.defineProperty | 24 | 6 | 10 | 0 | 8 | 0 | 0 |
 | Full object probe | 5,483 | 1,788 | 1,562 | 884 | 1,125 | 2 | 122 |
+
+### Defining multiple properties
+
+Run `scripts/test.sh`. The [CLI tests](../tests/cli/define_properties.py) start with the 24 [handoff programs from #113](https://github.com/shaglama/npkjs/blob/83722500d3dd2c0ab2befbdb6de66f15b4b8c2ea/roadmap/STATUS.md#next-for-0506). All 71 positive cases returned `42` in fresh Node.js v22.22.1 Script contexts and both npkjs builds with and without forced collection. Two cases grow the queue through 128 getters before the final descriptor compiles a script or throws. Fifteen diagnostics check the failure site and class. The [prototype tests](../tests/cli/prototype_reads.py) check the null collection separately.
+
+The [realm fixture](../tests/unit/realms.npk) checks method shape, initial order and a copy retained across deletion and collection. The optional probe exposed an internal error in `Object.defineProperties({},this)`. The two permanent Reflect roots were inserted into the temporary key snapshot. Initialize the namespace before starting the snapshot and check its identity after the call. Test with and without first reading `Reflect`.
+
+The [source sweeps](../tests/unit/eval_source.npk) cover a Symbol accessor, the second conversion of an array length and a global descriptor collection. In the first two cases, weakly interned field names can disappear before the next descriptor lookup. Both builds made 191 and 102 requests respectively from the command line, rising to 195 and 112 under forced collection. Prepending `let pinned=['get','set','enumerable','configurable','writable','value'];` made the counts equal across collection modes at 192 and 103. The native sweeps require the measured differences and exercise every additional refusal. Work and code size must still agree.
+
+Run each row with `--stats --gc-stress -p`. Repeat with the exact `--work-limit` and `--heap-bytes` shown and with both raised by one. Each returned `42` with one collection per request and zero live cells after teardown. Check every smaller work limit with the exact heap limit, then the exact work limit with every seventeenth heap budget starting at zero and the last byte below the peak. Both builds reported 14,785 clean refusals with exit 6, `LimitError`, no standard output and no live cells.
+
+| Program | Work | Peak bytes | Requests |
+| --- | ---: | ---: | ---: |
+| `let o={},r=Object.defineProperties(o,{x:{value:40},y:{get(){return 2}}});r===o&&!o.propertyIsEnumerable('x')?o.x+o.y:0` | 709 | 12,566 | 81 |
+| `let o=Object.create(null,{['__proto__']:{value:42}});Object.getPrototypeOf(o)===null?o.__proto__:0` | 546 | 8,126 | 68 |
+| `let d={get x(){Object.defineProperty(this,'y',{enumerable:true});return {value:40}}};Object.defineProperty(d,'y',{value:{value:2},configurable:true});let o=Object.create({},d);o.x+o.y` | 926 | 12,876 | 93 |
+| `let s='',k=Symbol(),d={[k]:{get value(){s+='s'}},z:{get value(){s+='z'}},2:{get value(){s+='2'}},1:{get value(){s+='1'}}};Object.defineProperties({},d);s==='12zs'?42:0` | 2,028 | 27,032 | 208 |
+| `let o={x:1},d={x:{value:41},get y(){return {value:o.x}}};Object.defineProperties(o,d);o.x+o.y` | 608 | 12,312 | 78 |
+| `let o={},d={get value(){return {n:42}}};let a=Object.defineProperties(o,{x:d,y:{get value(){return eval('2')}}});a.x.valueOf().n` | 665 | 13,080 | 95 |
+| `let a=[40,1,2];Object.defineProperty(a,1,{configurable:false});try{Object.defineProperties(a,{length:{value:0,writable:false},x:{value:1}})}catch{!('x' in a)&&!(2 in a)?a[0]+a.length:0}` | 824 | 12,850 | 85 |
+| `let a=[40,1],n=0,d={length:{value:{valueOf(){n++;return 1}}},get x(){return {value:n}}};Object.defineProperties(a,d);a.length===1&&a.x===0?a[0]+n:0` | 668 | 12,294 | 86 |
+| `this.x={value:42};Object.create(null,this).x` | 541 | 12,224 | 72 |
+
+In a disposable copy of [the definition job](../src/vm/define_property.npk), send each converted proposal directly to application. On success truncate the just-applied row and resume the next snapshot key. Run lines 10, 11 and 14 from the linked handoff under forced collection. Each clean build returned `42` on all three. Both faulty builds returned `82`, `0` and `40`, detecting an early write, a write surviving failed conversion and a skipped getter effect.
+
+Run these loops at 100 and 10,000 iterations with `--heap-bytes 32768 --stats -p` in both collection modes. The builds agreed on all counters, returned `42` and left zero live cells. With forced collection the peaks stayed at 12,102, 12,078 and 12,152 bytes respectively.
+
+```js
+let o={},d={x:{value:42,writable:true}};for(let i=0;i<10000;i++){o.x=1;Object.defineProperties(o,d)}o.x
+let a,d={x:{get(){return 42}}};for(let i=0;i<10000;i++){a=Object.create(null,d);if(a.x!==42)throw 1}42
+let o={},d={x:{value:0},get y(){throw 1}};for(let i=0;i<10000;i++){try{Object.defineProperties(o,d)}catch{}}'x' in o?0:42
+```
+
+The [effect matrix](../tests/cli/differential.py) adds 1,024 ordinary definitions, 1,024 collections with observable changes and 512 array length conversions. The [session matrix](../tests/cli/session_matrix.py) adds 512 sequences with saved methods and Symbol keys, plus 512 with indexed targets. Drop the original input, collect, edit the result and observe both data and accessor behavior in later scripts.
+
+Compare the [optional object probe](../tests/test262/README.md#optional-object-and-function-probe) by path and variant against [#113](https://github.com/shaglama/npkjs/pull/113). The original 5,483 variants retained every pass and gained 234, including two each for `Object.getOwnPropertyDescriptor` and `Reflect.getPrototypeOf`. The new directory adds 312 passes from a previous zero. Of the 150 newly unsupported [creation cases](#prototype-reads-and-creation) recorded at #109, 146 now pass. Four reach missing `Object.getOwnPropertyNames` and need `Object.getOwnPropertySymbols` as well. The four remaining TypeErrors under `defineProperties` reach missing `Object.preventExtensions`. Keep this probe out of the scored baselines.
+
+| Selection | Variants | Pass | Runtime mismatch | Unsupported in test | Unsupported in helper | Helper threw | Async skipped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Object.create | 640 | 244 | 214 | 108 | 74 | 0 | 0 |
+| Object.defineProperties | 1,264 | 312 | 310 | 108 | 534 | 0 | 0 |
+| Full object probe | 6,747 | 2,334 | 1,874 | 756 | 1,659 | 2 | 122 |
 
 ## Values and heap checkpoint
 

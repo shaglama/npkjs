@@ -19,6 +19,7 @@ GROUPS = {
     "call": ("built-ins/Function/prototype/call/",),
     "create": ("built-ins/Object/create/",),
     "bulk": ("built-ins/Object/getOwnPropertyDescriptors/",),
+    "define-properties": ("built-ins/Object/defineProperties/",),
     "object-define": ("built-ins/Object/defineProperty/",),
     "reflect-define": ("built-ins/Reflect/defineProperty/",),
     "object-descriptor": ("built-ins/Object/getOwnPropertyDescriptor/",),
@@ -94,7 +95,7 @@ def selection():
     if Counter(map(group, cases)) != {
             "objects": 223, "instanceof": 56, "arguments": 263, "call": 49, "apply": 48, "bind": 100,
             "identity": 21, "own": 62, "property": 63, "enumerable": 16, "prototype": 10,
-            "object-define": 1131, "reflect-define": 12,
+            "define-properties": 632, "object-define": 1131, "reflect-define": 12,
             "bulk": 18, "object-descriptor": 310, "reflect-descriptor": 13,
             "object-change": 12, "reflect-change": 14,
             "create": 320, "object-parent": 39, "reflect-parent": 10, "reflect": 3}:

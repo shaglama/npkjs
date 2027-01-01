@@ -103,7 +103,8 @@ func:check_function = bool(Heap->:h, Value:fn, Builtin:target, string:name, Valu
     if (target == Builtin.FunctionCall || target == Builtin.FunctionBind) { count = 2i64; }
     if (target == Builtin.FunctionApply || target == Builtin.ObjectIs || target == Builtin.ObjectHasOwn
         || target == Builtin.ObjectGetOwnPropertyDescriptor || target == Builtin.ReflectGetOwnPropertyDescriptor
-        || target == Builtin.ObjectCreate || target == Builtin.ObjectSetPrototypeOf
+        || target == Builtin.ObjectCreate || target == Builtin.ObjectDefineProperties
+        || target == Builtin.ObjectSetPrototypeOf
         || target == Builtin.ReflectSetPrototypeOf) {
         count = 2i64;
         length = 2.0f64;
@@ -861,9 +862,9 @@ func:bulk_descriptors = int32(bool:stress) never fails {
     if (d.code != OK || !(raw bag_order(@s.program.heap, v, function[0i64...3i64]))) { pass 84i32; }
     v = raw execute_script(@s, "order", "Object.setPrototypeOf;Object.z=3;Object.is=2;Object[1]=0;"
         + "delete Object.hasOwn;Object[k]=1;Object.hasOwn=42;let c=all(Object);c", @d);
-    fixed string[14]:ctor = ["1","length","name","prototype","getOwnPropertyDescriptor",
-        "getOwnPropertyDescriptors","is","create","defineProperty","getPrototypeOf","setPrototypeOf","z","hasOwn","@"];
-    if (d.code != OK || !(raw bag_order(@s.program.heap, v, ctor[0i64...14i64]))) { pass 85i32; }
+    fixed string[15]:ctor = ["1","length","name","prototype","getOwnPropertyDescriptor",
+        "getOwnPropertyDescriptors","is","create","defineProperties","defineProperty","getPrototypeOf","setPrototypeOf","z","hasOwn","@"];
+    if (d.code != OK || !(raw bag_order(@s.program.heap, v, ctor[0i64...15i64]))) { pass 85i32; }
     v = raw execute_script(@s, "reflect", "Reflect.extra=0;Reflect.setPrototypeOf;"
         + "delete Reflect.getPrototypeOf;Reflect.getPrototypeOf=2;let r=all(Reflect);r", @d);
     fixed string[6]:names = ["defineProperty","getOwnPropertyDescriptor","setPrototypeOf","extra","getPrototypeOf","@"];
@@ -893,10 +894,32 @@ func:definition_methods = int32(bool:stress) never fails {
     pass 0i32;
 };
 
+// Snapshotting the global must publish Reflect in the realm before
+// saving the names. The returned descriptors may outlive every source.
+func:definition_collection = int32(bool:stress) never fails {
+    Session:s = (raw new_session(262144i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute_script_with_compilation(@s, "collect", "let put=Object.defineProperties;"
+        + "this.x={get value(){return {n:40}}};this.y={get get(){return eval('()=>2')}};"
+        + "let o=put({},this);delete this.x;delete this.y;o.x.n", @d);
+    Intrinsics:b = s.program.builtins;
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 40.0f64
+        || !(raw method_at(@s.program.heap, b, b.object_constructor, 3i64, "defineProperties", Builtin.ObjectDefineProperties))
+        || !(raw collect_heap(@s.program.heap, NO_ROOTS)) || !(raw verify_heap(@s.program.heap))) { pass 90i32; }
+    v = raw execute_script(@s, "reuse", "delete Object.defineProperties;"
+        + "let copy=Object.create(null,Object.getOwnPropertyDescriptors(o));o=null;"
+        + "Reflect.getPrototypeOf(copy)===null?copy.x.n+copy.y:0", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64 || !(raw finish(@s))) { pass 91i32; }
+    pass 0i32;
+};
+
 pub func:check_realms = int32() never fails {
     for (int64:i in 0i64...2i64) {
         bool:stress = i == 1i64;
-        int32:r = raw definition_methods(stress);
+        int32:r = raw definition_collection(stress);
+        if (r != 0i32) { pass r; }
+        r = raw definition_methods(stress);
         if (r != 0i32) { pass r; }
         r = raw bulk_descriptors(stress);
         if (r != 0i32) { pass r; }

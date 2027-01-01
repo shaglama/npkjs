@@ -18,6 +18,7 @@ use "./elements.npk".*;
 use "./primitive.npk".*;
 use "./realm.npk".*;
 use "./roots.npk".*;
+use "./own_keys.npk".*;
 
 // ToPropertyDescriptor can run arbitrary code on every read. The stack
 // holds target, key, input and the fields already visited in this order.
@@ -25,16 +26,27 @@ use "./roots.npk".*;
 fixed string[6]:FIELDS = ["enumerable", "configurable", "value", "writable", "get", "set"];
 
 #[derive(Copy)]
-enum:Phase = { Start; Key; Fields; Length; };
+enum:Phase = { Start; Key; Next; Input; Fields; Apply; Length; };
 #[derive(Copy)]
 pub struct:DefineCall = {
     hidden Phase:phase;
     hidden int64:field;
-    hidden bool:reflect;
+    hidden Builtin:method;
+    hidden int64:row;
+    hidden int64:next;
+    hidden int64:count;
+};
+
+func:many = bool(Builtin:fn) never fails {
+    pass fn == Builtin.ObjectDefineProperties || fn == Builtin.ObjectCreate;
+};
+
+pub func:is_definition = bool(Builtin:fn) never fails {
+    pass fn == Builtin.ObjectDefineProperty || fn == Builtin.ReflectDefineProperty || raw many(fn);
 };
 
 pub func:start_definition = DefineCall(Builtin:fn) never fails {
-    pass DefineCall{ phase: Phase.Start, field: 0i64, reflect: fn == Builtin.ReflectDefineProperty };
+    pass DefineCall{ phase: Phase.Start, method: fn, field: 0i64, row: 0i64, next: 0i64, count: 0i64 };
 };
 
 // With the current object kinds HasProperty and Get can share a lookup.
@@ -49,17 +61,17 @@ func:read_field = ReadStep(Heap->:h, RootViews:views, Intrinsics->:b, Value:inpu
     pass raw read_result(h, views, raw read_lookup(h, views, found), input);
 };
 
-func:flag = bool?(Heap->:h, Value:v) never fails {
+func:flag = bool?(Value:v) never fails {
     if (v.kind == ValueKind.AbsentField) { pass NIL; }
-    pass (raw convert_primitive(h, NO_ROOTS, Conversion.Boolean, v)).value.boolean;
+    pass v.boolean;
 };
 
-func:proposal = Descriptor(Heap->:h, VmRoots->:vm, int64:first) never fails {
+func:proposal = Descriptor(VmRoots->:vm, int64:first) never fails {
     pass Descriptor{
-        enumerable: raw flag(h, vm.operands[first]),
-        configurable: raw flag(h, vm.operands[first + 1i64]),
+        enumerable: raw flag(vm.operands[first]),
+        configurable: raw flag(vm.operands[first + 1i64]),
         value: vm.operands[first + 2i64],
-        writable: raw flag(h, vm.operands[first + 3i64]),
+        writable: raw flag(vm.operands[first + 3i64]),
         getter: vm.operands[first + 4i64],
         setter: vm.operands[first + 5i64]
     };
@@ -89,18 +101,163 @@ func:apply_definition = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b,
     pass raw define_own(h, views, target, key, desc);
 };
 
+// Bulk calls use the operand stack as a traced queue. Its prefix holds
+// target, properties object and key snapshot. Each accepted key appends
+// one row in the same layout as a single definition. Clear the input
+// after conversion so a queued proposal never needs the descriptor again.
+fixed int64:ROW = 8i64;
+
+func:begin_many = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, DefineCall->:job,
+    int64:dest, int64:count, int64:targets, Value->:out, Diagnostic->:d, int64:at) never fails {
+    int64:slot = vm.operands.count - count - 1i64;
+    Value:target = is (count > 0i64) : vm.operands[slot + 1i64] : UNDEFINED;
+    Value:props = is (count > 1i64) : vm.operands[slot + 2i64] : UNDEFINED;
+    ValueResult:r;
+    if (job.method == Builtin.ObjectCreate) {
+        if (target.kind != ValueKind.Null && target.kind != ValueKind.Object) {
+            pass raw uncaught(d, GuestError.Type, at, "prototype must be an object or null");
+        }
+        if (!(raw valid_prototype(h, target))) { pass raw diagnose(d, UNSUPPORTED, at, "unsupported prototype"); }
+        {
+            RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+            r = raw ordinary_object(h, views, target);
+        }
+        if (r.status != ValueStatus.Ok) { pass raw property_error(h, d, at, r.status); }
+        target = r.value;
+        if (props.kind == ValueKind.Undefined) { <-out = target; pass NIL; }
+    } else if (target.kind != ValueKind.Object) {
+        pass raw uncaught(d, GuestError.Type, at, "defineProperties requires an object");
+    }
+    if (dest + 3i64 + targets > MAX_STACK_SLOTS) { pass raw diagnose(d, LIMIT_ERROR, at, "stack limit exceeded"); }
+    drop list_truncate(@vm.operands, dest);
+    drop list_push(@vm.operands, target);
+    drop list_push(@vm.operands, props);
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        r = raw object_value(h, views, props, b);
+    }
+    if (r.status == ValueStatus.TypeError) {
+        pass raw uncaught(d, GuestError.Type, at, "cannot convert null or undefined to object");
+    }
+    if (r.status != ValueStatus.Ok) { pass raw property_error(h, d, at, r.status); }
+    if (!(raw valid_prototype(h, r.value))) { pass raw diagnose(d, UNSUPPORTED, at, "unsupported property access"); }
+    vm.operands[dest + 1i64] = r.value;
+    int64:n = 0i64;
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        r = raw save_own_keys(h, views, b, vm.operands[dest + 1i64], @n);
+    }
+    if (r.status != ValueStatus.Ok) { pass raw property_error(h, d, at, r.status); }
+    drop list_push(@vm.operands, r.value);
+    job.count = n;
+    job.phase = Phase.Next;
+    pass NIL;
+};
+
+// An earlier getter may have deleted a key, changed its enumerability
+// or replaced its value. Check the current own property exactly once.
+func:next_input = Access(Heap->:h, Chunk->:c, VmRoots->:vm, DefineCall->:job,
+    int64:dest, int64:targets, Diagnostic->:d, int64:at) never fails {
+    if (vm.operands.count + ROW + targets > MAX_STACK_SLOTS) {
+        drop diagnose(d, LIMIT_ERROR, at, "stack limit exceeded");
+        pass Access.None;
+    }
+    int64:i = raw slot_index(h, vm.operands[dest + 2i64].handle, ValueKind.Object);
+    Value:key = raw field_at(h.cells[i].fields, job.next);
+    job.next += 1i64;
+    ReadStep?:step;
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        step = raw read_enumerable(h, views, vm.operands[dest + 1i64], key);
+    }
+    if (step == NIL) { pass Access.None; }
+    job.row = vm.operands.count;
+    drop list_push(@vm.operands, key);
+    job.phase = Phase.Input;
+    pass raw push_read(h, vm, step ??! Unreachable, at, d);
+};
+
+// Read a descriptor once, in field order. A bulk call returns to the
+// snapshot after each complete conversion. Single calls apply directly.
+func:convert_descriptor = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
+    DefineCall->:job, int64:at, Diagnostic->:d) never fails {
+    int64:first = job.row + 2i64;
+    Value:input = vm.operands[job.row + 1i64];
+    if (job.phase == Phase.Input) {
+        job.field = 0i64;
+        if (input.kind != ValueKind.Object) {
+            drop uncaught(d, GuestError.Type, at, "property descriptor must be an object");
+            pass Access.None;
+        }
+        if (!(raw valid_prototype(h, input))) {
+            drop diagnose(d, UNSUPPORTED, at, "unsupported property access");
+            pass Access.None;
+        }
+        job.phase = Phase.Fields;
+    }
+    // Convert flags as soon as their reads finish. Queued proposals
+    // need only the booleans, never the original objects.
+    if (job.field == 1i64 || job.field == 2i64 || job.field == 4i64) {
+        int64:i = first + job.field - 1i64;
+        Value:v = vm.operands[i];
+        if (v.kind != ValueKind.AbsentField) {
+            vm.operands[i] = (raw convert_primitive(h, NO_ROOTS, Conversion.Boolean, v)).value;
+        }
+    }
+    // Invalid get stops before observing set. Mixed descriptors
+    // are diagnosed only after both accessor reads have completed.
+    if (job.field >= 5i64) {
+        Value:v = vm.operands[first + job.field - 1i64];
+        if (v.kind != ValueKind.AbsentField && v.kind != ValueKind.Undefined && !(raw callable(h, v))) {
+            drop uncaught(d, GuestError.Type, at, "accessor must be callable or undefined");
+            pass Access.None;
+        }
+    }
+    if (job.field < FIELDS.len) {
+        ReadStep:step;
+        {
+            RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+            step = raw read_field(h, views, b, input, job.field);
+        }
+        job.field += 1i64;
+        pass raw push_read(h, vm, step, at, d);
+    }
+    Descriptor:desc = raw proposal(vm, first);
+    if ((desc.getter.kind != ValueKind.AbsentField || desc.setter.kind != ValueKind.AbsentField)
+        && (desc.value.kind != ValueKind.AbsentField || desc.writable != NIL)) {
+        drop uncaught(d, GuestError.Type, at, "mixed data and accessor descriptor");
+        pass Access.None;
+    }
+    if (raw many(job.method)) {
+        vm.operands[job.row + 1i64] = UNDEFINED;
+        job.phase = Phase.Next;
+        pass Access.None;
+    }
+    job.phase = Phase.Apply;
+    pass Access.None;
+};
+
 pub func:advance_definition = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
     DefineCall->:job, List<Coercion>->:conversions, int64:depth, int64:site, int64:dest, int64:count,
     int64:targets, Value->:out, Diagnostic->:d) never fails {
     int64:at = c.instructions[site].lo;
-    int64:first = dest + 3i64;
     if (job.phase == Phase.Start) {
+        if (raw many(job.method)) {
+            drop begin_many(h, c, vm, b, job, dest, count, targets, out, d, at);
+            pass Access.None;
+        }
+        job.row = dest + 1i64;
         int64:slot = vm.operands.count - count - 1i64;
         if (count == 0i64 || vm.operands[slot + 1i64].kind != ValueKind.Object) {
             drop uncaught(d, GuestError.Type, at, "defineProperty requires an object");
             pass Access.None;
         }
-        if (first + FIELDS.len + targets > MAX_STACK_SLOTS) {
+        if (job.row + ROW + targets > MAX_STACK_SLOTS) {
             drop diagnose(d, LIMIT_ERROR, at, "stack limit exceeded");
             pass Access.None;
         }
@@ -120,9 +277,19 @@ pub func:advance_definition = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsi
         Value:length = MISSING;
         Access:a = raw resume_operand(h, c, vm, conversions, b, d, @length);
         if (d.code != OK || a != Access.None) { pass a; }
-        if (job.phase == Phase.Length) { vm.operands[first + 2i64] = length; }
+        if (job.phase == Phase.Length) { vm.operands[job.row + 4i64] = length; }
     }
-    Value:input = vm.operands[dest + 2i64];
+    if (job.phase == Phase.Next) {
+        if (job.next < job.count) { pass raw next_input(h, c, vm, job, dest, targets, d, at); }
+        // No proposal has touched the target yet. Release the source
+        // and snapshot before any ArraySetLength conversion runs.
+        vm.operands[dest + 1i64] = UNDEFINED;
+        vm.operands[dest + 2i64] = UNDEFINED;
+        job.row = dest + 3i64;
+        if (job.row == vm.operands.count) { <-out = vm.operands[dest]; pass Access.None; }
+        job.phase = Phase.Apply;
+    }
+    int64:first = job.row + 2i64;
     if (job.phase == Phase.Key) {
         Value:key = vm.operands[dest + 1i64];
         if (key.kind != ValueKind.String && key.kind != ValueKind.Symbol) {
@@ -135,45 +302,15 @@ pub func:advance_definition = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsi
             if (r.status != ValueStatus.Ok) { drop property_error(h, d, at, r.status); pass Access.None; }
             vm.operands[dest + 1i64] = r.value;
         }
-        if (input.kind != ValueKind.Object) {
-            drop uncaught(d, GuestError.Type, at, "property descriptor must be an object");
-            pass Access.None;
-        }
-        if (!(raw valid_prototype(h, input))) {
-            drop diagnose(d, UNSUPPORTED, at, "unsupported property access");
-            pass Access.None;
-        }
-        job.phase = Phase.Fields;
+        job.phase = Phase.Input;
     }
-    if (job.phase == Phase.Fields) {
-        // Invalid get stops before observing set. Mixed descriptors
-        // are diagnosed only after both accessor reads have completed.
-        if (job.field >= 5i64) {
-            Value:v = vm.operands[first + job.field - 1i64];
-            if (v.kind != ValueKind.AbsentField && v.kind != ValueKind.Undefined && !(raw callable(h, v))) {
-                drop uncaught(d, GuestError.Type, at, "accessor must be callable or undefined");
-                pass Access.None;
-            }
-        }
-        if (job.field < FIELDS.len) {
-            ReadStep:step;
-            {
-                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
-                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-                step = raw read_field(h, views, b, input, job.field);
-            }
-            job.field += 1i64;
-            pass raw push_read(h, vm, step, at, d);
-        }
+    if (job.phase == Phase.Input || job.phase == Phase.Fields) {
+        Access:a = raw convert_descriptor(h, c, vm, b, job, at, d);
+        if (d.code != OK || job.phase != Phase.Apply) { pass a; }
     }
     Value:target = vm.operands[dest];
-    Value:key = vm.operands[dest + 1i64];
-    Descriptor:desc = raw proposal(h, vm, first);
-    if ((desc.getter.kind != ValueKind.AbsentField || desc.setter.kind != ValueKind.AbsentField)
-        && (desc.value.kind != ValueKind.AbsentField || desc.writable != NIL)) {
-        drop uncaught(d, GuestError.Type, at, "mixed data and accessor descriptor");
-        pass Access.None;
-    }
+    Value:key = vm.operands[job.row];
+    Descriptor:desc = raw proposal(vm, first);
     if (desc.value.kind == ValueKind.Object && (raw indexed_kind(h, target)) == IndexedKind.Array
         && raw length_name(h, key)) {
         job.phase = Phase.Length;
@@ -187,8 +324,12 @@ pub func:advance_definition = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsi
     if (r.status == ValueStatus.RangeError) { drop uncaught(d, GuestError.Range, at, "invalid array length"); }
     else if (r.status == ValueStatus.TypeError) { drop uncaught(d, GuestError.Type, at, "cannot convert array length to Number"); }
     else if (r.status != ValueStatus.Ok) { drop property_error(h, d, at, r.status); }
-    else if (job.reflect) { <-out = r.value; }
-    else if (r.value.boolean) { <-out = target; }
-    else { drop uncaught(d, GuestError.Type, at, "cannot define property"); }
+    else if (job.method == Builtin.ReflectDefineProperty) { <-out = r.value; }
+    else if (!r.value.boolean) { drop uncaught(d, GuestError.Type, at, "cannot define property"); }
+    else if (job.row + ROW == vm.operands.count) { <-out = target; }
+    else {
+        job.row += ROW;
+        job.phase = Phase.Apply;
+    }
     pass Access.None;
 };

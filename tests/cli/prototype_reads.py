@@ -69,5 +69,5 @@ def check_prototype_reads(check, fail):
 
     fail("Object.getPrototypeOf(null)", 22, "cannot convert null or undefined to object", 1, "TypeError")
     fail("Reflect.getPrototypeOf(1)", 23, "Reflect.getPrototypeOf requires an object", 1, "TypeError")
-    fail("Object.create(null,{})", 14, "unsupported Object.create descriptors", 4, "Unsupported")
+    fail("Object.create(null,null)", 14, "cannot convert null or undefined to object", 1, "TypeError")
     fail("Object.create(1)", 14, "prototype must be an object or null", 1, "TypeError")

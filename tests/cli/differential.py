@@ -1411,6 +1411,57 @@ for target, setup, key, desc, call in product(
                                + snapshot_observations)
 compare_effects("indexed definitions", indexed_definitions)
 
+# The same proposal may update an own property or shadow an inherited
+# one. Check both the target and the new object when using create.
+bulk_calls = ("put(o,p)", "make(o,p)", "put.bind(null,o)(p)", "make.call(null,null,p)")
+bulk_definitions = []
+for target, key, desc, call in product(definition_sources, ("'x'", "0", "sym", "'length'"), proposals, bulk_calls):
+    bulk_definitions.append("let sym=Symbol(),o=" + target + ",k=" + key + ",p={before:{value:1},[k]:" + desc
+                            + ",after:{value:2}},put=Object.defineProperties,make=Object.create,r=o;"
+                            + "try{r=" + call + ";console.log(r===o)}catch{console.log('throw')}"
+                            + "console.log(o.before);console.log(r.after);let d=Object.getOwnPropertyDescriptor(r,k)"
+                            + snapshot_observations)
+compare_effects("bulk definitions", bulk_definitions)
+
+# Change the source during the first read. Log target state from inside
+# later descriptor getters so eager application is observable.
+bulk_changes = []
+for action, second, call, dynamic in product(
+        ("0", "delete this.y", "this.y={value:8}", "this.z={value:7}", "delete this.y;this.y={value:9}",
+         "Object.defineProperty(this,'y',{enumerable:false})", "Object.defineProperty(this,'y',{get(){throw 7}})",
+         "Object.defineProperty(o,'y',{value:0})", "Object.defineProperty(o,'x',{value:1})", "delete this[k]",
+         "this[k]={value:9}", "this.y=null", "o.x=3", "throw 7", "eval('delete p.y')",
+         "Object.defineProperties(this,{y:{value:{value:4}}})"),
+        ("{get value(){console.log(o.x);return 2}}", "{get(){return this.x}}", "{value:0,get:undefined}",
+         "{get get(){console.log(o.x);throw 5}}", "{get enumerable(){console.log(3);return true}}",
+         "Object.create({get value(){console.log(4);return 7}})", "{get:0,get set(){console.log(9)}}", "{}"),
+        bulk_calls, (False, True)):
+    if dynamic:
+        call = "eval(" + json.dumps(call) + ")"
+    bulk_changes.append("let k=Symbol(),o={x:0},r=o,put=Object.defineProperties,make=Object.create,"
+                        + "p={get x(){console.log(this===p);" + action + ";return {value:42}},y:" + second
+                        + ",[k]:{get value(){console.log(o.x);return 6}}};try{r=" + call
+                        + "}catch(e){console.log(typeof e)}console.log(r.x);console.log(r.y);console.log(r.z);r[k]")
+compare_effects("bulk descriptor effects", bulk_changes)
+
+bulk_lengths = []
+for setup, value, later, call, dynamic in product(
+        ("0", "Object.defineProperty(a,1,{configurable:false})", "Object.defineProperty(a,'length',{writable:false})",
+         "Object.defineProperty(a,'x',{value:0})"),
+        ("0", "1.5", "1n", "4", "{valueOf(){console.log(a.x);return 1}}", "{valueOf(){return ++n}}",
+         "{valueOf(){a[2]=4;return 1}}", "{valueOf(){if(++n===2)throw 7;return 0}}"),
+        ("{value:42}", "{get value(){console.log(n);return a.length}}", "{get value(){throw 1}}",
+         "{get value(){a[3]=3;return 1}}"),
+        ("put(a,p)", "put.call(null,a,p)"), (False, True)):
+    if dynamic:
+        call = "eval(" + json.dumps(call) + ")"
+    bulk_lengths.append("let a=[40,1,2],n=0,put=Object.defineProperties;" + setup
+                        + ";let p={x:{value:8},length:{value:" + value + ",writable:false},y:" + later
+                        + "};try{" + call + "}catch(e){console.log(typeof e)}console.log(a.length);console.log(n);"
+                        + "console.log(a.x);console.log(a.y);console.log(2 in a);"
+                        + "Object.getOwnPropertyDescriptor(a,'length').writable")
+compare_effects("bulk length conversion", bulk_lengths)
+
 # Observe the original receiver, including through inherited getters,
 # index holes and a setter that replaces the parent during the write.
 prototype_targets = ("{}", "[]", "[,2]", "(function(){return arguments})()", "Object.create(null)",
