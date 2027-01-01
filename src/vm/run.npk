@@ -951,7 +951,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             drop list_push(@vm.operands, c.constants[ins.operand]);
             continue;
         }
-        if (op == Op.Mark || op == Op.Clause) { continue; }
+        if (op == Op.Mark || op == Op.Clause || op == Op.EndObject) { continue; }
         if (op == Op.Resume) {
             if (!(raw leave_record(h, ins.operand)) || pending.count == 0i64 || base == 0i64
                 || vm.operands.count != base + 1i64) {
@@ -1147,6 +1147,13 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 continue;
             }
             drop list_push(@vm.operands, r.value);
+        } else if (op == Op.NewObject || op == Op.LiteralKey || op == Op.DefineData || op == Op.SetPrototype) {
+            if (op == Op.NewObject) {
+                ValueStatus:s = raw ensure_realm(h, c, @vm, builtins);
+                if (s != ValueStatus.Ok) { drop failure(h, d, ins, s); continue; }
+            }
+            drop literal_step(h, c, @vm, builtins.object_prototype, ins, d);
+            if (d.code != OK) { continue; }
         } else if (op == Op.GetElement || op == Op.ElementTarget || op == Op.GetMethod
             || op == Op.GetPair || op == Op.DeleteElement || op == Op.Has) {
             int64:width = is (op == Op.Has) : 2i64 : ins.operand;

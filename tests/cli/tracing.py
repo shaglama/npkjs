@@ -40,6 +40,15 @@ def check_traces(check, binary, work):
         assert (jump["taken"], jump["next"], jump["height"], jump["targets"]) == (
             condition == "false", pcs[2], 0, 0)
 
+    # The literal owns one operand at the branch and two at the join.
+    # The key must be converted before the initializer runs.
+    code, out, error, steps, _, _ = observe(binary, work, '({[true?"x":"z"]:42}).x')
+    assert (code, out, error) == (0, b"42\n", None)
+    assert [s["op"] for s in steps] == [
+        "NewObject", "Const", "JumpFalse", "Const", "Jump", "LiteralKey",
+        "Const", "DefineData", "EndObject", "Const", "GetElement", "End"]
+    assert [(s["height"], s["targets"]) for s in steps if "next" in s] == [(1, 0), (2, 0)]
+
     # A limit is a bound on retained instructions only. In particular,
     # a later transfer must never annotate an earlier retained step.
     source = "outer:{try{try{7;break outer}finally{3}}finally{1}}"

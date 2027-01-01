@@ -5,6 +5,7 @@ use "./realm.npk".*;
 use "../code/program.npk".*;
 use "../code/chunk.npk".*;
 use "../object/ordinary.npk".*;
+use "../object/descriptor.npk".*;
 use "../object/property_read.npk".*;
 use "../object/property_write.npk".*;
 use "../contracts.npk".*;
@@ -16,6 +17,47 @@ use "../heap/allocate.npk".*;
 use "../heap/collect.npk".*;
 use "../heap/indexed.npk".*;
 use "../heap/utf16.npk".*;
+
+// The object, converted key and initializer stay on the operand stack
+// until publication. Define an own property even when a prototype has
+// a setter or a non-writable property with the same name.
+pub func:literal_step = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, Value:proto, Instruction:ins, Diagnostic->:d) never fails {
+    int64:top = vm.operands.count;
+    ValueResult:r;
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        if (ins.op == Op.NewObject) {
+            r = raw ordinary_object(h, views, proto);
+        } else if (ins.op == Op.LiteralKey) {
+            // Dispatch has already run any guest ToPrimitive hook.
+            r = raw convert_primitive(h, views, Conversion.PropertyKey, vm.operands[top - 1i64]);
+        } else if (ins.op == Op.SetPrototype) {
+            Value:v = vm.operands[top - 1i64];
+            if (v.kind == ValueKind.Object && (raw object_header(h, v)) == NIL) {
+                pass raw diagnose(d, UNSUPPORTED, ins.lo, "unsupported literal prototype");
+            }
+            if (v.kind == ValueKind.Object || v.kind == ValueKind.Null) {
+                r = raw set_prototype(h, views, vm.operands[top - 2i64], v);
+            } else { r = raw value_ok(raw boolean_value(true)); }
+        } else {
+            Descriptor:desc = EMPTY_DESCRIPTOR;
+            desc.value = vm.operands[top - 1i64];
+            desc.writable = true;
+            desc.enumerable = true;
+            desc.configurable = true;
+            r = raw define_own(h, views, vm.operands[top - 3i64], vm.operands[top - 2i64], desc);
+        }
+    }
+    if (r.status != ValueStatus.Ok) { pass raw property_error(h, d, ins.lo, r.status); }
+    if (ins.op == Op.NewObject) { drop list_push(@vm.operands, r.value); }
+    else if (ins.op == Op.LiteralKey) { vm.operands[top - 1i64] = r.value; }
+    else {
+        if (!r.value.boolean) { pass raw diagnose(d, INTERNAL, ins.lo, "literal definition refused"); }
+        drop list_truncate(@vm.operands, top - (is (ins.op == Op.SetPrototype) : 1i64 : 2i64));
+    }
+    pass NIL;
+};
 
 // The verified slots root the original base and optional key. Save
 // indices only, since an RHS call may grow the stack or compile code.

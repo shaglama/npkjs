@@ -282,6 +282,13 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     status = raw sweep(shard, "let a=Object(),s=Symbol.for('k'),k=Object();a[s]=42;"
         + "k[Symbol.toPrimitive]=h=>eval('s');a[k]");
     if (status != 0i32) { pass status; }
+    // Refuse compilation during key conversion, then in a separate run
+    // during value evaluation while the fresh key is on the stack.
+    status = raw sweep(shard, "let k={toString:()=>eval(\"'ba'+'se'\")};({[k]:42}).base");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let k={toString:()=>'ba'+'se'};"
+        + "let a={__proto__:{n:2},[k]:eval('({x:40})')};a.base.x+a.n");
+    if (status != 0i32) { pass status; }
     // Recompile during the second length conversion, then allocate
     // the truncated vector while the original object is still live.
     status = raw sweep(shard, "function f(...a){let k=Object(),n=0;k.valueOf=()=>++n===1?1:eval('1');"

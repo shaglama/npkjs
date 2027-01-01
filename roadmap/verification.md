@@ -167,7 +167,7 @@ Each of these changes in a disposable copy failed the [fixture](../tests/unit/se
 * In [dispatch](../src/vm/run.npk) change the test that selects `child.outer` to `goal.kind == SourceKind.Direct || globals != NIL`. Indirect eval and the constructor see the caller's 7 in place of the global 40. The sum changes from 87 to 21 and `compilation` returns 53.
 * In [global_target](../src/vm/lookup.npk) pass `operands: NIL` when pinning a new global. The last call in `generated_scopes` relies on the operand stack to keep its callee alive through 64 new names. The fixture returns 70.
 
-Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Check 47,292 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion, 720 with optional chains, 256 with console changes, 128 with array length conversions, 96 with wrapper prototype edits, 240 with String wrappers, 512 with accessors on primitive receivers, 64 with Symbol registry and binding changes, 224 with conversion getters, 52 with well-known keys and 512 with tag getters. Compare 47,260 observations directly with Node.js v22.22.1 and check the [32 strict tag receivers](#object-tags) separately. Host errors and unexpected values fail the comparison.
+Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Check 50,876 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion, 720 with optional chains, 256 with console changes, 128 with array length conversions, 96 with wrapper prototype edits, 240 with String wrappers, 512 with accessors on primitive receivers, 64 with Symbol registry and binding changes, 224 with conversion getters, 52 with well-known keys, 512 with tag getters and 512 with object literals. Compare 50,844 observations directly with Node.js v22.22.1 and check the [32 strict tag receivers](#object-tags) separately. Host errors and unexpected values fail the comparison.
 
 ### Guest source
 
@@ -719,6 +719,32 @@ For a negative control, make [tag lookup](../src/vm/tags.npk) use the fallback w
 ```js
 let n=0,o=Object(),t=Symbol.toPrimitive;o[t]=()=>++n;o+(o[t]=()=>42,0)
 ```
+
+### Object literals
+
+Run `scripts/test.sh`. The [literal fixture](../tests/unit/literals.npk) checks verifier targets and heights, attempts to replace allocation or key preparation with unrelated instructions, and rejects a nonzero operand before dispatch. It also installs a throwing setter on `Object.prototype` before evaluating a strict literal. After collection, check the order of two indices, two names and a Symbol. Check every descriptor and the overwritten value. The [trace check](../tests/cli/tracing.py) confirms allocation before the key's branch and conversion before the value. The [CLI cases](../tests/cli/literals.py) include the [expression tree demo](../examples/expression-tree.js) with and without forced collection.
+
+The [source sweeps](../tests/unit/eval_source.npk) refuse each allocation, work cutoff and the last byte of compiled code during key conversion and value evaluation in separate programs. Each program compiles a single new script so a code-size refusal can be checked against the original registry size. The second CLI program below combines both compilations. Run each with `--gc-stress --stats -p` in both builds. With `--work-limit` and `--heap-bytes` at the measured limits, then with both raised by one, require `42`, one collection per reservation, identical counters and zero final live cells.
+
+| Program | Work | Peak bytes | Reservations |
+| --- | ---: | ---: | ---: |
+| Shorthand | 268 | 6,884 | 46 |
+| Computed key and nested value | 383 | 11,816 | 67 |
+| Duplicate Symbol key and null prototype | 1,345 | 25,330 | 141 |
+
+```js
+let x=2;({base:40,x}).base+x
+
+let k={toString:()=>eval("'ba'+'se'")};let a={__proto__:{n:2},[k]:eval('({x:40})')};a.base.x+a.n
+
+let k=Symbol();let a={[k]:1,__proto__:null,[k]:42};a[k]
+```
+
+Hold one limit fixed at the table value. Try every lower work limit, then every lower heap limit starting at zero in steps of 17 plus one byte below the peak. All 4,589 refusals per build must exit 6 with LimitError, empty stdout and zero final live cells.
+
+Run `python3 -B tests/cli/differential.py` for 1,472 [object literal programs](../tests/cli/differential.py). They compare output, error classes and effects during key conversion and initialization. Run `python3 -B tests/cli/session_matrix.py` for 512 [literal sequences](../tests/cli/session_matrix.py) with inherited accessors. After deleting an own property, a read or assignment can invoke a prototype accessor with the original receiver.
+
+Verify two faults separately in disposable source copies using the fourth and fifth cases in [literals.py](../tests/cli/literals.py). Disable prototype recognition in [lowering](../src/code/lower.npk) only. The inherited read changes from `42` to `undefined`. In a fresh copy, defer object keys at `LiteralKey` and instead request string-hint [conversion](../src/vm/primitive.npk) on the key below the initializer at `DefineData`. The value expression reads `o.t` before the hook runs. The result changes from `42` to `NaN`. Check both optimization levels under forced collection.
 
 ## Values and heap checkpoint
 
