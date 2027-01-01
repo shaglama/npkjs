@@ -3,6 +3,7 @@ mod:realms;
 use "../../src/contracts.npk".*;
 use "../../src/code/program.npk".*;
 use "../../src/heap/slots.npk".*;
+use "../../src/heap/indexed.npk".*;
 use "../../src/heap/collect.npk".*;
 use "../../src/heap/allocate.npk".*;
 use "../../src/heap/utf16.npk".*;
@@ -292,6 +293,18 @@ func:independent = int32(bool:stress) never fails {
     changed = raw execute_script(@a, "shadow", index, @d);
     unchanged = raw execute_script(@b, "isolated", index, @d);
     if (d.code != OK || !changed.boolean || unchanged.kind != ValueKind.Boolean || unchanged.boolean) { pass 30i32; }
+    // Create a named array in both realms before either has used Array.
+    string:early = "let early=[40];early.x=1;early";
+    discard(raw execute_script(@a, "early", early, @d));
+    discard(raw execute_script(@b, "early", early, @d));
+    if (d.code != OK || a.program.builtins.arrays.prototype.kind != ValueKind.Undefined
+        || b.program.builtins.arrays.prototype.kind != ValueKind.Undefined) { pass 61i32; }
+    discard(raw execute_script(@a, "prototype", "let P=Array.prototype;P.n=1;P[3]=1;Array=0", @d));
+    if (d.code != OK || !(raw collect_heap(@a.program.heap, NO_ROOTS))) { pass 62i32; }
+    changed = raw execute_script(@a, "saved", "early.constructor.prototype===P?early[0]+early.n+early[3]:0", @d);
+    unchanged = raw execute_script(@b, "isolated", "Array.prototype.length===0&&!(3 in early)&&!('n' in early)", @d);
+    if (d.code != OK || changed.number != 42.0f64 || !unchanged.boolean || !(raw graph(@a.program))
+        || !(raw graph(@b.program))) { pass 63i32; }
     Value:k = raw key(@a.program.heap, "constructor");
     if (!(raw accepted(raw delete_own(@a.program.heap, NO_ROOTS, original.object_prototype, k)))
         || !(raw accepted(raw delete_own(@a.program.heap, NO_ROOTS, original.function_prototype, k)))) { pass 22i32; }
@@ -458,6 +471,50 @@ func:console_retry = int32(bool:stress, int64:refusal, int64:budget, Cost->:cost
     pass 0i32;
 };
 
+// No partial pair may become visible. Collect after each refusal and
+// retry in the same realm. Deleting the back edge must not reinstall it.
+func:array_retry = int32(bool:stress, int64:refusal, int64:budget, Cost->:cost) never fails {
+    Program:p = (raw new_program(32768i64)) ??! Unreachable;
+    p.heap.alloc.stress = stress;
+    if ((raw prepare_realm(@p)) != ValueStatus.Ok || !(raw graph(@p))) { pass 64i32; }
+    int64:roots = p.heap.roots.count;
+    int64:live = p.heap.live;
+    int64:start = p.heap.alloc.requests;
+    if (refusal != 0i64) { p.heap.alloc.fail_at = start + refusal; }
+    p.heap.work = raw new_work(budget);
+    ValueResult:r = raw array_constructor(@p.heap, NO_ROOTS, @p.builtins);
+    if (refusal == 0i64 && budget == DEFAULT_WORK_LIMIT) {
+        cost.requests = p.heap.alloc.requests - start;
+        cost.work = p.heap.work.used;
+        if (cost.requests < 2i64 || cost.work <= 0i64) { pass 65i32; }
+    } else {
+        if (r.status != ValueStatus.Limit || p.heap.alloc.invalid || !(raw program_ready(@p))
+            || (is (refusal > 0i64) : p.heap.alloc.requests != start + refusal : !p.heap.work.denied)
+            || p.builtins.arrays.prototype.kind != ValueKind.Undefined
+            || p.builtins.arrays.constructor.kind != ValueKind.Undefined || p.heap.roots.count != roots
+            || !(raw collect_heap(@p.heap, NO_ROOTS)) || p.heap.live != live || !(raw verify_heap(@p.heap))) { pass 66i32; }
+        p.heap.alloc.fail_at = 0i64;
+        p.heap.work = raw new_work(DEFAULT_WORK_LIMIT);
+        r = raw array_constructor(@p.heap, NO_ROOTS, @p.builtins);
+    }
+    Value:ctor = r.value;
+    Value:proto = p.builtins.arrays.prototype;
+    Value:table = raw array_names(@p.heap, proto);
+    if (r.status != ValueStatus.Ok || p.heap.roots.count != roots + 2i64 || !(raw graph(@p))
+        || !(raw function_shape(@p.heap, ctor, Builtin.Array, "Array", p.builtins.function_prototype))
+        || !(raw property_at(@p.heap, ctor, 2i64, "prototype", proto, false, false))
+        || (raw array_length(@p.heap, proto)) != 0i64 || !(raw array_state(@p.heap, proto)).writable
+        || !(raw parent(@p.heap, table, p.builtins.object_prototype))
+        || !(raw property_at(@p.heap, table, 0i64, "constructor", ctor, true, true))) { pass 67i32; }
+    if (!(raw accepted(raw delete_own(@p.heap, NO_ROOTS, table, raw key(@p.heap, "constructor"))))
+        || !(raw collect_heap(@p.heap, NO_ROOTS))) { pass 68i32; }
+    int64:before = p.heap.alloc.requests;
+    r = raw array_constructor(@p.heap, NO_ROOTS, @p.builtins);
+    if (r.status != ValueStatus.Ok || p.heap.alloc.requests != before || !(raw same(@p.heap, ctor, r.value))
+        || (raw own_count(@p.heap, table)) != 0i64 || !(raw clean(@p))) { pass 69i32; }
+    pass 0i32;
+};
+
 pub func:check_realms = int32() never fails {
     for (int64:i in 0i64...2i64) {
         bool:stress = i == 1i64;
@@ -474,6 +531,16 @@ pub func:check_realms = int32() never fails {
         r = raw session_retry(stress);
         if (r != 0i32) { pass r; }
         Cost:cost = Cost{ requests: 0i64, work: 0i64 };
+        r = raw array_retry(stress, 0i64, DEFAULT_WORK_LIMIT, @cost);
+        if (r != 0i32) { pass r; }
+        for (int64:j in 1i64...(cost.requests + 1i64)) {
+            r = raw array_retry(stress, j, DEFAULT_WORK_LIMIT, @cost);
+            if (r != 0i32) { pass r; }
+        }
+        for (int64:j in 0i64...cost.work) {
+            r = raw array_retry(stress, 0i64, j, @cost);
+            if (r != 0i32) { pass r; }
+        }
         r = raw console_retry(stress, 0i64, DEFAULT_WORK_LIMIT, @cost);
         if (r != 0i32) { pass r; }
         for (int64:j in 1i64...(cost.requests + 1i64)) {

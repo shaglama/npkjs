@@ -68,6 +68,19 @@ pub func:rest_array = ValueResult(Heap->:h, RootViews:views, fixed Value[]:value
     pass r;
 };
 
+// A single Number denotes a length. All other argument lists supply
+// actual elements, even a single undefined, BigInt or boxed Number.
+pub func:construct_array = ValueResult(Heap->:h, RootViews:views, fixed Value[]:args) never fails {
+    if (args.len != 1i64 || args[0i64].kind != ValueKind.Number) { pass raw rest_array(h, views, args); }
+    flt64:n = args[0i64].number;
+    if (!(n >= 0.0f64 && n <= 4294967295.0f64) || ((n =>! int64) =>! flt64) != n) { pass RANGE_ERROR; }
+    ValueResult:r = raw reserve_array(h, views, 0i64);
+    if (r.status != ValueStatus.Ok) { pass r; }
+    List<Element>:empty = raw list_init::<Element>(0i64);
+    drop publish_array(h, r.value, n =>! int64, move(empty));
+    pass r;
+};
+
 pub func:indexed_kind = IndexedKind(Heap->:h, Value:v) never fails {
     if (v.kind != ValueKind.Object) { pass IndexedKind.None; }
     int64:i = raw slot_index(h, v.handle, ValueKind.Object);

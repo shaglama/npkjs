@@ -5,6 +5,50 @@ from pathlib import Path
 
 def check_arrays(check, fail):
     for source, expected in (
+        ("Array.prototype.n=2;let a=[40],r=(...x)=>x;a.n===2?r(40)[0]+r().n:0", "42"),
+        ("Array.prototype[1]=2;let a=[40,,];let b={...a};1 in b?0:a[0]+a[1]", "42"),
+        ("Array.prototype.f=function(){return this[0]+2};let a=[40];a.label=1;a.f()", "42"),
+        ("Array.prototype[3]=42;Array.prototype.length===4&&Array.prototype.constructor===Array?[][3]:0", "42"),
+        ("Array.length===1&&Array.name==='Array'&&Array.constructor===Function&&Array.prototype.length===0", "true"),
+        ("[].constructor(42).length", "42"),
+        ("new Array().constructor===Array&&(new Array(40,2))[1]===2", "true"),
+        ("let a=Array(4294967295);a.length===4294967295&&!(4294967294 in a)", "true"),
+        ("let a=Array(42);a.length===42&&!(0 in a)&&!(41 in a)", "true"),
+        ("let a=Array('42');a.length===1&&a[0]==='42'", "true"),
+        ("Array(-0).length===0&&Array(42n)[0]===42n&&0 in Array(undefined)", "true"),
+        ("let v={valueOf(){throw 1}};Array(v)[0]===v", "true"),
+        ("let s=Symbol();Array(s)[0]===s", "true"),
+        ("let a=Array(40,2);a[0]+a[1]", "42"),
+        ("var Array;Array(42).length", "42"),
+        ("let Array=0;[].constructor(42).length", "42"),
+        ("let C=Array;Array=0;[].constructor===C", "true"),
+        ("let C=Array;delete Array&&typeof Array==='undefined'&&[].constructor===C", "true"),
+        ("let a=[];a.label=1;eval('Array.prototype.n=41');a.n+a.label", "42"),
+        ("let a=[40];a.x=1;Array.prototype.y=1;let b={...a};'y' in b?0:b[0]+b.x+a.y", "42"),
+        ("let a=[],p=Array.prototype;p[2]=40;a[2]+=2;a.length===3&&p[2]===40?a[2]:0", "42"),
+        ("let a=[],p=Array.prototype;p[2]=42;delete a[2]&&2 in a&&a.length===0?a[2]:0", "42"),
+        ("let a=[40],p=Array.prototype;p[0]=2;let n=a[0];delete a[0];a[0]+n", "42"),
+        ("let a=[];a.y=1;Array.prototype.x=42;delete a.x&&'x' in a?a.x:0", "42"),
+        ("let a=[];a.y=1;Array.prototype.x=40;a.x+=2;Array.prototype.x===40?a.x:0", "42"),
+        ("Object.prototype.x=1;Array.prototype.x=42;let a=[];a.label=1;a.x", "42"),
+        ("Object.prototype[0]=1;Array.prototype[0]=42;let a=[];a[0]", "42"),
+        ("let p=Array.prototype;p[4294967294]=42;let a=[];a.length===0?a[4294967294n]:0", "42"),
+        ("let a=[];a.x=40;Array.prototype.map=function(){return this.x+2};a.map()", "42"),
+        ("let a=[];a.x=40;Array.prototype[Symbol.toPrimitive]=function(){return this.x+2};+a", "42"),
+        ("let a=[40];a.x=2;Array.prototype.valueOf=function(){return this[0]+this.x};+a", "42"),
+        ("let a=[40];a.valueOf=function(){eval('Array.prototype.toString=()=>42');return this};+a", "42"),
+        ("Array.prototype[Symbol.toStringTag]='Shared';let a=[];a.f=Object.prototype.toString;a.f()", "[object Shared]"),
+        ("Array.prototype.n=40;let a=[];a.x=2;with(a){n+=x}a.n", "42"),
+        ("Array.prototype.n=40;let a=[];with(a){n+=(delete Array.prototype.n,2)}a.n", "42"),
+        ("Array.prototype.f=function(){return this[0]};let a=[42];with(a){f()}", "42"),
+        ("Array.prototype.map=42;with([]){map}", "42"),
+        ("with([]){constructor(42).length}", "42"),
+        ("delete Array.prototype.constructor;[].constructor===Object", "true"),
+        ("let p=Array.prototype;Array.prototype=[];Array.prototype===p", "true"),
+        ("let p=Array.prototype;p[1]=42;let a=[1,2];a.length=0;a[1]", "42"),
+        ("let p=Array.prototype;p.tag=Object.prototype.toString;p.tag()", "[object Array]"),
+        ("let a=[];a.tag=Object.prototype.toString;a.tag()", "[object Array]"),
+        ("let n=0;try{Array((n=42,0.5))}catch{n}", "42"),
         ("let a=[];a[4294967295]=42;a.length===0?a[4294967295]:0", "42"),
         ("let a=[40];a['01']=2;a.length===1?a[0]+a['01']:0", "42"),
         ("let a=[40];a.x=2;a.length=0;let b={...a};'0' in b?0:b.x+40", "42"),
@@ -108,6 +152,10 @@ def check_arrays(check, fail):
         check(["--gc-stress", "--stats", "-p", prefix + source[1:]], b"[Array]\n", stats=stats)
     dense = ",".join(map(str, range(4096)))
     check(["--gc-stress", "--stats", "-p", f"[{dense}][4095]"], b"4095\n", stats={"requests": 1})
+    for size in ("-1", "0.5", "NaN", "Infinity", "4294967296"):
+        fail(f"Array({size})", 6, "invalid array length", 1, "RangeError")
+        fail(f"new Array({size})", 1, "invalid array length", 1, "RangeError")
+    fail("Array.prototype.map", 16, "unsupported array prototype property", 4, "Unsupported")
     fail("[1 2]", 4, "expected ']'")
     fail("([,x]=a)", 6, "unsupported assignment pattern", 4, "Unsupported")
     fail("([,])=>0", 2, "unsupported binding pattern", 4, "Unsupported")

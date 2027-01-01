@@ -66,19 +66,6 @@ func:unwind = NIL(Heap->:h, int64:depth) never fails {
     pass NIL;
 };
 
-// The writable globalThis binding can be replaced. The global receiver
-// stays alive for the entire execution, even without a guest reference.
-func:global_receiver = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm) never fails {
-    if (vm.realms.count != 0i64) { pass raw value_ok(vm.realms[0i64]); }
-    RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
-        operands: vm.operands[0i64...vm.operands.count], realms: NIL };
-    // Link the prototype chain on first ordinary access. Scripts that
-    // only compare receivers keep their single allocation.
-    ValueResult:r = raw ordinary_object(h, views, JS_NULL);
-    if (r.status == ValueStatus.Ok) { drop list_push(@vm.realms, r.value); }
-    pass r;
-};
-
 // A standalone execution owns a temporary root scope. A registered
 // program keeps this intrinsic across entries, even if an entry replaces
 // its writable global binding. Publish only after rooting succeeds.
@@ -97,15 +84,6 @@ func:intrinsic = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Builtin:kind, Va
     pass r;
 };
 
-func:ensure_realm = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:builtins) never fails {
-    if (builtins.object_prototype.kind == ValueKind.Object) { pass ValueStatus.Ok; }
-    ValueResult:r = raw global_receiver(h, c, vm);
-    if (r.status != ValueStatus.Ok) { pass r.status; }
-    RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
-        operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-    pass raw build_realm(h, views, @r.value, builtins);
-};
-
 func:install_globals = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:builtins, Value:inherited) never fails {
     int64:id = c.plan.scopes[GLOBAL_OBJECT].first;
     while (id >= 0i64) decreases c.plan.bindings.count - id {
@@ -119,7 +97,7 @@ func:install_globals = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics
             r = raw global_receiver(h, c, vm);
         } else if (raw eval_binding(b)) {
             r = raw intrinsic(h, c, vm, Builtin.Eval, @builtins.evaluator);
-        } else if (raw object_binding(b) || raw console_binding(b) || raw symbol_binding(b)) {
+        } else if (raw object_binding(b) || raw console_binding(b) || raw symbol_binding(b) || raw array_binding(b)) {
             ValueStatus:s = raw ensure_realm(h, c, vm, builtins);
             if (s != ValueStatus.Ok) { pass s; }
             if (raw object_binding(b)) { r = raw value_ok(builtins.object_constructor); }
@@ -127,6 +105,7 @@ func:install_globals = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics
                 RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                     operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
                 if (raw symbol_binding(b)) { r = raw symbol_constructor(h, views, builtins); }
+                else if (raw array_binding(b)) { r = raw array_constructor(h, views, builtins); }
                 else { r = raw console_object(h, views, builtins); }
             }
         } else if (raw constructor_binding(b)) {
@@ -1005,7 +984,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             continue;
         }
         if (op == Op.Target) {
-            Target:target = raw name_target(h, code, active, c, builtins.object_prototype, ins, @vm, globals, d);
+            Target:target = raw name_target(h, code, active, c, builtins, ins, @vm, globals, d);
             if (d.code == OK) { drop list_push(@targets, target); }
             continue;
         }
@@ -1013,7 +992,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         if (op == Op.Load || op == Op.LoadType || op == Op.LoadMethod || op == Op.Read) {
             Target:target;
             if (op == Op.Read) { target = targets[targets.count - 1i64]; }
-            else { target = raw name_target(h, code, active, c, builtins.object_prototype, ins, @vm, globals, d); }
+            else { target = raw name_target(h, code, active, c, builtins, ins, @vm, globals, d); }
             if (d.code != OK) { continue; }
             Value:receiver = UNDEFINED;
             Value:value = UNDEFINED;
@@ -1067,7 +1046,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         Value:length = MISSING;
         bool:converted_argument = false;
         if (resuming && argument < 0i64) {
-            access = raw resume_operand(h, c, @vm, @conversions, d, @length);
+            access = raw resume_operand(h, c, @vm, @conversions, builtins, d, @length);
             if (d.code != OK) { continue; }
             converted_argument = (invoke && access == Access.None) || access == Access.Setter;
             if (source_call && access == Access.None) {
@@ -1101,7 +1080,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     ValueStatus:s = raw ensure_realm(h, c, @vm, builtins);
                     if (s != ValueStatus.Ok) { drop failure(h, d, c.instructions[call_site], s); continue; }
                 }
-                drop begin_operand(h, c, @vm, @conversions, builtins.object_prototype, frames.count, operand, call_site, hint, action, d);
+                drop begin_operand(h, c, @vm, @conversions, builtins, frames.count, operand, call_site, hint, action, d);
                 access = Access.Conversion;
             }
         }
@@ -1119,7 +1098,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             access = raw read_member(h, c, @vm, builtins, compound ??! Unreachable, op, d);
             if (d.code != OK) { continue; }
         } else if (op == Op.DeleteName) {
-            Target:target = raw name_target(h, code, active, c, builtins.object_prototype, ins, @vm, globals, d);
+            Target:target = raw name_target(h, code, active, c, builtins, ins, @vm, globals, d);
             if (d.code != OK) { continue; }
             ValueResult:r;
             pick (target) {
@@ -1133,7 +1112,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     r = raw indexed_delete(h, views, owner, LENGTH_KEY);
                 },
                 (Target.Named(property)) {
-                    r = raw edit_with_name(h, code, c, @vm, builtins.object_prototype, property, MISSING, ins.lo, d);
+                    r = raw edit_with_name(h, code, c, @vm, builtins, property, MISSING, ins.lo, d);
                     if (d.code != OK) { continue; }
                 },
                 (Target.Unresolvable) { r = raw value_ok(raw boolean_value(true)); },
@@ -1345,7 +1324,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 (Target.Named(property)) {
                     bool:protect = op != Op.Store && v.kind == ValueKind.BigInt;
                     if (protect) { drop list_push(@vm.operands, v); }
-                    ValueResult:r = raw edit_with_name(h, code, c, @vm, builtins.object_prototype, property, v, ins.lo, d);
+                    ValueResult:r = raw edit_with_name(h, code, c, @vm, builtins, property, v, ins.lo, d);
                     if (protect) { discard(raw list_pop(@vm.operands)); }
                     if (d.code != OK) { continue; }
                     if (r.status != ValueStatus.Ok) { drop failure(h, d, ins, r.status); continue; }
@@ -1407,7 +1386,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             Hint:hint = Hint.Number;
             int64:operand = is (converted_argument) : -1i64 : raw wrapper_operand(h, @vm, method, @hint);
             if (operand >= 0i64) {
-                drop begin_operand(h, c, @vm, @conversions, builtins.object_prototype, frames.count, operand, call_site,
+                drop begin_operand(h, c, @vm, @conversions, builtins, frames.count, operand, call_site,
                     hint, OperandAction.Setter, d);
                 if (d.code != OK) { continue; }
                 access = Access.Conversion;
@@ -1448,7 +1427,21 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             Compilation:goal = RUNNER_INPUT;
             if (fn == NIL) {
                 Value:first = is (ins.operand == 0i64) : UNDEFINED : vm.operands[slot + 1i64];
-                if (native == Builtin.Object) {
+                if (native == Builtin.Array) {
+                    ValueResult:r;
+                    {
+                        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                        r = raw construct_array(h, views, vm.operands[slot + 1i64...vm.operands.count]);
+                    }
+                    if (r.status == ValueStatus.RangeError) {
+                        drop uncaught(d, GuestError.Range, ins.lo, "invalid array length");
+                        continue;
+                    }
+                    if (r.status != ValueStatus.Ok) { drop failure(h, d, ins, r.status); continue; }
+                    drop publish_result(@vm, frame, r.value);
+                    continue;
+                } else if (native == Builtin.Object) {
                     if (first.kind == ValueKind.Undefined || first.kind == ValueKind.Null) {
                         RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                             operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };

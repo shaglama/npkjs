@@ -201,6 +201,7 @@ func:global_kind = BindingKind(string:w) never fails {
     if (string_equals(w, "eval")) { pass BindingKind.Eval; }
     if (string_equals(w, "console")) { pass BindingKind.Console; }
     if (string_equals(w, "Object")) { pass BindingKind.ObjectConstructor; }
+    if (string_equals(w, "Array")) { pass BindingKind.ArrayConstructor; }
     if (string_equals(w, "Symbol")) { pass BindingKind.SymbolConstructor; }
     if (string_equals(w, "Function")) { pass BindingKind.Constructor; }
     if (string_equals(w, "globalThis")) { pass BindingKind.GlobalThis; }
@@ -239,6 +240,8 @@ func:copy_layouts = NIL(Script->:p, Chunk->:c, SourceView->:s) never fails {
                 b.kind = BindingKind.ObjectVar;
             } else if (k == BindingKind.SymbolConstructor && b.owner == GLOBAL_OBJECT && b.kind == BindingKind.Var) {
                 b.kind = BindingKind.SymbolVar;
+            } else if (k == BindingKind.ArrayConstructor && b.owner == GLOBAL_OBJECT && b.kind == BindingKind.Var) {
+                b.kind = BindingKind.ArrayVar;
             } else if (k == BindingKind.Console && b.owner == GLOBAL_OBJECT && b.kind == BindingKind.Var) {
                 b.kind = BindingKind.ConsoleVar;
             } else if (k == BindingKind.GlobalThis && b.owner == GLOBAL_OBJECT && b.kind == BindingKind.Var) {

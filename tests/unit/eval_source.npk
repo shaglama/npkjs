@@ -310,6 +310,10 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     // intact. Later replacement vectors retain the ordinary table.
     status = raw sweep(shard, "let a=[40];a['x'+'y']=eval('2');a[7]=0;a.length=1;a[0]+a.xy");
     if (status != 0i32) { pass status; }
+    // Publish the shared prototype after a private table already exists.
+    // Refuse setup and edits during eval, then retry with the same realm.
+    status = raw sweep(shard, "let a=[40];a.x=1;eval('Array.prototype.n=1');a[0]+a.x+a.n");
+    if (status != 0i32) { pass status; }
     // Recompile during the second length conversion, then allocate
     // the truncated vector while the original object is still live.
     status = raw sweep(shard, "function f(...a){let k=Object(),n=0;k.valueOf=()=>++n===1?1:eval('1');"

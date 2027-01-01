@@ -78,16 +78,16 @@ pub func:object_tag = ReadStep(Heap->:h, RootViews:views, Value:owner, Intrinsic
         pass ReadStep.Done(raw finish_tag(h, views, <-fallback, UNDEFINED));
     }
     Value:k = (raw reference_value(ValueKind.Symbol, key)) ??! Unreachable;
-    Value:start = owner;
-    if ((raw object_header(h, owner)) == NIL) {
-        // Use array storage when present. The actual receiver is
-        // independent of where the search begins.
-        start = raw array_names(h, owner);
-        if (start.kind == ValueKind.Missing) {
+    ReadStep:step;
+    if ((<-fallback) == ObjectTag.Array) {
+        step = raw read_result(h, views, raw array_lookup(h, views, b, owner, k, false), owner);
+    } else {
+        Value:start = owner;
+        if ((raw object_header(h, owner)) == NIL) {
             start = is ((<-fallback) == ObjectTag.Function) : b.function_prototype : b.object_prototype;
         }
+        step = raw ordinary_get(h, views, start, k, owner);
     }
-    ReadStep:step = raw ordinary_get(h, views, start, k, owner);
     pick (step) {
         (ReadStep.Done(r)) {
             if (r.status != ValueStatus.Ok) { pass ReadStep.Done(r); }
