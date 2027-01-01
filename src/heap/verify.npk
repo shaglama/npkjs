@@ -102,6 +102,7 @@ func:check_prototypes = bool(Heap->:h, List<int64>->:marks) never fails {
             ObjectHeader:state;
             pick (h.cells[i].fields) {
                 (Fields.EmptyObject(header)) { state = header; },
+                (Fields.InitialFunction(fn)) { state = fn.header; },
                 (Fields.Ordinary(table)) { state = table.header; },
                 // Only arrays may end an explicit prototype chain here.
                 // Their remaining parents are fixed realm intrinsics.
@@ -186,6 +187,17 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
     pick (h.cells[i].fields) {
         (Fields.Atom(info)) {
             pass h.cells[i].has_text && info.hash >= 0i64 && (raw text_hash(h.cells[i].text)) == info.hash;
+        },
+        (Fields.InitialFunction(fn)) {
+            if (!(raw check_header(h, i, fn.header)) || h.cells[i].aux_bytes != 0i64) { pass false; }
+            pick (fn.header.data) {
+                (ObjectData.Closure(_)) {},
+                (*) { pass false; }
+            }
+            pick (fn.name) {
+                (FunctionName.Identifier(s)) { pass (s.size => int64) <= s.bytes.len; },
+                (FunctionName.Key(_)) { pass raw is_property_key(h, raw name_edge(fn.name)); }
+            }
         },
         (Fields.EmptyObject(header)) {
             pass raw check_header(h, i, header) && h.cells[i].aux_bytes == 0i64

@@ -1,0 +1,77 @@
+mod:function_name;
+
+use "./property.npk".*;
+use "../value/numeric_text.npk".*;
+use "../work.npk".*;
+use "../value/value.npk".*;
+use "../value/symbol.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/allocate.npk".*;
+use "../heap/utf16.npk".*;
+
+pub func:initial_function = InitialFunction?(Heap->:h, Value:owner) never fails {
+    int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
+    if (i < 0i64) { pass NIL; }
+    pick (h.cells[i].fields) {
+        (Fields.InitialFunction(fn)) { pass fn; },
+        (*) { pass NIL; }
+    }
+};
+
+pub func:is_name_key = bool(Heap->:h, Value:key) never fails {
+    pass key.kind == ValueKind.String && raw ascii_matches(h, key.handle, 0i64,
+        raw unit_count(h, key.handle), "name");
+};
+
+func:string_result = ValueResult(Heap->:h, HeapHandle?:ref) never fails {
+    if (ref == NIL) { pass raw allocation_refusal(h); }
+    pass raw value_ok((raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable);
+};
+
+pub func:name_key = ValueResult(Heap->:h, RootViews:views) never fails {
+    pass raw string_result(h, raw intern_utf8(h, views, "name"));
+};
+
+// SetFunctionName works on UTF-16 code units. A symbol without a
+// description contributes nothing, while an empty description gives [].
+func:key_text = ValueResult(Heap->:h, RootViews:views, Value:key, NamePrefix:prefix) never fails {
+    if (key.kind == ValueKind.String && prefix == NamePrefix.None) { pass raw value_ok(key); }
+    Value:text = key;
+    if (key.kind == ValueKind.Symbol) {
+        ValueResult:r = raw symbol_description(h, key);
+        if (r.status != ValueStatus.Ok) { pass r; }
+        text = r.value;
+    }
+    bool:brackets = key.kind == ValueKind.Symbol && text.kind == ValueKind.String;
+    int64:n = is (text.kind == ValueKind.String) : raw unit_count(h, text.handle) : 0i64;
+    if (n < 0i64) { pass INVALID_VALUE; }
+    if (!(raw charge_work(@h.work, n))) { pass VALUE_LIMIT; }
+    List<uint16>:units = raw list_init::<uint16>(n + 6i64);
+    if (prefix != NamePrefix.None) {
+        string:word = is (prefix == NamePrefix.Get) : "get " : "set ";
+        for (int64:i in 0i64...word.len) { drop list_push(@units, word.ptr[i] => uint16); }
+    }
+    if (brackets) { drop list_push(@units, 91u16); }
+    for (int64:i in 0i64...n) { drop list_push(@units, (raw unit_at(h, text.handle, i)) =>! uint16); }
+    if (brackets) { drop list_push(@units, 93u16); }
+    pass raw string_result(h, raw intern_string(h, views, units[0i64...units.count]));
+};
+
+pub func:name_text = ValueResult(Heap->:h, RootViews:views, FunctionName:name) never fails {
+    pick (name) {
+        (FunctionName.Identifier(s)) {
+            int64:n = s.size => int64;
+            if (n > s.bytes.len) { pass INVALID_VALUE; }
+            fixed uint8[]:bytes = s.bytes[0i64...n];
+            string:view = string_from_bytes(bytes.ptr, bytes.len);
+            pass raw string_result(h, raw intern_utf8(h, views, view));
+        },
+        (FunctionName.Key(k)) { pass raw key_text(h, views, raw name_edge(name), k.prefix); }
+    }
+};
+
+pub func:name_property = Property(Value:v) never fails {
+    DataProperty:data = DataProperty{ value: v, writable: false };
+    pass Property{ body: PropertyBody.Data(data), enumerable: false, configurable: true };
+};

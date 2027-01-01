@@ -421,6 +421,7 @@ pub func:parse_dynamic = NIL(Script->:p, List<uint16>->:units, int64:cut) never 
     if (p.diag.code == OK) {
         int64:display = raw statement_node(p, Stmt.Binding, name, -1i64, -1i64, -1i64);
         p.statements[fn].a = display;
+        drop identifier_name(p, s, p.statements[fn].scope, name);
     }
     pass NIL;
 };

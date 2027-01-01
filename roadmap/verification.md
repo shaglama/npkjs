@@ -4,7 +4,7 @@
 
 Run `scripts/test.sh` from a clean checkout. It checks the roadmap and [Test262 inventory](../tests/test262/README.md), then runs the byte seed, Nitpick core tests, generated arithmetic and CLI fixtures at both optimization levels. A separate [lexical selection](../tests/test262/README.md#parse-only-checks) compares parser observations, repaired controls and reconciled variant counts in both builds. Parse checks alone give no execution credit. The [execution selection](../tests/test262/README.md#script-execution) checks actual Script completions, parse negatives and separate controls under forced collection. The optional `python3 tests/cli/differential.py` uses a local Node.js as a second opinion. To exercise all downloads locally without installing packages, use `NPKJS_CI_SKIP_APT=1 .github/ci/setup-tools.sh` first. The default local toolchain script only bootstraps Nitpick. Local LLVM must already be present. Delete only the affected ignored cache under `.tools/` after diagnosing a mismatch. Changing a pin requires rebuilding cold, confirming provenance and comparing results with the old pin.
 
-[The core binary](../tests/unit/core.npk) without arguments runs all checks in one process. The [gate](../scripts/test.sh) gives each group ten seconds. Run `build/O0/core core < build/identifier-flags.bin` for the base checks. Run `build/O0/core sweep-0` through `sweep-15` separately for the [source refusal sweeps](../tests/unit/eval_source.npk), then repeat at O2. Each group measures the successful execution in both collection modes. Assign every work allowance, allocation index and code limit to the group matching its remainder modulo sixteen. This interleaves the more expensive late cutoffs. Require silent success from each sweep and `5` from the base checks. An unknown selector must exit 2.
+[The core binary](../tests/unit/core.npk) without arguments runs all checks in one process. The [gate](../scripts/test.sh) gives each group ten seconds. Run `build/O0/core base < build/identifier-flags.bin` for the base checks and `build/O0/core objects` for object and realm fixtures. The `core` selector still runs both together. Run `build/O0/core sweep-0` through `sweep-15` separately for the [source refusal sweeps](../tests/unit/eval_source.npk), then repeat at O2. Each sweep group measures the successful execution in both collection modes. Assign every work allowance, allocation index and code limit to the group matching its remainder modulo sixteen. This interleaves the more expensive late cutoffs. Require silent success from the object fixtures and each sweep, and `5` from the base checks. An unknown selector must exit 2.
 
 [Builds](../scripts/build.sh) check the LLVM IR emitted by Nitpick and the output of `opt` before lowering. The [flag check](../scripts/check-fp.awk) rejects [LLVM fast-math flags](https://releases.llvm.org/20.1.0/docs/LangRef.html#fast-math-flags) and function attributes that relax floating-point behavior. It targets the textual form emitted by the pinned tools. Run `bash tests/unit/check-fp.sh` to exercise the policy. For a failing build, inspect the reported IR line and compare it with the unoptimized file.
 
@@ -183,7 +183,7 @@ The existing [Test262 probe](../tests/test262/parseprobe.npk) checks both reader
 
 Run `scripts/test.sh`. The [native fixture](../tests/unit/active_compile.npk) exercises both collection modes. In `growth`, a function returns a computed BigInt through a finalizer. Each loop iteration has another BigInt and an assignment target live across a method call to the runner. The table grows from one script to 21. After collection, pass the returned closure into another entry and require 42. In a disposable copy replace both `operands: e.live.operands` entries in [lowering](../src/code/lower.npk) with `operands: NIL`. Require the active compilation fixture to exit 2 at both optimization levels.
 
-The `retry` case starts its counters after the first registration. Execution takes 76 work units and 20 guest reservations on the pinned target. Sweep allowances 0–77 and refuse each reservation. After a refusal, verify that all frames unwound, only verified code remains and the same heap can run the entry again. The entry costs 5,915 retained bytes. Both scripts together cost 9,902. Check both thresholds and the adjacent values around the second one. Repeated caught syntax errors must eventually exhaust a 12,288-byte allowance while leaving just the original code unit.
+The `retry` case starts its counters after the first registration. Execution takes 76 work units and 20 guest reservations on the pinned target. Sweep allowances 0–77 and refuse each reservation. After a refusal, verify that all frames unwound, only verified code remains and the same heap can run the entry again. The entry costs 6,052 retained bytes. Both scripts together cost 10,143. Check both thresholds and the adjacent values around the second one. Repeated caught syntax errors must eventually exhaust a 12,288-byte allowance while leaving just the original code unit.
 
 Check a rethrown syntax error at UTF-16 offset 7 after an astral character and CRLF, a restricted global function at offset 9, and a generated reference error passing through a finalizer that compiles another script. Verify that invalid arguments are catchable and that an unsupported expression bypasses both catch and finally. The CLI uses its single-chunk entry when a script cannot obtain `eval`. Run `python3 -B tests/limits/replay.py` and `python3 -B tests/cli/trace_matrix.py` to compare counters and diagnostics across builds.
 
@@ -1012,20 +1012,20 @@ For a negative control, run `let a=[...'🌍'];a.length===1&&a[0]==='🌍'?42:0`
 
 Run `scripts/test.sh`. The [member checks](../tests/cli/members.py) cover named and computed edits, aliasing, self-references, access through literal children, shadowing, tags, conversion and iteration. Test a non-callable member and a strict write through the inherited `Symbol.hasInstance`. The [accessor fixture](../tests/unit/accessors.npk) installs a getter and setter on Function.prototype after the receiver exists. Collect before the compound update. Its getter must call both the original closure and the second closure held only by a property.
 
-The [storage checks](../tests/unit/ordinary_tests.npk) inject failure at the first property reservation under forced collection. Check the original byte charge, the single inline length and intact call target. Retry on the same object, delete the last entry, then make the verifier reject an invalid code owner and a context pointing to the function. The [ownership checks](../tests/unit/ownership.npk) also substitute a missing owner ID inside the issued range. Dispatch must reject it before entering the body.
+The [storage checks](../tests/unit/ordinary_tests.npk) delete the initial name and inject failure at the first property reservation under forced collection. Check the original byte charge, the single inline length and intact call target. Retry on the same object, delete the last entry, then make the verifier reject an invalid code owner and a context pointing to the function. The [ownership checks](../tests/unit/ownership.npk) also substitute a missing owner ID inside the issued range. Dispatch must reject it before entering the body.
 
 Run `python3 -B tests/cli/differential.py` for 1,024 property edits and 256 conversion programs. Compare the original caller, an inheriting object and a spread copy. Run `python3 -B tests/cli/session_matrix.py` for 512 seven-script sequences with captured state. Replace or delete a property after saving the copy. Check both calls and the original counter across collections. Repeat the [descriptor](../tests/unit/descriptor_model.py) and [property](../tests/unit/property_model.py) models after changes to storage.
 
-Repeat the [resource checks](#array-constructor-and-prototype) at O0 and O2. Require `42` at the listed limits, and 7,300 clean refusals per build below the limits. The [native sweeps](../tests/unit/eval_source.npk) also refuse each allocation of the first program and retry on the same heap.
+Repeat the [resource checks](#array-constructor-and-prototype) at O0 and O2. Require `42` at the listed limits, and 7,347 clean refusals per build below the limits. The [native sweeps](../tests/unit/eval_source.npk) also refuse each allocation of the first program and retry on the same heap.
 
 | Source | Work | Peak bytes | Requests |
 | --- | ---: | ---: | ---: |
-| `let f=(x=>()=>x)(40);f.g=eval('(x=>()=>x)(2)');let n=f.g();delete f.g;f()+n` | 339 | 7,414 | 67 |
-| `let k=Symbol(),f=()=>0;f[k]=42;let a={...f};delete f[k];k in f?0:a[k]` | 1,377 | 25,394 | 143 |
-| `function f(){}Function.prototype.x=40;f.x+=2;let x=f.x;delete f.x;f.x===40?x:0` | 333 | 7,340 | 49 |
-| `let f=()=>42;f[Symbol.toPrimitive]=function(){return this()};+f` | 1,397 | 25,266 | 143 |
+| `let f=(x=>()=>x)(40);f.g=eval('(x=>()=>x)(2)');let n=f.g();delete f.g;f()+n` | 347 | 7,574 | 68 |
+| `let k=Symbol(),f=()=>0;f[k]=42;let a={...f};delete f[k];k in f?0:a[k]` | 1,390 | 25,394 | 145 |
+| `function f(){}Function.prototype.x=40;f.x+=2;let x=f.x;delete f.x;f.x===40?x:0` | 343 | 7,342 | 51 |
+| `let f=()=>42;f[Symbol.toPrimitive]=function(){return this()};+f` | 1,404 | 25,266 | 144 |
 
-For a negative control, run `function f(){return 42}f.x=1;typeof f==='function'?f():0` with `--gc-stress -p`. In a disposable copy of [publish](../src/object/ordinary.npk), clear `header.data` to `ObjectData.None` immediately before publishing the nonempty table. This loses the call target and changes the result from `42` to `0`.
+For a negative control, run `function f(){return 42}f.x=1;typeof f==='function'?f():0` with `--gc-stress -p`. In a disposable copy of [first_table](../src/object/ordinary.npk), clear `header.data` to `ObjectData.None` immediately before publishing the nonempty table. This loses the call target and changes the result from `42` to `0`.
 
 Repeat the unscored Array, Array.isArray and Array iterator selections above, plus all variants under `test/built-ins/StringIteratorPrototype/` and `test/built-ins/String/prototype/Symbol.iterator/`. Run the original helpers in their [specified order](../tests/test262/runner.py). The first helper, `assert.js`, now loads. Append these checks to that helper alone and run the combined source with `--gc-stress -p`. Expect `42`.
 
@@ -1043,22 +1043,41 @@ The unmodified adapter reported Unsupported at harness index 1 for all 306 varia
 
 Run `scripts/test.sh`. The [member cases](../tests/cli/members.py) cover duplicates, defaults, rest, arrows, methods, evaluated and generated functions, strict and sloppy writes, inherited properties and deletion during key conversion or a compound assignment. The [literal fixture](../tests/unit/literals.npk) checks getter and setter lengths directly. The [call](../tests/unit/calls.npk) and [parameter](../tests/unit/parameters.npk) fixtures corrupt ordinary and split layouts. Demand rejection even when the proposed count points to another default.
 
-The [native order test](../tests/unit/ordinary_tests.npk) checks that allocation creates no atom or property vector. Put an index, a name and a Symbol on the closure. Check the four descriptors by position and the spread snapshot after collection. Refuse the reservation that would replace the inline length. Require the old value and order, retry successfully, then delete and recreate it. Recreation puts the length after the other name and before the Symbol.
+The [native order test](../tests/unit/ordinary_tests.npk) checks that allocation creates no atom or property vector. Put an index, a name and a Symbol on the closure. Check the five descriptors by position and the spread snapshot after collection. Refuse the reservation that would replace the inline length. Require the old value and order, retry successfully, then delete and recreate it. Recreation puts the length after the other name and before the Symbol.
 
 Run `python3 -B tests/cli/differential.py` for 1,920 programs combining eight parameter lists, five creation paths, four deletion states, six edits and both strictness modes. Run `python3 -B tests/cli/session_matrix.py` for 512 sequences that retain a function and its child across changes to the shared parent. Compare another closure from the same body after those edits.
 
-Repeat the [resource checks](#array-constructor-and-prototype) at both optimization levels. Each program returns `42` at its limits. The four programs gave 2,993 clean refusals per build below the limits. The [native sweeps](../tests/unit/eval_source.npk) also retry the second program after each failed reservation.
+Repeat the [resource checks](#array-constructor-and-prototype) at both optimization levels. Each program returns `42` at its limits. The four programs gave 3,028 clean refusals per build below the limits. The [native sweeps](../tests/unit/eval_source.npk) also retry the second program after each failed reservation.
 
 | Source | Work | Peak bytes | Requests |
 | --- | ---: | ---: | ---: |
 | `function f(a,b=1,...r){}f.length===1?42:0` | 251 | 6,762 | 42 |
-| `let f=eval('((x,y,...r)=>x)');f[0]=40;f.x=f;let b={...f};let n=b.x.length;delete f.length;b[0]+n+f.length` | 398 | 7,724 | 60 |
-| `let f=(x,y)=>x;delete Function.prototype.length;f.length+=(delete f.length,40);f.length` | 317 | 7,050 | 49 |
+| `let f=eval('((x,y,...r)=>x)');f[0]=40;f.x=f;let b={...f};let n=b.x.length;delete f.length;b[0]+n+f.length` | 413 | 7,948 | 60 |
+| `let f=(x,y)=>x;delete Function.prototype.length;f.length+=(delete f.length,40);f.length` | 324 | 7,050 | 50 |
 | `let f=Function("x","y=2","return x+y");f.length+f(39)` | 333 | 7,174 | 54 |
 
 For a wide count, pipe `function f(`, a comma-separated list repeating `a` and `){}console.log(f.length)` to `--gc-stress --stats -`. Both builds printed 65,535, 65,536, 65,537 and 524,260 for those respective counts. The largest source used 1,048,554 bytes. Each run made 52 requests and peaked at 7,136 guest bytes.
 
 For a negative control, run `function f(a){}delete f.length;f.length===0?42:0` with `--gc-stress -p`. In a disposable copy of [delete_own](../src/object/ordinary.npk) leave the inline length at one during deletion. Both builds changed from `42` to `0`.
+
+### Function names
+
+Run `scripts/test.sh`. Check the [member cases](../tests/cli/members.py) for explicit and inferred names, including parenthesized definitions, logical assignment, defaults, escaped identifiers and an evaluated Unicode name. Verify that assigning an existing closure preserves its name. A computed key with a user-defined conversion must run that conversion exactly once. Include an absent Symbol description, an empty one and a key with a null unit and an isolated surrogate.
+
+The [native tests](../tests/unit/ordinary_tests.npk) check key order and flags, deletion without a read, direct redefinition on a non-extensible function and a failed reservation followed by a retry. Preserve the call target. The [literal fixture](../tests/unit/literals.npk) checks `get x`, `set x` and `set y` after collection and requires rejection of corrupted naming metadata. Run `python3 -B tests/cli/session_matrix.py` for 512 sequences across separately compiled scripts. Drop the key and original object before reading the name. Run [differential comparisons](../tests/cli/differential.py) for 1,536 programs combining eight creation paths, four keys, four deletion states, six edits and both strictness modes.
+
+Repeat the [resource checks](#array-constructor-and-prototype) at both optimization levels. Require `42` at each threshold and 5,214 clean refusals per build below them. The [native sweeps](../tests/unit/eval_source.npk) retry the second program on the same heap after each rejected reservation or work charge.
+
+| Source | Work | Peak bytes | Requests |
+| --- | ---: | ---: | ---: |
+| `function f(a,b=1,...r){}f.name==='f'&&f.length===1?42:0` | 265 | 6,764 | 43 |
+| `let k=Symbol('run'),m=({[k](){return 42}})[k];k=null;m.x=eval('()=>m()');m.name==='[run]'?m.x():0` | 1,442 | 25,426 | 154 |
+| `let f=eval('let exceedinglyLongName=()=>42;exceedinglyLongName');f.name==='exceedinglyLongName'?f():0` | 425 | 7,252 | 52 |
+| `let f=Function('return 42');f.name==='anonymous'?f():0` | 336 | 7,150 | 52 |
+
+For a negative control, run `let s=Symbol('work'),o={[s](){}};o[s].name==='[work]'?42:0` with `--gc-stress -p`. In a disposable copy of [key_text](../src/object/function_name.npk) change the opening bracket from unit 91 to 40. Both builds changed from `42` to `0`.
+
+For an unscored syntax check under `test/language/`, select `fn-name-{arrow,cover,fn}.js` in `expressions/assignment` and `statements/{variable,let,const}`. Add `fn-name-lhs-{cover,member}.js` from the assignment directory, `name.js` from `expressions/{arrow-function,function}` and `statements/function`, plus `statements/function/name-unicode.js`. In `expressions/object` add `__proto__-fn-name.js` and the three `method-definition` files `fn-name-fn.js` and `name-name-prop-{string,symbol}.js`. Check both variants of all 22 files. Run the [unmodified harness](#guest-function-properties) separately before considering any execution credit. All 44 parsed on both builds. All 360 variants in the expanded selection reached the unsupported `instanceof` in `sta.js` at harness index 1.
 
 ## Values and heap checkpoint
 

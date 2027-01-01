@@ -9,6 +9,8 @@ use "../heap/slots.npk".*;
 use "../heap/indexed.npk".*;
 use "../heap/collect.npk".*;
 use "../heap/allocate.npk".*;
+use "../heap/utf16.npk".*;
+use "../object/property.npk".*;
 
 // A record with a lexical context keeps it in one extra, traced slot.
 // Plain script and block records keep their existing size and costs.
@@ -306,8 +308,12 @@ pub func:with_base = Value(Heap->:h, Value:ctx) never fails {
 };
 
 pub func:make_closure = ValueResult(Heap->:h, RootViews:views, Plan->:q, int64:body) never fails {
+    pass raw create_function(h, views, q, body, NIL);
+};
+
+pub func:create_function = ValueResult(Heap->:h, RootViews:views, Plan->:q, int64:body, NameKey?:key) never fails {
     int64:fn = raw closure_entry(q, body);
-    if (fn < 0i64 || h.records.count == 0i64) { pass INVALID_VALUE; }
+    if (fn < 0i64 || h.records.count == 0i64 || q.scopes[fn].key_name != (key != NIL)) { pass INVALID_VALUE; }
     int64:parent = q.scopes[fn].parent;
     if (parent < SCRIPT_SCOPE || parent >= fn) { pass INVALID_VALUE; }
     Layout:l = q.scopes[parent];
@@ -328,7 +334,19 @@ pub func:make_closure = ValueResult(Heap->:h, RootViews:views, Plan->:q, int64:b
         q.owner = raw issue_code(h);
         if (q.owner == 0i32) { pass VALUE_LIMIT; }
     }
-    ValueResult:r = raw allocate_closure(h, views, q.owner, body, q.scopes[fn].arity, ctx);
+    int64:id = q.scopes[fn].identifier;
+    FunctionName:name = raw short_name("");
+    if (key != NIL) { name = FunctionName.Key(key ??! Unreachable); }
+    else if (id >= 0i64) {
+        if (id >= q.identifiers.count) { pass INVALID_VALUE; }
+        if (q.identifiers[id].len <= 15i64) { name = raw short_name(q.identifiers[id]); }
+        else {
+            HeapHandle?:ref = raw intern_utf8(h, views, q.identifiers[id]);
+            if (ref == NIL) { pass raw allocation_refusal(h); }
+            name = FunctionName.Key(NameKey{ key: ref ??! Unreachable, prefix: NamePrefix.None });
+        }
+    }
+    ValueResult:r = raw named_closure(h, views, q.owner, body, q.scopes[fn].arity, ctx, name);
     if (named && r.status == ValueStatus.Ok) {
         if ((raw write_binding(h, q, l.first, r.value, true)) != ValueStatus.Ok) { pass INVALID_VALUE; }
     }

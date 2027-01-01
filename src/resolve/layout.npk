@@ -56,6 +56,10 @@ pub struct:Layout = {
     // Methods have ordinary receivers and arguments, unique formal
     // names and no [[Construct]] internal method.
     bool:method;
+    // Identifier names belong to the plan. Property names come from
+    // the already converted key on the operand stack at creation.
+    bool:key_name;
+    int64:identifier;
     // Hidden binding in a script or ordinary function for lexical this.
     int64:receiver;
     // First actual collected by the final rest parameter, or -1.
@@ -126,13 +130,14 @@ pub struct:Plan = {
     int32:owner;
     bool:eval_code;
     bool:session;
+    List<string>:identifiers;
     List<Layout>:scopes;
     List<Binding>:bindings;
     List<int64>:index;
 };
 
 pub func:new_plan = Plan() never fails {
-    pass Plan{ owner: 0i32, eval_code: false, session: false, scopes: raw list_init::<Layout>(4i64), bindings: raw list_init::<Binding>(4i64),
+    pass Plan{ identifiers: raw list_init::<string>(1i64), owner: 0i32, eval_code: false, session: false, scopes: raw list_init::<Layout>(4i64), bindings: raw list_init::<Binding>(4i64),
         index: raw list_init::<int64>(1i64) };
 };
 
@@ -146,7 +151,7 @@ pub func:add_layout = int64(Plan->:q, RecordKind:kind, int64:parent, bool:strict
     if (kind == RecordKind.With) { nearest = id; }
     drop list_push(@q.scopes, Layout{ kind: kind, arity: 0i32, parent: parent, variable: variable, strict: strict,
         with_scope: nearest, eval_visible: false, extensible: false, under_eval: false,
-        arrow: false, method: false, receiver: -1i64, rest: -1i64, arguments: -1i64,
+        arrow: false, method: false, key_name: false, identifier: -1i64, receiver: -1i64, rest: -1i64, arguments: -1i64,
         outer: -1i64, cells: 0i64, first: -1i64, last: -1i64, count: 0i64 });
     pass id;
 };

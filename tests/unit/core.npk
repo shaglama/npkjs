@@ -63,13 +63,40 @@ use "../../src/code/chunk.npk".*;
 use "../../src/code/lower.npk".*;
 use "../../src/vm/run.npk".*;
 
+// Keep the ordinary object and realm fixtures independently runnable
+// under the same per-process deadline as the rest of the native suite.
+func:check_objects = int32() never fails {
+    int32:descriptors_status = raw check_descriptors();
+    if (descriptors_status != 0i32) { pass raw report(descriptors_status, "property descriptor fixture failed"); }
+    int32:realm_status = raw check_realms();
+    if (realm_status != 0i32) { pass raw report(realm_status, "realm fixture failed"); }
+    int32:accessor_status = raw check_accessors();
+    if (accessor_status != 0i32) { pass raw report(accessor_status, "accessor fixture failed"); }
+    int32:presence_status = raw check_presence();
+    if (presence_status != 0i32) { pass raw report(presence_status, "property presence fixture failed"); }
+    int32:deletion_status = raw check_deletions();
+    if (deletion_status != 0i32) { pass raw report(deletion_status, "name deletion fixture failed"); }
+    int32:array_status = raw check_array_descriptors();
+    if (array_status != 0i32) { pass raw report(array_status, "array descriptor fixture failed"); }
+    int32:literal_status = raw check_literals();
+    if (literal_status != 0i32) { pass raw report(literal_status, "literal fixture failed"); }
+    int32:chain_status = raw check_chains();
+    if (chain_status != 0i32) { pass raw report(chain_status, "optional chain fixture failed"); }
+    int32:ordinary_status = raw check_ordinary();
+    if (ordinary_status != 0i32) { pass raw report(ordinary_status, "ordinary object fixture failed"); }
+    int32:set_status = raw check_property_sets();
+    if (set_status != 0i32) { pass raw report(set_status, "ordinary set fixture failed"); }
+    pass 0i32;
+};
+
 func:main = int32(cstring[]:argv) {
     // The default entry still runs everything. Reject misspelled
     // selectors so a missing test cannot silently pass in CI.
     bool:all = argv.len == 1i64;
     if (!all && argv.len != 2i64) { exit 2i32; }
     string:group = is (all) : "" : string_from_bytes(argv[1i64].ptr, argv[1i64].len);
-    if (!string_equals(group, "core")) {
+    if (string_equals(group, "objects")) { exit (raw check_objects()); }
+    if (!string_equals(group, "core") && !string_equals(group, "base")) {
         int64:shard = -1i64;
         if (!all) {
             for (int64:i in 0i64...SWEEP_SHARDS) {
@@ -148,26 +175,10 @@ func:main = int32(cstring[]:argv) {
     if (coerced != 0i32) { exit coerced; }
     int32:operators_status = raw check_operators();
     if (operators_status != 0i32) { exit operators_status; }
-    int32:descriptors_status = raw check_descriptors();
-    if (descriptors_status != 0i32) { exit (raw report(descriptors_status, "property descriptor fixture failed")); }
-    int32:realm_status = raw check_realms();
-    if (realm_status != 0i32) { exit (raw report(realm_status, "realm fixture failed")); }
-    int32:accessor_status = raw check_accessors();
-    if (accessor_status != 0i32) { exit (raw report(accessor_status, "accessor fixture failed")); }
-    int32:presence_status = raw check_presence();
-    if (presence_status != 0i32) { exit (raw report(presence_status, "property presence fixture failed")); }
-    int32:deletion_status = raw check_deletions();
-    if (deletion_status != 0i32) { exit (raw report(deletion_status, "name deletion fixture failed")); }
-    int32:array_status = raw check_array_descriptors();
-    if (array_status != 0i32) { exit (raw report(array_status, "array descriptor fixture failed")); }
-    int32:literal_status = raw check_literals();
-    if (literal_status != 0i32) { exit (raw report(literal_status, "literal fixture failed")); }
-    int32:chain_status = raw check_chains();
-    if (chain_status != 0i32) { exit (raw report(chain_status, "optional chain fixture failed")); }
-    int32:ordinary_status = raw check_ordinary();
-    if (ordinary_status != 0i32) { exit (raw report(ordinary_status, "ordinary object fixture failed")); }
-    int32:set_status = raw check_property_sets();
-    if (set_status != 0i32) { exit (raw report(set_status, "ordinary set fixture failed")); }
+    if (!string_equals(group, "base")) {
+        int32:objects = raw check_objects();
+        if (objects != 0i32) { exit objects; }
+    }
     int32:guest_text = raw check_guest_strings();
     if (guest_text != 0i32) { exit guest_text; }
     int32:collection_status = raw check_collection();

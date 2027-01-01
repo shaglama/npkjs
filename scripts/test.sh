@@ -23,9 +23,9 @@ for mode in O0 O2; do
     # binary. Read the count from the fixture to keep both sides in sync.
     shards=$(sed -n 's/^pub fixed int64:SWEEP_SHARDS = \([0-9]*\)i64;$/\1/p' tests/unit/eval_source.npk)
     [[ "$shards" =~ ^[1-9][0-9]*$ ]]
-    for ((i = 0; i <= shards; i++)); do
-        group="sweep-$i"
-        if ((i == shards)); then group=core; fi
+    groups=(base objects)
+    for ((i = 0; i < shards; i++)); do groups+=("sweep-$i"); done
+    for group in "${groups[@]}"; do
         timeout 10s "build/$mode/core" "$group" < build/identifier-flags.bin \
             > "build/$mode/$group.actual" 2> "build/$mode/$group.stderr" || {
             status=$?
@@ -34,7 +34,7 @@ for mode in O0 O2; do
             exit "$status"
         }
         expected=/dev/null
-        if [[ "$group" == core ]]; then expected=build/core.expected; fi
+        if [[ "$group" == base ]]; then expected=build/core.expected; fi
         cmp "$expected" "build/$mode/$group.actual"
         cmp /dev/null "build/$mode/$group.stderr"
     done

@@ -247,6 +247,7 @@ pub func:property_test = Value(Heap->:h, RootViews:views, Intrinsics->:b, Value:
                 pass EMPTY_COMPLETION;
             }
             pick (found) {
+                (PropertyLookup.Name(_)) { r = raw value_ok(raw boolean_value(true)); },
                 (PropertyLookup.Unit(_)) { r = raw value_ok(raw boolean_value(true)); },
                 (PropertyLookup.Table(entry)) {
                     r = ValueResult{ status: entry.status, value: raw boolean_value(pending != PendingMember.None || entry.property != NIL) };
@@ -265,7 +266,7 @@ pub func:property_test = Value(Heap->:h, RootViews:views, Intrinsics->:b, Value:
             if (raw callable(h, owner)) {
                 bool:guest = (raw closure_of(h, owner)) != NIL;
                 PendingMember:member = raw function_member(h, k.name, guest);
-                if (member == PendingMember.Name || member == PendingMember.Prototype
+                if (member == PendingMember.Prototype
                     || ((raw builtin_of(h, owner)) == Builtin.FunctionPrototype && member != PendingMember.None)) {
                     drop diagnose(d, UNSUPPORTED, ref.at, "unsupported property access");
                     pass EMPTY_COMPLETION;
@@ -387,10 +388,11 @@ func:set_element = WriteStep(Heap->:h, RootViews:views, Intrinsics->:b, Value:ow
         drop diagnose(d, UNSUPPORTED, ref.at, "unsupported property access");
         pass WriteStep.Done(INVALID_VALUE);
     }
-    if (pending == PendingMember.Name || pending == PendingMember.HasInstance) {
+    if (pending == PendingMember.HasInstance) {
         pass WriteStep.Done(raw value_ok(raw boolean_value(false)));
     }
     pick (found) {
+        (PropertyLookup.Name(_)) { pass WriteStep.Done(raw value_ok(raw boolean_value(false))); },
         (PropertyLookup.Unit(_)) { pass WriteStep.Done(raw value_ok(raw boolean_value(false))); },
         (PropertyLookup.Table(entry)) {
             pass raw set_result(h, views, b.object_prototype, k.name, v, owner, entry);

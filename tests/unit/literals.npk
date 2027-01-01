@@ -4,6 +4,7 @@ use "./compile.npk".*;
 use "./accessors.npk".*;
 use "../../src/contracts.npk".*;
 use "../../src/code/chunk.npk".*;
+use "../../src/resolve/layout.npk".*;
 use "../../src/code/program.npk".*;
 use "../../src/heap/slots.npk".*;
 use "../../src/heap/collect.npk".*;
@@ -12,6 +13,7 @@ use "../../src/heap/verify.npk".*;
 use "../../src/heap/indexed.npk".*;
 use "../../src/heap/array_build.npk".*;
 use "../../src/object/ordinary.npk".*;
+use "../../src/object/function_name.npk".*;
 use "../../src/object/descriptor.npk".*;
 use "../../src/value/value.npk".*;
 use "../../src/value/numeric_text.npk".*;
@@ -66,6 +68,13 @@ func:method_maps = int32() never fails {
         if ((raw verify(@c, @h, s.len)) != 0i64) { pass 14i32; }
         c.instructions[pc].op = expected[i];
     }
+    int64:fn = raw closure_entry(@c.plan, c.instructions[3i64].operand);
+    c.plan.scopes[fn].key_name = false;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 56i32; }
+    c.plan.scopes[fn].key_name = true;
+    c.plan.scopes[fn].identifier = 0i64;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 57i32; }
+    c.plan.scopes[fn].identifier = -1i64;
     c.instructions[4i64].op = Op.DefineData;
     if ((raw verify(@c, @h, s.len)) != 0i64) { pass 15i32; }
     c.instructions[4i64].op = Op.DefineGetter;
@@ -311,6 +320,15 @@ func:method_length = bool(Heap->:h, Value:fn, flt64:expected) never fails {
     pass v.kind == ValueKind.Number && v.number == expected;
 };
 
+func:method_name = bool(Heap->:h, Value:fn, string:expected) never fails {
+    ValueResult:k = raw name_key(h, NO_ROOTS);
+    if (k.status != ValueStatus.Ok) { pass false; }
+    OwnResult:r = raw get_own(h, NO_ROOTS, fn, k.value);
+    if (r.status != ValueStatus.Ok || r.property == NIL) { pass false; }
+    Value:v = (raw describe_property(r.property ??! Unreachable)).value;
+    pass v.kind == ValueKind.String && raw ascii_matches(h, v.handle, 0i64, raw unit_count(h, v.handle), expected);
+};
+
 func:inspect_methods = int32(Heap->:h, Value:o) never fails {
     if (!(raw collect_heap(h, NO_ROOTS)) || !(raw verify_heap(h)) || (raw own_count(h, o)) != 3i64) { pass 19i32; }
     string[3]:names = ["x", "m", "y"];
@@ -327,6 +345,8 @@ func:inspect_methods = int32(Heap->:h, Value:o) never fails {
         } else {
             if (desc.writable != NIL || desc.value.kind != ValueKind.AbsentField
                 || !(raw callable(h, desc.setter))) { pass 24i32; }
+            if (!(raw method_name(h, desc.setter, string_concat("set ", names[i])))) { pass 54i32; }
+            if (i == 0i64 && !(raw method_name(h, desc.getter, "get x"))) { pass 55i32; }
             if (!(raw method_length(h, desc.setter, 1.0f64))) { pass 52i32; }
             if (i == 0i64 && (!(raw callable(h, desc.getter)) || !(raw method_length(h, desc.getter, 0.0f64)))) {
                 pass 25i32;
