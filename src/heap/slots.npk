@@ -80,6 +80,7 @@ pub struct:SavedError = {
 #[derive(Copy)]
 pub enum:Builtin = {
     None; ScriptRunner; Eval; Function; Object; Array; ArrayIsArray; FunctionPrototype; ConsoleLog; ObjectValueOf; ObjectToString;
+    ArrayValues; ArrayKeys; ArrayEntries; ArrayNext; IteratorIdentity;
     Boolean; Number; BigInt; BooleanValueOf; NumberValueOf; BigIntValueOf;
     BooleanToString; NumberToString; BigIntToString;
     String; StringValueOf; StringToString;
@@ -97,7 +98,16 @@ pub struct:Extension = { int32:owner; int32:binding; int64:hash; Value:cell; };
 #[derive(Copy)]
 pub struct:Atom = { int64:hash; HeapSlot:prev; HeapSlot:next; };
 
+#[derive(Copy)]
+pub enum:IterationKind = { Keys; Values; Entries; };
+
+// A private cell holds the source until exhaustion. The cursor can
+// also visit ordinary array-like objects with lengths up to 2^53 - 1.
+#[derive(Copy)]
+pub struct:ArrayCursor = { Value:source; int64:next; IterationKind:kind; };
+
 pub enum:Fields = {
+    Cursor(ArrayCursor);
     Atom(Atom);
     EmptyObject(ObjectHeader); Ordinary(PropertyTable);
     Extensions(List<Extension>);
@@ -440,7 +450,7 @@ func:reserve_aux = bool(Heap->:h, int64:i, int64:extra) never fails {
 };
 
 func:header_edges = int64(ObjectHeader:header) never fails {
-    pass is ((raw primitive_value(header.data)).kind == ValueKind.Missing) : 1i64 : 2i64;
+    pass is ((raw object_payload(header.data)).kind == ValueKind.Missing) : 1i64 : 2i64;
 };
 
 pub func:field_count = int64(Fields:f) never fails {
@@ -453,6 +463,7 @@ pub func:field_count = int64(Fields:f) never fails {
         (Fields.Closure(fn)) { pass 1i64; },
         (Fields.Extensions(names)) { pass names.count; },
         (Fields.Context(ctx)) { pass ctx.links.count; },
+        (Fields.Cursor(cursor)) { pass 1i64; },
         (Fields.Captured(v)) { pass 1i64; },
         (Fields.Strong(values)) { pass values.count; },
         (Fields.Name(info)) { pass 1i64; },
@@ -465,12 +476,12 @@ pub func:field_at = Value(Fields:f, int64:i) never fails {
     pick (f) {
         (Fields.Atom(info)) { !!! Unreachable; },
         (Fields.EmptyObject(header)) {
-            pass is (i == 0i64) : raw prototype_value(header) : raw primitive_value(header.data);
+            pass is (i == 0i64) : raw prototype_value(header) : raw object_payload(header.data);
         },
         (Fields.Ordinary(table)) {
             if (i == 0i64) { pass raw prototype_value(table.header); }
             int64:edge = i - (raw header_edges(table.header));
-            if (edge < 0i64) { pass raw primitive_value(table.header.data); }
+            if (edge < 0i64) { pass raw object_payload(table.header.data); }
             pass raw entry_edge(table.items[edge / 3i64], edge % 3i64);
         },
         (Fields.Indexed(a)) {
@@ -481,6 +492,7 @@ pub func:field_at = Value(Fields:f, int64:i) never fails {
         (Fields.Closure(fn)) { pass fn.outer; },
         (Fields.Extensions(names)) { pass names[i].cell; },
         (Fields.Context(ctx)) { pass ctx.links[i]; },
+        (Fields.Cursor(cursor)) { pass cursor.source; },
         (Fields.Captured(v)) { pass v; },
         (Fields.Strong(values)) { pass values[i]; },
         (Fields.BigInt(integer)) { !!! Unreachable; },

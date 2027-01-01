@@ -446,6 +446,33 @@ func:check_integrity = int32() never fails {
     pass 0i32;
 };
 
+// The cursor edge must reach a private cell, even when the public
+// iterator has no properties. Exercise missing and wrong-kind handles.
+func:check_cursor = int32() never fails {
+    Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
+    Value:source = (raw ordinary_object(@h, NO_ROOTS, JS_NULL)).value;
+    Value:it = (raw array_iterator(@h, NO_ROOTS, JS_NULL, source, IterationKind.Values)).value;
+    int64:i = raw slot_index(@h, it.handle, ValueKind.Object);
+    int64:j = raw cursor_slot(@h, it);
+    if (i < 0i64 || j < 0i64 || !(raw verify_heap(@h)) || (raw boxed_value(@h, it)).kind != ValueKind.Missing) {
+        pass 112i32;
+    }
+    ObjectHeader:original = (raw object_header(@h, it)) ??! Unreachable;
+    ObjectHeader:bad = original;
+    bad.data = ObjectData.Iterator(ObjectRef{ slot: NO_HANDLE.slot, generation: NO_HANDLE.generation });
+    h.cells[i].fields = Fields.EmptyObject(bad);
+    if (raw verify_heap(@h)) { pass 113i32; }
+    bad.data = ObjectData.Iterator(ObjectRef{ slot: source.handle.slot, generation: source.handle.generation });
+    h.cells[i].fields = Fields.EmptyObject(bad);
+    if (raw verify_heap(@h)) { pass 114i32; }
+    h.cells[i].fields = Fields.EmptyObject(original);
+    h.cells[j].fields = Fields.Cursor(ArrayCursor{ source: source, next: 9007199254740992i64, kind: IterationKind.Values });
+    if (raw verify_heap(@h) || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64 || !(raw verify_heap(@h))) {
+        pass 115i32;
+    }
+    pass 0i32;
+};
+
 func:check_depth = int32() never fails {
     Heap:h = (raw new_heap(4194304i64)) ??! Unreachable;
     Value:k = raw key(@h, "x");
@@ -517,6 +544,8 @@ pub func:check_ordinary = int32() never fails {
     status = raw check_bytes();
     if (status != 0i32) { pass status; }
     status = raw check_integrity();
+    if (status != 0i32) { pass status; }
+    status = raw check_cursor();
     if (status != 0i32) { pass status; }
     pass raw check_depth();
 };

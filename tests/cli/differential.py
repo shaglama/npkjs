@@ -856,6 +856,32 @@ for v in ("undefined", "null", "true", "42", "42n", "'abc'", "Symbol()", "Object
         array_children.append("let test=Array.isArray,holder={test};" + f"{fn}({v})")
 compare_effects("array child", array_children)
 
+# Compare every observation separately. Neither a hole nor the value
+# undefined ends iteration. Length and elements can both run guest code.
+array_iterators = []
+for method in (".values", "[Symbol.iterator]", ".keys", ".entries"):
+    show = ("if(!r.done){console.log(r.value[0]);console.log(r.value[1])}"
+            if method == ".entries" else "console.log(r.value)")
+    step = "function step(){let r=i.next();console.log(r.done);" + show + "return r.done}"
+    for literal in ("[]", "[,40]", "[40,,]", "new Array(2)", "((...xs)=>xs)(40,2)", "{__proto__:[40,2]}"):
+        for edit in ("a[1]=2", "delete a[1]", "a.length=0", "a.length=1", "a[2]=42", "a[1]=undefined",
+                     "Array.prototype[1]=42", "delete Array.prototype.values"):
+            for dynamic in (False, True):
+                action = "eval(" + json.dumps(edit) + ")" if dynamic else edit
+                for strict in ("", "'use strict';"):
+                    array_iterators.append(strict + f"let a={literal},i=a{method}();" + step
+                                           + f"step();{action};step();step();step();a[4]=7;i.next().done")
+    # Stop at done for borrowed methods. Node 22 rereads an exhausted
+    # object's length. The CLI suite checks permanent exhaustion directly.
+    for length in ("undefined", "null", "'1.9'", "-1", "NaN", "Infinity", "1n", "Symbol()",
+                   "{valueOf(){console.log(8);return 2}}", "{toString(){return '1'}}",
+                   "{get valueOf(){throw 8}}", "{[Symbol.toPrimitive](h){console.log(h);return 1}}"):
+        for body in ("return 42", "throw 42", "return eval('40+2')", "return this[1]"):
+            array_iterators.append("let a={get length(){console.log(1);return " + length
+                                   + "},get 0(){console.log(2);" + body + "},1:2,v:[]" + method + "},i=a.v();"
+                                   + step + "let done=false;try{done=step()}finally{if(!done)step()}done")
+compare_effects("array iterator", array_iterators)
+
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
     for expr in ("x++", "--x", "++(x)", "(x)--", "x+=x++", "x*=(x=3)", "x+=(x=5n)", "x=(x++,x)"):
@@ -1393,9 +1419,11 @@ compare_effects("finally", finalizers)
 # Check these against the specified results independently. Node v22.22.1
 # differs on two finalizers, two assignments whose RHS creates a new
 # binding, global declaration preflight, a default parameter conflict,
-# compound key reuse, two ArraySetLength cases with ToUint32(-1)
-# and three with assignments whose RHS deletes the chosen property.
+# compound key reuse, two ArraySetLength cases with ToUint32(-1),
+# three with assignments whose RHS deletes the chosen property and
+# the length getter of an exhausted array-like iterator.
 for source, expected, observed in (
+    ("let n=0,i={get length(){n++;return 0},v:[].values}.v();i.next();i.next();n", "1", "2"),
     ("let a=[],x=8;a.x=40;with(a){x+=(delete a.x,2)}x===8?a.x:0", "42", "0"),
     ("let a=[],x=7;a.x=40;with(a){try{(function(){'use strict';x+=(delete a.x,2)})();0}"
      "catch(e){'x' in a?0:x+35}}", "42", "0"),

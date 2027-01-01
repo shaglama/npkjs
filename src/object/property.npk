@@ -19,40 +19,47 @@ pub struct:Property = { PropertyBody:body; bool:enumerable; bool:configurable; }
 #[derive(Copy)]
 pub struct:OwnEntry = { Value:key; Property:property; };
 
-// The tag supplies the handle kind, so a boxed reference needs only
-// its slot and generation. The data survives every property table edit.
+// A boxed reference or private cursor needs only its slot and generation.
+// This internal slot survives every public property table edit.
 #[derive(Copy)]
-pub struct:PrimitiveRef = { HeapSlot:slot; Generation:generation; };
+pub struct:ObjectRef = { HeapSlot:slot; Generation:generation; };
 
 #[derive(Copy)]
-pub enum:PrimitiveData = { None; Boolean(bool); Number(flt64); BigInt(PrimitiveRef); String(PrimitiveRef); Symbol(PrimitiveRef); };
+pub enum:ObjectData = {
+    None; Boolean(bool); Number(flt64); BigInt(ObjectRef); String(ObjectRef); Symbol(ObjectRef); Iterator(ObjectRef);
+};
 
-pub func:primitive_value = Value(PrimitiveData:data) never fails {
+// Reconstruct the edge even if a slot is malformed. Verification must
+// be able to reject a bad handle before any operation follows it.
+func:payload_reference = Value(ValueKind:kind, ObjectRef:ref) never fails {
+    HeapHandle:handle = HeapHandle{ slot: ref.slot, generation: ref.generation, kind: kind };
+    pass Value{ kind: kind, handle: handle, boolean: false, number: 0.0f64 };
+};
+
+pub func:object_payload = Value(ObjectData:data) never fails {
     pick (data) {
-        (PrimitiveData.None) { pass MISSING; },
-        (PrimitiveData.Boolean(b)) { pass raw boolean_value(b); },
-        (PrimitiveData.Number(n)) { pass raw number_value(n); },
-        (PrimitiveData.Symbol(ref)) {
-            HeapHandle:handle = HeapHandle{ slot: ref.slot, generation: ref.generation, kind: ValueKind.Symbol };
-            pass Value{ kind: ValueKind.Symbol, handle: handle, boolean: false, number: 0.0f64 };
-        },
-        (PrimitiveData.String(ref)) {
-            HeapHandle:handle = HeapHandle{ slot: ref.slot, generation: ref.generation, kind: ValueKind.String };
-            pass Value{ kind: ValueKind.String, handle: handle, boolean: false, number: 0.0f64 };
-        },
-        (PrimitiveData.BigInt(ref)) {
-            HeapHandle:handle = HeapHandle{ slot: ref.slot, generation: ref.generation, kind: ValueKind.BigInt };
-            pass Value{ kind: ValueKind.BigInt, handle: handle, boolean: false, number: 0.0f64 };
-        }
+        (ObjectData.None) { pass MISSING; },
+        (ObjectData.Boolean(b)) { pass raw boolean_value(b); },
+        (ObjectData.Number(n)) { pass raw number_value(n); },
+        (ObjectData.Symbol(ref)) { pass raw payload_reference(ValueKind.Symbol, ref); },
+        (ObjectData.String(ref)) { pass raw payload_reference(ValueKind.String, ref); },
+        (ObjectData.BigInt(ref)) { pass raw payload_reference(ValueKind.BigInt, ref); },
+        (ObjectData.Iterator(ref)) { pass raw payload_reference(ValueKind.Object, ref); }
     }
+};
+
+// Keep the private cursor visible to GC but out of primitive unboxing.
+pub func:primitive_value = Value(ObjectData:data) never fails {
+    Value:v = raw object_payload(data);
+    pass is (v.kind == ValueKind.Object) : MISSING : v;
 };
 
 // The prototype handle is NO_HANDLE for null. Empty objects keep just
 // this header, avoiding a minimum-capacity vector per empty object.
 #[derive(Copy)]
-pub struct:ObjectHeader = { HeapHandle:prototype; bool:extensible; bool:immutable_prototype; PrimitiveData:data; };
+pub struct:ObjectHeader = { HeapHandle:prototype; bool:extensible; bool:immutable_prototype; ObjectData:data; };
 pub fixed ObjectHeader:EMPTY_OBJECT = ObjectHeader{
-    prototype: NO_HANDLE, extensible: true, immutable_prototype: false, data: PrimitiveData.None
+    prototype: NO_HANDLE, extensible: true, immutable_prototype: false, data: ObjectData.None
 };
 
 pub struct:PropertyTable = { ObjectHeader:header; List<OwnEntry>:items; };

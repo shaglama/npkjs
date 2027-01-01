@@ -90,7 +90,9 @@ func:property_at = bool(Heap->:h, Value:owner, int64:at, string:name,
 };
 
 func:function_shape = bool(Heap->:h, Value:fn, Builtin:target, string:name, Value:base) never fails {
-    bool:method = target == Builtin.ConsoleLog || target == Builtin.ObjectValueOf || target == Builtin.ObjectToString;
+    bool:method = target == Builtin.ConsoleLog || target == Builtin.ObjectValueOf || target == Builtin.ObjectToString
+        || target == Builtin.ArrayKeys || target == Builtin.ArrayEntries || target == Builtin.ArrayValues
+        || target == Builtin.ArrayNext || target == Builtin.IteratorIdentity;
     flt64:length = is (target == Builtin.FunctionPrototype || method) : 0.0f64 : 1.0f64;
     int64:count = is (target == Builtin.Eval || target == Builtin.ArrayIsArray || method) : 2i64 : 3i64;
     if (target == Builtin.Array) { count = 4i64; }
@@ -474,6 +476,39 @@ func:console_retry = int32(bool:stress, int64:refusal, int64:budget, Cost->:cost
 
 // No partial pair may become visible. Collect after each refusal and
 // retry in the same realm. Deleting the back edge must not reinstall it.
+func:iterator_descriptors = bool(Heap->:h, Intrinsics:b, Value:table) never fails {
+    ValueResult:k = raw well_known_symbol(h, NO_ROOTS, WellKnown.Iterator);
+    if (k.status != ValueStatus.Ok || !(raw parent(h, b.array_iterator_prototype, b.iterator_prototype))
+        || !(raw parent(h, b.iterator_prototype, b.object_prototype))
+        || !(raw tag_descriptor(h, b.array_iterator_prototype, "Array Iterator"))) { pass false; }
+    Value[4]:holders = [table, table, table, b.array_iterator_prototype];
+    Builtin[4]:kinds = [Builtin.ArrayEntries, Builtin.ArrayKeys, Builtin.ArrayValues, Builtin.ArrayNext];
+    string[4]:names = ["entries", "keys", "values", "next"];
+    for (int64:i in 0i64...4i64) {
+        Value:owner = holders[i];
+        OwnResult:r = raw get_own(h, NO_ROOTS, owner, raw key(h, names[i]));
+        if (r.status != ValueStatus.Ok || r.property == NIL) { pass false; }
+        Value:fn = (raw describe_property(r.property ??! Unreachable)).value;
+        if (!(raw property_at(h, owner, is (i < 3i64) : i + 1i64 : 0i64, names[i], fn, true, true))
+            || !(raw function_shape(h, fn, kinds[i], names[i], b.function_prototype))) { pass false; }
+    }
+    for (int64:i in 0i64...2i64) {
+        Value:owner = is (i == 0i64) : table : b.iterator_prototype;
+        OwnResult:r = raw get_own(h, NO_ROOTS, owner, k.value);
+        if (r.status != ValueStatus.Ok || r.property == NIL) { pass false; }
+        Descriptor:d = raw describe_property(r.property ??! Unreachable);
+        if (!(d.writable ??! Unreachable) || (d.enumerable ??! Unreachable) || !(d.configurable ??! Unreachable)) {
+            pass false;
+        }
+        if (i == 0i64) {
+            if (!(raw property_at(h, table, 3i64, "values", d.value, true, true))) { pass false; }
+        } else if (!(raw function_shape(h, d.value, Builtin.IteratorIdentity, "[Symbol.iterator]", b.function_prototype))) {
+            pass false;
+        }
+    }
+    pass true;
+};
+
 func:array_retry = int32(bool:stress, int64:refusal, int64:budget, Cost->:cost) never fails {
     Program:p = (raw new_program(32768i64)) ??! Unreachable;
     p.heap.alloc.stress = stress;
@@ -492,8 +527,14 @@ func:array_retry = int32(bool:stress, int64:refusal, int64:budget, Cost->:cost) 
         if (r.status != ValueStatus.Limit || p.heap.alloc.invalid || !(raw program_ready(@p))
             || (is (refusal > 0i64) : p.heap.alloc.requests != start + refusal : !p.heap.work.denied)
             || p.builtins.arrays.prototype.kind != ValueKind.Undefined
+            || p.builtins.iterator_prototype.kind != ValueKind.Undefined
+            || p.builtins.array_iterator_prototype.kind != ValueKind.Undefined
             || p.builtins.arrays.constructor.kind != ValueKind.Undefined || p.heap.roots.count != roots
-            || !(raw collect_heap(@p.heap, NO_ROOTS)) || p.heap.live != live || !(raw verify_heap(@p.heap))) { pass 66i32; }
+            || !(raw collect_heap(@p.heap, NO_ROOTS)) || !(raw verify_heap(@p.heap))) { pass 66i32; }
+        // Issued well-known symbols and their descriptions are agent roots.
+        if (!(raw absent_handle(p.heap.known[(WellKnown.Iterator =>! int32) => int64]))) { live += 2i64; }
+        if (!(raw absent_handle(p.heap.known[(WellKnown.ToStringTag =>! int32) => int64]))) { live += 2i64; }
+        if (p.heap.live != live) { pass 66i32; }
         p.heap.alloc.fail_at = 0i64;
         p.heap.work = raw new_work(DEFAULT_WORK_LIMIT);
         r = raw array_constructor(@p.heap, NO_ROOTS, @p.builtins);
@@ -501,7 +542,8 @@ func:array_retry = int32(bool:stress, int64:refusal, int64:budget, Cost->:cost) 
     Value:ctor = r.value;
     Value:proto = p.builtins.arrays.prototype;
     Value:table = raw array_names(@p.heap, proto);
-    if (r.status != ValueStatus.Ok || p.heap.roots.count != roots + 2i64 || !(raw graph(@p))
+    if (r.status != ValueStatus.Ok || p.heap.roots.count != roots + 4i64 || !(raw graph(@p))
+        || !(raw iterator_descriptors(@p.heap, p.builtins, table))
         || !(raw function_shape(@p.heap, ctor, Builtin.Array, "Array", p.builtins.function_prototype))
         || !(raw property_at(@p.heap, ctor, 2i64, "prototype", proto, false, false))
         || (raw array_length(@p.heap, proto)) != 0i64 || !(raw array_state(@p.heap, proto)).writable
@@ -519,7 +561,7 @@ func:array_retry = int32(bool:stress, int64:refusal, int64:budget, Cost->:cost) 
     int64:before = p.heap.alloc.requests;
     r = raw array_constructor(@p.heap, NO_ROOTS, @p.builtins);
     if (r.status != ValueStatus.Ok || p.heap.alloc.requests != before || !(raw same(@p.heap, ctor, r.value))
-        || (raw own_count(@p.heap, table)) != 0i64 || !(raw clean(@p))) { pass 69i32; }
+        || (raw own_count(@p.heap, table)) != 4i64 || !(raw clean(@p))) { pass 69i32; }
     pass 0i32;
 };
 

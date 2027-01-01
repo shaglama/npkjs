@@ -606,7 +606,7 @@ No initializer can see the unfinished array. Its [reservation](../src/heap/index
 
 ### Array constructor and prototype
 
-The [Array constructor](https://262.ecma-international.org/17.0/#sec-array-constructor) and its prototype form a lazy pair in [the realm](../src/vm/realm.npk). Install them on the first global binding or lookup of `constructor` on an array, including a reference through `with`. Pin the function and a fresh empty array until both links are installed. The constructor has length one and a fixed `prototype` property. The reverse `constructor` link is writable, non-enumerable and configurable. Only publish the pair after both links succeed. A failed installation can be retried. Deleting the reverse link does not recreate it.
+The [Array constructor](https://262.ecma-international.org/17.0/#sec-array-constructor) and its prototype form a lazy pair in [the realm](../src/vm/realm.npk). Install them on the first global binding or a lookup that needs an inherited `constructor` or iterator method. This includes references to `constructor` through `with`. Pin the function and a fresh empty array until both links are installed. The constructor has length one and a fixed `prototype` property. The reverse `constructor` link is writable, non-enumerable and configurable. Publish the array and iterator intrinsics together once the links, descriptors and tags are complete. A failed installation can be retried. Deleting the reverse link does not recreate it.
 
 [Call and construct](../src/vm/run.npk) share [construct_array](../src/heap/indexed.npk). One Number must equal an unsigned 32-bit length, accepting negative zero. Reserve one empty vector regardless of that length. Every other argument list uses the dense rest-array path, with all values rooted until publication. A global redeclaration, reassignment or local binding does not change the intrinsic prototype of a literal.
 
@@ -623,6 +623,16 @@ An ordinary object can [select an array as its prototype](../src/vm/elements.npk
 Use the first descriptor to decide whether a [write](../src/object/property_write.npk) can proceed. Accessors receive the original child. A writable inherited data property allows a separate own definition on that child. Its `length` is now ordinary data and an own index can exceed the inherited length without resizing anything. Deletion can reveal the parent value again. Object spread still enumerates only the child's own keys.
 
 [Array.isArray](https://262.ecma-international.org/17.0/#sec-array.isarray) checks the indexed kind in [dispatch](../src/vm/run.npk). It performs no property lookup or coercion on the argument. Install the method as part of the private constructor setup and release its temporary root once the constructor owns it. Extend the test for proxies and revocation in 05.11.
+
+### Array iterators
+
+The [realm](../src/vm/realm.npk) installs three non-enumerable methods on the shared array's ordinary property table. `values` and `Symbol.iterator` initially hold the same function. Deletion and replacement act independently. Array iterators inherit `next` and the `Array Iterator` tag from a shared ordinary object. Its parent holds the identity method at `Symbol.iterator`. Keep both prototypes rooted independently of the public methods. The `Iterator` constructor and helper methods belong to [06.07](steps/06-library.md).
+
+[CreateArrayIterator](https://262.ecma-international.org/17.0/#sec-createarrayiterator) boxes a primitive receiver once. Each iterator is an [ordinary object](../src/object/ordinary.npk) whose header carries a private reference to a [cursor](../src/heap/slots.npk). Public property edits preserve the reference. Lookup of the internal slot never walks prototypes. The collector traces the cursor and its source, and the verifier checks the cursor's kind, source and safe integer range. The private slot is invisible to object spread and primitive unboxing.
+
+[Next](https://262.ecma-international.org/17.0/#sec-%arrayiteratorprototype%.next) snapshots the index before reading the current length. [The continuation](../src/vm/array_iteration.npk) retains the iterator and original source on the operand stack while a getter or number-hint conversion runs. Reenter the paid instruction only after inner calls and conversions finish. Charge each phase as work and discard pending reads when a throw unwinds past them. A failed length read leaves the position unchanged. Once in range, advance the cursor before visiting the index, even if a getter throws. A recursive `next()` can therefore consume a later element.
+
+Keys skip the element read. Values and entries use [member dispatch](../src/vm/elements.npk) with the original receiver, including through holes. Each entry is a fresh two-element array. Each result is a fresh ordinary object with enumerable, writable, configurable `value` and `done` properties, in that order. Exhaustion clears the source permanently. Later calls produce fresh completed results without touching the source.
 
 ### Array descriptors
 
