@@ -372,15 +372,63 @@ func:pending_array_member = bool(Heap->:h, Value:key) never fails {
         || (kind == WithKey.ObjectMember && !string_equals(w, "valueOf"));
 };
 
-// Search explicit links first, including the first array's own entries.
-// Only a miss at that array crosses into the implicit realm chain. Keep
-// String units lazy so presence and assignment never allocate their value.
+// Missing intrinsic properties must not silently resolve to an unrelated
+// Object.prototype member. Distinguish writable methods from locked data.
+#[derive(Copy)]
+pub enum:PendingMember = { None; Array; Method; Metadata; Prototype; Restricted; HasInstance; };
+
+pub func:function_member = PendingMember(Heap->:h, Value:key, bool:guest) never fails {
+    if (key.kind == ValueKind.Symbol) {
+        if (key.handle.slot.index == h.known[(WellKnown.HasInstance =>! int32) => int64].slot.index) {
+            pass PendingMember.HasInstance;
+        }
+        pass PendingMember.None;
+    }
+    int64:n = raw unit_count(h, key.handle);
+    if (n > 9i64) { pass PendingMember.None; }
+    if (guest) {
+        if (raw ascii_matches(h, key.handle, 0i64, n, "name") || raw ascii_matches(h, key.handle, 0i64, n, "length")) {
+            pass PendingMember.Metadata;
+        }
+        if (raw ascii_matches(h, key.handle, 0i64, n, "prototype")) { pass PendingMember.Prototype; }
+    }
+    if (raw ascii_matches(h, key.handle, 0i64, n, "caller") || raw ascii_matches(h, key.handle, 0i64, n, "arguments")) {
+        pass PendingMember.Restricted;
+    }
+    if (raw ascii_matches(h, key.handle, 0i64, n, "toString") || raw ascii_matches(h, key.handle, 0i64, n, "call")
+        || raw ascii_matches(h, key.handle, 0i64, n, "apply") || raw ascii_matches(h, key.handle, 0i64, n, "bind")) {
+        pass PendingMember.Method;
+    }
+    pass PendingMember.None;
+};
+
+// The realm roots Function.prototype even if its public binding changes.
+// A closure created before realm initialization needs no extra allocation.
+// Check the shared table on each miss, including through a literal child.
+func:function_lookup = PropertyLookup(Heap->:h, RootViews:views, Intrinsics->:b, Value:tail, Value:key,
+    PropertyLookup:found, PendingMember->:pending) never fails {
+    bool:guest = (raw builtin_of(h, tail)) != Builtin.FunctionPrototype;
+    PendingMember:member = raw function_member(h, key, guest);
+    if (guest && member != PendingMember.Metadata && member != PendingMember.Prototype) {
+        OwnResult:entry = raw get_own(h, views, b.function_prototype, key);
+        if (entry.status != ValueStatus.Ok || entry.property != NIL) { pass PropertyLookup.Table(entry); }
+    }
+    <-pending = member;
+    if (member != PendingMember.None) { pass found; }
+    pass raw find_property(h, b.object_prototype, key);
+};
+
+// Search explicit links first. Keep String units lazy so presence and
+// assignment never allocate their value.
 pub func:realm_lookup = PropertyLookup(Heap->:h, RootViews:views, Intrinsics->:b, Value:owner,
-    Value:key, bool:overrides_only, bool->:pending) never fails {
-    <-pending = false;
+    Value:key, bool:overrides_only, PendingMember->:pending) never fails {
+    <-pending = PendingMember.None;
     Value:tail = MISSING;
-    PropertyLookup:found = raw find_explicit(h, owner, key, @tail);
+    PropertyLookup:found = raw find_explicit(h, owner, key, true, @tail);
     if (tail.kind == ValueKind.Missing) { pass found; }
+    if ((raw indexed_kind(h, tail)) != IndexedKind.Array) {
+        pass raw function_lookup(h, views, b, tail, key, found, pending);
+    }
     bool:intrinsic = raw array_intrinsic(h, key);
     if (intrinsic && b.arrays.constructor.kind == ValueKind.Undefined) {
         ValueResult:r = raw array_constructor(h, views, b);
@@ -393,8 +441,8 @@ pub func:realm_lookup = PropertyLookup(Heap->:h, RootViews:views, Intrinsics->:b
         OwnResult:entry = raw array_entry(h, proto, key);
         if (entry.status != ValueStatus.Ok || entry.property != NIL) { pass PropertyLookup.Table(entry); }
     }
-    <-pending = !intrinsic && raw pending_array_member(h, key);
-    if (overrides_only || (<-pending)) { pass found; }
+    if (!intrinsic && raw pending_array_member(h, key)) { <-pending = PendingMember.Array; }
+    if (overrides_only || (<-pending) != PendingMember.None) { pass found; }
     pass raw find_property(h, b.object_prototype, key);
 };
 
@@ -402,7 +450,7 @@ pub func:realm_lookup = PropertyLookup(Heap->:h, RootViews:views, Intrinsics->:b
 // accessors and names of methods that are still pending.
 pub func:array_lookup = OwnResult(Heap->:h, RootViews:views, Intrinsics->:b, Value:owner,
     Value:key, bool:overrides_only) never fails {
-    bool:pending = false;
+    PendingMember:pending = PendingMember.None;
     pass raw read_lookup(h, views, raw realm_lookup(h, views, b, owner, key, overrides_only, @pending));
 };
 

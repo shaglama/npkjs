@@ -920,7 +920,7 @@ Run each source with `--gc-stress --stats -p`. Both builds returned `42` with a 
 | `let a=new Array(4294967295);a.length===4294967295&&!(0 in a)?42:0` | 596 | 13,828 | 91 |
 | `let a=Array(40,2);a[0]+a[1]` | 577 | 14,020 | 95 |
 
-For an unscored [Test262](../tests/test262/README.md) check select manifest entries directly under `test/built-ins/Array/`, excluding subdirectories. Use [read_sources](../tests/test262/corpus.py) on those 50 paths and their [harness dependencies](../tests/test262/runner.py). For each script send the output of `variant_source` to `--check -`. Both builds accepted all 100 variants. Using [run_variant](../tests/test262/runner.py) with the [Script adapter](../tests/test262/execute_adapter.py), both builds reported Unsupported while loading the first harness script for all 100. No test body ran. Separately run each helper alone with `--gc-stress -`. Both builds stopped at `assert.js` line 64 on a function property write and at `sta.js` line 14 and `propertyHelper.js` line 174 on `instanceof`. Both ran `isConstructor.js` successfully. Revisit the helpers in 05.05. Leave the [execution baseline](../tests/test262/execute-baseline.json) unchanged.
+For an unscored [Test262](../tests/test262/README.md) check select manifest entries directly under `test/built-ins/Array/`, excluding subdirectories. Use [read_sources](../tests/test262/corpus.py) on those 50 paths and their [harness dependencies](../tests/test262/runner.py). For each script send the output of `variant_source` to `--check -`. Both builds accepted all 100 variants. Run [run_variant](../tests/test262/runner.py) with the [Script adapter](../tests/test262/execute_adapter.py) and run each helper alone with `--gc-stress -`. See [guest function properties](#guest-function-properties) for the current harness results. Leave the [execution baseline](../tests/test262/execute-baseline.json) unchanged.
 
 In [the original implementation](https://github.com/shaglama/npkjs/pull/89), the negative control skipped the shared array whenever the receiver had its own named table. To replay it in `realm_lookup`, require `(raw array_names(h, tail)).kind == ValueKind.Missing` before searching the shared array. The second source changed from `42` to exit 1 with `TypeError: value is not callable` on both builds. An unrelated own property hid the inherited method.
 
@@ -932,7 +932,7 @@ In the [depth fixture](../tests/unit/ordinary_tests.npk), attach an array to the
 
 The [differential comparison](../tests/cli/differential.py) includes 1,024 writes and deletions with one or two ordinary objects above the array, plus 64 calls to `Array.isArray`. In [the session comparison](../tests/cli/session_matrix.py), run 512 sequences that publish an inherited property in a later script, then remove an override after observing the object copy. In 512 more, use the eight native array descriptor configurations as prototypes. Start the child at 5 and the parent at 40 for index zero. Compare both after reading or updating the inherited getter and setter. Include strict and non-strict execution both directly and in eval.
 
-Repeat the unscored [Test262 checks](#array-constructor-and-prototype) under `test/built-ins/Array/isArray/`. All 58 variants across 29 files parsed on both builds. Each stopped at the first harness script, `assert.js`, before reaching the test body. Keep these execution cases pending.
+Repeat the unscored [Test262 checks](#array-constructor-and-prototype) under `test/built-ins/Array/isArray/`. All 58 variants across 29 files parsed on both builds. See the [harness replay](#guest-function-properties) for execution. Keep these execution cases pending.
 
 Repeat the [work and heap checks](#array-constructor-and-prototype) with these sources. The [native eval sweep](../tests/unit/eval_source.npk) also retries the first source after injected failures. Each build produced `42` at the measured limits and 5,853 clean refusals below them.
 
@@ -966,7 +966,7 @@ To exercise a sustained run, pass `--gc-stress --stats --work-limit 100000 -p 'l
 
 In a disposable copy, add a snapshot field to [IteratorCursor](../src/heap/slots.npk). Record `array_length(h, source)` before storing the new cursor in [iterator_object](../src/object/ordinary.npk). In [advance_iteration](../src/vm/iteration.npk), compare the index to that snapshot. The first source changed from `42` to `NaN` under forced collection in both builds.
 
-Repeat the unscored [Test262 checks](#array-constructor-and-prototype) for `test/built-ins/ArrayIteratorPrototype/` and the `entries`, `keys`, `values` and `Symbol.iterator` directories under `test/built-ins/Array/prototype/`. Both builds accepted 120 of 122 variants from 65 files. The two variants of `entries/resizable-buffer.js` stopped at a binding pattern. Leave destructuring to 05.08. When executing the selection with the original harness, both builds reported Unsupported for all 122 variants in the first helper, `assert.js`, before reaching any test body. Running that helper separately still stops on a function property write at line 64.
+Repeat the unscored [Test262 checks](#array-constructor-and-prototype) for `test/built-ins/ArrayIteratorPrototype/` and the `entries`, `keys`, `values` and `Symbol.iterator` directories under `test/built-ins/Array/prototype/`. Both builds accepted 120 of 122 variants from 65 files. The two variants of `entries/resizable-buffer.js` stopped at a binding pattern. Leave destructuring to 05.08. Track execution with the [other harness cases](#guest-function-properties).
 
 ### Array spread
 
@@ -1007,6 +1007,37 @@ Repeat the [work and heap checks](#array-constructor-and-prototype) for these so
 Each program returns `42` at the listed limits. Below them, expect 11,897 clean refusals per build. The first use of the String prototype now installs iterator methods. Repeat the [wrapper](#string-exotic-objects), [receiver](#primitive-receivers) and [object spread](#object-spread) checks for another 5,780, 4,887 and 6,063 refusals respectively.
 
 For a negative control, run `let a=[...'🌍'];a.length===1&&a[0]==='🌍'?42:0` under forced collection. In a disposable copy of [string_next](../src/vm/iteration.npk) force a width of two to one before slicing. Both builds changed from `42` to `0`. Also repeat the [partial shrink fault](#array-descriptors) to close 05.04.
+
+### Guest function properties
+
+Run `scripts/test.sh`. The [member checks](../tests/cli/members.py) cover named and computed edits, aliasing, self-references, access through literal children, shadowing, tags, conversion and iteration. Test a non-callable member and a strict write through the inherited `Symbol.hasInstance`. The [accessor fixture](../tests/unit/accessors.npk) installs a getter and setter on Function.prototype after the receiver exists. Collect before the compound update. Its getter must call both the original closure and the second closure held only by a property.
+
+The [storage checks](../tests/unit/ordinary_tests.npk) inject failure at the first property reservation under forced collection. Check the original byte charge, zero own entries and intact call target. Retry on the same object, delete the last entry, then make the verifier reject an invalid code owner and a context pointing to the function. The [ownership checks](../tests/unit/ownership.npk) also substitute a missing owner ID inside the issued range. Dispatch must reject it before entering the body.
+
+Run `python3 -B tests/cli/differential.py` for 1,024 property edits and 256 conversion programs. Compare the original caller, an inheriting object and a spread copy. Run `python3 -B tests/cli/session_matrix.py` for 512 seven-script sequences with captured state. Replace or delete a property after saving the copy. Check both calls and the original counter across collections. Repeat the [descriptor](../tests/unit/descriptor_model.py) and [property](../tests/unit/property_model.py) models after changes to storage.
+
+Repeat the [resource checks](#array-constructor-and-prototype) at O0 and O2. Require `42` at the listed limits, and 7,300 clean refusals per build below the limits. The [native sweeps](../tests/unit/eval_source.npk) also refuse each allocation of the first program and retry on the same heap.
+
+| Source | Work | Peak bytes | Requests |
+| --- | ---: | ---: | ---: |
+| `let f=(x=>()=>x)(40);f.g=eval('(x=>()=>x)(2)');let n=f.g();delete f.g;f()+n` | 339 | 7,414 | 67 |
+| `let k=Symbol(),f=()=>0;f[k]=42;let a={...f};delete f[k];k in f?0:a[k]` | 1,377 | 25,394 | 143 |
+| `function f(){}Function.prototype.x=40;f.x+=2;let x=f.x;delete f.x;f.x===40?x:0` | 333 | 7,340 | 49 |
+| `let f=()=>42;f[Symbol.toPrimitive]=function(){return this()};+f` | 1,397 | 25,266 | 143 |
+
+For a negative control, run `function f(){return 42}f.x=1;typeof f==='function'?f():0` with `--gc-stress -p`. In a disposable copy of [publish](../src/object/ordinary.npk), clear `header.data` to `ObjectData.None` immediately before publishing the nonempty table. This loses the call target and changes the result from `42` to `0`.
+
+Repeat the unscored Array, Array.isArray and Array iterator selections above, plus all variants under `test/built-ins/StringIteratorPrototype/` and `test/built-ins/String/prototype/Symbol.iterator/`. Run the original helpers in their [specified order](../tests/test262/runner.py). The first helper, `assert.js`, now loads. Append these checks to that helper alone and run the combined source with `--gc-stress -p`. Expect `42`.
+
+```js
+assert.sameValue(6*7,42)
+assert.notSameValue(0,-0)
+assert.sameValue(NaN,NaN)
+assert.sameValue([..."🌍"].length,1)
+42
+```
+
+The unmodified adapter reported Unsupported at harness index 1 for all 306 variants across 157 files on both builds. That helper, `sta.js`, uses `instanceof` at line 14. Run each include separately as well. The same operator occurs in `propertyHelper.js` at line 174 and `resizableArrayBufferUtils.js` at line 95. The first missing global in `testTypedArray.js` is `Float64Array` at line 23. Keep the scored baseline unchanged until the full harness and test bodies run.
 
 ## Values and heap checkpoint
 

@@ -179,7 +179,7 @@ func:check_pool = int32() never fails {
     Diagnostic:failure = raw no_error();
     discard(raw execute(@sum, @small, 7i64, false, @failure));
     if (failure.code != LIMIT_ERROR || failure.offset != 3i64
-        || small.roots.count != 0i64 || small.cells[0i64].root_count != 0i64) { pass 240i32; }
+        || small.roots.count != 0i64 || small.cells[0i64].root_count != 0u32) { pass 240i32; }
     pass 0i32;
 };
 

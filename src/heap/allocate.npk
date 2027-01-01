@@ -4,6 +4,7 @@ use "../value/value.npk".*;
 use "../contracts.npk".*;
 use "../work.npk".*;
 use "./slots.npk".*;
+use "../object/property.npk".*;
 use "./collect.npk".*;
 
 // Preserve the reason for a refused operator or literal. Implementation
@@ -151,7 +152,10 @@ pub func:allocate_closure = ValueResult(Heap->:h, RootViews:views, int32:owner, 
     HeapHandle:ref = (raw reserve_slot(h, views, ValueKind.Object, 0i64, pending)) ?? NO_HANDLE;
     if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
     int64:i = raw slot_index(h, ref, ValueKind.Object);
-    h.cells[i].fields = Fields.Closure(Closure{ owner: owner, body: body =>! int32, outer: outer });
+    ObjectHeader:header = EMPTY_OBJECT;
+    header.data = ObjectData.Closure(ClosureInfo{ owner: owner, body: body =>! int32,
+        outer: ObjectRef{ slot: outer.handle.slot, generation: outer.handle.generation } });
+    h.cells[i].fields = Fields.EmptyObject(header);
     pass raw value_ok((raw reference_value(ValueKind.Object, ref)) ??! Unreachable);
 };
 

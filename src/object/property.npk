@@ -19,13 +19,17 @@ pub struct:Property = { PropertyBody:body; bool:enumerable; bool:configurable; }
 #[derive(Copy)]
 pub struct:OwnEntry = { Value:key; Property:property; };
 
-// A boxed reference or private cursor needs only its slot and generation.
+// An internal reference of known kind needs only its slot and generation.
 // This internal slot survives every public property table edit.
 #[derive(Copy)]
 pub struct:ObjectRef = { HeapSlot:slot; Generation:generation; };
 
 #[derive(Copy)]
+pub struct:ClosureInfo = { int32:owner; int32:body; ObjectRef:outer; };
+
+#[derive(Copy)]
 pub enum:ObjectData = {
+    Closure(ClosureInfo);
     None; Boolean(bool); Number(flt64); BigInt(ObjectRef); String(ObjectRef); Symbol(ObjectRef); Iterator(ObjectRef);
 };
 
@@ -39,6 +43,10 @@ func:payload_reference = Value(ValueKind:kind, ObjectRef:ref) never fails {
 pub func:object_payload = Value(ObjectData:data) never fails {
     pick (data) {
         (ObjectData.None) { pass MISSING; },
+        (ObjectData.Closure(info)) {
+            if (info.outer.slot.index == 0u32 && info.outer.generation.serial == 0u32) { pass UNDEFINED; }
+            pass raw payload_reference(ValueKind.Context, info.outer);
+        },
         (ObjectData.Boolean(b)) { pass raw boolean_value(b); },
         (ObjectData.Number(n)) { pass raw number_value(n); },
         (ObjectData.Symbol(ref)) { pass raw payload_reference(ValueKind.Symbol, ref); },
@@ -48,8 +56,12 @@ pub func:object_payload = Value(ObjectData:data) never fails {
     }
 };
 
-// Keep the private cursor visible to GC but out of primitive unboxing.
+// Only wrapper data participates in primitive unboxing.
 pub func:primitive_value = Value(ObjectData:data) never fails {
+    pick (data) {
+        (ObjectData.Closure(_)) { pass MISSING; },
+        (*) {}
+    }
     Value:v = raw object_payload(data);
     pass is (v.kind == ValueKind.Object) : MISSING : v;
 };

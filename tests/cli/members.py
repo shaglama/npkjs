@@ -3,6 +3,25 @@
 
 def check_members(check, fail):
     for source, expected in (
+        ("function f(){}f.x=42;f.x", "42"),
+        ("function f(){}f.x=42;({...f}).x", "42"),
+        ("let k=Symbol(),f=()=>0;f[k]=42;let a={...f};delete f[k];k in f?0:a[k]", "42"),
+        ("let f=(n=>function self(){return self===f?++n:0})(40),g=f;f.x=g;g.x();delete g.x;f()", "42"),
+        ("let f={m(){return this.x}}.m;f.x=42;f.self=f;f.self()", "42"),
+        ("let f=Function('return 40');f.x=2;f()+f.x", "42"),
+        ("let f=()=>40,k={toString(){return eval(\"'x'\")}};f[k]=1;f[k]++;f()+f.x", "42"),
+        ("let f=()=>1;f[1n]=40;f[1]+=f();++f['1']", "42"),
+        ("function f(){}f.x=40;let a={__proto__:f};a.x+=2;a.x===42&&f.x===40", "true"),
+        ("function f(){}Function.prototype.x=40;f.x+=2;let x=f.x;delete f.x;f.x===40?x:0", "42"),
+        ("let f=()=>42;Function.prototype.run=function(){return this()};f.run()", "42"),
+        ("let f=eval('()=>0');let F=Function;Function=0;f.constructor===F&&f.valueOf()===f", "true"),
+        ("function f(){}f[Symbol.toStringTag]='Task';f.tag=Object.prototype.toString;f.tag()", "[object Task]"),
+        ("function f(){}f[Symbol.toPrimitive]=h=>h==='number'?42:0;+f", "42"),
+        ("function f(){}f.valueOf=function(){return this===f?42:0};f+0", "42"),
+        ("function f(){}f.toString=()=>eval(\"'k'\");({[f]:42}).k", "42"),
+        ("function f(){}f[Symbol.iterator]=()=>[42].values();[...f][0]", "42"),
+        ("let f=()=>0;f[Symbol.iterator]=()=>f;f.next=()=>({done:f.n++>0,value:42});f.n=0;[...f][0]", "42"),
+        ("function f(){}f.x=42;try{f.x=missing}catch{f.x}", "42"),
         ("let o=this.constructor();o.x=40;let a=o,k='x';"
          "a[k]+=(a=this,k='y',o.x=99,2);o.x===42&&this.y===undefined", "true"),
         ("let a=this.constructor(),b=a,k=1n;a[k]=(k=2,a=this,42);b['1']", "42"),
@@ -90,6 +109,8 @@ def check_members(check, fail):
         for flags in ([], ["--gc-stress"]):
             check([*flags, "-p", source], (expected + "\n").encode())
 
+    fail("function f(){}f.x=0;f.x()", 24, "value is not callable", 1, "TypeError")
+    fail("'use strict';let f=()=>0;f[Symbol.hasInstance]=1", 27, "assignment to read-only property", 1, "TypeError")
     fail("'use strict';Function.length=console.log(1)", 22,
          "assignment to read-only property", 1, "TypeError", b"1\n")
     check(["--gc-stress", "--stats", "--heap-bytes", "1024", "-p", "false&&this.x"], b"false\n",

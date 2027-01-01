@@ -932,6 +932,32 @@ for method in ("return it", "return eval('it')", "return null", "throw 1"):
                         + "try{let b=[log(0),...src,log(6)];log(b.length);b[1]}catch(e){if(e===1||e===2||e===3||e===4)log(e);else throw e}")
 compare_effects("array spread", array_spreads)
 
+# Property edits must preserve the code target, receiver and captured
+# context. Exercise both function and object inheritance on every read.
+function_properties = []
+for expr in ("function named(){return ++n}", "()=>++n", "({m(){return ++n}}).m", "eval('()=>++n')"):
+    for key in ("'x'", "1", "-0", "1n", "'4294967295'", "'constructor'", "Symbol()", "Symbol.iterator"):
+        for change in ("f[k]=1", "f[k]++", "f[k]+=2", "delete f[k]", "f[k]=eval('f()')",
+                       "f[k]=missing", "f[k]=()=>f()", "f[k]=(delete f[k],f())"):
+            for initial in ("f[k]=10", "Function.prototype[k]=10"):
+                for strict in ("", "'use strict';"):
+                    function_properties.append(strict + f"let n=0,f={expr},k={key},child={{__proto__:f}};{initial};"
+                        + "try{" + change + "}catch(e){console.log(7)}let b={...f};console.log(k in b);"
+                        + "console.log(b[k]===f[k]);console.log(k in child);"
+                        + "console.log(child[k]===Function?0:typeof child[k]==='function'?child[k]():child[k]);f()")
+for expr in ("()=>42", "function f(){return 42}", "({m(){return 42}}).m", "Function('return 42')"):
+    for target in ("f", "Function.prototype"):
+        for hook in ("valueOf", "toString", "[Symbol.toPrimitive]", "other"):
+            for result in ("return this()", "return eval('42')", "throw 7", "return this"):
+                for use in ("+f", "({[f]:42})[42]"):
+                    function_properties.append(f"let f={expr};f.valueOf=f.toString=null;"
+                        + ("delete f.valueOf;delete f.toString;Function.prototype.valueOf=Function.prototype.toString=null;"
+                           if target != "f" else "")
+                        + target + ("." if hook[0] != "[" else "") + hook
+                        + "=function(h){console.log(this===f);console.log(h);" + result + "};"
+                        + "try{" + use + "}catch(e){if(e===7)console.log(7);else throw e}")
+compare_effects("function property", function_properties)
+
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
     for expr in ("x++", "--x", "++(x)", "(x)--", "x+=x++", "x*=(x=3)", "x+=(x=5n)", "x=(x++,x)"):

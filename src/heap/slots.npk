@@ -18,11 +18,9 @@ pub struct:Identity = {
     int64:hash;
 };
 
-// A closure identifies its body within the owning plan. Only the object
-// can reach guest code. Both the context and its mutable cells are internal.
+// Decode the compact object header for call entry. A body ID only
+// identifies code within the owning plan.
 #[derive(Copy)]
-// A body ID is bounded by the 1 MiB input. Share the original 64-bit
-// field between its local ID and its owner to keep slot costs unchanged.
 pub struct:Closure = { int32:owner; int32:body; Value:outer; };
 
 // links[0] is the parent context or undefined. The remaining handles
@@ -118,7 +116,7 @@ pub enum:Fields = {
     Extensions(List<Extension>);
     Indexed(Elements);
     None; Strong(List<Value>); Name(Identity); BigInt(Integer);
-    Closure(Closure); Context(CapturedScope); Captured(Value); Exception(SavedError);
+    Context(CapturedScope); Captured(Value); Exception(SavedError);
 };
 
 pub func:atom_info = Atom(Fields:f) never fails {
@@ -142,12 +140,10 @@ pub struct:Cell = {
     Generation:generation;
     // During a collection live slots lend this link to the gray stack.
     HeapSlot:next_free;
-    // The native target survives property table replacement. Group the
-    // mark bit with has_text so this tag fits in the existing cell.
+    // The native target survives property table replacement.
     sealed Builtin:native;
     Fields:fields;
     int64:aux_bytes;
-    int64:root_count;
     // has_text identifies UTF-16 string storage. An exception uses the
     // buffer for its UTF-8 diagnostic and cannot be a string or atom.
     // A zero-byte buffer owns no allocation. An empty String still has
@@ -155,6 +151,9 @@ pub struct:Cell = {
     buffer:text;
     bool:has_text;
     bool:marked;
+    // try_root_space bounds the entire root stack at UINT32_MAX.
+    // Pack the pin count with both flags to keep Cell the same size.
+    uint32:root_count;
 };
 
 #[derive(Copy)]
@@ -296,7 +295,7 @@ func:reserve_cell = HeapHandle?(Heap->:h, ValueKind:kind, int64:extra, int64:ind
     Cell:cell = Cell{
         kind: kind, generation: gen, next_free: HeapSlot{ index: 0u32 },
         marked: false, native: Builtin.None, fields: Fields.None,
-        aux_bytes: extra, root_count: 0i64, text: buffer_new(0i64), has_text: false
+        aux_bytes: extra, root_count: 0u32, text: buffer_new(0i64), has_text: false
     };
     if (fresh) { drop list_push(@h.cells, move(cell)); }
     else { h.cells[(slot.index => int64) - 1i64] = move(cell); }
@@ -466,7 +465,6 @@ pub func:field_count = int64(Fields:f) never fails {
         (Fields.Ordinary(table)) { pass (raw header_edges(table.header)) + 3i64 * table.items.count; },
         (Fields.Indexed(a)) { pass a.items.count + (is (raw absent_handle(a.names)) : 0i64 : 1i64); },
         (Fields.Exception(info)) { pass 0i64; },
-        (Fields.Closure(fn)) { pass 1i64; },
         (Fields.Extensions(names)) { pass names.count; },
         (Fields.Context(ctx)) { pass ctx.links.count; },
         (Fields.Cursor(cursor)) { pass 1i64; },
@@ -495,7 +493,6 @@ pub func:field_at = Value(Fields:f, int64:i) never fails {
             pass a.items[i].value;
         },
         (Fields.Exception(info)) { !!! Unreachable; },
-        (Fields.Closure(fn)) { pass fn.outer; },
         (Fields.Extensions(names)) { pass names[i].cell; },
         (Fields.Context(ctx)) { pass ctx.links[i]; },
         (Fields.Cursor(cursor)) { pass cursor.source; },
@@ -559,8 +556,16 @@ pub func:closure_of = Closure?(Heap->:h, Value:v) never fails {
     if (v.kind != ValueKind.Object) { pass NIL; }
     int64:i = raw slot_index(h, v.handle, ValueKind.Object);
     if (i < 0i64) { pass NIL; }
+    ObjectHeader:header;
     pick (h.cells[i].fields) {
-        (Fields.Closure(fn)) { pass fn; },
+        (Fields.EmptyObject(state)) { header = state; },
+        (Fields.Ordinary(table)) { header = table.header; },
+        (*) { pass NIL; }
+    }
+    pick (header.data) {
+        (ObjectData.Closure(fn)) {
+            pass Closure{ owner: fn.owner, body: fn.body, outer: raw object_payload(header.data) };
+        },
         (*) { pass NIL; }
     }
 };
@@ -687,7 +692,7 @@ func:detach_symbol = bool(Heap->:h, HeapHandle:ref, NameRole:role) never fails {
     int64:i = raw slot_index(h, ref, ValueKind.Symbol);
     if (i < 0i64) { pass false; }
     Identity:info = raw identity_of(h.cells[i].fields);
-    if (info.role != role || h.cells[i].root_count != 0i64) { pass false; }
+    if (info.role != role || h.cells[i].root_count != 0u32) { pass false; }
     h.cells[i].fields = Fields.Name(Identity{ role: NameRole.Local, description: info.description, hash: 0i64 });
     pass true;
 };
@@ -712,7 +717,7 @@ pub func:close_symbol_tables = bool(Heap->:h) never fails {
 
 pub func:release_slot = bool(Heap->:h, HeapHandle:ref) never fails {
     int64:i = raw slot_index(h, ref, ref.kind);
-    if (i < 0i64 || h.cells[i].root_count != 0i64) { pass false; }
+    if (i < 0i64 || h.cells[i].root_count != 0u32) { pass false; }
     NameRole:role = (raw identity_of(h.cells[i].fields)).role;
     if (role == NameRole.Registered || role == NameRole.WellKnown) { pass false; }
     drop destroy_payload(h, i);
@@ -774,7 +779,7 @@ pub func:try_root = bool(Heap->:h, Value:v) never fails {
     int64:i = raw slot_index(h, v.handle, v.kind);
     if (i < 0i64 || !(raw try_root_space(h, 1i64))) { pass false; }
     drop list_push(@h.roots, v.handle);
-    h.cells[i].root_count += 1i64;
+    h.cells[i].root_count += 1u32;
     pass true;
 };
 
@@ -796,7 +801,7 @@ pub func:end_roots = bool(Heap->:h, RootScope:scope) never fails {
         HeapHandle:ref = raw list_pop(@h.roots);
         // A pinned cell cannot be released or change its generation.
         int64:i = raw slot_index(h, ref, ref.kind);
-        h.cells[i].root_count -= 1i64;
+        h.cells[i].root_count -= 1u32;
     }
     h.scope_id = scope.parent;
     pass true;
