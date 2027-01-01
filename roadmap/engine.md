@@ -459,6 +459,14 @@ The [realm table](../src/vm/realm.npk) gives Object, its prototype, Reflect and 
 
 [Verification](verification.md#bulk-property-descriptors) covers order, snapshot lifetimes, protected indexed entries, resource limits and the unscored Test262 cases.
 
+### Defining a property
+
+[Object.defineProperty](https://262.ecma-international.org/17.0/#sec-object.defineproperty) and [Reflect.defineProperty](https://262.ecma-international.org/17.0/#sec-reflect.defineproperty) share a [definition job](../src/vm/define_property.npk) in the [forwarded call stack](../src/vm/forward.npk). Validate the target before [key conversion](../src/vm/primitive.npk) and retain the descriptor input until that conversion finishes. A suspended job stores its phase and the field index. The operand stack roots the target, key, descriptor input and collected fields. A getter can compile code, throw or start a nested definition. No temporary root scope or table view spans such a call.
+
+[ToPropertyDescriptor](https://262.ecma-international.org/17.0/#sec-topropertydescriptor) reads one field at a time using the descriptor as receiver. Ordinary objects can share a [lookup](../src/vm/realm.npk) between HasProperty and Get. Proxies will need separate traps. Distinguish `ABSENT_FIELD` from present undefined, including a setter-only property. Validate each endpoint immediately, then reject a mixed descriptor before any array length conversion. Boolean conversion cannot call guest code.
+
+For an array length with an object value, reuse `OperandAction.Uint32` to start two independent number-hint lookups. Keep the first unsigned result and compare it with the second number before applying the proposal. This also runs for a read-only length. Recheck the current property only after all callbacks. Resolve deferred methods and use [define_own](../src/object/ordinary.npk) or [indexed_define_own](../src/object/array_own.npk) with the existing [validation rules](../src/object/descriptor.npk). Preserve a partial array shrink on rejection. Only a normal boolean rejection changes between the Object and Reflect APIs. [Verification](verification.md#defining-a-property) covers rejection, reentry and collection.
+
 ### Eval identity and references
 
 The [declaration pass](../src/syntax/declarations.npk) records whether each decoded name is `eval`. The [lowerer](../src/code/lower.npk) records the same bit on an implicit global. Grouping preserves the reference. A call through that identifier uses `LoadMethod` and `CallMethod`, including for an escaped spelling or a local parameter. The [verifier](../src/code/chunk.npk) allows this pair for a name crossing a `with` scope, a binding named `eval` or a free name in eval that might select an outer object environment. It rejects a second global eval binding, a synthetic receiver marked as eval, and a plain call that would consume the pair.

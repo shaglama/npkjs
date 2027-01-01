@@ -66,7 +66,16 @@ use "../../src/vm/run.npk".*;
 
 // Keep the ordinary object and realm fixtures independently runnable
 // under the same per-process deadline as the rest of the native suite.
-func:check_objects = int32() never fails {
+fixed int64:OBJECT_SHARDS = 8i64;
+
+// Every object fixture runs once. Split only the exhaustive retries,
+// using the same remainder rule as the source sweeps.
+func:check_objects = int32(int64:shard) never fails {
+    int32:realm = raw check_realm_sweeps(shard, OBJECT_SHARDS);
+    if (realm != 0i32) { pass raw report(realm, "realm sweep failed"); }
+    int32:accessor = raw check_accessor_sweeps(shard, OBJECT_SHARDS);
+    if (accessor != 0i32) { pass raw report(accessor, "accessor sweep failed"); }
+    if (shard > 0i64) { pass 0i32; }
     int32:descriptors_status = raw check_descriptors();
     if (descriptors_status != 0i32) { pass raw report(descriptors_status, "property descriptor fixture failed"); }
     int32:realm_status = raw check_realms();
@@ -98,7 +107,10 @@ func:main = int32(cstring[]:argv) {
     bool:all = argv.len == 1i64;
     if (!all && argv.len != 2i64) { exit 2i32; }
     string:group = is (all) : "" : string_from_bytes(argv[1i64].ptr, argv[1i64].len);
-    if (string_equals(group, "objects")) { exit (raw check_objects()); }
+    if (string_equals(group, "objects")) { exit (raw check_objects(-1i64)); }
+    for (int64:i in 0i64...OBJECT_SHARDS) {
+        if (string_equals(group, "objects-" + int_to_string(i))) { exit (raw check_objects(i)); }
+    }
     if (!string_equals(group, "core") && !string_equals(group, "base")) {
         int64:shard = -1i64;
         if (!all) {
@@ -179,7 +191,7 @@ func:main = int32(cstring[]:argv) {
     int32:operators_status = raw check_operators();
     if (operators_status != 0i32) { exit operators_status; }
     if (!string_equals(group, "base")) {
-        int32:objects = raw check_objects();
+        int32:objects = raw check_objects(-1i64);
         if (objects != 0i32) { exit objects; }
     }
     int32:guest_text = raw check_guest_strings();

@@ -113,6 +113,10 @@ func:check_function = bool(Heap->:h, Value:fn, Builtin:target, string:name, Valu
         || target == Builtin.ObjectGetPrototypeOf || target == Builtin.ReflectGetPrototypeOf) {
         count = 2i64;
     }
+    if (target == Builtin.ObjectDefineProperty || target == Builtin.ReflectDefineProperty) {
+        count = 2i64;
+        length = 3.0f64;
+    }
     if (target == Builtin.Array) { count = 4i64; }
     count += extra;
     if (target == Builtin.FunctionPrototype && !(raw absent_handle(h.known[(WellKnown.HasInstance =>! int32) => int64]))) {
@@ -857,13 +861,13 @@ func:bulk_descriptors = int32(bool:stress) never fails {
     if (d.code != OK || !(raw bag_order(@s.program.heap, v, function[0i64...3i64]))) { pass 84i32; }
     v = raw execute_script(@s, "order", "Object.setPrototypeOf;Object.z=3;Object.is=2;Object[1]=0;"
         + "delete Object.hasOwn;Object[k]=1;Object.hasOwn=42;let c=all(Object);c", @d);
-    fixed string[13]:ctor = ["1","length","name","prototype","getOwnPropertyDescriptor",
-        "getOwnPropertyDescriptors","is","create","getPrototypeOf","setPrototypeOf","z","hasOwn","@"];
-    if (d.code != OK || !(raw bag_order(@s.program.heap, v, ctor[0i64...13i64]))) { pass 85i32; }
+    fixed string[14]:ctor = ["1","length","name","prototype","getOwnPropertyDescriptor",
+        "getOwnPropertyDescriptors","is","create","defineProperty","getPrototypeOf","setPrototypeOf","z","hasOwn","@"];
+    if (d.code != OK || !(raw bag_order(@s.program.heap, v, ctor[0i64...14i64]))) { pass 85i32; }
     v = raw execute_script(@s, "reflect", "Reflect.extra=0;Reflect.setPrototypeOf;"
         + "delete Reflect.getPrototypeOf;Reflect.getPrototypeOf=2;let r=all(Reflect);r", @d);
-    fixed string[5]:names = ["getOwnPropertyDescriptor","setPrototypeOf","extra","getPrototypeOf","@"];
-    if (d.code != OK || !(raw bag_order(@s.program.heap, v, names[0i64...5i64]))
+    fixed string[6]:names = ["defineProperty","getOwnPropertyDescriptor","setPrototypeOf","extra","getPrototypeOf","@"];
+    if (d.code != OK || !(raw bag_order(@s.program.heap, v, names[0i64...6i64]))
         || !(raw collect_heap(@s.program.heap, NO_ROOTS)) || !(raw verify_heap(@s.program.heap))) { pass 86i32; }
     v = raw execute_script(@s, "retain", "fn.prototype.value.constructor===F&&data[k].value===3"
         + "&&c.is.value===2&&r.extra.value===0?c.hasOwn.value:0", @d);
@@ -871,10 +875,30 @@ func:bulk_descriptors = int32(bool:stress) never fails {
     pass 0i32;
 };
 
+func:definition_methods = int32(bool:stress) never fails {
+    Session:s = (raw new_session(262144i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute_script_with_compilation(@s, "define", "let put=Object.defineProperty,tryPut=Reflect.defineProperty;"
+        + "let o={},p={get value(){return {n:40}},get writable(){return eval('true')}};"
+        + "put(o,'x',Object.create(p));p=null;o.x.n", @d);
+    Intrinsics:b = s.program.builtins;
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 40.0f64
+        || !(raw method_at(@s.program.heap, b, b.object_constructor, 3i64, "defineProperty", Builtin.ObjectDefineProperty))
+        || !(raw method_at(@s.program.heap, b, b.reflect, 1i64, "defineProperty", Builtin.ReflectDefineProperty))
+        || !(raw collect_heap(@s.program.heap, NO_ROOTS)) || !(raw verify_heap(@s.program.heap))) { pass 88i32; }
+    v = raw execute_script(@s, "freeze", "tryPut(o,'x',{writable:false});"
+        + "tryPut(o,'x',{value:0})?0:o.x.n+2", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64 || !(raw finish(@s))) { pass 89i32; }
+    pass 0i32;
+};
+
 pub func:check_realms = int32() never fails {
     for (int64:i in 0i64...2i64) {
         bool:stress = i == 1i64;
-        int32:r = raw bulk_descriptors(stress);
+        int32:r = raw definition_methods(stress);
+        if (r != 0i32) { pass r; }
+        r = raw bulk_descriptors(stress);
         if (r != 0i32) { pass r; }
         r = raw own_descriptors(stress);
         if (r != 0i32) { pass r; }
@@ -900,15 +924,25 @@ pub func:check_realms = int32() never fails {
         if (r != 0i32) { pass r; }
         r = raw session_retry(stress);
         if (r != 0i32) { pass r; }
+    }
+    pass 0i32;
+};
+
+pub func:check_realm_sweeps = int32(int64:shard, int64:groups) never fails {
+    for (int64:i in 0i64...2i64) {
+        bool:stress = i == 1i64;
+        int32:r;
         Cost:cost = Cost{ requests: 0i64, work: 0i64 };
         for (int64:k in 0i64...2i64) {
             r = raw iterator_retry(k == 1i64, stress, 0i64, DEFAULT_WORK_LIMIT, @cost);
             if (r != 0i32) { pass r; }
             for (int64:j in 1i64...(cost.requests + 1i64)) {
+                if (shard >= 0i64 && j % groups != shard) { continue; }
                 r = raw iterator_retry(k == 1i64, stress, j, DEFAULT_WORK_LIMIT, @cost);
                 if (r != 0i32) { pass r; }
             }
             for (int64:j in 0i64...cost.work) {
+                if (shard >= 0i64 && j % groups != shard) { continue; }
                 r = raw iterator_retry(k == 1i64, stress, 0i64, j, @cost);
                 if (r != 0i32) { pass r; }
             }
@@ -916,10 +950,12 @@ pub func:check_realms = int32() never fails {
         r = raw console_retry(stress, 0i64, DEFAULT_WORK_LIMIT, @cost);
         if (r != 0i32) { pass r; }
         for (int64:j in 1i64...(cost.requests + 1i64)) {
+            if (shard >= 0i64 && j % groups != shard) { continue; }
             r = raw console_retry(stress, j, DEFAULT_WORK_LIMIT, @cost);
             if (r != 0i32) { pass r; }
         }
         for (int64:j in 0i64...cost.work) {
+            if (shard >= 0i64 && j % groups != shard) { continue; }
             r = raw console_retry(stress, 0i64, j, @cost);
             if (r != 0i32) { pass r; }
         }
@@ -927,11 +963,13 @@ pub func:check_realms = int32() never fails {
         if (r != 0i32) { pass r; }
         int64:n = cost.requests;
         for (int64:j in 1i64...(n + 1i64)) {
+            if (shard >= 0i64 && j % groups != shard) { continue; }
             r = raw retry(stress, j, DEFAULT_WORK_LIMIT, @cost);
             if (r != 0i32) { pass r; }
         }
         int64:used = cost.work;
         for (int64:j in 0i64...used) {
+            if (shard >= 0i64 && j % groups != shard) { continue; }
             r = raw retry(stress, 0i64, j, @cost);
             if (r != 0i32) { pass r; }
         }
@@ -939,11 +977,13 @@ pub func:check_realms = int32() never fails {
         if (r != 0i32) { pass r; }
         n = cost.requests;
         for (int64:j in 1i64...(n + 1i64)) {
+            if (shard >= 0i64 && j % groups != shard) { continue; }
             r = raw warm_retry(stress, j, DEFAULT_WORK_LIMIT, @cost);
             if (r != 0i32) { pass r; }
         }
         used = cost.work;
         for (int64:j in 0i64...used) {
+            if (shard >= 0i64 && j % groups != shard) { continue; }
             r = raw warm_retry(stress, 0i64, j, @cost);
             if (r != 0i32) { pass r; }
         }

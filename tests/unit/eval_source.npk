@@ -454,6 +454,19 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     status = raw sweep(shard, "let d=Object.getOwnPropertyDescriptors(Reflect);"
         + "d.getPrototypeOf.value===Reflect.getPrototypeOf?eval('42'):0");
     if (status != 0i32) { pass status; }
+    // Keep the descriptor argument through key conversion and fresh
+    // field values across later guest reads and dynamic compilation.
+    status = raw sweep(shard, "let o={},k={toString(){return 'x'}};Object.defineProperty(o,k,"
+        + "{get value(){return {n:42}},get writable(){return eval('true')}});o.x.n");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let a=[];Reflect.defineProperty(a,'x',{get get(){return ()=>42},"
+        + "get set(){return eval('v=>v')}});a.x");
+    if (status != 0i32) { pass status; }
+    // Only the second conversion compiles, so refusing the last byte
+    // must leave the code pool at its original size.
+    status = raw sweep(shard, "let a=[42,1],n=0,v={valueOf(){return ++n===1?1:eval('1')}};"
+        + "Object.defineProperty(a,'length',{value:v,writable:false});n===2&&a.length===1?a[0]:0");
+    if (status != 0i32) { pass status; }
     // Bound edges survive metadata allocation, ordinary property edits,
     // nested calls, construction and the instance check on the result.
     status = raw sweep(shard, "function f(x,y){return this.n+x.n+y}let g=f.bind({n:38},{n:2}).bind(0);"

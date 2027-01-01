@@ -1351,6 +1351,66 @@ for target, key, call, dynamic in product(
                       + ",d=Object.hasOwn(bag,k)?bag[k]:undefined" + snapshot_observations)
 compare_effects("bulk descriptors", bulk_reads)
 
+# Compare the result as well as the descriptor left behind after a
+# rejection, a data/accessor transition or an array length change.
+definition_calls = ("Object.defineProperty(o,k,p)", "Reflect.defineProperty(o,k,p)",
+                    "put.call(null,o,k,p)", "attempt.bind(0,o,k)(p)")
+definition_result = (";let answer;try{let r=CALL;answer=r===o?1:r?2:3}catch(e){answer=4}"
+                     "console.log(answer);let d=Object.getOwnPropertyDescriptor(o,k)")
+definition_sources = ("{}", "{x:1}", "{get x(){return 2}}", "{set x(v){throw v}}",
+                      "Object.create({get x(){throw 7}})", "Object.create(null)", "Object('abc')", "function f(x){}")
+proposals = ("{}", "{value:42}", "{value:undefined,writable:true}", "{configurable:false,enumerable:true}",
+             "{get:undefined}", "{get(){return 1},set(v){}}", "{value:1,get:undefined}", "{set:null}")
+definitions = []
+for target, key, desc, call, dynamic in product(
+        definition_sources, ("'x'", "0", "sym", "'length'"), proposals, definition_calls, (False, True)):
+    if dynamic:
+        call = "eval(" + json.dumps(call) + ")"
+    definitions.append("let sym=Symbol(),o=" + target + ",k=" + key + ",p=" + desc
+                       + ",put=Object.defineProperty,attempt=Reflect.defineProperty"
+                       + definition_result.replace("CALL", call) + snapshot_observations)
+compare_effects("property definitions", definitions)
+
+# Observe key conversion, inherited fields, field order and abrupt
+# completion. Invalid get must be detected before a later set read.
+conversion_descriptors = (
+    "{get value(){console.log(3);return 42}}",
+    "{get enumerable(){console.log(1);this.value=42;return true},get writable(){console.log(4)}}",
+    "{get configurable(){console.log(2);delete this.value},value:1}",
+    "{get value(){console.log(3);throw 7},get get(){console.log(5)}}",
+    "{get get(){console.log(5);return 1},get set(){console.log(6)}}",
+    "{get value(){console.log(3)},get get(){console.log(5)},get set(){console.log(6)}}",
+    "{get writable(){console.log(4);return true},get set(){console.log(6);throw 8}}",
+    "{get value(){console.log(3);Object.defineProperty(o,'x',{value:1});return 2}}",
+    "{get value(){console.log(3);return eval('42')},get writable(){console.log(4)}}",
+    "{get get(){console.log(5);return ()=>2},get set(){console.log(6);return v=>v}}",
+    "Object.create({get configurable(){console.log(2);return true},get value(){console.log(3);return 2}})",
+    "{get enumerable(){console.log(1);Object.setPrototypeOf(this,{value:2})}}",
+    "{get enumerable(){throw 1}}", "null", "42", "{}")
+conversion_cases = []
+for target, key, desc, call, dynamic in product(
+        ("{}", "null"), ("{toString(){console.log(0);return 'x'}}", "{toString(){throw 7}}",
+                        "{[Symbol.toPrimitive](h){console.log(h);return 0}}", "'x'"),
+        conversion_descriptors, definition_calls, (False, True)):
+    if dynamic:
+        call = "eval(" + json.dumps(call) + ")"
+    conversion_cases.append("let o=" + target + ",k=" + key + ",p=" + desc
+                            + ",put=Object.defineProperty,attempt=Reflect.defineProperty,r=" + call
+                            + ";r===o?1:r?2:3")
+compare_effects("descriptor conversion", conversion_cases)
+
+indexed_definitions = []
+for target, setup, key, desc, call in product(
+        ("[40,1,2]", "(function f(x,y){return arguments})(40,1,2)"),
+        ("0", "Object.defineProperty(o,1,{configurable:false})", "Object.defineProperty(o,1,{writable:false})",
+         "Object.defineProperty(o,'length',{writable:false})"),
+        ("0", "1", "4", "'length'", "'x'", "sym"), proposals, definition_calls):
+    indexed_definitions.append("let sym=Symbol(),o=" + target + ",k=" + key + ",p=" + desc
+                               + ",put=Object.defineProperty,attempt=Reflect.defineProperty;" + setup
+                               + definition_result.replace("CALL", call) + ";console.log(o.length);console.log(2 in o)"
+                               + snapshot_observations)
+compare_effects("indexed definitions", indexed_definitions)
+
 # Observe the original receiver, including through inherited getters,
 # index holes and a setter that replaces the parent during the write.
 prototype_targets = ("{}", "[]", "[,2]", "(function(){return arguments})()", "Object.create(null)",

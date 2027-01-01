@@ -16,8 +16,8 @@ use "../../src/value/print_number.npk".*;
 use "../../src/vm/session.npk".*;
 use "../../src/vm/run.npk".*;
 
-// Apply descriptors to an array or escaped arguments object. Use
-// native internal methods until scripts have Object.defineProperty.
+// Prepare arrays and escaped arguments through the internal methods
+// so the starting state is independent of the public methods under test.
 func:configure_indexed = bool(Session->:s, string:mode, string:init) never fails {
     Diagnostic:d = raw no_error();
     string:finish = is (string_equals(mode, "empty")) : "delete a[1];a" : "a";
