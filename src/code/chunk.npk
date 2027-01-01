@@ -300,6 +300,7 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
     bool:evaluator = false;
     bool:constructor = false;
     bool:object_ctor = false;
+    bool:symbol_ctor = false;
     bool:console = false;
     for (int64:i in 0i64...q.scopes.count) {
         Layout:l = q.scopes[i];
@@ -359,6 +360,10 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
             if (raw console_binding(b)) {
                 if (console || b.eval_name) { pass false; }
                 console = true;
+            }
+            if (raw symbol_binding(b)) {
+                if (symbol_ctor || b.eval_name) { pass false; }
+                symbol_ctor = true;
             }
             if (raw object_binding(b)) {
                 if (object_ctor || b.eval_name) { pass false; }

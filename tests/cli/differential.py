@@ -510,7 +510,9 @@ console.log(JSON.stringify(inputs.map(source => {
         })).log;
     }
     let error = null;
-    try { out.push(show(new Script(source).runInNewContext(context))); }
+    // Node's stack formatter can call an inherited conversion hook
+    // after an uncaught exception. Observe only the script's effects.
+    try { out.push(show(new Script(source).runInNewContext(context, {displayErrors:false}))); }
     catch (e) { error = e?.name ?? 'Uncaught'; }
     return [out.map(x => x + '\\n').join(''), error];
 })));
@@ -649,6 +651,46 @@ for value in ("false", "true", "-0", "NaN", "1/0", "40+2", "-1n", "2n**80n", "''
                            "++v[k]", "v[k]+=2", "v?.[k]?.valueOf()"):
                 primitive_members.append(strict + setup + f"let k={key};p[k]=7;console.log({action});v[k]")
 compare_effects("primitive receivers", primitive_members)
+
+symbol_cases = []
+for text in ("undefined", "''", "'x'", "'x'+'y'", "null", "42n", "-0", "true", "'🌍'", r"'\0a'"):
+    for kind in ("Symbol", "Symbol.for"):
+        setup = f"let s={kind}({text}),b=Object(s),o=Object(),t=Symbol.toPrimitive;o[s]=42;"
+        for action in ("s.description", "s.toString()", "b.description", "s.valueOf()===s",
+                       "b[t]('number')===s", "s==b", "s===b", "s[t].length", "s[t]===s.valueOf",
+                       f"s==={kind}({text})", "Symbol.keyFor(s)", "Symbol.keyFor(b)", "o[b]",
+                       "b in o", "delete o[b]", "o[s]++", "o.x=s.toString;o.x()", "s+''", "s<1",
+                       "''.constructor(s)", "''.constructor(b)", "s.description='y';s.description",
+                       "s[t]=0;typeof s[t]", "delete Symbol.toPrimitive", "delete b[t];b[t]()===s",
+                       "delete Symbol.prototype[t];''.constructor(b)", "b.valueOf=()=>7;o[b]",
+                       "Symbol(s)", "Symbol.for(s)", "new Symbol(s)"):
+            for strict in ("", "'use strict';"):
+                symbol_cases.append(strict + setup + action)
+compare_effects("Symbol", symbol_cases)
+
+# Each conversion logs its receiver, hint and actual argument count.
+# Keep primitive results observable even on a path that later throws.
+primitive_hooks = []
+for result in ("42", "'x'", "2n", "true", "undefined", "null", "s", "this", "eval('42')", "fail()"):
+    for where in ("a", "Object.prototype"):
+        setup = ("let t=Symbol.toPrimitive,s=Symbol('x'),a=Object(),o=Object();o[s]=2;o.x=3;"
+                 "function fail(){throw 7}a.valueOf=()=>{console.log('fallback');return 1};"
+                 + where + "[t]=function(h){'use strict';console.log(this===a);console.log(h);"
+                 "console.log(arguments.length);return " + result + "};")
+        for action in ("a+1", "''+a", "a==42", "s==a", "a<1", "+a", "~a", "a++", "a*2", "a===1",
+                       "o[a]", "a in o", "delete o[a]", "o[a]=4;o[s]", "Symbol(a).description",
+                       "Symbol.keyFor(Symbol.for(a))", "Symbol.keyFor(a)", "''.constructor(a)",
+                       "(0).constructor(a)", "(42).toString(a)", "new Symbol(a)", "Function(a)()",
+                       "function f(...x){x.length=a;return x.length}f(1,2)"):
+            for dynamic in (False, True):
+                expression = "eval(" + json.dumps(action) + ")" if dynamic else action
+                primitive_hooks.append(setup + expression)
+for left in ("s", "Object(s)", "a"):
+    for op in ("-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>", ">>>", "+", "<", "<=", ">", ">=", "==", "!="):
+        primitive_hooks.append("let s=Symbol(),a=Object(),b=Object(),t=Symbol.toPrimitive;"
+                               "a[t]=h=>{console.log(h);return s};b[t]=h=>{console.log(h);return 2};"
+                               f"{left}{op}(console.log(1),b)")
+compare_effects("Symbol.toPrimitive", primitive_hooks)
 
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):

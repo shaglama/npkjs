@@ -236,7 +236,7 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
             if (info.role == NameRole.Registered) {
                 int64:k = raw slot_index(h, info.description, ValueKind.String);
                 if (info.hash != (raw text_hash(h.cells[k].text))) { pass false; }
-                ValueResult:found = raw find_registered(h, info.description, info.hash);
+                ValueResult:found = raw find_registered(h, info.description, info.hash, false);
                 if (found.status != ValueStatus.Ok
                     || (raw slot_index(h, found.value.handle, ValueKind.Symbol)) != i) { pass false; }
             }

@@ -17,8 +17,9 @@ use "../value/symbol.npk".*;
 use "./realm.npk".*;
 use "./roots.npk".*;
 
-pub func:wrapper_constructor = bool(Builtin:fn) never fails {
-    pass fn == Builtin.Number || fn == Builtin.Boolean || fn == Builtin.BigInt || fn == Builtin.String;
+pub func:wrapper_function = bool(Builtin:fn) never fails {
+    pass fn == Builtin.Number || fn == Builtin.Boolean || fn == Builtin.BigInt || fn == Builtin.String
+        || fn == Builtin.Symbol || fn == Builtin.SymbolFor || fn == Builtin.SymbolKeyFor;
 };
 
 pub func:wrapper_brand = ValueKind(Builtin:fn) never fails {
@@ -26,6 +27,8 @@ pub func:wrapper_brand = ValueKind(Builtin:fn) never fails {
     if (fn == Builtin.BooleanToString || fn == Builtin.BooleanValueOf) { pass ValueKind.Boolean; }
     if (fn == Builtin.BigIntToString || fn == Builtin.BigIntValueOf) { pass ValueKind.BigInt; }
     if (fn == Builtin.StringToString || fn == Builtin.StringValueOf) { pass ValueKind.String; }
+    if (fn == Builtin.SymbolValueOf || fn == Builtin.SymbolDescription
+        || fn == Builtin.SymbolToPrimitive || fn == Builtin.SymbolToString) { pass ValueKind.Symbol; }
     pass ValueKind.Missing;
 };
 
@@ -41,7 +44,10 @@ pub func:wrapper_operand = int64(Heap->:h, VmRoots->:vm, Instruction:ins, Hint->
     int64:first = vm.operands.count - ins.operand;
     if (vm.operands[first].kind != ValueKind.Object) { pass -1i64; }
     Builtin:fn = raw builtin_of(h, vm.operands[first - 1i64]);
-    if (fn == Builtin.String) { <-hint = Hint.String; pass first; }
+    if (fn == Builtin.String || (ins.op != Op.Construct && (fn == Builtin.Symbol || fn == Builtin.SymbolFor))) {
+        <-hint = Hint.String;
+        pass first;
+    }
     if (fn == Builtin.Number || (fn == Builtin.BigInt && ins.op != Op.Construct)) { pass first; }
     if (ins.op == Op.CallMethod && (fn == Builtin.NumberToString || fn == Builtin.BigIntToString)
         && (raw receiver_data(h, vm.operands[first - 2i64])).kind == (raw wrapper_brand(fn))) { pass first; }
@@ -74,6 +80,9 @@ func:construct_wrapper = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b, 
 
 func:wrapper_method = ValueResult(Heap->:h, RootViews:views, Builtin:fn, Value:v, Value:arg,
     bool:converted) never fails {
+    if (fn == Builtin.SymbolDescription) { pass raw symbol_description(h, v); }
+    if (fn == Builtin.SymbolToString) { pass raw symbol_to_string(h, views, v, SymbolConversion.Explicit); }
+    if (fn == Builtin.SymbolValueOf || fn == Builtin.SymbolToPrimitive) { pass raw value_ok(v); }
     if (fn == Builtin.NumberValueOf || fn == Builtin.BooleanValueOf || fn == Builtin.BigIntValueOf
         || fn == Builtin.StringValueOf || fn == Builtin.StringToString) {
         pass raw value_ok(v);
@@ -100,7 +109,20 @@ pub func:call_wrapper = Value(Heap->:h, RootViews:views, Intrinsics->:b, Instruc
         pass EMPTY_COMPLETION;
     }
     ValueResult:r;
-    if (raw wrapper_constructor(fn)) { r = raw construct_wrapper(h, views, b, fn, ins, first, converted); }
+    if (fn == Builtin.SymbolKeyFor) { r = raw symbol_key_for(h, first); }
+    else if (fn == Builtin.Symbol || fn == Builtin.SymbolFor) {
+        // Only a directly supplied undefined omits the description.
+        // An object that converts to undefined gives the text "undefined".
+        if (fn == Builtin.Symbol && !converted && first.kind == ValueKind.Undefined) {
+            r = raw new_symbol(h, views, UNDEFINED);
+        } else {
+            r = raw convert_primitive(h, views, Conversion.String, first);
+            if (r.status == ValueStatus.Ok) {
+                if (fn == Builtin.SymbolFor) { r = raw symbol_for(h, views, r.value); }
+                else { r = raw new_symbol(h, views, r.value); }
+            }
+        }
+    } else if (raw wrapper_function(fn)) { r = raw construct_wrapper(h, views, b, fn, ins, first, converted); }
     else {
         Value:v = raw receiver_data(h, owner);
         if (v.kind != (raw wrapper_brand(fn))) {
@@ -113,7 +135,10 @@ pub func:call_wrapper = Value(Heap->:h, RootViews:views, Intrinsics->:b, Instruc
     if (r.status == ValueStatus.TypeError) {
         string:why = "cannot convert value to Number";
         if (fn == Builtin.BigInt) { why = "cannot convert value to BigInt"; }
-        else if (fn == Builtin.String) { why = "cannot convert value to String"; }
+        else if (fn == Builtin.SymbolKeyFor) { why = "Symbol.keyFor requires a symbol"; }
+        else if (fn == Builtin.String || fn == Builtin.Symbol || fn == Builtin.SymbolFor) {
+            why = "cannot convert value to String";
+        }
         drop uncaught(d, GuestError.Type, ins.lo, why);
     } else if (r.status == ValueStatus.RangeError) {
         string:why = is (fn == Builtin.BigInt) : "BigInt requires an integer" : "radix must be between 2 and 36";

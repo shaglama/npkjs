@@ -2,6 +2,8 @@
 
 Follow [§§18–27](https://262.ecma-international.org/17.0/#sec-ecmascript-standard-built-in-objects). For every family include non-generic receiver checks, borrowed methods, subclassing, descriptor attributes and callbacks that mutate the input. Add an inventory entry even for a missing method.
 
+For 06.01, start from the [wrapper pairs](../engine.md#primitive-boxing) and [Symbol binding](../engine.md#symbols-and-private-names) introduced for 05.03. Check the existing descriptors and conversion behavior before adding the remaining globals and methods.
+
 | Step | Implementation | Acceptance test | Fault to catch |
 | --- | --- | --- | --- |
 | 06.01 | Implement global conversion, parse, URI and numeric predicates and Boolean, Number, BigInt and Symbol constructors and prototypes. Add radix and formatting options. | Distinguish global and Number predicates, malformed URI escapes, BigInt wrappers, radix parsing and decimal rounding cases. | Reuse strict numeric parsing for parseFloat. |

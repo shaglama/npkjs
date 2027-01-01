@@ -27,6 +27,7 @@ use "./trace.npk".*;
 use "../resolve/layout.npk".*;
 use "../value/coerce.npk".*;
 use "../value/big_text.npk".*;
+use "../value/symbol.npk".*;
 use "../heap/utf16.npk".*;
 use "../value/value.npk".*;
 use "../value/number.npk".*;
@@ -114,14 +115,16 @@ func:install_globals = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics
             r = raw global_receiver(h, c, vm);
         } else if (raw eval_binding(b)) {
             r = raw intrinsic(h, c, vm, Builtin.Eval, @builtins.evaluator);
-        } else if (raw object_binding(b) || raw console_binding(b)) {
+        } else if (raw object_binding(b) || raw console_binding(b) || raw symbol_binding(b)) {
             ValueStatus:s = raw ensure_realm(h, c, vm, builtins);
             if (s != ValueStatus.Ok) { pass s; }
-            if (raw console_binding(b)) {
+            if (raw object_binding(b)) { r = raw value_ok(builtins.object_constructor); }
+            else {
                 RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                     operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-                r = raw console_object(h, views, builtins);
-            } else { r = raw value_ok(builtins.object_constructor); }
+                if (raw symbol_binding(b)) { r = raw symbol_constructor(h, views, builtins); }
+                else { r = raw console_object(h, views, builtins); }
+            }
         } else if (raw constructor_binding(b)) {
             r = raw intrinsic(h, c, vm, Builtin.Function, @builtins.function_constructor);
         } else { continue; }
@@ -160,19 +163,31 @@ func:failure = NIL(Heap->:h, Diagnostic->:d, Instruction:ins, ValueStatus:status
     pass NIL;
 };
 
+func:operator_failure = NIL(Heap->:h, Diagnostic->:d, Instruction:ins, ValueStatus:status,
+    Value:left, Value:right) never fails {
+    if (status == ValueStatus.TypeError && (left.kind == ValueKind.Symbol || right.kind == ValueKind.Symbol)) {
+        if (ins.op == Op.Add && (left.kind == ValueKind.String || right.kind == ValueKind.String)) {
+            pass raw uncaught(d, GuestError.Type, ins.lo, "cannot convert Symbol to string");
+        }
+        pass raw uncaught(d, GuestError.Type, ins.lo, "cannot convert Symbol to Number");
+    }
+    pass raw failure(h, d, ins, status);
+};
+
 // Display preserves -0 and the BigInt suffix. JavaScript ToString uses
 // different spellings for both. The caller keeps v on the operand stack.
 func:display_text = NIL(Heap->:h, RootViews:views, Value:v, Instruction:ins, Diagnostic->:d, string->:out) never fails {
     bool:suffix = v.kind == ValueKind.BigInt;
-    if (suffix) {
-        ValueResult:r = raw big_to_string(h, views, v, 10i64);
+    if (suffix || v.kind == ValueKind.Symbol) {
+        ValueResult:r = is (suffix) : raw big_to_string(h, views, v, 10i64)
+            : raw symbol_to_string(h, views, v, SymbolConversion.Explicit);
         if (r.status != ValueStatus.Ok) { pass raw failure(h, d, ins, r.status); }
         v = r.value;
     }
     string:line = "undefined";
     if (v.kind == ValueKind.String) {
         // Charge before encoding. No allocation in the guest heap
-        // intervenes between BigInt formatting and reading the text.
+        // intervenes between formatting and reading the text.
         int64:n = raw unit_count(h, v.handle);
         if (n < 0i64) { pass raw diagnose(d, INTERNAL, ins.lo, "invalid string for display"); }
         if (!(raw charge_work(@h.work, n + (is (suffix) : 1i64 : 0i64)))) {
@@ -1181,7 +1196,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
                 ValueResult:r = raw update_number(h, views, op, @previous);
                 if (r.status != ValueStatus.Ok) {
-                    drop failure(h, d, ins, r.status);
+                    drop operator_failure(h, d, ins, r.status, UNDEFINED, previous);
                     continue;
                 }
                 v = r.value;
@@ -1248,7 +1263,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 else { r = raw unary(h, views, op, b); }
             }
             if (r.status != ValueStatus.Ok) {
-                drop failure(h, d, ins, r.status);
+                drop operator_failure(h, d, ins, r.status, a, b);
                 continue;
             }
             drop list_push(@vm.operands, r.value);
@@ -1276,6 +1291,10 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         if (invoke || access != Access.None) {
             if (access != Access.None) {
                 ins.operand = is (access == Access.Setter) : 1i64 : 0i64;
+                if (access == Access.Conversion) {
+                    Coercion:job = conversions[conversions.count - 1i64];
+                    if (!job.getter && job.attempt == 0i64) { ins.operand = 1i64; }
+                }
                 if (vm.operands.count + targets.count > MAX_STACK_SLOTS) {
                     drop diagnose(d, LIMIT_ERROR, ins.lo, "stack limit exceeded");
                     pass EMPTY_COMPLETION;
@@ -1298,10 +1317,6 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                         if (r.status != ValueStatus.Ok) { drop failure(h, d, ins, r.status); continue; }
                         first = r.value;
                     } else if (first.kind != ValueKind.Object) {
-                        if (first.kind == ValueKind.Symbol) {
-                            drop diagnose(d, UNSUPPORTED, ins.lo, "unsupported primitive boxing");
-                            continue;
-                        }
                         RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                             operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
                         ValueResult:r = raw box_primitive(h, views, builtins, first);
@@ -1310,7 +1325,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     }
                     drop publish_result(@vm, frame, first);
                     continue;
-                } else if (raw wrapper_constructor(native) || (raw wrapper_brand(native)) != ValueKind.Missing) {
+                } else if (raw wrapper_function(native) || (raw wrapper_brand(native)) != ValueKind.Missing) {
                     Value:owner = is (frame.destination < slot) : vm.operands[frame.destination] : UNDEFINED;
                     Value:r;
                     {

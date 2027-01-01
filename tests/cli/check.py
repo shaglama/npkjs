@@ -27,6 +27,7 @@ from parameters import check_parameters
 from receivers import check_receivers
 from references import check_references
 from rest import check_rest
+from symbols import check_symbols
 from tail_calls import check_tail_calls
 from trace_model import check_model
 from tracing import check_traces
@@ -78,6 +79,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check_eval(check, fail)
     check_arrows(check, fail)
     check_receivers(check, fail)
+    check_symbols(check, fail)
     check_members(check, fail)
     check_boxing(check, fail)
     check_optional(check, fail)
@@ -288,9 +290,8 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     chain = "+".join(["'x'"] * 8700)
     check(["-p", f"('L'+1)+({chain})+'R'"], b"L1" + b"x" * 8700 + b"R\n")
     check(["-p", "console.log(1); +('2')"], b'1\n2\n')
-    # Internal Symbol operations precede the public constructor in 06.01.
-    check(["--check", "-"], data=b"Symbol.keyFor(Symbol.for('k')); Symbol.iterator")
-    fail("console.log(1); Symbol('x')", 17, "unsupported token", 4, "Unsupported")
+    check(["-p", "Symbol.keyFor(Symbol.for('k'))"], b"k\n")
+    check(["-p", "console.log(1); Symbol('x')"], b"1\nSymbol(x)\n")
     check(["-p", "console.log(1); ('x'+3)*2"], b'1\nNaN\n')
     check(["-p", "'a' + 1n"], b'a1\n')
     fail("console.log('ignored'); x", 25, "name is not defined", 1, "ReferenceError", b"ignored\n")

@@ -1,6 +1,7 @@
 mod:symbol;
 
 use "./value.npk".*;
+use "../work.npk".*;
 use "../heap/slots.npk".*;
 use "../heap/collect.npk".*;
 use "../heap/allocate.npk".*;
@@ -99,16 +100,21 @@ pub func:symbol_description = ValueResult(Heap->:h, Value:v) never fails {
 
 // Lookups never allocate. Equal, independently built strings can have
 // different handles, and different strings can have identical hashes.
-pub func:find_registered = ValueResult(Heap->:h, HeapHandle:key, int64:hash) never fails {
+// The independent verifier may probe after a work refusal. Only
+// guest lookups consume the program's work allowance.
+pub func:find_registered = ValueResult(Heap->:h, HeapHandle:key, int64:hash, bool:meter) never fails {
     if (h.registry.count < 1i64 || hash < 0i64 || (raw unit_count(h, key)) < 0i64) { pass INVALID_VALUE; }
     int64:b = hash % h.registry.count;
     for (int64:probe in 0i64...h.registry.count) {
+        if (meter && !(raw charge_work(@h.work, 1i64))) { pass VALUE_LIMIT; }
         HeapHandle:ref = h.registry[b];
         if (raw absent_handle(ref)) { pass raw value_ok(UNDEFINED); }
         int64:i = raw slot_index(h, ref, ValueKind.Symbol);
         if (i < 0i64) { pass INVALID_VALUE; }
         Identity:info = raw identity_of(h.cells[i].fields);
         if (info.role != NameRole.Registered || (raw unit_count(h, info.description)) < 0i64) { pass INVALID_VALUE; }
+        if (meter && info.hash == hash && key.slot.index != info.description.slot.index
+            && !(raw charge_work(@h.work, raw unit_count(h, key)))) { pass VALUE_LIMIT; }
         if (info.hash == hash && raw equal_strings(h, key, info.description)) {
             pass raw value_ok((raw reference_value(ValueKind.Symbol, ref)) ??! Unreachable);
         }
@@ -122,9 +128,14 @@ pub func:symbol_for = ValueResult(Heap->:h, RootViews:views, Value:key) never fa
     int64:i = raw slot_index(h, key.handle, ValueKind.String);
     if (i < 0i64 || !h.cells[i].has_text) { pass INVALID_VALUE; }
     int64:hash = (raw atom_info(h.cells[i].fields)).hash;
-    if (hash < 0i64) { hash = raw text_hash(h.cells[i].text); }
-    ValueResult:found = raw find_registered(h, key.handle, hash);
+    if (hash < 0i64) {
+        if (!(raw charge_work(@h.work, raw unit_count(h, key.handle)))) { pass VALUE_LIMIT; }
+        hash = raw text_hash(h.cells[i].text);
+    }
+    ValueResult:found = raw find_registered(h, key.handle, hash, true);
     if (found.status != ValueStatus.Ok || found.value.kind != ValueKind.Undefined) { pass found; }
+    if (2i64 * (h.registered + 1i64) > h.registry.count
+        && !(raw charge_work(@h.work, h.registry.count))) { pass VALUE_LIMIT; }
     pass raw make_name(h, views, NameRole.Registered, key.handle, hash, -1i64);
 };
 
@@ -166,6 +177,7 @@ pub func:symbol_to_string = ValueResult(Heap->:h, RootViews:views, Value:v, Symb
     fixed uint8[]:prefix = string_bytes("Symbol(");
     int64:n = 0i64;
     if (desc.value.kind == ValueKind.String) { n = raw unit_count(h, desc.value.handle); }
+    if (!(raw charge_work(@h.work, prefix.len + n + 1i64))) { pass VALUE_LIMIT; }
     HeapHandle:out = (raw allocate_text(h, views, prefix.len + n + 1i64, -1i64)) ?? NO_HANDLE;
     if (out.slot.index == 0u32) { pass raw allocation_result(h, NO_HANDLE); }
     int64:i = raw slot_index(h, out, ValueKind.String);

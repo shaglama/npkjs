@@ -17,12 +17,14 @@ use "./roots.npk".*;
 use "./lookup.npk".*;
 use "./elements.npk".*;
 use "../value/number.npk".*;
+use "../value/symbol.npk".*;
 
 #[derive(Copy)]
 pub enum:OperandAction = { Replace; Setter; Uint32; Number(flt64); };
 
-// An implicit call appends its receiver and callee above both original
-// operands. Its result replaces the pair. Save no code or stack views.
+// An implicit call appends its receiver, callee and optional hint
+// above the operands. Its result replaces the entire call. Attempt
+// zero selects @@toPrimitive, then one and two are ordinary candidates.
 #[derive(Copy)]
 pub struct:Coercion = {
     int64:depth;
@@ -86,6 +88,12 @@ pub func:conversion_slot = int64(VmRoots->:vm, List<Target>->:targets, Instructi
     if (op == Op.Equal || op == Op.NotEqual) {
         if (a == b || a == ValueKind.Null || a == ValueKind.Undefined
             || b == ValueKind.Null || b == ValueKind.Undefined) { pass -1i64; }
+    } else if (a == ValueKind.Symbol && op != Op.Add && op != Op.Less && op != Op.LessEq
+        && op != Op.Greater && op != Op.GreaterEq) {
+        // Both expressions have run. A numeric operator now fails
+        // ToNumeric on the left before converting the right. Addition
+        // and relational comparison first convert both to primitives.
+        pass -1i64;
     }
     if (a == ValueKind.Object) { pass last - 1i64; }
     pass is (b == ValueKind.Object) : last : -1i64;
@@ -115,9 +123,17 @@ pub func:preferred = Hint(Op:op) never fails {
 func:lookup = ReadStep(Heap->:h, Chunk->:c, VmRoots->:vm, PrimitiveRequest:request, int64:attempt) never fails {
     RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
         operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+    if (attempt == 0i64) {
+        // An unpublished well-known identity cannot occur as a key.
+        // Avoid creating it merely to prove the hook absent.
+        HeapHandle:key = h.known[(WellKnown.ToPrimitive =>! int32) => int64];
+        if (raw absent_handle(key)) { pass ReadStep.Done(raw value_ok(UNDEFINED)); }
+        Value:v = (raw reference_value(ValueKind.Symbol, key)) ??! Unreachable;
+        pass raw ordinary_get(h, views, request.receiver, v, request.receiver);
+    }
     // OrdinaryToPrimitive uses number order for the default hint.
     bool:text = request.hint == Hint.String;
-    if (attempt == 1i64) { text = !text; }
+    if (attempt == 2i64) { text = !text; }
     string:name = is (text) : "toString" : "valueOf";
     HeapHandle?:ref = raw intern_utf8(h, views, name);
     if (ref == NIL) { pass ReadStep.Done(raw allocation_refusal(h)); }
@@ -125,12 +141,30 @@ func:lookup = ReadStep(Heap->:h, Chunk->:c, VmRoots->:vm, PrimitiveRequest:reque
     pass raw ordinary_get(h, views, request.receiver, k, request.receiver);
 };
 
+// A getter can return a closure with no other owner. Put the method
+// and receiver on the stack before interning the hook argument.
+func:hint_value = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Hint:hint) never fails {
+    RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+        operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+    string:name = "default";
+    if (hint == Hint.String) { name = "string"; }
+    else if (hint == Hint.Number) { name = "number"; }
+    HeapHandle?:ref = raw intern_utf8(h, views, name);
+    if (ref == NIL) { pass raw allocation_refusal(h); }
+    pass raw value_ok((raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable);
+};
+
 // A getter may alter either property. Wait for its result before testing
 // callability, and look up the fallback only after the first attempt.
 func:advance = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, List<Coercion>->:jobs,
     Coercion:job, Value:method, Diagnostic->:d) never fails {
     int64:at = c.instructions[job.site].lo;
-    for (int64:i in job.attempt...2i64) {
+    for (int64:i in job.attempt...3i64) {
+        // Native functions can define a hook. Ordinary fallback still
+        // requires Function.prototype.toString and function source text.
+        if (i == 1i64 && raw callable(h, job.request.receiver)) {
+            pass raw diagnose(d, UNSUPPORTED, at, "unsupported object conversion");
+        }
         job.attempt = i;
         if (!job.getter) {
             ReadStep:step = raw lookup(h, c, vm, job.request, i);
@@ -155,7 +189,16 @@ func:advance = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, List<Coercion>->:jobs,
             drop list_push(jobs, job);
             drop list_push(@vm.operands, job.request.receiver);
             drop list_push(@vm.operands, method);
+            if (i == 0i64) {
+                ValueResult:r = raw hint_value(h, c, vm, job.request.hint);
+                if (r.status == ValueStatus.Limit) { pass raw diagnose_limit(h, d, at, "conversion exceeds budget"); }
+                if (r.status != ValueStatus.Ok) { pass raw diagnose(d, INTERNAL, at, "invalid conversion hint"); }
+                drop list_push(@vm.operands, r.value);
+            }
             pass NIL;
+        }
+        if (i == 0i64 && method.kind != ValueKind.Null && method.kind != ValueKind.Undefined) {
+            pass raw uncaught(d, GuestError.Type, at, "Symbol.toPrimitive is not callable");
         }
     }
     pass raw uncaught(d, GuestError.Type, at, "cannot convert object to primitive value");
@@ -164,9 +207,8 @@ func:advance = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, List<Coercion>->:jobs,
 pub func:begin_operand = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, List<Coercion>->:jobs,
     int64:depth, int64:slot, int64:site, Hint:hint, OperandAction:action, Diagnostic->:d) never fails {
     Value:receiver = vm.operands[slot];
-    // Indexed objects and functions still need their own prototypes
-    // and string conversion rules.
-    if ((raw object_header(h, receiver)) == NIL || raw callable(h, receiver)) {
+    // Indexed objects and guest functions still need their own prototypes.
+    if ((raw object_header(h, receiver)) == NIL) {
         pass raw diagnose(d, UNSUPPORTED, c.instructions[site].lo, "unsupported object conversion");
     }
     Coercion:job = Coercion{ depth: depth, slot: slot, top: vm.operands.count, site: site,
@@ -229,7 +271,13 @@ pub func:resume_operand = Access(Heap->:h, Chunk->:c, VmRoots->:vm, List<Coercio
         }
     }
     discard(raw list_pop(@vm.operands));
-    if (!job.getter) { job.attempt += 1i64; }
+    if (!job.getter) {
+        if (job.attempt == 0i64) {
+            drop uncaught(d, GuestError.Type, at, "Symbol.toPrimitive returned an object");
+            pass Access.Conversion;
+        }
+        job.attempt += 1i64;
+    }
     drop advance(h, c, vm, jobs, job, v, d);
     pass Access.Conversion;
 };
@@ -259,6 +307,8 @@ pub func:object_method = ValueResult(Heap->:h, RootViews:views, Builtin:kind, Va
         Value:data = raw boxed_value(h, owner);
         if (data.kind == ValueKind.String) { tag = "[object String]"; }
         else if (data.kind == ValueKind.Boolean) { tag = "[object Boolean]"; }
+        else if (data.kind == ValueKind.Symbol || (owner.kind == ValueKind.Object
+            && owner.handle.slot.index == b.symbols.prototype.handle.slot.index)) { tag = "[object Symbol]"; }
         else if (data.kind == ValueKind.Number) { tag = "[object Number]"; }
         // Until @@toStringTag lookup, include the unboxed prototype
         // that supplies the initial BigInt tag to its instances.

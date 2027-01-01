@@ -58,6 +58,9 @@ pub func:wrapper_object = ValueResult(Heap->:h, RootViews:views, Value:proto, Va
         (ValueKind.BigInt) {
             header.data = PrimitiveData.BigInt(PrimitiveRef{ slot: v.handle.slot, generation: v.handle.generation });
         },
+        (ValueKind.Symbol) {
+            header.data = PrimitiveData.Symbol(PrimitiveRef{ slot: v.handle.slot, generation: v.handle.generation });
+        },
         (*) { pass INVALID_VALUE; }
     }
     pass raw new_object(h, views, header);

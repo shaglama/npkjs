@@ -25,13 +25,17 @@ pub struct:OwnEntry = { Value:key; Property:property; };
 pub struct:PrimitiveRef = { HeapSlot:slot; Generation:generation; };
 
 #[derive(Copy)]
-pub enum:PrimitiveData = { None; Boolean(bool); Number(flt64); BigInt(PrimitiveRef); String(PrimitiveRef); };
+pub enum:PrimitiveData = { None; Boolean(bool); Number(flt64); BigInt(PrimitiveRef); String(PrimitiveRef); Symbol(PrimitiveRef); };
 
 pub func:primitive_value = Value(PrimitiveData:data) never fails {
     pick (data) {
         (PrimitiveData.None) { pass MISSING; },
         (PrimitiveData.Boolean(b)) { pass raw boolean_value(b); },
         (PrimitiveData.Number(n)) { pass raw number_value(n); },
+        (PrimitiveData.Symbol(ref)) {
+            HeapHandle:handle = HeapHandle{ slot: ref.slot, generation: ref.generation, kind: ValueKind.Symbol };
+            pass Value{ kind: ValueKind.Symbol, handle: handle, boolean: false, number: 0.0f64 };
+        },
         (PrimitiveData.String(ref)) {
             HeapHandle:handle = HeapHandle{ slot: ref.slot, generation: ref.generation, kind: ValueKind.String };
             pass Value{ kind: ValueKind.String, handle: handle, boolean: false, number: 0.0f64 };

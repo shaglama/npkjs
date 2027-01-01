@@ -35,11 +35,12 @@ fixed WrapperIntrinsics:NO_WRAPPER = WrapperIntrinsics{ constructor: UNDEFINED, 
 #[derive(Copy)]
 pub struct:Intrinsics = {
     WrapperIntrinsics:numbers; WrapperIntrinsics:booleans; WrapperIntrinsics:bigints; WrapperIntrinsics:strings;
+    WrapperIntrinsics:symbols;
     Value:object_prototype; Value:function_prototype;
     Value:object_constructor; Value:function_constructor; Value:evaluator; Value:console;
 };
 pub fixed Intrinsics:NO_INTRINSICS = Intrinsics{
-    numbers: NO_WRAPPER, booleans: NO_WRAPPER, bigints: NO_WRAPPER, strings: NO_WRAPPER,
+    numbers: NO_WRAPPER, booleans: NO_WRAPPER, bigints: NO_WRAPPER, strings: NO_WRAPPER, symbols: NO_WRAPPER,
     object_prototype: UNDEFINED, function_prototype: UNDEFINED,
     object_constructor: UNDEFINED, function_constructor: UNDEFINED, evaluator: UNDEFINED, console: UNDEFINED
 };
@@ -82,32 +83,27 @@ pub func:close_program = bool(Program->:p) never fails {
     p.receiver = UNDEFINED;
     p.builtins = NO_INTRINSICS;
     p.exported = UNDEFINED;
-    pass true;
+    pass raw close_symbol_tables(@p.heap);
 };
 
-// A computed property can also reach Function, for example through
-// this.constructor.constructor. Preserve the single-chunk path when
-// no call can obtain a compiler intrinsic via an ordinary object.
+// Even a primitive member can reach Function via constructor.constructor.
+// Computed keys and loops can traverse that path at a single read site.
 pub func:needs_compiler = bool(Chunk->:c) never fails {
-    bool:ordinary = false;
     for (int64:i in 0i64...c.plan.bindings.count) {
         Binding:b = c.plan.bindings[i];
         if (b.owner == GLOBAL_OBJECT && (raw eval_binding(b) || raw constructor_binding(b))) { pass true; }
-        if (raw object_binding(b) || raw console_binding(b)
-            || b.kind == BindingKind.GlobalThis || b.kind == BindingKind.Receiver) { ordinary = true; }
     }
     bool:member = false;
     bool:call = false;
     for (int64:i in 0i64...c.instructions.count) {
         Instruction:ins = c.instructions[i];
         Op:op = ins.op;
-        if (op == Op.This) { ordinary = true; }
         if (ins.operand == 2i64 && (op == Op.GetElement || op == Op.GetMethod || op == Op.GetPair || op == Op.ElementTarget)) {
             member = true;
         }
         if (op == Op.Call || op == Op.CallMethod || op == Op.Construct) { call = true; }
     }
-    pass ordinary && member && call;
+    pass member && call;
 };
 
 #[derive(Copy)]
