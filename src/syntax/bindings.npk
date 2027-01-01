@@ -50,16 +50,25 @@ func:restricted_binding = bool(string:w) never fails {
 
 // An initializer is an AssignmentExpression with In enabled, even
 // when the surrounding function expression is in a for header.
-pub func:parameters = int64(Script->:p, SourceView->:s) never fails {
+pub func:parameters = int64(Script->:p, SourceView->:s, Expr:kind) never fails {
     if (!(raw expect(p, s, Kind.LParen, Goal.Div, "expected '('"))) { pass -1i64; }
-    int64:first = raw parameter_list(p, s, Kind.RParen);
+    if (kind == Expr.Getter && p.look.kind != Kind.RParen) {
+        drop diagnose(@p.diag, SYNTAX, p.look.lo, "getter must have no parameters");
+        pass -1i64;
+    }
+    bool:setter = kind == Expr.Setter;
+    if (setter && (p.look.kind == Kind.RParen || p.look.kind == Kind.Ellipsis)) {
+        drop diagnose(@p.diag, SYNTAX, p.look.lo, "setter must have one parameter");
+        pass -1i64;
+    }
+    int64:first = raw parameter_list(p, s, Kind.RParen, setter);
     if (!(raw expect(p, s, Kind.RParen, Goal.RegExp, "expected ')'"))) { pass -1i64; }
     pass first;
 };
 
 // A Function constructor supplies just FormalParameters, ending at
 // EOF. Its synthetic closing parenthesis is outside this lexical goal.
-pub func:parameter_list = int64(Script->:p, SourceView->:s, Kind:stop_kind) never fails {
+pub func:parameter_list = int64(Script->:p, SourceView->:s, Kind:stop_kind, bool:setter) never fails {
     Chain:args = raw new_chain();
     while (p.diag.code == OK && p.look.kind != stop_kind) decreases s.len - p.look.lo {
         bool:rest = p.look.kind == Kind.Ellipsis;
@@ -90,6 +99,11 @@ pub func:parameter_list = int64(Script->:p, SourceView->:s, Kind:stop_kind) neve
         int64:id = raw statement_node(p, kind, t, init, -1i64, -1i64);
         drop append_stmt(p, @args, id);
         if (p.look.kind != Kind.Comma) { break; }
+        // PropertySetParameterList is a single FormalParameter.
+        if (setter) {
+            drop diagnose(@p.diag, SYNTAX, p.look.lo, "setter must have one parameter");
+            pass -1i64;
+        }
         if (rest) {
             drop diagnose(@p.diag, SYNTAX, p.look.lo, "rest parameter must be last");
             pass -1i64;

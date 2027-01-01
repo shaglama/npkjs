@@ -289,6 +289,11 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     status = raw sweep(shard, "let k={toString:()=>'ba'+'se'};"
         + "let a={__proto__:{n:2},[k]:eval('({x:40})')};a.base.x+a.n");
     if (status != 0i32) { pass status; }
+    // Reenter from the setter while the inherited receiver and result of
+    // a compound read are live. A retry must recreate both descriptors.
+    status = raw sweep(shard, "let p={get x(){return this.n},set x(v){this.n=eval('v')}},"
+        + "o={__proto__:p,n:40};o.x+=2;o.x");
+    if (status != 0i32) { pass status; }
     // Recompile during the second length conversion, then allocate
     // the truncated vector while the original object is still live.
     status = raw sweep(shard, "function f(...a){let k=Object(),n=0;k.valueOf=()=>++n===1?1:eval('1');"

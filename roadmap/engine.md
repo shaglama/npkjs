@@ -593,12 +593,18 @@ Both variants carry the prototype handle, extensibility flag and immutable-proto
 | `NewObject` | — | object | Allocate with the realm's intrinsic object prototype, independent of the global binding. |
 | `LiteralKey` | object, raw key | object, key | Run ToPropertyKey with a string hint before the initializer. Preserve Symbols. |
 | `DefineData` | object, key, value | object | Define a writable, enumerable, configurable own property. Overwriting keeps the original position. |
+| `DefineMethod` | object, key, closure | object | Define the method as writable, enumerable and configurable. |
+| `DefineGetter` / `DefineSetter` | object, key, closure | object | Supply one accessor endpoint, with enumerable and configurable set. |
 | `SetPrototype` | object, value | object | Use the object or null as the prototype. Ignore other primitives. |
 | `EndObject` | object | result | Release the verifier's restriction on using the object as an operand. |
 
 [Stack maps](../src/code/chunk.npk) use the target chain to protect the receiver and then its prepared key. Each join must agree on the opening instruction, the pending key and the stack height. A store cannot consume either marker. These markers exist only in verification. At runtime the slots themselves keep the objects live. A branch within a literal therefore changes the trace height without adding a saved assignment or method target.
 
 For a [computed key](../src/vm/primitive.npk), suspend and resume conversion at `LiteralKey`. The [VM](../src/vm/elements.npk) keeps the key rooted during the initializer and both operands through [define_own](../src/object/ordinary.npk). This bypasses inherited setters and inherited read-only properties. A throwing conversion skips the initializer. Normal unwinding drops the unfinished literal. Use the parser's [prototype key check](../src/syntax/early.npk) for decoded, non-computed colon names. Computed and shorthand properties with that spelling remain data properties.
+
+[Method definitions](https://262.ecma-international.org/17.0/#sec-method-definitions) share the ordinary [function parser](../src/syntax/parse.npk). Reserve the function leaf after its property key. The outer expression skips the body, including its parameter initializers. Keep the property token for diagnostics without introducing a function name binding. Method activations require distinct parameter names even in sloppy code. They have ordinary `this` and `arguments` behavior, including argument mapping for simple sloppy signatures. The [layout](../src/resolve/layout.npk) records the method flag so a detached method still rejects construction.
+
+The [verifier](../src/code/chunk.npk) pairs a method closure with its immediately following definition, rejects incoming jumps to that definition and checks getter and setter arity. The [descriptor update](../src/object/descriptor.npk) preserves the opposite endpoint when it is absent from a proposal. Explicit `undefined` would clear it. A data property in between discards both old endpoints. Only the non-computed colon form of `__proto__` changes the prototype. Home objects for `super` belong to [05.09](steps/05-objects.md).
 
 ### Property lookup and assignment
 

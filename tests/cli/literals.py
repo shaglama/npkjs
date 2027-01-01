@@ -49,13 +49,77 @@ def check_literals(check, fail):
         ("let p={f:function(){return this.x}};({__proto__:p,x:42}).f()", "42"),
         ("let p=Object('abc');({__proto__:p,0:42})[0]", "42"),
         ("let p=Object('abc');({__proto__:p})[1]", "b"),
+
+        # Methods and property accessors.
+        ("({get x(){return 42}}).x", "42"),
+        ("let n=0;let a={set x(v){n=v}};a.x=42;n", "42"),
+        ("({n:40,add(x){return this.n+x}}).add(2)", "42"),
+        ("let k=Symbol();({get [k](){return 42}})[k]", "42"),
+        ("let get=20,set=22;let a={get,set};a.get+a.set", "42"),
+        ("({get(){return 40},set(){return 2},async(){return this.get()+this.set()}}).async()", "42"),
+        ("let a={get\nif(){return 40},'a'(){return 2}};a.if+a.a()", "42"),
+        (r"({\u0067et(){return 42}}).get()", "42"),
+        ("({arguments(){'use strict';return 42}}).arguments()", "42"),
+        ("let m=42;({m(){return m}}).m()", "42"),
+        ("({__proto__:null,__proto__(){return 42}}).__proto__()", "42"),
+        ("({get __proto__(){return this.x},__proto__:{x:42}}).__proto__", "42"),
+        ("let a={set 42n(v){this.n=v},get 4.2e1(){return this.n}};a[42]=42;a[42]", "42"),
+        ("let a={get x(){return 1},set x(v){this.n=v},get x(){return this.n}};a.x=42;a.x", "42"),
+        ("let a={set x(v){throw 0},get x(){return this.n},set x(v){this.n=v}};a.x=42;a.x", "42"),
+        ("let a={get x(){throw 0},x(){return 42}};a.x()", "42"),
+        ("let a={set x(v){throw 1},x:42};a.x=40;a.x+2", "42"),
+        ("let a={get x(){return 1},x:0,set x(v){}};a.x", "undefined"),
+        ("let a={set x(v){throw 1},x(){},get x(){return 42}};a.x=0;a.x", "42"),
+        ("let a={get x(){return 42}};delete a.x&& !('x' in a)", "true"),
+        ("let a={get x(){delete this.x;this.x=40;return 2}};a.x+a.x", "42"),
+        ("'use strict';let a={get x(){return 42}};try{a.x=0}catch{a.x}", "42"),
+        ("let a={set x(v){return 0}};a.x=42", "42"),
+        ("let a={set sink(v){'use strict';v.n=42;return this.tail(2000)},"
+         "tail(n){'use strict';if(n)return this.tail(n-1);return {}}};(a.sink={}).n", "42"),
+        ("let n=40;let p={get valueOf(){delete p.valueOf;return eval('()=>n+2')}},a={__proto__:p};+a", "42"),
+        ("let n=0,o={m(){n=0}};try{new o.m(n=42)}catch{n}", "42"),
+        ("let a={set x(v=42){this.n=v}};a.x=undefined;a.n", "42"),
+        ("let p={get x(){return this.n},set x(v){this.n=eval('v')}},o={__proto__:p,n:40};o.x+=2;o.x", "42"),
+        ("let a={get x(){throw 42}};try{a.x=0;a.x}catch(e){e}", "42"),
+        ("let a={set x(v){throw v}};try{a.x=42}catch(e){e}", "42"),
+        ("let a={get x(){return this.m},m(){return this.n},n:42};a.x?.()", "42"),
+        ("let a={get x(){return ()=>this.n},n:42};a.x()", "42"),
+        ("let a={m(x,){return x}};a.m(42)", "42"),
+        ("let a={m(x){arguments[0]=42;return x}};a.m(1)", "42"),
+        ("let a={n:40,m(x=this.n,...r){return ()=>x+r[1]}};a.m(undefined,1,2)()", "42"),
+        ("let a={m(){'use strict';return this}},f=a.m;f()", "undefined"),
+        ("let m=({m(){throw 0}}).m;try{new m()}catch(e){typeof e}", "object"),
+        ("function f(x){return {m(){return x}}}let a=f(20),b=f(22);a.m!==b.m&&a.m()+b.m()", "42"),
+        ("let a=eval('({m(){return this.n}})');a.n=42;a.m()", "42"),
+        ("Function('return {get x(){return 42}}')().x", "42"),
+        ("let n=0,k={toString(){n++;return 'x'}};let a={[k](){return n},[k]:n+40};a.x", "42"),
+        ("let k={toString(){throw 42}},n=0;try{({get [k](){},[++n](){}})}catch(e){e+n}", "42"),
+        ("let a={get [Symbol.toPrimitive](){return this.f},f(){return this.n},n:42};+a", "42"),
+        ("let a={get [Symbol.toStringTag](){return eval(\"'X'\")}};a.toString()", "[object X]"),
     ):
         for flags in ([], ["--gc-stress"]):
             check(["--stats", *flags, "-p", source], (result + "\n").encode(), stats={})
     fail("({__proto__:0,__proto__:1})", 15, "duplicate __proto__ property")
     fail("({x})", 3, "name is not defined", 1, "ReferenceError")
-    fail("({get x(){return 1}})", 3, "unsupported property definition", 4, "Unsupported")
-    fail("({f(){return 1}})", 3, "unsupported property definition", 4, "Unsupported")
+    for head, tail, col in (("({m(x=", "){}})", 390), ("({get x(){return ", "}})", 1099),
+                            ("({set x(v=", "){}})", 650)):
+        fail(head * 150 + "0" + tail * 150, col, "statement nesting exceeds 128", 6, "LimitError")
+    fail("({get x(a){}})", 9, "getter must have no parameters")
+    for params in ("", "...a", "v,w", "v,"):
+        fail("({set x(" + params + "){}})", 9 if params in ("", "...a") else 10,
+             "setter must have one parameter")
+    fail("({m(a,a){}})", 7, "duplicate binding")
+    fail(r"({m(a,\u0061){}})", 7, "duplicate binding")
+    fail("({set x(v=1){'use strict'}})", 14, "strict directive with non-simple parameters")
+    fail("({m(arguments){'use strict'}})", 5, "invalid binding in strict mode")
+    fail("outer:while(1){({m(){break outer}})}", 28, "unknown label")
+    fail("while(1){({m(){break}})}", 16, "break outside loop or switch")
+    fail("({get *x(){}})", 7, "expected ':'")
+    fail("({get x:1})", 8, "expected '('")
+    fail(r"({g\u0065t x(){}})", 12, "expected ':'")
+    fail("({*m(){}})", 3, "unsupported method", 4, "Unsupported")
+    fail("({async m(){}})", 3, "unsupported async method", 4, "Unsupported")
+    fail("({m(){return super.x}})", 14, "unsupported token", 4, "Unsupported")
     fail("({a:1,...o})", 7, "unsupported token", 4, "Unsupported")
     fail("({__proto__:function(){}})", 12, "unsupported literal prototype", 4, "Unsupported")
 

@@ -362,7 +362,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     fail("({a b})", 5, "expected ':'")
     fail("x + in", 5, "expected expression")
     fail("new typeof x", 5, "expected expression")
-    fail("({get x(){}})", 3, "unsupported property definition", 4, "Unsupported")
+    check(["--check", "-"], data=b"({get x(){},set x(v){},f(){return 1}})")
     fail("({x} = obj)", 6, "unsupported assignment pattern", 4, "Unsupported")
     fail("[x] = xs", 5, "unsupported assignment pattern", 4, "Unsupported")
     fail(r"({__proto__:null, '__pr\x6fto__':1})", 19, "duplicate __proto__ property")

@@ -279,6 +279,17 @@ for before, after in (("void ", ""), ("(", ")()"), ("new ", "(1)"), ("let v=", "
         functions.add(before + "function f(x){" + body + "}" + after)
 compare_syntax("function expression", functions)
 
+# The setter production has one FormalParameter. Keep its trailing comma
+# rejection in literals.py because Node v22 accepts that extension.
+method_signatures = set()
+for name in ("get", "set", "async", "if", r"\u0069f", "42n", "'🌍'", "[x]"):
+    for prefix in ("", "get ", "set\n"):
+        for params in ("", "x", "x,y", "x,x", r"x,\u0078", "arguments", "x=1", "...x"):
+            for outer, body in (("", "return x"), ("'use strict';", "return x"),
+                                ("", "'use strict';return x"), ("", "let x")):
+                method_signatures.add(outer + "({" + prefix + name + "(" + params + "){" + body + "}})")
+compare_syntax("object method", method_signatures)
+
 # Script statements. Keep optional legacy web grammar and future productions
 # out of the reference set. Comparing parse success alone cannot distinguish
 # return-newline from a return with a value, so the core suite inspects both.
@@ -732,6 +743,29 @@ for key in ("'x'", "s", "42", "null", "true", "''", "1n", "undefined"):
                                      "let a={" + proto + "[k]:(console.log(n)," + rhs + "),n};"
                                      "console.log(a.n);a[key]")
 compare_effects("object literal", literal_cases)
+
+method_cases = []
+for name, access in (("x", "'x'"), ("get", "'get'"), ("default", "'default'"), (r"\u0078", "'x'"),
+                     ("42n", "42"), ("'🌍'", "'🌍'"), ("[Object(s)]", "s"), ("__proto__", "'__proto__'")):
+    getter = f"get {name}(){{console.log(1);return this.n}}"
+    setter = f"set {name}(v){{console.log(2);this.n=v;return 0}}"
+    method = f"{name}(v=this.n,...r){{console.log(this.n);return v+(r[0]??0)}}"
+    for strict in ("", "'use strict';"):
+        for create in ("p", "{__proto__:p,n:40}"):
+            # Deleting __proto__ must not expose Node's legacy inherited accessor.
+            setup = strict + f"let s=Symbol(),k={access},p={{__proto__:null,n:10,"
+            before_action = f"}},a={create};let result=("
+            after_action = ");console.log(p.n);console.log(a.n);result"
+            for fields in (getter, setter, getter + "," + setter, setter + "," + getter,
+                           getter + ",[k]:7," + setter, setter + ",[k]:7," + getter,
+                           method + "," + getter, setter + "," + method + "," + getter):
+                for action in ("a[k]", "a[k]=42", "a[k]++", "a[k]+=2", "a[k]??=1", "a[k]&&=3",
+                               "k in a", "delete a[k]&&k in a"):
+                    method_cases.append(setup + fields + before_action + action + after_action)
+            for fields in (method, getter + "," + method, setter + "," + method, "[k]:0," + method):
+                for action in ("a[k]()", "a[k]?.(undefined,2)", "a[k](10,32)", "new a[k]()", "typeof a[k]"):
+                    method_cases.append(setup + fields + before_action + action + after_action)
+compare_effects("object method", method_cases)
 
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):

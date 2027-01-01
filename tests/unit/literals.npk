@@ -48,6 +48,30 @@ func:maps = int32() never fails {
     pass 0i32;
 };
 
+// The key, closure and definition have the same stack shape as a
+// data property. Also check the closure kind and the accessor signature.
+func:method_maps = int32() never fails {
+    string:s = "({get x(){},set x(v){},m(...r){},f:function(){}})";
+    Heap:h = (raw new_heap(65536i64)) ??! Unreachable;
+    Chunk:c = raw compile(@h, s);
+    Op[4]:expected = [Op.DefineGetter, Op.DefineSetter, Op.DefineMethod, Op.DefineData];
+    Op[4]:wrong = [Op.DefineSetter, Op.DefineGetter, Op.DefineSetter, Op.DefineMethod];
+    if ((raw verify(@c, @h, s.len)) != 3i64) { pass 12i32; }
+    for (int64:i in 0i64...expected.len) {
+        int64:pc = 4i64 * (i + 1i64);
+        if (c.instructions[pc].op != expected[i] || c.instructions[pc - 1i64].op != Op.Closure) { pass 13i32; }
+        c.instructions[pc].op = wrong[i];
+        if ((raw verify(@c, @h, s.len)) != 0i64) { pass 14i32; }
+        c.instructions[pc].op = expected[i];
+    }
+    c.instructions[4i64].op = Op.DefineData;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 15i32; }
+    c.instructions[4i64].op = Op.DefineGetter;
+    c.instructions[3i64] = c.instructions[1i64];
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 16i32; }
+    pass 0i32;
+};
+
 // Numeric indices sort first. Overwriting a key keeps its position.
 // Defining x must bypass the inherited setter, even in strict mode.
 func:properties = int32(bool:stress) never fails {
@@ -60,6 +84,13 @@ func:properties = int32(bool:stress) never fails {
     if (d.code != OK || !(raw program_ready(@s.program))) { pass 5i32; }
     int32:status = raw inspect_properties(@s.program.heap, o);
     if (status != 0i32) { pass status; }
+    Value:b = raw execute_script_with_compilation(@s, "methods",
+        "let b={get x(){return this.n},m(){return this.x},set x(v){this.n=v},set y(v){}};b", @d);
+    if (d.code != OK || !(raw program_ready(@s.program))) { pass 17i32; }
+    status = raw inspect_methods(@s.program.heap, b);
+    if (status != 0i32) { pass status; }
+    Value:v = raw execute_script_with_compilation(@s, "call", "b.x=42;b.m()", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64) { pass 18i32; }
     if (!(raw close_session(@s)) || !(raw collect_heap(@s.program.heap, NO_ROOTS))
         || s.program.heap.live != 0i64 || s.program.heap.aux_bytes != 0i64
         || !(raw verify_heap(@s.program.heap))) { pass 11i32; }
@@ -89,8 +120,33 @@ func:inspect_properties = int32(Heap->:h, Value:o) never fails {
     pass 0i32;
 };
 
+func:inspect_methods = int32(Heap->:h, Value:o) never fails {
+    if (!(raw collect_heap(h, NO_ROOTS)) || !(raw verify_heap(h)) || (raw own_count(h, o)) != 3i64) { pass 19i32; }
+    string[3]:names = ["x", "m", "y"];
+    for (int64:i in 0i64...names.len) {
+        ValueResult:k = raw own_key(h, NO_ROOTS, o, i);
+        if (k.status != ValueStatus.Ok || k.value.kind != ValueKind.String
+            || !(raw ascii_matches(h, k.value.handle, 0i64, raw unit_count(h, k.value.handle), names[i]))) { pass 20i32; }
+        OwnResult:r = raw get_own(h, NO_ROOTS, o, k.value);
+        if (r.status != ValueStatus.Ok || r.property == NIL) { pass 21i32; }
+        Descriptor:desc = raw describe_property(r.property ??! Unreachable);
+        if (!(desc.configurable ?? false) || !(desc.enumerable ?? false)) { pass 22i32; }
+        if (i == 1i64) {
+            if (!(desc.writable ?? false) || !(raw callable(h, desc.value))) { pass 23i32; }
+        } else {
+            if (desc.writable != NIL || desc.value.kind != ValueKind.AbsentField
+                || !(raw callable(h, desc.setter))) { pass 24i32; }
+            if (i == 0i64 && !(raw callable(h, desc.getter))) { pass 25i32; }
+            if (i == 2i64 && desc.getter.kind != ValueKind.Undefined) { pass 26i32; }
+        }
+    }
+    pass 0i32;
+};
+
 pub func:check_literals = int32() never fails {
     int32:r = raw maps();
+    if (r != 0i32) { pass r; }
+    r = raw method_maps();
     if (r != 0i32) { pass r; }
     r = raw properties(false);
     if (r != 0i32) { pass r; }

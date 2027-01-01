@@ -11,7 +11,7 @@ use "../heap/utf16.npk".*;
 #[derive(Copy)]
 pub enum:Op = {
     Const; Undefined; This; Pop; End;
-    NewObject; LiteralKey; DefineData; SetPrototype; EndObject;
+    NewObject; LiteralKey; DefineData; DefineMethod; DefineGetter; DefineSetter; SetPrototype; EndObject;
     Body; Argument; IfDefined; StartBody; Closure; Call; Construct; Return; NextIteration;
     Try; Catch; Throw; Finally; Resume;
     Jump; JumpFalse; OptionalBase; OptionalMethod; And; Or; Coalesce; AndAssign; OrAssign; CoalesceAssign;
@@ -25,6 +25,10 @@ pub enum:Op = {
     Equal; NotEqual; StrictEqual; StrictNotEqual; Less; Greater; LessEq; GreaterEq;
 };
 
+pub func:method_definition = bool(Op:op) never fails {
+    pass op == Op.DefineMethod || op == Op.DefineGetter || op == Op.DefineSetter;
+};
+
 // Keep the match exhaustive so each new instruction has a trace name.
 pub func:opcode_name = string(Op:op) never fails {
     pick (op) {
@@ -36,6 +40,9 @@ pub func:opcode_name = string(Op:op) never fails {
         (Op.NewObject) { pass "NewObject"; },
         (Op.LiteralKey) { pass "LiteralKey"; },
         (Op.DefineData) { pass "DefineData"; },
+        (Op.DefineMethod) { pass "DefineMethod"; },
+        (Op.DefineGetter) { pass "DefineGetter"; },
+        (Op.DefineSetter) { pass "DefineSetter"; },
         (Op.SetPrototype) { pass "SetPrototype"; },
         (Op.EndObject) { pass "EndObject"; },
         (Op.Body) { pass "Body"; },
@@ -197,6 +204,7 @@ func:valid_layout = bool(Plan->:q, int64:i) never fails {
     Layout:l = q.scopes[i];
     if (l.extensible && (l.strict || !l.eval_visible
         || (l.kind != RecordKind.Function && l.kind != RecordKind.Variables))) { pass false; }
+    if (l.method && (l.kind != RecordKind.Function || l.arrow)) { pass false; }
     if (l.arrow && (l.kind != RecordKind.Function || l.arguments != -1i64)) { pass false; }
     if (l.receiver != -1i64) {
         if (l.arrow || (i != GLOBAL_OBJECT && (l.kind != RecordKind.Function || l.last != l.receiver))
@@ -222,7 +230,7 @@ func:valid_layout = bool(Plan->:q, int64:i) never fails {
     bool:site = statement || raw separate_vars(q, l.parent);
     if (l.kind == RecordKind.Function) {
         int64:body = is (raw separate_vars(q, i)) : i + 2i64 : i + 1i64;
-        pass l.variable == i && (site || (!l.arrow && p.kind == RecordKind.FunctionName && l.parent == i - 1i64
+        pass l.variable == i && (site || (!l.arrow && !l.method && p.kind == RecordKind.FunctionName && l.parent == i - 1i64
             && p.strict == l.strict)) && (raw closure_entry(q, body)) == i;
     }
     if (l.kind == RecordKind.Variables) {
@@ -254,9 +262,9 @@ func:valid_binding = bool(Plan->:q, Binding:b, Layout:l, int64:parameters) never
     if (b.argument != -1i64) {
         if (l.kind != RecordKind.Function || b.argument < b.slot || b.argument >= parameters
             || (b.kind != BindingKind.Parameter && b.kind != BindingKind.Function)) { pass false; }
-        if ((split || l.strict || l.arrow || l.rest >= 0i64) && b.argument != b.slot) { pass false; }
+        if ((split || l.strict || l.arrow || l.method || l.rest >= 0i64) && b.argument != b.slot) { pass false; }
         if (raw mapped_arguments(q, b.owner) && b.cell < 0i64) { pass false; }
-    } else if (l.kind == RecordKind.Function && (split || l.strict || l.arrow || l.rest >= 0i64)
+    } else if (l.kind == RecordKind.Function && (split || l.strict || l.arrow || l.method || l.rest >= 0i64)
         && b.slot < parameters) { pass false; }
     if (b.kind == BindingKind.WithBase) {
         pass l.kind == RecordKind.With && b.cell == 0i64 && b.function == -1i64 && b.with_key == WithKey.Absent;
@@ -278,7 +286,7 @@ func:valid_binding = bool(Plan->:q, Binding:b, Layout:l, int64:parameters) never
         int64:site = is (variable) : b.owner + 1i64 : b.owner;
         int64:fn = raw closure_entry(q, b.function);
         pass (variable || l.kind == RecordKind.Block) && fn >= 0i64
-            && q.scopes[fn].parent == site && !q.scopes[fn].arrow;
+            && q.scopes[fn].parent == site && !q.scopes[fn].arrow && !q.scopes[fn].method;
     }
     if (b.function != -1i64) { pass false; }
     if (b.kind == BindingKind.Var) { pass variable; }
@@ -324,7 +332,7 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
             int64:ordinary = l.count - (is (l.arguments >= 0i64) : 1i64 : 0i64);
             if (l.receiver >= 0i64) { ordinary -= 1i64; }
             if (split && (code.parameters != ordinary || ordinary == 0i64)) { pass false; }
-            if ((l.strict || l.arrow || l.rest >= 0i64) && code.parameters > ordinary) { pass false; }
+            if ((l.strict || l.arrow || l.method || l.rest >= 0i64) && code.parameters > ordinary) { pass false; }
             if (code.pc <= 0i64 || code.pc >= c.instructions.count || c.instructions[code.pc].op != Op.Body
                 || c.instructions[code.pc].operand != body || code.parameters < 0i64
                 || code.parameters > source_len || code.parameters > remaining) { pass false; }
@@ -626,10 +634,21 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
                 pass false;
             }
         } else if (op == Op.Closure) {
-            int64:parent = raw body_parent(@c.plan, arg);
+            int64:fn = raw closure_entry(@c.plan, arg);
+            if (fn < 0i64 || pc + 1i64 >= count) { pass false; }
+            Layout:layout = c.plan.scopes[fn];
+            // A method definition consumes exactly the fresh closure.
+            // No branch may enter between these two instructions.
+            Op:next = c.instructions[pc + 1i64].op;
+            if (layout.method != (raw method_definition(next))) { pass false; }
+            if (next == Op.DefineGetter && c.bodies[arg].parameters != 0i64) { pass false; }
+            if (next == Op.DefineSetter && (c.bodies[arg].parameters != 1i64 || layout.rest >= 0i64)) { pass false; }
+            int64:parent = layout.parent;
             if (parent < SCRIPT_SCOPE) { pass false; }
             if (c.plan.scopes[parent].kind == RecordKind.FunctionName) { parent = c.plan.scopes[parent].parent; }
             if (scope != parent) { pass false; }
+        } else if (raw method_definition(op)) {
+            if (arg != 0i64 || pc == 0i64 || c.instructions[pc - 1i64].op != Op.Closure) { pass false; }
         } else if (op == Op.GetElement || op == Op.ElementTarget || op == Op.GetMethod
             || op == Op.GetPair || op == Op.DeleteElement) {
             if (arg != 1i64 && arg != 2i64) { pass false; }
@@ -755,7 +774,7 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             if (op == Op.IfDefined && (!params || pc == 0i64 || c.instructions[pc - 1i64].op != Op.Argument
                 || arg <= pc || dest != Op.Init || c.instructions[arg].operand != formal)) { pass false; }
             if (dest == Op.Catch || dest == Op.Resume || (dest == Op.Finally && op != Op.Go)
-                || dest == Op.IfDefined || dest == Op.Read || raw is_update(dest) || raw logical_store(dest)
+                || raw method_definition(dest) || dest == Op.IfDefined || dest == Op.Read || raw is_update(dest) || raw logical_store(dest)
                 || (dest == Op.TypeOf && arg > 0i64 && c.instructions[arg - 1i64].op == Op.LoadType)) {
                 pass false;
             }
@@ -940,7 +959,7 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
         } else if (op == Op.LiteralKey) {
             if (!literal || height != base + 1i64) { pass 0i64; }
             target = pc;
-        } else if (op == Op.DefineData) {
+        } else if (op == Op.DefineData || raw method_definition(op)) {
             if (!key || height != base + 1i64) { pass 0i64; }
             height -= 2i64;
             target = (<-maps)[target].target;

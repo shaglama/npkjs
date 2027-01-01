@@ -51,6 +51,9 @@ pub struct:Layout = {
     // Arrow functions have their own activation but inherit this and
     // do not supply an implicit arguments object.
     bool:arrow;
+    // Methods have ordinary receivers and arguments, unique formal
+    // names and no [[Construct]] internal method.
+    bool:method;
     // Hidden binding in a script or ordinary function for lexical this.
     int64:receiver;
     // First actual collected by the final rest parameter, or -1.
@@ -137,7 +140,7 @@ pub func:add_layout = int64(Plan->:q, RecordKind:kind, int64:parent, bool:strict
     if (kind == RecordKind.With) { nearest = id; }
     drop list_push(@q.scopes, Layout{ kind: kind, parent: parent, variable: variable, strict: strict,
         with_scope: nearest, eval_visible: false, extensible: false, under_eval: false,
-        arrow: false, receiver: -1i64, rest: -1i64, arguments: -1i64,
+        arrow: false, method: false, receiver: -1i64, rest: -1i64, arguments: -1i64,
         outer: -1i64, cells: 0i64, first: -1i64, last: -1i64, count: 0i64 });
     pass id;
 };
