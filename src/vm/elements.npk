@@ -83,11 +83,16 @@ func:property_error = NIL(Heap->:h, Diagnostic->:d, int64:at, ValueStatus:s) nev
     pass raw diagnose(d, INTERNAL, at, "invalid property operation");
 };
 
-pub func:read_element = Value(Heap->:h, Chunk->:c, VmRoots->:vm, ElementRef:ref, Diagnostic->:d) never fails {
+// An implicit call has its own receiver but consumes no method target.
+// The caller's remaining operands already describe the result position.
+#[derive(Copy)]
+pub enum:Access = { None; Getter; Setter; };
+
+func:read_element = ReadStep(Heap->:h, Chunk->:c, VmRoots->:vm, ElementRef:ref, Diagnostic->:d) never fails {
     Value:owner = vm.operands[ref.slot];
     if (raw nullish_base(owner)) {
         drop uncaught(d, GuestError.Type, ref.at, "cannot read property of null or undefined");
-        pass EMPTY_COMPLETION;
+        pass ReadStep.Done(INVALID_VALUE);
     }
     MemberKey:k;
     {
@@ -95,7 +100,7 @@ pub func:read_element = Value(Heap->:h, Chunk->:c, VmRoots->:vm, ElementRef:ref,
             operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
         k = raw resolve_key(h, views, owner, ref, d);
     }
-    if (d.code != OK) { pass EMPTY_COMPLETION; }
+    if (d.code != OK) { pass ReadStep.Done(INVALID_VALUE); }
     // A compound store must reuse the converted key, even when the RHS
     // assigns to the variable used for the original computed expression.
     if (k.name.kind == ValueKind.Missing) {
@@ -103,28 +108,44 @@ pub func:read_element = Value(Heap->:h, Chunk->:c, VmRoots->:vm, ElementRef:ref,
             vm.operands[ref.slot + 1i64] = raw number_value(k.index =>! flt64);
         }
         Value:v = raw indexed_get(h, owner, k.index);
-        pass is (v.kind == ValueKind.Missing) : UNDEFINED : v;
+        pass ReadStep.Done(raw value_ok(is (v.kind == ValueKind.Missing) : UNDEFINED : v));
     }
     if (ref.width == 2i64) { vm.operands[ref.slot + 1i64] = k.name; }
     RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
         operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-    pick (raw ordinary_get(h, views, owner, k.name, owner)) {
-        (ReadStep.Done(r)) {
-            if (r.status == ValueStatus.Ok) { pass r.value; }
-            drop property_error(h, d, ref.at, r.status);
-        },
-        (ReadStep.Call(call)) {
-            discard(raw finish_getter(h, call, INVALID_VALUE));
-            drop diagnose(d, UNSUPPORTED, ref.at, "unsupported property getter");
-        }
-    }
-    pass EMPTY_COMPLETION;
+    pass raw ordinary_get(h, views, owner, k.name, owner);
 };
 
-pub func:write_member = NIL(Heap->:h, RootViews:views, Value:owner, ElementRef:ref, Value:v,
+// Transfer pending roots to the operand stack before reentry. A guest
+// can compile another script, whose pins must outlive the accessor.
+pub func:read_member = Access(Heap->:h, Chunk->:c, VmRoots->:vm, ElementRef:ref, Op:op, Diagnostic->:d) never fails {
+    ReadStep:step = raw read_element(h, c, vm, ref, d);
+    if (d.code != OK) { pass Access.None; }
+    // Read retains both operands for a later store. GetMethod keeps
+    // the original receiver even if the getter replaces the property.
+    if (op != Op.Read) {
+        drop list_truncate(@vm.operands, ref.slot + (is (op == Op.GetMethod) : 1i64 : 0i64));
+    }
+    pick (step) {
+        (ReadStep.Done(r)) {
+            if (r.status == ValueStatus.Ok) { drop list_push(@vm.operands, r.value); }
+            else { drop property_error(h, d, ref.at, r.status); }
+            pass Access.None;
+        },
+        (ReadStep.Call(call)) {
+            drop list_push(@vm.operands, call.receiver);
+            drop list_push(@vm.operands, call.callee);
+            if (!(raw release_getter(h, call))) { drop diagnose(d, INTERNAL, ref.at, "invalid getter roots"); }
+            pass Access.Getter;
+        }
+    }
+};
+
+func:set_element = WriteStep(Heap->:h, RootViews:views, Value:owner, ElementRef:ref, Value:v,
     Diagnostic->:d, int64:at) never fails {
     if (raw nullish_base(owner)) {
-        pass raw uncaught(d, GuestError.Type, ref.at, "cannot set property of null or undefined");
+        drop uncaught(d, GuestError.Type, ref.at, "cannot set property of null or undefined");
+        pass WriteStep.Done(INVALID_VALUE);
     }
     // A BigInt update can have a fresh result outside the operand
     // stack while the implicit length key is being interned.
@@ -134,25 +155,46 @@ pub func:write_member = NIL(Heap->:h, RootViews:views, Value:owner, ElementRef:r
         defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
         Value[1]:pending = [v];
         if (!(raw root_values(h, views, pending[0i64...1i64]))) {
-            pass raw property_error(h, d, ref.at, (raw allocation_refusal(h)).status);
+            pass WriteStep.Done(raw allocation_refusal(h));
         }
         k = raw resolve_key(h, views, owner, ref, d);
     } else { k = raw resolve_key(h, views, owner, ref, d); }
-    if (d.code != OK) { pass NIL; }
-    if (k.name.kind == ValueKind.Missing) { pass raw write_element(h, views, owner, k.index, ref.at, v, d, at); }
-    pick (raw ordinary_set(h, views, owner, k.name, v, owner)) {
+    if (d.code != OK) { pass WriteStep.Done(INVALID_VALUE); }
+    if (k.name.kind == ValueKind.Missing) {
+        drop write_element(h, views, owner, k.index, ref.at, v, d, at);
+        pass WriteStep.Done(raw value_ok(raw boolean_value(true)));
+    }
+    pass raw ordinary_set(h, views, owner, k.name, v, owner);
+};
+
+pub func:write_member = Access(Heap->:h, Chunk->:c, VmRoots->:vm, ElementRef:ref, Value:v,
+    Diagnostic->:d, int64:at) never fails {
+    WriteStep:step;
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        step = raw set_element(h, views, vm.operands[ref.slot], ref, v, d, at);
+    }
+    if (d.code != OK) { pass Access.None; }
+    // The caller fills ref.slot with the expression result. In a
+    // postfix update this is distinct from the setter argument.
+    drop list_truncate(@vm.operands, ref.slot + 1i64);
+    pick (step) {
         (WriteStep.Done(r)) {
-            if (r.status != ValueStatus.Ok) { pass raw property_error(h, d, ref.at, r.status); }
-            if (!r.value.boolean && ref.strict) {
-                pass raw uncaught(d, GuestError.Type, ref.at, "assignment to read-only property");
+            if (r.status != ValueStatus.Ok) { drop property_error(h, d, ref.at, r.status); }
+            else if (!r.value.boolean && ref.strict) {
+                drop uncaught(d, GuestError.Type, ref.at, "assignment to read-only property");
             }
+            pass Access.None;
         },
         (WriteStep.Call(call)) {
-            discard(raw finish_setter(h, call, INVALID_VALUE));
-            pass raw diagnose(d, UNSUPPORTED, ref.at, "unsupported property setter");
+            drop list_push(@vm.operands, call.receiver);
+            drop list_push(@vm.operands, call.callee);
+            drop list_push(@vm.operands, call.argument);
+            if (!(raw release_setter(h, call))) { drop diagnose(d, INTERNAL, ref.at, "invalid setter roots"); }
+            pass Access.Setter;
         }
     }
-    pass NIL;
 };
 
 pub func:write_element = NIL(Heap->:h, RootViews:views, Value:owner, int64:key, int64:site, Value:v,

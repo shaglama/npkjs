@@ -2,6 +2,7 @@
 // observations used in the matrix, and stop on host failures.
 mod:sessionprobe;
 
+use "./accessors.npk".*;
 use "../../.tools/npk/lib/nio.npk".*;
 use "../../src/contracts.npk".*;
 use "../../src/driver/io.npk".*;
@@ -13,7 +14,17 @@ use "../../src/vm/session.npk".*;
 use "../../src/vm/run.npk".*;
 
 func:probe = int32(Session->:s, cstring[]:argv) never fails {
-    for (int64:i in 1i64...argv.len) {
+    int64:first = 1i64;
+    if (argv.len > 1i64 && string_equals(string_from_bytes(argv[1i64].ptr, argv[1i64].len), "--accessor")) {
+        if (argv.len < 5i64) { pass 2i32; }
+        string:getter = string_from_bytes(argv[2i64].ptr, argv[2i64].len);
+        string:setter = string_from_bytes(argv[3i64].ptr, argv[3i64].len);
+        if (!(raw install_endpoint(s, "x", getter, true)) || !(raw install_endpoint(s, "x", setter, false))) {
+            pass INTERNAL;
+        }
+        first = 4i64;
+    }
+    for (int64:i in first...argv.len) {
         string:text = string_from_bytes(argv[i].ptr, argv[i].len);
         Diagnostic:d = raw no_error();
         Value:v = raw execute_script_with_compilation(s, int_to_string(i) + ".js", text, @d);

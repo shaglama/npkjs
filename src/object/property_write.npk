@@ -46,10 +46,15 @@ pub func:ordinary_set = WriteStep(Heap->:h, RootViews:views, Value:owner, Value:
     pass WriteStep.Done(raw write_own_data(h, views, receiver, key, v));
 };
 
+// After the VM has copied the call operands, it owns their lifetime.
+pub func:release_setter = bool(Heap->:h, SetterCall:pending) never fails {
+    pass raw end_roots(h, pending.scope);
+};
+
 // A normal setter return always means success, even if it returned false.
 // The assignment expression keeps its own right-hand side.
 pub func:finish_setter = ValueResult(Heap->:h, SetterCall:pending, ValueResult:returned) never fails {
-    if (!(raw end_roots(h, pending.scope))) { pass INVALID_VALUE; }
+    if (!(raw release_setter(h, pending))) { pass INVALID_VALUE; }
     if (returned.status != ValueStatus.Ok) { pass returned; }
     if (!(raw ready_value(h, returned.value))) { pass INVALID_VALUE; }
     pass raw value_ok(raw boolean_value(true));

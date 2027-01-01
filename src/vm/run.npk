@@ -40,6 +40,9 @@ struct:Frame = {
     // A saved call reference leaves its receiver below the callee.
     // Both plain and method calls replace their first slot on return.
     int64:destination;
+    // The assignment result lives one slot below a setter receiver.
+    // This continuation survives replacement by a strict tail call.
+    bool:setter;
     int64:base;
     int64:targets;
     int64:records;
@@ -265,15 +268,15 @@ func:start_script = bool(Heap->:h, Chunk->:script, VmRoots->:vm, Entry:init, Int
 };
 
 func:call_frame = Frame(int64:active, int64:pc, int64:slot, int64:base, List<Target>->:targets,
-    int64:records, Op:op) never fails {
+    int64:records, Op:op, Access:access) never fails {
     int64:destination = slot;
     if (op == Op.CallMethod) {
         // GetMethod and LoadMethod leave a verified receiver/callee pair.
         discard(raw list_pop(targets));
-        destination -= 1i64;
     }
+    if (op == Op.CallMethod || access != Access.None) { destination -= 1i64; }
     pass Frame{ code_index: active, resume: pc, callee: slot, destination: destination, base: base,
-        targets: targets.count, records: records };
+        setter: access == Access.Setter, targets: targets.count, records: records };
 };
 
 // Save the caller before allowing a compilation to move the registry.
@@ -306,15 +309,15 @@ func:replace_frame = Frame?(Heap->:h, VmRoots->:vm, List<Frame>->:frames,
     pass caller;
 };
 
-// Inline native calls leave no guest frame. Consume the saved receiver
-// and target exactly as a guest return would.
-func:return_native = NIL(VmRoots->:vm, List<Target>->:targets, int64:slot, Instruction:ins, Value:returned) never fails {
-    if (ins.op == Op.CallMethod) {
-        discard(raw list_pop(targets));
-        slot -= 1i64;
+// Native and guest calls publish through the same continuation. A
+// setter only signals success. Its return value is never the result.
+func:publish_result = NIL(VmRoots->:vm, Frame:frame, Value:v) never fails {
+    int64:top = frame.destination;
+    if (!frame.setter) {
+        vm.operands[top] = v;
+        top += 1i64;
     }
-    vm.operands[slot] = returned;
-    drop list_truncate(@vm.operands, slot + 1i64);
+    drop list_truncate(@vm.operands, top);
     pass NIL;
 };
 
@@ -379,6 +382,17 @@ func:generated_script = int64(Dispatch->:code, Heap->:h, VmRoots->:vm, Instructi
     pass index;
 };
 
+// Recover the member that began a write. An update or compound
+// assignment has a Read between the store and the original reference.
+func:write_site = int64(CodeView:view, int64:site) never fails {
+    int64:target = (<-view.maps)[site].target;
+    if (target >= 0i64 && view.chunk.instructions[target].op == Op.Read) {
+        target = (<-view.maps)[target].target;
+    }
+    if (target >= 0i64 && view.chunk.instructions[target].op == Op.ElementTarget) { pass target; }
+    pass site;
+};
+
 // Capture before unwinding even one frame. Each suspended caller points
 // just past its call instruction. The synthetic script has no BodyCode
 // in hand-built chunks, so never index the body table for that frame.
@@ -399,8 +413,10 @@ func:capture_stack = NIL(Dispatch->:code, int64:code_index, List<Frame>->:frames
         drop list_push(@trace.sites, StackSite{ name: name, lo: ins.lo, hi: ins.hi =>! int32, source: c.plan.owner });
         if (depth == 0i64) { trace.truncated = false; pass NIL; }
         depth -= 1i64;
-        code_index = (<-frames)[depth].code_index;
-        pc = (<-frames)[depth].resume - 1i64;
+        Frame:caller = (<-frames)[depth];
+        code_index = caller.code_index;
+        pc = caller.resume - 1i64;
+        if (caller.setter) { pc = raw write_site(raw view_code(code, code_index), pc); }
     }
     trace.truncated = true;
     pass NIL;
@@ -431,14 +447,10 @@ func:route_abrupt = int64(Heap->:h, Dispatch->:code, int64->:active, VmRoots->:v
     // its enclosing scope, never in the range that caused this cleanup.
     if (start.instructions[site].op == Op.Resume) { site = (<-initial)[site].entry; }
     else if (flow.kind == CompletionKind.Throw) {
-        // Failed property writes can report the member span. A
-        // compound assignment or update has a Read above its target.
         int64:at = site;
         if (d.code == UNCAUGHT && (origin.op == Op.Store || raw is_update(origin.op))) {
-            int64:target = (<-initial)[site].target;
-            if (target >= 0i64 && start.instructions[target].op == Op.Read) { target = (<-initial)[target].target; }
-            if (target >= 0i64 && start.instructions[target].op == Op.ElementTarget
-                && start.instructions[target].lo == d.offset) { at = target; }
+            int64:target = raw write_site(first, site);
+            if (generated != 0i32 || start.instructions[target].lo == d.offset) { at = target; }
         }
         drop capture_stack(code, <-active, frames, at, generated, d.offset, @d.trace);
     }
@@ -492,8 +504,7 @@ func:route_abrupt = int64(Heap->:h, Dispatch->:code, int64->:active, VmRoots->:v
                 drop diagnose(d, INTERNAL, origin.lo, "invalid return state");
                 pass -1i64;
             }
-            vm.operands[caller.destination] = v;
-            drop list_truncate(@vm.operands, caller.destination + 1i64);
+            drop publish_result(vm, caller, v);
         }
         drop unwind(h, caller.records);
         <-active = caller.code_index;
@@ -783,13 +794,14 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             if (d.code == OK) { drop list_push(@targets, target); }
             continue;
         }
+        ElementRef?:compound = NIL;
         if (op == Op.Load || op == Op.LoadType || op == Op.LoadMethod || op == Op.Read) {
             Target:target;
             if (op == Op.Read) { target = targets[targets.count - 1i64]; }
             else { target = raw name_target(h, code, active, @c.plan, ins, @vm, globals, d); }
             if (d.code != OK) { continue; }
             Value:receiver = UNDEFINED;
-            Value:value;
+            Value:value = UNDEFINED;
             pick (target) {
                 (Target.Unresolvable) {
                     drop uncaught(d, GuestError.Reference, ins.lo, "name is not defined");
@@ -808,17 +820,16 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     receiver = owner;
                     value = raw indexed_get(h, owner, LENGTH_KEY);
                 },
-                (Target.Element(ref)) {
-                    value = raw read_element(h, c, @vm, ref, d);
-                    if (d.code != OK) { continue; }
+                (Target.Element(ref)) { compound = ref; }
+            }
+            if (compound == NIL) {
+                if (op == Op.LoadMethod) {
+                    drop list_push(@targets, target);
+                    drop list_push(@vm.operands, receiver);
                 }
+                drop list_push(@vm.operands, value);
+                continue;
             }
-            if (op == Op.LoadMethod) {
-                drop list_push(@targets, target);
-                drop list_push(@vm.operands, receiver);
-            }
-            drop list_push(@vm.operands, value);
-            continue;
         }
         if (op == Op.Init) {
             Value:v = raw list_pop(@vm.operands);
@@ -829,9 +840,14 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             }
             continue;
         }
+        Access:access = Access.None;
+        bool:invoke = op == Op.Call || op == Op.CallMethod || op == Op.Construct;
         int64:before = h.gc.cycles;
         int64:requests = h.alloc.requests;
-        if (op == Op.This) {
+        if (compound != NIL) {
+            access = raw read_member(h, c, @vm, compound ??! Unreachable, op, d);
+            if (d.code != OK) { continue; }
+        } else if (op == Op.This) {
             // Direct eval may have inherited a lexical receiver.
             ValueResult:r;
             int64:body = (<-view.maps)[at].body;
@@ -873,163 +889,9 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             if (op != Op.ElementTarget) {
                 // Load before evaluating arguments, even when they will
                 // replace the property or reassign the original base.
-                Value:v = raw read_element(h, c, @vm, ref, d);
+                access = raw read_member(h, c, @vm, ref, op, d);
                 if (d.code != OK) { continue; }
-                drop list_truncate(@vm.operands, ref.slot + (is (op == Op.GetMethod) : 1i64 : 0i64));
-                drop list_push(@vm.operands, v);
             }
-        } else if (op == Op.Call || op == Op.CallMethod || op == Op.Construct) {
-            int64:slot = vm.operands.count - ins.operand - 1i64;
-            Value:callee = vm.operands[slot];
-            Closure?:fn = raw closure_of(h, callee);
-            bool:tail = (<-view.maps)[at].tail;
-            if (fn == NIL) {
-                Builtin:native = raw builtin_of(h, callee);
-                Value:first = is (ins.operand == 0i64) : UNDEFINED : vm.operands[slot + 1i64];
-                if (native == Builtin.Object) {
-                    if (first.kind == ValueKind.Undefined || first.kind == ValueKind.Null) {
-                        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
-                            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-                        ValueResult:r = raw ordinary_object(h, views, builtins.object_prototype);
-                        if (r.status != ValueStatus.Ok) { drop failure(h, d, ins, r.status); continue; }
-                        first = r.value;
-                    } else if (first.kind != ValueKind.Object) {
-                        drop diagnose(d, UNSUPPORTED, ins.lo, "unsupported primitive boxing");
-                        continue;
-                    }
-                    drop return_native(@vm, @targets, slot, ins, first);
-                    continue;
-                } else if (native == Builtin.Function) {
-                    if (!(raw allows_compilation(code))) {
-                        drop diagnose(d, UNSUPPORTED, ins.lo, "unsupported Function source");
-                        continue;
-                    }
-                    goal = Compilation{ kind: SourceKind.Dynamic, strict: false };
-                } else if (op == Op.Construct) {
-                    drop uncaught(d, GuestError.Type, ins.lo, "value is not a constructor");
-                    continue;
-                } else if (native == Builtin.FunctionPrototype) {
-                    drop return_native(@vm, @targets, slot, ins, UNDEFINED);
-                    continue;
-                } else if (native == Builtin.Eval) {
-                    if (first.kind != ValueKind.String) {
-                        drop return_native(@vm, @targets, slot, ins, first);
-                        continue;
-                    }
-                    int64:target = (<-view.maps)[at].target;
-                    // Both handles are live in the same heap. An outer
-                    // pending reference cannot make a plain call direct.
-                    bool:direct = op == Op.CallMethod && c.instructions[target].op == Op.LoadMethod
-                        && c.plan.bindings[c.instructions[target].operand].eval_name
-                        && callee.handle.slot.index == builtins.evaluator.handle.slot.index;
-                    if (!(raw allows_compilation(code))) {
-                        string:message = is (direct) : "unsupported direct eval source" : "unsupported indirect eval source";
-                        drop diagnose(d, UNSUPPORTED, ins.lo, message);
-                        continue;
-                    }
-                    // Direct eval evaluates in the current context. A
-                    // replacement callable named eval is an ordinary call.
-                    if (direct) { tail = false; }
-                    int64:scope = h.records[h.records.count - 1i64].layout;
-                    goal = Compilation{ kind: is (direct) : SourceKind.Direct : SourceKind.Indirect,
-                        strict: direct && c.plan.scopes[scope].strict };
-                } else if (native == Builtin.ScriptRunner) {
-                    if (ins.operand != 1i64 || vm.operands[slot + 1i64].kind != ValueKind.String) {
-                        drop uncaught(d, GuestError.Type, ins.lo, "script runner requires one string");
-                        continue;
-                    }
-                    goal = RUNNER_INPUT;
-                } else {
-                    ValueStatus:why = is (raw ready_value(h, callee)) : ValueStatus.TypeError : ValueStatus.Invalid;
-                    drop failure(h, d, ins, why);
-                    continue;
-                }
-            }
-            if (!tail && frames.count >= MAX_CALLS) {
-                drop diagnose(d, LIMIT_ERROR, ins.lo, "call depth limit exceeded");
-                pass EMPTY_COMPLETION;
-            }
-            Frame:frame = raw call_frame(active, pc, slot, base, @targets, h.records.count, op);
-            if (tail) {
-                if (!(raw charge_work(@h.work, vm.operands.count - frame.destination))) {
-                    drop diagnose(d, LIMIT_ERROR, ins.lo, "work limit exceeded");
-                    pass EMPTY_COMPLETION;
-                }
-                Frame?:prior = raw replace_frame(h, @vm, @frames, @pending, frame);
-                if (prior == NIL) {
-                    drop diagnose(d, INTERNAL, ins.lo, "invalid tail call state");
-                    pass EMPTY_COMPLETION;
-                }
-                frame = prior ??! Unreachable;
-                slot = frame.callee;
-                if (trace.full && !trace.truncated) { trace.steps[trace.steps.count - 1i64].tail = true; }
-            }
-            if (fn == NIL) {
-                // Compilation can throw before the script gets an
-                // entry. Route that throw at the surviving call site.
-                active = frame.code_index;
-                pc = frame.resume;
-                base = frame.base;
-                request = Request{ call: ins, caller: frame };
-                continue;
-            }
-            Closure:target = fn ??! Unreachable;
-            int64:code_index = raw find_code(code, active, target.owner);
-            if (code_index < 0i64) {
-                drop diagnose(d, INTERNAL, ins.lo, "missing closure code");
-                pass EMPTY_COMPLETION;
-            }
-            Chunk->:dest = (raw view_code(code, code_index)).chunk;
-            int64:body = target.body => int64;
-            int64:records = frame.records;
-            int64:entry = raw closure_entry(@dest.plan, body);
-            if (entry < 0i64) {
-                drop failure(h, d, ins, ValueStatus.Invalid);
-                continue;
-            }
-            if (op == Op.Construct) {
-                if (dest.plan.scopes[entry].arrow) {
-                    drop uncaught(d, GuestError.Type, ins.lo, "value is not a constructor");
-                } else { drop diagnose(d, UNSUPPORTED, ins.lo, "unsupported object construction"); }
-                continue;
-            }
-            int64:binding = dest.plan.scopes[entry].receiver;
-            Value:receiver = UNDEFINED;
-            if (binding >= 0i64) {
-                ValueResult:r = raw call_receiver(h, dest, @vm, frame, body);
-                if (r.status != ValueStatus.Ok) {
-                    drop failure(h, d, ins, r.status);
-                    continue;
-                }
-                receiver = r.value;
-            }
-            bool:split = false;
-            ValueStatus:status;
-            {
-                RootViews:views = RootViews{ constants: dest.constants[0i64...dest.constants.count],
-                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-                status = raw enter_closure(h, views, @dest.plan, callee);
-                if (status == ValueStatus.Ok && binding >= 0i64) {
-                    status = raw write_binding(h, @dest.plan, binding, receiver, true);
-                }
-                if (status == ValueStatus.Ok) {
-                    int64:vars = dest.plan.scopes[body].variable;
-                    split = dest.plan.scopes[vars].kind == RecordKind.Variables;
-                    if (!split) { status = raw instantiate(h, views, @dest.plan, vars, ins.operand); }
-                    if (status == ValueStatus.Ok) {
-                        status = raw install_arguments(h, views, @dest.plan, records, ins.operand);
-                    }
-                }
-            }
-            if (status != ValueStatus.Ok) {
-                drop failure(h, d, ins, status);
-                continue;
-            }
-            drop list_push(@frames, frame);
-            if (!split) { drop list_truncate(@vm.operands, slot); }
-            base = vm.operands.count;
-            active = code_index;
-            pc = dest.bodies[body].pc;
         } else if (op == Op.Closure) {
             ValueResult:r;
             {
@@ -1147,14 +1009,9 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     if (d.code != OK) { continue; }
                 },
                 (Target.Element(ref)) {
-                    {
-                        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
-                            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-                        drop write_member(h, views, vm.operands[ref.slot], ref, v, d, ins.lo);
-                    }
+                    access = raw write_member(h, c, @vm, ref, v, d, ins.lo);
                     if (d.code != OK) { continue; }
                     top = ref.slot;
-                    drop list_truncate(@vm.operands, top + 1i64);
                 }
             }
             vm.operands[top] = is (op == Op.PostInc || op == Op.PostDec) : previous : v;
@@ -1176,7 +1033,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             }
             if (op == Op.End) { pass b; }
             vm.operands[vm.operands.count - 1i64] = UNDEFINED;
-        } else {
+        } else if (!invoke) {
             Value:b = raw list_pop(@vm.operands);
             Value:a = UNDEFINED;
             bool:pair = (raw operator_arity(op)) == 2i64;
@@ -1197,6 +1054,171 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 continue;
             }
             drop list_push(@vm.operands, r.value);
+        }
+        // Accessor calls consume the member instruction's charge and
+        // keep its PC for trace and handler lookup. Only the local
+        // argument count changes. Never rewrite the verified chunk.
+        if (invoke || access != Access.None) {
+            if (access != Access.None) {
+                ins.operand = is (access == Access.Setter) : 1i64 : 0i64;
+                if (vm.operands.count + targets.count > MAX_STACK_SLOTS) {
+                    drop diagnose(d, LIMIT_ERROR, ins.lo, "stack limit exceeded");
+                    pass EMPTY_COMPLETION;
+                }
+            }
+            int64:slot = vm.operands.count - ins.operand - 1i64;
+            Frame:frame = raw call_frame(active, pc, slot, base, @targets, h.records.count, op, access);
+            Value:callee = vm.operands[slot];
+            Closure?:fn = raw closure_of(h, callee);
+            bool:tail = invoke && (<-view.maps)[at].tail;
+            if (fn == NIL) {
+                Builtin:native = raw builtin_of(h, callee);
+                Value:first = is (ins.operand == 0i64) : UNDEFINED : vm.operands[slot + 1i64];
+                if (native == Builtin.Object) {
+                    if (first.kind == ValueKind.Undefined || first.kind == ValueKind.Null) {
+                        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                        ValueResult:r = raw ordinary_object(h, views, builtins.object_prototype);
+                        if (r.status != ValueStatus.Ok) { drop failure(h, d, ins, r.status); continue; }
+                        first = r.value;
+                    } else if (first.kind != ValueKind.Object) {
+                        drop diagnose(d, UNSUPPORTED, ins.lo, "unsupported primitive boxing");
+                        continue;
+                    }
+                    drop publish_result(@vm, frame, first);
+                    continue;
+                } else if (native == Builtin.Function) {
+                    if (!(raw allows_compilation(code))) {
+                        drop diagnose(d, UNSUPPORTED, ins.lo, "unsupported Function source");
+                        continue;
+                    }
+                    goal = Compilation{ kind: SourceKind.Dynamic, strict: false };
+                } else if (op == Op.Construct) {
+                    drop uncaught(d, GuestError.Type, ins.lo, "value is not a constructor");
+                    continue;
+                } else if (native == Builtin.FunctionPrototype) {
+                    drop publish_result(@vm, frame, UNDEFINED);
+                    continue;
+                } else if (native == Builtin.Eval) {
+                    if (first.kind != ValueKind.String) {
+                        drop publish_result(@vm, frame, first);
+                        continue;
+                    }
+                    int64:target = (<-view.maps)[at].target;
+                    // Both handles are live in the same heap. An outer
+                    // pending reference cannot make a plain call direct.
+                    bool:direct = op == Op.CallMethod && c.instructions[target].op == Op.LoadMethod
+                        && c.plan.bindings[c.instructions[target].operand].eval_name
+                        && callee.handle.slot.index == builtins.evaluator.handle.slot.index;
+                    if (!(raw allows_compilation(code))) {
+                        string:message = is (direct) : "unsupported direct eval source" : "unsupported indirect eval source";
+                        drop diagnose(d, UNSUPPORTED, ins.lo, message);
+                        continue;
+                    }
+                    // Direct eval evaluates in the current context. A
+                    // replacement callable named eval is an ordinary call.
+                    bool:strict = false;
+                    if (direct) {
+                        tail = false;
+                        strict = c.plan.scopes[h.records[h.records.count - 1i64].layout].strict;
+                    }
+                    goal = Compilation{ kind: is (direct) : SourceKind.Direct : SourceKind.Indirect, strict: strict };
+                } else if (native == Builtin.ScriptRunner) {
+                    if (ins.operand != 1i64 || vm.operands[slot + 1i64].kind != ValueKind.String) {
+                        drop uncaught(d, GuestError.Type, ins.lo, "script runner requires one string");
+                        continue;
+                    }
+                    goal = RUNNER_INPUT;
+                } else {
+                    ValueStatus:why = is (raw ready_value(h, callee)) : ValueStatus.TypeError : ValueStatus.Invalid;
+                    drop failure(h, d, ins, why);
+                    continue;
+                }
+            }
+            if (!tail && frames.count >= MAX_CALLS) {
+                drop diagnose(d, LIMIT_ERROR, ins.lo, "call depth limit exceeded");
+                pass EMPTY_COMPLETION;
+            }
+            if (tail) {
+                if (!(raw charge_work(@h.work, vm.operands.count - frame.destination))) {
+                    drop diagnose(d, LIMIT_ERROR, ins.lo, "work limit exceeded");
+                    pass EMPTY_COMPLETION;
+                }
+                Frame?:prior = raw replace_frame(h, @vm, @frames, @pending, frame);
+                if (prior == NIL) {
+                    drop diagnose(d, INTERNAL, ins.lo, "invalid tail call state");
+                    pass EMPTY_COMPLETION;
+                }
+                frame = prior ??! Unreachable;
+                slot = frame.callee;
+                if (trace.full && !trace.truncated) { trace.steps[trace.steps.count - 1i64].tail = true; }
+            }
+            if (fn == NIL) {
+                // Compilation can throw before the script gets an
+                // entry. Route that throw at the surviving call site.
+                active = frame.code_index;
+                pc = frame.resume;
+                base = frame.base;
+                request = Request{ call: ins, caller: frame };
+                continue;
+            }
+            Closure:target = fn ??! Unreachable;
+            int64:code_index = raw find_code(code, active, target.owner);
+            if (code_index < 0i64) {
+                drop diagnose(d, INTERNAL, ins.lo, "missing closure code");
+                pass EMPTY_COMPLETION;
+            }
+            Chunk->:dest = (raw view_code(code, code_index)).chunk;
+            int64:body = target.body => int64;
+            int64:records = frame.records;
+            int64:entry = raw closure_entry(@dest.plan, body);
+            if (entry < 0i64) {
+                drop failure(h, d, ins, ValueStatus.Invalid);
+                continue;
+            }
+            if (op == Op.Construct) {
+                if (dest.plan.scopes[entry].arrow) {
+                    drop uncaught(d, GuestError.Type, ins.lo, "value is not a constructor");
+                } else { drop diagnose(d, UNSUPPORTED, ins.lo, "unsupported object construction"); }
+                continue;
+            }
+            int64:binding = dest.plan.scopes[entry].receiver;
+            Value:receiver = UNDEFINED;
+            if (binding >= 0i64) {
+                ValueResult:r = raw call_receiver(h, dest, @vm, frame, body);
+                if (r.status != ValueStatus.Ok) {
+                    drop failure(h, d, ins, r.status);
+                    continue;
+                }
+                receiver = r.value;
+            }
+            bool:split = false;
+            ValueStatus:status;
+            {
+                RootViews:views = RootViews{ constants: dest.constants[0i64...dest.constants.count],
+                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                status = raw enter_closure(h, views, @dest.plan, callee);
+                if (status == ValueStatus.Ok && binding >= 0i64) {
+                    status = raw write_binding(h, @dest.plan, binding, receiver, true);
+                }
+                if (status == ValueStatus.Ok) {
+                    int64:vars = dest.plan.scopes[body].variable;
+                    split = dest.plan.scopes[vars].kind == RecordKind.Variables;
+                    if (!split) { status = raw instantiate(h, views, @dest.plan, vars, ins.operand); }
+                    if (status == ValueStatus.Ok) {
+                        status = raw install_arguments(h, views, @dest.plan, records, ins.operand);
+                    }
+                }
+            }
+            if (status != ValueStatus.Ok) {
+                drop failure(h, d, ins, status);
+                continue;
+            }
+            drop list_push(@frames, frame);
+            if (!split) { drop list_truncate(@vm.operands, slot); }
+            base = vm.operands.count;
+            active = code_index;
+            pc = dest.bodies[body].pc;
         }
         // Publish before collecting. A pressure collection during this
         // instruction already did the work for this safe point.

@@ -122,7 +122,7 @@ The [CLI cases](../tests/cli/diagnostics.py) compare exact JSON bytes at both op
 
 Run `python3 -B tests/cli/trace_matrix.py` after `scripts/test.sh` for an optional [cross-build comparison](../tests/cli/trace_matrix.py). It generates 360 call chains with distinct names, CRLF separators and an astral character on each function line. The generator computes offsets and columns while assembling each source. In 144 chains, all or alternating callers use strict tail calls. Omit replaced frames before applying the 16-frame limit. It checks the entire diagnostic against those locations and requires zero live cells after collection for every build and collection mode.
 
-The native conversion test exercises an abrupt `Conversion.String` request. The [diagnostic tests](../tests/cli/diagnostics.py) install a function called `toString` at array index zero and as a named method on an ordinary object. Calling it explicitly must print 91 and throw 92. Throwing the container must produce `[Array]` or `[Object]` with no stdout. For the 04.08 fault in a disposable copy, change [dispatch](../src/vm/run.npk) immediately before the `Throw` case to replace a thrown array with its first element and execute `Call` with zero arguments. Require the unexpected 91 and the changed exception on both builds. Repeat with a throwing getter when accessor calls land.
+The native conversion test exercises an abrupt `Conversion.String` request. The [diagnostic tests](../tests/cli/diagnostics.py) install a function called `toString` at array index zero and as a named method on an ordinary object. Calling it explicitly must print 91 and throw 92. Throwing the container must produce `[Array]` or `[Object]` with no stdout. For the 04.08 fault in a disposable copy, change [dispatch](../src/vm/run.npk) immediately before the `Throw` case to replace a thrown array with its first element and execute `Call` with zero arguments. Require the unexpected 91 and the changed exception on both builds. The [accessor fixture](../tests/unit/accessors.npk) also installs a throwing `toString` getter. An explicit read throws 91. Reporting the object must still produce `[Object]` and a single script frame.
 
 To repeat the 04.08 memory check, use `ulimit -v 65536` in a subshell for each build. Both runs must print the iteration count and report `liveAfterGC` of zero. Expect allocation retries in the longer run.
 
@@ -165,7 +165,7 @@ Each of these changes in a disposable copy failed the [fixture](../tests/unit/se
 * In [dispatch](../src/vm/run.npk) change the test that selects `child.outer` to `goal.kind == SourceKind.Direct || globals != NIL`. Indirect eval and the constructor see the caller's 7 in place of the global 40. The sum changes from 87 to 21 and `compilation` returns 53.
 * In [global_target](../src/vm/lookup.npk) pass `operands: NIL` when pinning a new global. The last call in `generated_scopes` relies on the operand stack to keep its callee alive through 64 new names. The fixture returns 70.
 
-Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Node.js v22.22.1 agreed on 14,784 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with property assignments and updates and 128 with property calls. Host errors and unexpected values fail the comparison.
+Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Node.js v22.22.1 agreed on 19,824 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls and 720 with accessors. Host errors and unexpected values fail the comparison.
 
 ### Guest source
 
@@ -359,6 +359,27 @@ The [diagnostic tests](../tests/cli/diagnostics.py) catch and rethrow strict wri
 The [realm checks](../tests/unit/realms.npk) also expose the receiver, `Function` and `eval` before a later script first reads a property. Refuse every allocation and each smaller work allowance for that script. Check that setup either committed completely or left all three identities untouched. Collect and retry on the same program. In disposable copies at both optimization levels, skipping restoration of the Function constructor made `check_realms` exit 54. Inverting the strictness check in `write_member` made the sloppy `Function.length++` case exit 1.
 
 Run `python3 -B tests/cli/session_matrix.py` for [cross-script comparisons](../tests/cli/session_matrix.py). The member cases combine six keys, four initial property states, eight operations, two strictness modes and direct or evaluated source. The right side can rebind the base and key and overwrite the old property. Compare the expression result, call count, original and replacement objects and inherited value after intervening collections. For method calls, vary grouping, strictness, inheritance and argument effects. Check the receiver of the original call and invoke the current method again through both aliases.
+
+### Accessor calls
+
+Run `scripts/test.sh`. The [accessor fixtures](../tests/unit/accessors.npk) install JavaScript closures and built-ins through native descriptors. Check the receiver, argument count and result for inherited reads, assignments, logical assignments, updates and getters that return methods. Exercise defaults, nested calls, a setter that makes 2,000 strict tail calls, generated code and denial of compilation. A throwing setter must run its finalizer once and report the member span in the caller. Recursive reads must stop at the call limit and leave the session usable.
+
+At the handoff to call dispatch, detach the prototype and collect using only the VM operands. Check that the holder and key die while the receiver, callee and any argument survive. For a BigInt postfix update, refuse each allocation in turn and replay every smaller work allowance. After each failure check the roots, collect and retry on the same program. Run with normal and forced collection.
+
+Run `python3 -B tests/cli/session_matrix.py`. The probe and Node.js install identical functions on `Object.prototype`. Vary absent, returning and throwing getters and setters across ten expressions, two starting values, both strictness modes and direct or evaluated source. Compare the result or exception category, the order of reads, right-hand side effects and writes, both objects and the final base and key.
+
+For an exact depth check after building the session probe, run this command at each optimization level.
+
+```sh
+build/O0/sessionprobe --accessor \
+  '(function(){if(this.g>0){this.g--;return this.x}return 41})' \
+  '(function(v){if(this.s>0){this.s--;this.x=v}else this.n=v;return 0})' \
+  'let a=Object();a.g=255;a.s=255;0' 'a.x++' 'a.n' 'a.s' 'a.g'
+```
+
+Expect five lines containing 0, 41, 42, 0 and 0 in order. Setting either counter to 256 and the other to zero must give only the first line and exit 6 with `call depth limit exceeded`.
+
+In disposable copies repeat the [wrong receiver checks](#receiver-and-assignment-checks) with `check_accessors` at both optimization levels. Substituting the prototype in the getter request must give exit 2. Changing only the setter request must give exit 3. Separately, make `publish_result` publish the return value for every call, including setters. The assignment test must give exit 3.
 
 ## Values and heap checkpoint
 
