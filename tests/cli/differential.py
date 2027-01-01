@@ -822,6 +822,23 @@ for literal in ("[]", "[,40]", "[40,,]", "((...xs)=>xs)(40)"):
                                         f"console.log(a.length);console.log(0 in a);{result}")
 compare_effects("array property", array_properties)
 
+array_prototypes = []
+for literal in ("[]", "[,40]", "Array(2)", "new Array(40,2)", "((...xs)=>xs)(40)"):
+    for key in ("0", "1", "4294967294", "'x'", "'01'", "4294967295", "Symbol()", "Symbol.toStringTag"):
+        for edit in ("a[k]++", "delete a[k]", "a[k]=undefined", "a.length=0", "p[k]=42",
+                     "delete p[k]", "a[k]+=eval('2')", "a[k]=(delete p[k],42)"):
+            for named in ("", "a.label=1;"):
+                for strict in ("", "'use strict';"):
+                    array_prototypes.append(strict + f"let a={literal},k={key},p=Array.prototype;{named}p[k]=2;"
+                                            f"{edit};let b={{...a}};console.log(a.length);console.log(a[k]);"
+                                            "console.log(p[k]);k in b")
+for args in ("", "0", "-0", "42", "4294967295", "4294967296", "-1", "0.5", "NaN", "Infinity",
+             "undefined", "'2'", "null", "true", "40n", "40,2"):
+    for callee in ("Array", "new Array", "[].constructor", "new ([].constructor)"):
+        for result in ("a.length", "a[0]", "0 in a", "a.constructor===Array"):
+            array_prototypes.append(f"let a={callee}({args});{result}")
+compare_effects("array prototype", array_prototypes)
+
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
     for expr in ("x++", "--x", "++(x)", "(x)--", "x+=x++", "x*=(x=3)", "x+=(x=5n)", "x=(x++,x)"):

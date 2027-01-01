@@ -372,6 +372,19 @@ def array_property_programs():
         yield [setup, action, "a.length", "let b={...a};k in b?1:0", "b[k]", "a[k]=2", "read()"]
 
 
+def array_prototype_programs():
+    # Publish Array.prototype after saving the receiver. An existing
+    # private table must never hide a later inherited property.
+    for setup, key, edit, dynamic in product(
+            ("[]", "[,2]", "[2,,]", "((...xs)=>xs)(2)"),
+            ("0", "1", "4294967294", "'x'", "'01'", "4294967295", "Symbol('s')", "Symbol.toStringTag"),
+            ("a[k]+=2", "delete a[k];0", "a[k]=undefined", "a.length=0", "p[k]=42",
+             "delete p[k];0", "a[k]=(delete p[k],42)", "a[k]=missing"), (False, True)):
+        action = "eval(" + json.dumps(edit) + ")" if dynamic else edit
+        yield [f"let a={setup};a.label=1", f"let p=Array.prototype,k={key};p[k]=40", action,
+               "a.length", "a[k]", "p[k]", "let b={...a};k in b?1:0"]
+
+
 def array_descriptor_programs():
     # Separate scripts observe partial shrink, the result of a rejected
     # write and the getter calls made by copying and then reading index 1.
@@ -463,9 +476,9 @@ def main():
              *console_programs(), *optional_programs(), *presence_programs(), *accessor_programs(),
              *length_programs(), *wrapper_programs(), *string_programs(), *primitive_programs(), *symbol_programs(),
              *tag_programs(), *literal_programs(), *method_programs(), *spread_programs(), *array_programs(),
-             *array_property_programs(), *array_descriptor_programs()]
-    if len(cases) != 9572 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 9,572 distinct sessions")
+             *array_property_programs(), *array_descriptor_programs(), *array_prototype_programs()]
+    if len(cases) != 10084 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 10,084 distinct sessions")
     oracle = subprocess.run(["node", "-e", REFERENCE], input=json.dumps(cases), text=True,
                             stdout=subprocess.PIPE, check=True, timeout=30)
     expected = json.loads(oracle.stdout)

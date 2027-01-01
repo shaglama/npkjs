@@ -19,13 +19,13 @@ pub enum:RecordKind = { GlobalObject; Function; Variables; FunctionName; Declara
 pub enum:BindingKind = {
     Var; Let; Const; Parameter; Arguments; Receiver; Function; FunctionName; Catch;
     Implicit; GlobalThis; Eval; Constructor; ConstructorVar; ObjectConstructor; ObjectVar;
-    SymbolConstructor; SymbolVar; Console; ConsoleVar; Undefined; NaN; Infinity; WithBase;
+    SymbolConstructor; SymbolVar; ArrayConstructor; ArrayVar; Console; ConsoleVar; Undefined; NaN; Infinity; WithBase;
 };
 
 // Distinguish the indexed objects' supported own property from names
 // that require prototype access. A missing name continues lexical lookup.
 #[derive(Copy)]
-pub enum:WithKey = { Absent; Length; ObjectMember; ArrayMember; Blocked; Callee; };
+pub enum:WithKey = { Absent; Length; Constructor; ObjectMember; ArrayMember; Blocked; Callee; };
 
 pub func:fixed_global = bool(BindingKind:k) never fails {
     pass k == BindingKind.Undefined || k == BindingKind.NaN || k == BindingKind.Infinity;
@@ -106,13 +106,17 @@ pub func:symbol_binding = bool(Binding:b) never fails {
     pass b.kind == BindingKind.SymbolConstructor || b.kind == BindingKind.SymbolVar;
 };
 
+pub func:array_binding = bool(Binding:b) never fails {
+    pass b.kind == BindingKind.ArrayConstructor || b.kind == BindingKind.ArrayVar;
+};
+
 pub func:console_binding = bool(Binding:b) never fails {
     pass b.kind == BindingKind.Console || b.kind == BindingKind.ConsoleVar;
 };
 
 pub func:intrinsic_var = bool(BindingKind:k) never fails {
     pass k == BindingKind.ConstructorVar || k == BindingKind.ObjectVar
-        || k == BindingKind.SymbolVar || k == BindingKind.ConsoleVar;
+        || k == BindingKind.SymbolVar || k == BindingKind.ArrayVar || k == BindingKind.ConsoleVar;
 };
 
 pub struct:Plan = {
@@ -226,7 +230,7 @@ pub func:free_eval_name = bool(Plan->:q, Binding:b) never fails {
 
 pub func:writable_global = bool(BindingKind:k) never fails {
     pass k == BindingKind.Implicit || k == BindingKind.Eval || k == BindingKind.Constructor
-        || k == BindingKind.ObjectConstructor || k == BindingKind.SymbolConstructor
+        || k == BindingKind.ObjectConstructor || k == BindingKind.SymbolConstructor || k == BindingKind.ArrayConstructor
         || k == BindingKind.Console || k == BindingKind.GlobalThis;
 };
 

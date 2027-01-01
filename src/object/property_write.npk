@@ -41,6 +41,13 @@ pub func:ordinary_set = WriteStep(Heap->:h, RootViews:views, Value:owner, Value:
         (PropertyLookup.Unit(item)) { pass raw refused(); },
         (PropertyLookup.Table(entry)) { r = entry; }
     }
+    pass raw set_result(h, views, owner, key, v, receiver, r);
+};
+
+// Use the selected descriptor only to decide if and how to write.
+// A writable inherited property creates data on the original receiver.
+pub func:set_result = WriteStep(Heap->:h, RootViews:views, Value:owner, Value:key, Value:v,
+    Value:receiver, OwnResult:r) never fails {
     if (r.status != ValueStatus.Ok) { pass WriteStep.Done(ValueResult{ status: r.status, value: EMPTY_COMPLETION }); }
     if (r.property != NIL) {
         pick ((r.property ??! Unreachable).body) {

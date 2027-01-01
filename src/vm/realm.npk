@@ -1,6 +1,10 @@
 mod:realm;
 
 use "../code/program.npk".*;
+use "../code/chunk.npk".*;
+use "./roots.npk".*;
+use "../heap/indexed.npk".*;
+use "../object/array_own.npk".*;
 use "../heap/allocate.npk".*;
 use "../heap/collect.npk".*;
 use "../heap/slots.npk".*;
@@ -230,6 +234,57 @@ func:wrapper_pair = ValueStatus(Heap->:h, RootViews:views, Value:object, Value:f
     pass ValueStatus.Ok;
 };
 
+// The shared prototype is itself an empty array. Bootstrap both
+// directions privately so a refused reservation can be retried.
+pub func:array_constructor = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b) never fails {
+    if (b.arrays.constructor.kind == ValueKind.Object) { pass raw value_ok(b.arrays.constructor); }
+    if (b.object_prototype.kind != ValueKind.Object || !(raw scope_active(h))) { pass INVALID_VALUE; }
+    RootScope:scope = raw begin_roots(h);
+    bool:published = false;
+    defer { if (!published && !(raw end_roots(h, scope))) { !!! Unreachable; } }
+    Value:ctor = UNDEFINED;
+    Value:proto = UNDEFINED;
+    ValueStatus:s = raw protect(h, views, raw allocate_builtin(h, views, Builtin.Array), @ctor);
+    if (s == ValueStatus.Ok) {
+        Value[1]:empty = [UNDEFINED];
+        s = raw protect(h, views, raw rest_array(h, views, empty[0i64...0i64]), @proto);
+    }
+    if (s == ValueStatus.Ok) { s = raw install_function(h, views, ctor, b.function_prototype, "Array", 1.0f64); }
+    if (s == ValueStatus.Ok) { s = raw define(h, views, ctor, "prototype", proto, false, false, false); }
+    if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
+    HeapHandle?:ref = raw intern_utf8(h, views, "constructor");
+    if (ref == NIL) { pass raw allocation_refusal(h); }
+    Value:key = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
+    Descriptor:d = raw literal_data(ctor);
+    d.enumerable = false;
+    s = raw required(raw array_define_own(h, views, proto, b.object_prototype, key, d));
+    if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
+    if (!(raw commit_roots(h, scope))) { !!! Unreachable; }
+    published = true;
+    b.arrays = WrapperIntrinsics{ constructor: ctor, prototype: proto };
+    pass raw value_ok(ctor);
+};
+
+// The realm supplies the parent even for arrays created before the
+// constructor was first requested. Table offsets are local to a holder.
+// A pending built-in may be overridden on either array, but cannot
+// fall through to the unrelated Object.prototype method.
+pub func:array_lookup = OwnResult(Heap->:h, RootViews:views, Intrinsics->:b, Value:owner,
+    Value:key, bool:overrides_only) never fails {
+    Value:table = raw array_names(h, owner);
+    if (table.kind == ValueKind.Object) {
+        OwnResult:r = raw get_own(h, views, table, key);
+        if (r.status != ValueStatus.Ok || r.property != NIL) { pass r; }
+    }
+    Value:proto = b.arrays.prototype;
+    if (proto.kind == ValueKind.Object && proto.handle.slot.index != owner.handle.slot.index) {
+        OwnResult:r = raw get_own(h, views, raw array_names(h, proto), key);
+        if (r.status != ValueStatus.Ok || r.property != NIL) { pass r; }
+    }
+    if (overrides_only) { pass OwnResult{ status: ValueStatus.Ok, at: -1i64, property: NIL }; }
+    pass raw read_lookup(h, views, raw find_property(h, b.object_prototype, key));
+};
+
 pub func:symbol_constructor = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b) never fails {
     ValueStatus:s = raw wrapper_pair(h, views, b.object_prototype, b.function_prototype, @b.symbols, Builtin.Symbol);
     pass ValueResult{ status: s, value: b.symbols.constructor };
@@ -368,6 +423,28 @@ pub func:build_realm = ValueStatus(Heap->:h, RootViews:views, Value->:global, In
     <-global = receiver;
     <-cache = b;
     pass ValueStatus.Ok;
+};
+
+// The writable globalThis binding can be replaced. The global receiver
+// stays alive for the entire execution, even without a guest reference.
+pub func:global_receiver = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm) never fails {
+    if (vm.realms.count != 0i64) { pass raw value_ok(vm.realms[0i64]); }
+    RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+        operands: vm.operands[0i64...vm.operands.count], realms: NIL };
+    // Link the prototype chain on first ordinary access. Scripts that
+    // only compare receivers keep their single allocation.
+    ValueResult:r = raw ordinary_object(h, views, JS_NULL);
+    if (r.status == ValueStatus.Ok) { drop list_push(@vm.realms, r.value); }
+    pass r;
+};
+
+pub func:ensure_realm = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:builtins) never fails {
+    if (builtins.object_prototype.kind == ValueKind.Object) { pass ValueStatus.Ok; }
+    ValueResult:r = raw global_receiver(h, c, vm);
+    if (r.status != ValueStatus.Ok) { pass r.status; }
+    RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+        operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+    pass raw build_realm(h, views, @r.value, builtins);
 };
 
 // Sessions and native hosts may request a fresh realm before dispatch.

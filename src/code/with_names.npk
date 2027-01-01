@@ -7,7 +7,8 @@ use "../resolve/layout.npk".*;
 pub func:with_key = WithKey(string:w) never fails {
     if (string_equals(w, "length")) { pass WithKey.Length; }
     if (string_equals(w, "callee")) { pass WithKey.Callee; }
-    if (string_equals(w, "constructor") || string_equals(w, "hasOwnProperty")
+    if (string_equals(w, "constructor")) { pass WithKey.Constructor; }
+    if (string_equals(w, "hasOwnProperty")
         || string_equals(w, "isPrototypeOf") || string_equals(w, "propertyIsEnumerable")
         || string_equals(w, "toLocaleString") || string_equals(w, "toString")
         || string_equals(w, "valueOf")) { pass WithKey.ObjectMember; }

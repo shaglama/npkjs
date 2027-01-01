@@ -37,7 +37,10 @@ pub func:read_property = ReadStep(Heap->:h, RootViews:views, Property:p, Value:r
 // caller's live views after walking the chain without allocation.
 pub func:ordinary_get = ReadStep(Heap->:h, RootViews:views, Value:owner, Value:key, Value:receiver) never fails {
     if (!(raw ready_value(h, receiver))) { pass ReadStep.Done(INVALID_VALUE); }
-    OwnResult:r = raw read_lookup(h, views, raw find_property(h, owner, key));
+    pass raw read_result(h, views, raw read_lookup(h, views, raw find_property(h, owner, key)), receiver);
+};
+
+pub func:read_result = ReadStep(Heap->:h, RootViews:views, OwnResult:r, Value:receiver) never fails {
     if (r.status != ValueStatus.Ok) { pass ReadStep.Done(ValueResult{ status: r.status, value: EMPTY_COMPLETION }); }
     if (r.property == NIL) { pass ReadStep.Done(raw value_ok(UNDEFINED)); }
     pass raw read_property(h, views, r.property ??! Unreachable, receiver);

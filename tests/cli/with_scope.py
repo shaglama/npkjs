@@ -18,9 +18,10 @@ def check_with(check, fail):
          "value is not callable", 1, "TypeError", b"1\n")
 
     # An unavailable but visible member cannot silently use an outer name.
-    for key in ("push", "map", "join", "constructor", "toString", "valueOf"):
+    for key in ("push", "map", "join", "toString", "valueOf"):
         fail(f"function f(...a){{with(a){{return {key}}}}}let {key}=7;f()", 33,
              "unsupported with property", 4, "Unsupported")
+    check(["-p", "function f(...a){with(a){return constructor}}let constructor=7;f()===Array"], b"true\n")
     fail("function f(){with(arguments){return callee}}f()", 37, "unsupported with property", 4, "Unsupported")
 
     for key in ("at", "copyWithin", "entries", "fill", "find", "findIndex", "findLast", "findLastIndex",
