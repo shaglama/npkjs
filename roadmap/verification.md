@@ -4,6 +4,8 @@
 
 Run `scripts/test.sh` from a clean checkout. It checks the roadmap and [Test262 inventory](../tests/test262/README.md), then runs the byte seed, Nitpick core tests, generated arithmetic and CLI fixtures at both optimization levels. A separate [lexical selection](../tests/test262/README.md#parse-only-checks) compares parser observations, repaired controls and reconciled variant counts in both builds. Parse checks alone give no execution credit. The [execution selection](../tests/test262/README.md#script-execution) checks actual Script completions, parse negatives and separate controls under forced collection. The optional `python3 tests/cli/differential.py` uses a local Node.js as a second opinion. To exercise all downloads locally without installing packages, use `NPKJS_CI_SKIP_APT=1 .github/ci/setup-tools.sh` first. The default local toolchain script only bootstraps Nitpick. Local LLVM must already be present. Delete only the affected ignored cache under `.tools/` after diagnosing a mismatch. Changing a pin requires rebuilding cold, confirming provenance and comparing results with the old pin.
 
+[The core binary](../tests/unit/core.npk) without arguments runs all checks in one process. The [gate](../scripts/test.sh) gives each group ten seconds. Run `build/O0/core core < build/identifier-flags.bin` for the base checks. Run `build/O0/core sweep-0` through `sweep-7` separately for the [source refusal sweeps](../tests/unit/eval_source.npk), then repeat at O2. Each group measures the successful execution in both collection modes. Assign every work allowance, allocation index and code limit to the group matching its remainder modulo eight. This interleaves the more expensive late cutoffs. Require silent success from each sweep and `5` from the base checks. An unknown selector must exit 2.
+
 [Builds](../scripts/build.sh) check the LLVM IR emitted by Nitpick and the output of `opt` before lowering. The [flag check](../scripts/check-fp.awk) rejects [LLVM fast-math flags](https://releases.llvm.org/20.1.0/docs/LangRef.html#fast-math-flags) and function attributes that relax floating-point behavior. It targets the textual form emitted by the pinned tools. Run `bash tests/unit/check-fp.sh` to exercise the policy. For a failing build, inspect the reported IR line and compare it with the unoptimized file.
 
 The [core tests](../tests/unit/values.npk) exercise the value tags and Number edge cases on CI. For an independent comparison, `python3 tests/cli/differential.py` also sends the [Number probe](../tests/unit/numberprobe.npk) all 576 pairs of 24 boundary values and 2,048 random bit pairs with seed 6554369. It compares negation, reciprocal, addition, subtraction, multiplication, division and remainder with Node.js. Each non-NaN result must have identical bits. NaN payloads may differ. The three predicates cover SameValue, SameValueZero and the common Number comparison for strict and abstract equality. The test reports the mode, seed, input words and both result rows on mismatch.
@@ -165,7 +167,7 @@ Each of these changes in a disposable copy failed the [fixture](../tests/unit/se
 * In [dispatch](../src/vm/run.npk) change the test that selects `child.outer` to `goal.kind == SourceKind.Direct || globals != NIL`. Indirect eval and the constructor see the caller's 7 in place of the global 40. The sum changes from 87 to 21 and `compilation` returns 53.
 * In [global_target](../src/vm/lookup.npk) pass `operands: NIL` when pinning a new global. The last call in `generated_scopes` relies on the operand stack to keep its callee alive through 64 new names. The fixture returns 70.
 
-Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Node.js v22.22.1 agreed on 43,344 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion, 720 with optional chains, 256 with console changes, 128 with array length conversions, 96 with wrapper prototype edits, 240 with String wrappers, 512 with accessors on primitive receivers, 64 with Symbol registry and binding changes and 224 with conversion getters. Host errors and unexpected values fail the comparison.
+Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Check 47,292 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion, 720 with optional chains, 256 with console changes, 128 with array length conversions, 96 with wrapper prototype edits, 240 with String wrappers, 512 with accessors on primitive receivers, 64 with Symbol registry and binding changes, 224 with conversion getters, 52 with well-known keys and 512 with tag getters. Compare 47,260 observations directly with Node.js v22.22.1 and check the [32 strict tag receivers](#object-tags) separately. Host errors and unexpected values fail the comparison.
 
 ### Guest source
 
@@ -565,10 +567,10 @@ Run each of these four programs separately with `--gc-stress --stats -p` in both
 
 | Program | Work | Peak bytes | Reservations |
 | --- | ---: | ---: | ---: |
-| Compile inside radix conversion | 469 | 12,526 | 75 |
+| Compile inside radix conversion | 501 | 12,706 | 78 |
 | Delete a self-reference | 409 | 8,184 | 64 |
 | Override a Boolean method | 409 | 8,200 | 66 |
-| Construct a Number from a BigInt wrapper | 550 | 13,418 | 79 |
+| Construct a Number from a BigInt wrapper | 582 | 13,678 | 82 |
 
 ```js
 let x=Object(40n+2n),k=Object();k.valueOf=()=>eval('10');x.toString(k)==='42'?42:0
@@ -621,7 +623,7 @@ Run these programs separately with `--gc-stress --stats -p` on each build. Requi
 | --- | ---: | ---: | ---: |
 | First String lookup with a numeric key from eval | 410 | 8,414 | 64 |
 | Capture the receiver during parameter initialization | 472 | 8,424 | 73 |
-| Update an inherited BigInt on a primitive | 472 | 8,272 | 67 |
+| Update an inherited BigInt on a primitive | 507 | 8,532 | 70 |
 | Borrow Object.prototype.valueOf on a computed string | 523 | 8,828 | 67 |
 
 ```js
@@ -652,10 +654,10 @@ Run each program separately with `--gc-stress --stats -p` at O0 and O2. Use the 
 
 | Program | Work | Peak bytes | Reservations |
 | --- | ---: | ---: | ---: |
-| Return a registered key through eval | 710 | 14,794 | 107 |
-| Recover a boxed description after edits | 668 | 14,260 | 92 |
-| Look up equal keys from different strings | 673 | 14,390 | 90 |
-| Reject an object returned by the hook | 683 | 14,331 | 98 |
+| Return a registered key through eval | 1,451 | 25,526 | 156 |
+| Recover a boxed description after edits | 1,388 | 25,358 | 141 |
+| Look up equal keys from different strings | 1,393 | 25,466 | 139 |
+| Reject an object returned by the hook | 1,424 | 25,330 | 147 |
 
 ```js
 let a=Object(),s=Symbol.for('k'),k=Object();a[s]=42;k[Symbol.toPrimitive]=h=>eval('s');a[k]
@@ -675,6 +677,47 @@ In a disposable copy of [conversion](../src/vm/primitive.npk), let an object ret
 
 ```js
 let s=Symbol("k"),b=Object(s);b.x=1;try{b.valueOf()===s?42:1}catch{0}
+```
+
+### Object tags
+
+Run `scripts/test.sh`. The [realm checks](../tests/unit/realms.npk) cover all 13 static descriptors, the two inherited prototype tags and issuing the tag identity before creating Symbol. The [accessor checks](../tests/unit/accessors.npk) cover a self-deleting getter, captured boxes, nested tail calls, dynamic code, thrown values, setter results and recursive native getters. Refuse each reservation and each lower work limit during an update followed by a tag read. Check heap validity and retry on the same program in both collection modes.
+
+Run the following programs separately with `--gc-stress --stats -p` on both builds. At the exact limits and with both raised by one expect `42`, one collection per request, identical counters and zero live cells. Hold the other limit fixed while reducing the work allowance to every smaller value. Repeat for heap limits from zero in steps of 17 and one byte below the peak. Every refusal must exit 6 with LimitError, empty stdout and zero live cells. Issuing the tag identity also changes the first-use costs in [primitive boxing](#primitive-boxing), [primitive receivers](#primitive-receivers) and [Symbol conversion](#symbol-wrappers-and-conversion-hooks).
+
+| Program | Work | Peak bytes | Reservations |
+| --- | ---: | ---: | ---: |
+| Computed own tag | 1,470 | 25,372 | 141 |
+| Inherited tag | 1,469 | 25,264 | 137 |
+| First BigInt tag without the Symbol function | 565 | 13,006 | 71 |
+
+```js
+let b=Object();b[Symbol.toStringTag]='Wid'+'get';b.toString()==='[object Widget]'?42:0
+
+Object.prototype[Symbol.toStringTag]='Box';Object().toString()==='[object Box]'?42:0
+
+let p=(1n).constructor.prototype;p.tag=Object.prototype.toString;(1n).tag()==='[object BigInt]'?42:0
+```
+
+Run `python3 -B tests/cli/differential.py` for 1,264 [object tag cases](../tests/cli/differential.py), including indexed objects, wrapper prototypes, edits in strict code and non-string tags whose conversion would have observable effects. Run `python3 -B tests/cli/session_matrix.py` for [52 identity sequences and 512 getter sequences](../tests/cli/session_matrix.py). Each script runs after collection.
+
+For a primitive using a borrowed method, [ECMA-262 section 20.1.3.6](https://262.ecma-international.org/17.0/#sec-object.prototype.tostring) boxes the receiver in step 3 and uses that object for Get in step 15. The reference below prints `number true` on Node.js v22.22.1. The required result is `object false`. The matrix checks this receiver observation separately in 32 sequences. It compares the payload, getter effects and other results directly. The [native check](../tests/unit/accessors.npk) defines the accessor through a descriptor until JavaScript gains `Object.defineProperty`.
+
+```js
+let seen
+Object.defineProperty(Object.prototype, Symbol.toStringTag, {
+    get() { "use strict"; seen = this; return "Widget" },
+    configurable: true
+})
+Number.prototype.tag = Object.prototype.toString
+;(42).tag()
+console.log(typeof seen, seen === 42)
+```
+
+For a negative control, make [tag lookup](../src/vm/tags.npk) use the fallback when the receiver lacks an own tag. The second budget program then returns `0`. In a separate copy, apply the [early left conversion fault](#ordinary-object-conversion) in lowering. For the script below, the original returns `42` and the fault returns `1` at both optimization levels.
+
+```js
+let n=0,o=Object(),t=Symbol.toPrimitive;o[t]=()=>++n;o+(o[t]=()=>42,0)
 ```
 
 ## Values and heap checkpoint

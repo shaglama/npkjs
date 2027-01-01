@@ -133,10 +133,19 @@ func:invoke = Value(Program->:p, Value:fn, string:source, Diagnostic->:d) never 
     pass raw execute_program(p, index, "f", d);
 };
 
+func:tag_descriptor = bool(Heap->:h, Value:proto, string:expected) never fails {
+    ValueResult:k = raw well_known_symbol(h, NO_ROOTS, WellKnown.ToStringTag);
+    if (k.status != ValueStatus.Ok || (raw boxed_value(h, proto)).kind != ValueKind.Missing) { pass false; }
+    OwnResult:r = raw get_own(h, NO_ROOTS, proto, k.value);
+    if (r.status != ValueStatus.Ok || r.property == NIL) { pass false; }
+    Descriptor:d = raw describe_property(r.property ??! Unreachable);
+    pass !(d.writable ??! Unreachable) && !(d.enumerable ??! Unreachable) && (d.configurable ??! Unreachable)
+        && raw same(h, d.value, raw key(h, expected));
+};
+
 func:symbol_descriptors = bool(Heap->:h, Intrinsics:b) never fails {
     Value:proto = b.symbols.prototype;
-    if ((raw boxed_value(h, proto)).kind != ValueKind.Missing
-        || !(raw parent(h, proto, b.object_prototype))) { pass false; }
+    if (!(raw tag_descriptor(h, proto, "Symbol")) || !(raw parent(h, proto, b.object_prototype))) { pass false; }
     OwnResult:r = raw get_own(h, NO_ROOTS, proto, raw key(h, "description"));
     if (r.status != ValueStatus.Ok || r.property == NIL) { pass false; }
     Descriptor:d = raw describe_property(r.property ??! Unreachable);
@@ -144,8 +153,15 @@ func:symbol_descriptors = bool(Heap->:h, Intrinsics:b) never fails {
         || (raw builtin_of(h, d.getter)) != Builtin.SymbolDescription
         || !(raw property_at(h, d.getter, 1i64, "name", raw key(h, "get description"), false, true))) { pass false; }
     ValueResult:k = raw well_known_symbol(h, NO_ROOTS, WellKnown.ToPrimitive);
-    if (k.status != ValueStatus.Ok || !(raw property_at(h, b.symbols.constructor, 5i64,
-        "toPrimitive", k.value, false, false))) { pass false; }
+    if (k.status != ValueStatus.Ok || (raw own_count(h, b.symbols.constructor)) != 5i64 + h.known.len) { pass false; }
+    for (int64:i in 0i64...h.known.len) {
+        WellKnown:id = (i =>! int32) =>! WellKnown;
+        ValueResult:s = raw well_known_symbol(h, NO_ROOTS, id);
+        string:desc = raw well_known_text(id);
+        string:name = string_slice(desc, 7i64, desc.len) ?! Unreachable;
+        if (s.status != ValueStatus.Ok || !(raw property_at(h, b.symbols.constructor, 5i64 + i,
+            name, s.value, false, false))) { pass false; }
+    }
     r = raw get_own(h, NO_ROOTS, proto, k.value);
     if (r.status != ValueStatus.Ok || r.property == NIL) { pass false; }
     d = raw describe_property(r.property ??! Unreachable);
@@ -181,6 +197,11 @@ func:native_calls = int32(bool:stress) never fails {
     v = raw invoke(@p, b.object_constructor, "var f; f('te'+'xt')", @d);
     if (d.code != OK || !(raw parent(@p.heap, v, p.builtins.strings.prototype))
         || (raw unit_count(@p.heap, (raw boxed_value(@p.heap, v)).handle)) != 4i64) { pass 19i32; }
+    v = raw invoke(@p, b.object_constructor, "var f; f(1n)", @d);
+    if (d.code != OK || !(raw parent(@p.heap, v, p.builtins.bigints.prototype))
+        || !(raw tag_descriptor(@p.heap, p.builtins.bigints.prototype, "BigInt"))
+        || p.builtins.symbols.constructor.kind != ValueKind.Undefined
+        || !(raw absent_handle(p.heap.known[(WellKnown.Iterator =>! int32) => int64]))) { pass 71i32; }
     // Inject a local Symbol before the script has used its constructor.
     Value:sym = (raw new_symbol(@p.heap, NO_ROOTS, raw key(@p.heap, "x"))).value;
     Value[1]:pending = [sym];

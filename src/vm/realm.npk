@@ -102,6 +102,19 @@ func:install_method = ValueStatus(Heap->:h, RootViews:views, Value:owner, Value:
     pass raw define(h, views, owner, name, fn, true, enumerable, true);
 };
 
+// BigInt and Symbol rely on an inherited tag. Installing the former
+// requires only one well-known key, even without a Symbol binding.
+func:prototype_tag = ValueStatus(Heap->:h, RootViews:views, Value:proto, string:name) never fails {
+    ValueResult:key = raw well_known_symbol(h, views, WellKnown.ToStringTag);
+    if (key.status != ValueStatus.Ok) { pass key.status; }
+    HeapHandle?:ref = raw intern_utf8(h, views, name);
+    if (ref == NIL) { pass (raw allocation_refusal(h)).status; }
+    Descriptor:d = EMPTY_DESCRIPTOR;
+    d.value = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
+    d.configurable = true;
+    pass raw required(raw define_own(h, views, proto, key.value, d));
+};
+
 // description is a getter. The conversion hook is a separate function
 // from valueOf, keyed by the agent's well-known Symbol.
 func:symbol_members = ValueStatus(Heap->:h, RootViews:views, Value:ctor, Value:proto, Value:parent) never fails {
@@ -109,10 +122,16 @@ func:symbol_members = ValueStatus(Heap->:h, RootViews:views, Value:ctor, Value:p
     if (s != ValueStatus.Ok) { pass s; }
     s = raw install_method(h, views, ctor, parent, Builtin.SymbolKeyFor, "keyFor", false);
     if (s != ValueStatus.Ok) { pass s; }
-    ValueResult:key = raw well_known_symbol(h, views, WellKnown.ToPrimitive);
-    if (key.status != ValueStatus.Ok) { pass key.status; }
-    s = raw define(h, views, ctor, "toPrimitive", key.value, false, false, false);
-    if (s != ValueStatus.Ok) { pass s; }
+    for (int64:i in 0i64...h.known.len) {
+        WellKnown:id = (i =>! int32) =>! WellKnown;
+        ValueResult:k = raw well_known_symbol(h, views, id);
+        if (k.status != ValueStatus.Ok) { pass k.status; }
+        // Table 1 descriptions have the ASCII prefix "Symbol.".
+        string:text = raw well_known_text(id);
+        string:property = string_slice(text, 7i64, text.len) ?! Unreachable;
+        s = raw define(h, views, ctor, property, k.value, false, false, false);
+        if (s != ValueStatus.Ok) { pass s; }
+    }
 
     RootScope:scope = raw begin_roots(h);
     defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
@@ -134,6 +153,8 @@ func:symbol_members = ValueStatus(Heap->:h, RootViews:views, Value:ctor, Value:p
     if (s != ValueStatus.Ok) { pass s; }
     s = raw install_function(h, views, fn, parent, "[Symbol.toPrimitive]", 1.0f64);
     if (s != ValueStatus.Ok) { pass s; }
+    ValueResult:key = raw well_known_symbol(h, views, WellKnown.ToPrimitive);
+    if (key.status != ValueStatus.Ok) { pass key.status; }
     d = EMPTY_DESCRIPTOR;
     d.value = fn;
     d.configurable = true;
@@ -195,6 +216,10 @@ func:wrapper_pair = ValueStatus(Heap->:h, RootViews:views, Value:object, Value:f
     if (s != ValueStatus.Ok) { pass s; }
     s = raw install_method(h, views, proto, function, value, "valueOf", false);
     if (s != ValueStatus.Ok) { pass s; }
+    if (kind == Builtin.BigInt || kind == Builtin.Symbol) {
+        s = raw prototype_tag(h, views, proto, name);
+        if (s != ValueStatus.Ok) { pass s; }
+    }
     if (kind == Builtin.Symbol) {
         s = raw symbol_members(h, views, ctor, proto, function);
         if (s != ValueStatus.Ok) { pass s; }

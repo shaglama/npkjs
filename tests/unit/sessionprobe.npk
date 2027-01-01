@@ -3,6 +3,7 @@
 mod:sessionprobe;
 
 use "./accessors.npk".*;
+use "../../src/value/symbol.npk".*;
 use "../../.tools/npk/lib/nio.npk".*;
 use "../../src/contracts.npk".*;
 use "../../src/driver/io.npk".*;
@@ -23,11 +24,16 @@ func:probe = int32(Session->:s, cstring[]:argv) never fails {
             pass INTERNAL;
         }
         first = 4i64;
-    } else if (argv.len > 1i64 && string_equals(string_from_bytes(argv[1i64].ptr, argv[1i64].len), "--conversion")) {
-        if (argv.len < 4i64) { pass 2i32; }
-        string:getter = string_from_bytes(argv[2i64].ptr, argv[2i64].len);
-        if (!(raw install_conversion_getter(s, getter))) { pass INTERNAL; }
-        first = 3i64;
+    } else if (argv.len > 1i64) {
+        string:flag = string_from_bytes(argv[1i64].ptr, argv[1i64].len);
+        bool:tag = string_equals(flag, "--tag");
+        if (tag || string_equals(flag, "--conversion")) {
+            if (argv.len < 4i64) { pass 2i32; }
+            WellKnown:id = is (tag) : WellKnown.ToStringTag : WellKnown.ToPrimitive;
+            string:getter = string_from_bytes(argv[2i64].ptr, argv[2i64].len);
+            if (!(raw install_symbol_getter(s, id, getter))) { pass INTERNAL; }
+            first = 3i64;
+        }
     }
     for (int64:i in first...argv.len) {
         string:text = string_from_bytes(argv[i].ptr, argv[i].len);

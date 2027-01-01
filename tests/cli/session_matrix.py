@@ -264,6 +264,38 @@ def symbol_programs():
                "hint==='number'?1:hint==='string'?2:hint==='default'?3:0", "o[s]", "count"]
 
 
+def tag_programs():
+    for name, edit in product(
+            ("asyncIterator", "hasInstance", "isConcatSpreadable", "iterator", "match", "matchAll",
+             "replace", "search", "species", "split", "toPrimitive", "toStringTag", "unscopables"),
+            ("delete Symbol", "let Symbol=1", "Symbol=0", "var Symbol")):
+        yield [f"let S=Symbol,key=S.{name},o=Object();o[key]=42;0", edit + ";0",
+               f"o[eval('S.{name}')]", f"key===S.for('Symbol.{name}')?0:1",
+               f"delete S.{name}?0:1", "S.keyFor(key)===undefined?1:0", f"o[Object(S.{name})]"]
+
+    for result, action, remove, strict, dynamic in product(
+            ("return 'Widget'", "return ''", "return undefined", "return this", "return Symbol()",
+             "throw 8", "return eval(\"'Wid'+'get'\")", "return this===a?b.toString():'Widget'"),
+            ("a.toString()", "''+a", "f()", "(42).tag()", "Object(42).tag()", "b[a]", "array(tag)", "args(tag)"),
+            ("", "delete Object.prototype[t];"), ("", "'use strict';"), (False, True)):
+        getter = "(function(){" + strict + "count++;seen=this;" + remove + result + "})"
+        setup = ("let t=Symbol.toStringTag,a=Object(),b=Object(),count=0,seen;"
+                 "function f(){'use strict';return a.toString()}"
+                 "function array(...v){return v[0]()}function args(){return arguments[0]()}"
+                 "let tag=Object.prototype.toString;(0).constructor.prototype.tag=tag;"
+                 "b['[object Widget]']='[object Widget]';0")
+        if dynamic:
+            action = "eval(" + json.dumps(action) + ")"
+        run = ("let v=" + action + ";v==='[object Widget]'?1:v==='[object ]'?2:v==='[object Number]'?3:"
+               "v==='[object Object]'?4:v==='[object [object Widget]]'?5:v==='[object [object Object]]'?6:"
+               "v===undefined?7:v==='[object Array]'?8:v==='[object Arguments]'?9:0")
+        # Use the saved receiver after a collection. Indexed objects
+        # support length but do not yet have a valueOf member.
+        inspect = "seen.length" if "array(tag)" in action or "args(tag)" in action else "seen.valueOf()===42?1:0"
+        yield ["--tag", getter, setup, run, "count", "seen===a?1:seen===b?2:typeof seen==='object'?3:0",
+               inspect, "t in a?1:0", "count"]
+
+
 def accessor_programs():
     # Install the very same functions in each engine. Only the host
     # definition step differs until JS descriptor conversion is ready.
@@ -296,9 +328,10 @@ const results = cases.map(inputs => {
         new vm.Script(`Object.defineProperty(Object.prototype, "x", {configurable:true, get:${get}, set:${set}})`)
             .runInContext(realm);
     }
-    if (inputs[0] === '--conversion') {
-        const [, get] = inputs.splice(0, 2);
-        new vm.Script(`Object.defineProperty(Object.prototype,Symbol.toPrimitive,{configurable:true,get:${get}})`)
+    if (inputs[0] === '--conversion' || inputs[0] === '--tag') {
+        const [flag, get] = inputs.splice(0, 2);
+        const key = flag === '--tag' ? 'toStringTag' : 'toPrimitive';
+        new vm.Script(`Object.defineProperty(Object.prototype,Symbol.${key},{configurable:true,get:${get}})`)
             .runInContext(realm);
     }
     return inputs.map(source => {
@@ -321,13 +354,29 @@ process.stdout.write(JSON.stringify(results));
 def main():
     cases = [*programs(), *dynamic_programs(), *deletion_programs(), *member_programs(),
              *console_programs(), *optional_programs(), *presence_programs(), *accessor_programs(),
-             *length_programs(), *wrapper_programs(), *string_programs(), *primitive_programs(), *symbol_programs()]
-    if len(cases) != 6192 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 6,192 distinct sessions")
+             *length_programs(), *wrapper_programs(), *string_programs(), *primitive_programs(), *symbol_programs(),
+             *tag_programs()]
+    if len(cases) != 6756 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 6,756 distinct sessions")
     oracle = subprocess.run(["node", "-e", REFERENCE], input=json.dumps(cases), text=True,
                             stdout=subprocess.PIPE, check=True, timeout=30)
     expected = json.loads(oracle.stdout)
-    print("Reference", subprocess.check_output(["node", "--version"], text=True).strip(), flush=True)
+    # ECMA-262 section 20.1.3.6 steps 3 and 15 perform Get on the boxed
+    # object. Node v22.22.1 passes the primitive to a strict getter.
+    # Check this observation independently while comparing all others.
+    receivers = differences = 0
+    for sources, want in zip(cases, expected, strict=True):
+        if (sources[0] == "--tag" and "'use strict'" in sources[1]
+                and "(42).tag()" in sources[3] and "Object(42)" not in sources[3]):
+            if want[3] not in ("0", "3") or want[4] != "1":
+                raise AssertionError((sources, want))
+            receivers += 1
+            differences += want[3] == "0"
+            want[3] = "3"
+    if receivers != 32:
+        raise AssertionError(f"expected 32 strict tag receivers, checked {receivers}")
+    print("Reference", subprocess.check_output(["node", "--version"], text=True).strip(),
+          "with", differences, "strict tag receivers differing from ECMA-262", flush=True)
     for mode in ("O0", "O2"):
         subprocess.run(["scripts/build.sh", "-" + mode, "tests/unit/sessionprobe.npk"], check=True)
         binary = Path("build") / mode / "sessionprobe"

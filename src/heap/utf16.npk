@@ -154,6 +154,38 @@ pub func:concat_strings = HeapHandle?(Heap->:h, RootViews:views, HeapHandle:a, H
     pass raw copy_ranges(h, views, a, 0i64, n, b, m);
 };
 
+// Copy a rooted guest string between an ASCII prefix and closing
+// character in one allocation. An omitted Symbol description is empty.
+// Reacquire the source slot after a possible collection.
+pub func:enclose_text = ValueResult(Heap->:h, RootViews:views, string:opening, Value:text, uint8:closing) never fails {
+    fixed uint8[]:prefix = string_bytes(opening);
+    int64:n = 0i64;
+    if (text.kind == ValueKind.String) {
+        n = raw unit_count(h, text.handle);
+        if (n < 0i64) { pass INVALID_VALUE; }
+    } else if (text.kind != ValueKind.Undefined) { pass INVALID_VALUE; }
+    if (!(raw charge_work(@h.work, prefix.len + n + 1i64))) { pass VALUE_LIMIT; }
+    HeapHandle:out = (raw allocate_text(h, views, prefix.len + n + 1i64, -1i64)) ?? NO_HANDLE;
+    if (out.slot.index == 0u32) { pass raw allocation_refusal(h); }
+    int64:i = raw slot_index(h, out, ValueKind.String);
+    for (int64:j in 0i64...prefix.len) {
+        h.cells[i].text[2i64 * j] = prefix[j];
+        h.cells[i].text[2i64 * j + 1i64] = 0u8;
+    }
+    if (n > 0i64) {
+        int64:src = raw slot_index(h, text.handle, ValueKind.String);
+        if (src < 0i64) {
+            if (!(raw release_slot(h, out))) { !!! Unreachable; }
+            pass INVALID_VALUE;
+        }
+        for (int64:j in 0i64...(2i64 * n)) { h.cells[i].text[2i64 * prefix.len + j] = h.cells[src].text[j]; }
+    }
+    int64:close = 2i64 * (prefix.len + n);
+    h.cells[i].text[close] = closing;
+    h.cells[i].text[close + 1i64] = 0u8;
+    pass raw value_ok((raw reference_value(ValueKind.String, out)) ??! Unreachable);
+};
+
 // Host text is length-delimited UTF-8. Reject malformed input before
 // interning anything, including encodings of isolated surrogate units.
 pub func:intern_utf8 = HeapHandle?(Heap->:h, RootViews:views, string:s) never fails {

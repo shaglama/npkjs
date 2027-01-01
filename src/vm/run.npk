@@ -11,6 +11,8 @@ use "../heap/slots.npk".*;
 use "../heap/allocate.npk".*;
 use "../heap/collect.npk".*;
 use "../object/ordinary.npk".*;
+use "../object/property_read.npk".*;
+use "./tags.npk".*;
 use "./operate.npk".*;
 use "./primitive.npk".*;
 use "./wrappers.npk".*;
@@ -383,6 +385,75 @@ func:publish_result = NIL(VmRoots->:vm, Frame:frame, Value:v) never fails {
     pass NIL;
 };
 
+// A tag getter reuses the original method's operand slots. Keep the
+// outer result destination, including a possible setter continuation.
+// Strict tail calls can leave several pending tags at the same depth.
+#[derive(Copy)]
+struct:TagCall = { Frame:caller; int64:depth; ObjectTag:fallback; };
+
+// Return true only when normal call dispatch must enter a getter.
+// A native getter can itself be Object.prototype.toString. Count this
+// recursion against the same bound without growing the host stack.
+func:begin_tag = bool(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, List<TagCall>->:tags,
+    int64:depth, Frame:frame, Instruction:ins, Diagnostic->:d) never fails {
+    int64:slot = frame.callee;
+    while (true) decreases MAX_CALLS - tags.count {
+        Value:owner = is (frame.destination < slot) : vm.operands[frame.destination] : UNDEFINED;
+        ObjectTag:fallback = ObjectTag.Object;
+        ReadStep:step;
+        {
+            RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+            step = raw object_tag(h, views, owner, b, @fallback);
+        }
+        pick (step) {
+            (ReadStep.Done(r)) {
+                if (r.status == ValueStatus.Ok) { drop publish_result(vm, frame, r.value); }
+                else { drop failure(h, d, ins, r.status); }
+                pass false;
+            },
+            (ReadStep.Call(get)) {
+                vm.operands[frame.destination] = get.receiver;
+                vm.operands[slot] = get.callee;
+                drop list_truncate(@vm.operands, slot + 1i64);
+                if (!(raw release_getter(h, get))) {
+                    drop diagnose(d, INTERNAL, ins.lo, "invalid tag getter roots");
+                    pass false;
+                }
+                if (tags.count >= MAX_CALLS) {
+                    drop diagnose(d, LIMIT_ERROR, ins.lo, "call depth limit exceeded");
+                    pass false;
+                }
+                drop list_push(tags, TagCall{ caller: frame, depth: depth, fallback: fallback });
+                if ((raw builtin_of(h, get.callee)) != Builtin.ObjectToString) { pass true; }
+                frame.setter = false;
+            }
+        }
+    }
+    !!! Unreachable;
+};
+
+func:complete_tags = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, List<TagCall>->:tags,
+    int64:depth, Diagnostic->:d) never fails {
+    while (tags.count > 0i64) decreases tags.count {
+        TagCall:job = (<-tags)[tags.count - 1i64];
+        // A tail-called Function may still be converting arguments
+        // above the destination. Only consume the actual return value.
+        int64:slot = job.caller.destination;
+        if (job.depth != depth || vm.operands.count != slot + 1i64) { break; }
+        discard(raw list_pop(tags));
+        ValueResult:r;
+        {
+            RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+            r = raw finish_tag(h, views, job.fallback, vm.operands[slot]);
+        }
+        if (r.status != ValueStatus.Ok) { pass raw failure(h, d, c.instructions[job.caller.site], r.status); }
+        drop publish_result(vm, job.caller, r.value);
+    }
+    pass NIL;
+};
+
 // After compilation the caller's context roots the defining receiver
 // through script entry. Empty requests the realm's global object. A
 // strict call can instead supply an actual undefined receiver.
@@ -648,6 +719,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
     List<Target>:targets = raw list_init::<Target>(4i64);
     List<Frame>:frames = raw list_init::<Frame>(4i64);
     List<Coercion>:conversions = raw list_init::<Coercion>(0i64);
+    List<TagCall>:tags = raw list_init::<TagCall>(0i64);
     int64:base = 0i64;
     int64:next_gc = h.byte_limit / 2i64;
     int64:pc = 0i64;
@@ -744,6 +816,9 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             if (pc < 0i64) { pass EMPTY_COMPLETION; }
             if (flow.kind == CompletionKind.Throw) {
                 drop discard_conversions(@conversions, frames.count);
+                while (tags.count > 0i64 && tags[tags.count - 1i64].depth >= frames.count) decreases tags.count {
+                    discard(raw list_pop(@tags));
+                }
                 while (constructors.count > 0i64 && constructors[constructors.count - 1i64].depth >= frames.count)
                     decreases constructors.count {
                     discard(raw list_pop(@constructors));
@@ -758,6 +833,10 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         CodeView:view = raw view_code(code, active);
         Chunk->:c = view.chunk;
         d.source = c.plan.owner;
+        if (tags.count > 0i64) {
+            drop complete_tags(h, c, @vm, @tags, frames.count, d);
+            if (d.code != OK) { pass EMPTY_COMPLETION; }
+        }
         // Calls made by the conversion return to the paid instruction.
         // A nested call at a greater depth continues normal dispatch.
         bool:source_call = constructors.count > 0i64 && constructors[constructors.count - 1i64].depth == frames.count;
@@ -1303,11 +1382,21 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             int64:slot = vm.operands.count - ins.operand - 1i64;
             Frame:frame = raw call_frame(active, pc, slot, base, @targets, h.records.count, op, access, call_site);
             Value:callee = vm.operands[slot];
-            Closure?:fn = raw closure_of(h, callee);
             bool:tail = invoke && (<-view.maps)[at].tail;
+            Builtin:native = raw builtin_of(h, callee);
+            bool:tag_call = native == Builtin.ObjectToString && op != Op.Construct;
+            if (tag_call) {
+                if (!(raw begin_tag(h, c, @vm, builtins, @tags, frames.count, frame, ins, d))) { continue; }
+                frame.setter = false;
+                callee = vm.operands[slot];
+                native = raw builtin_of(h, callee);
+                op = Op.Call;
+                ins.op = op;
+                ins.operand = 0i64;
+            }
+            Closure?:fn = raw closure_of(h, callee);
             Compilation:goal = RUNNER_INPUT;
             if (fn == NIL) {
-                Builtin:native = raw builtin_of(h, callee);
                 Value:first = is (ins.operand == 0i64) : UNDEFINED : vm.operands[slot + 1i64];
                 if (native == Builtin.Object) {
                     if (first.kind == ValueKind.Undefined || first.kind == ValueKind.Null) {
@@ -1345,13 +1434,13 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 } else if (op == Op.Construct) {
                     drop uncaught(d, GuestError.Type, ins.lo, "value is not a constructor");
                     continue;
-                } else if (native == Builtin.ObjectValueOf || native == Builtin.ObjectToString) {
+                } else if (native == Builtin.ObjectValueOf) {
                     Value:owner = is (frame.destination < slot) : vm.operands[frame.destination] : UNDEFINED;
                     ValueResult:r;
                     {
                         RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                             operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-                        r = raw object_method(h, views, native, owner, builtins);
+                        r = raw object_value(h, views, owner, builtins);
                     }
                     if (r.status == ValueStatus.TypeError) {
                         drop uncaught(d, GuestError.Type, ins.lo, "cannot convert null or undefined to object");
@@ -1431,6 +1520,13 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     pass EMPTY_COMPLETION;
                 }
                 frame = prior ??! Unreachable;
+                if (tag_call) {
+                    // The getter now returns directly to the surviving
+                    // caller. Format its result before any outer conversion.
+                    tags[tags.count - 1i64].caller = frame;
+                    tags[tags.count - 1i64].depth = frames.count;
+                    frame.setter = false;
+                }
                 slot = frame.callee;
                 if (trace.full && !trace.truncated) { trace.steps[trace.steps.count - 1i64].tail = true; }
             }

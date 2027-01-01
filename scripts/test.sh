@@ -19,15 +19,25 @@ echo "Nitpick byte I/O passed at -O0 and -O2"
 printf '5\n' > build/core.expected
 for mode in O0 O2; do
     scripts/build.sh "-$mode" tests/unit/core.npk
-    timeout 10s "build/$mode/core" < build/identifier-flags.bin \
-        > "build/$mode/core.actual" 2> "build/$mode/core.stderr" || {
-        status=$?
-        cat "build/$mode/core.stderr" >&2
-        echo "Core tests failed at -$mode with exit $status" >&2
-        exit "$status"
-    }
-    cmp build/core.expected "build/$mode/core.actual"
-    cmp /dev/null "build/$mode/core.stderr"
+    # Run every refusal sweep under a bounded invocation of the same
+    # binary. Read the count from the fixture to keep both sides in sync.
+    shards=$(sed -n 's/^pub fixed int64:SWEEP_SHARDS = \([0-9]*\)i64;$/\1/p' tests/unit/eval_source.npk)
+    [[ "$shards" =~ ^[1-9][0-9]*$ ]]
+    for ((i = 0; i <= shards; i++)); do
+        group="sweep-$i"
+        if ((i == shards)); then group=core; fi
+        timeout 10s "build/$mode/core" "$group" < build/identifier-flags.bin \
+            > "build/$mode/$group.actual" 2> "build/$mode/$group.stderr" || {
+            status=$?
+            cat "build/$mode/$group.stderr" >&2
+            echo "Core group $group failed at -$mode with exit $status" >&2
+            exit "$status"
+        }
+        expected=/dev/null
+        if [[ "$group" == core ]]; then expected=build/core.expected; fi
+        cmp "$expected" "build/$mode/$group.actual"
+        cmp /dev/null "build/$mode/$group.stderr"
+    done
     echo "Source, Unicode identifiers, AST, bytecode, values, binary64, heap and VM checks passed at -$mode"
 
     scripts/build.sh "-$mode" src/npkjs.npk

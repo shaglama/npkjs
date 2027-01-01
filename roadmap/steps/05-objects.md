@@ -2,6 +2,8 @@
 
 Read [§10](https://262.ecma-international.org/17.0/#sec-ordinary-and-exotic-objects-behaviours), §§15, 20 and 28. Earlier steps can use typed VM fixtures for unfinished built-ins. Replace temporary adapters and replay those same cases through JavaScript here.
 
+Carry the [ordinary conversion tests](../verification.md#ordinary-object-conversion) and [object tag tests](../verification.md#object-tags) into each new object family. In 05.04 give indexed objects real prototype and property lookup, including Symbol keys. In 05.05 do the same for callable and arguments objects. Replace the interim inherited tag lookup in [tags.npk](../../src/vm/tags.npk) as each family gets its own storage. Exercise conversion through guest accessors in 05.04 and descriptors in 05.06. Function source text belongs to 05.12 and the full Array join behavior to 06.04.
+
 | Step | Implementation | Acceptance test | Fault to catch |
 | --- | --- | --- | --- |
 | 05.01 | Bootstrap per-realm intrinsic identities in two passes. Implement ordinary prototype chains, key order, descriptor presence and property validation. | Check circular prototype refusal, non-configurable redefinition, inherited accessors, ordered string and symbol keys and realm isolation. | Treat an absent writable field as false. |

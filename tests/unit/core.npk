@@ -62,6 +62,23 @@ use "../../src/code/lower.npk".*;
 use "../../src/vm/run.npk".*;
 
 func:main = int32(cstring[]:argv) {
+    // The default entry still runs everything. Reject misspelled
+    // selectors so a missing test cannot silently pass in CI.
+    bool:all = argv.len == 1i64;
+    if (!all && argv.len != 2i64) { exit 2i32; }
+    string:group = is (all) : "" : string_from_bytes(argv[1i64].ptr, argv[1i64].len);
+    if (!string_equals(group, "core")) {
+        int64:shard = -1i64;
+        if (!all) {
+            for (int64:i in 0i64...SWEEP_SHARDS) {
+                if (string_equals(group, "sweep-" + int_to_string(i))) { shard = i; break; }
+            }
+            if (shard < 0i64) { exit 2i32; }
+        }
+        int32:status = raw check_source_sweeps(shard);
+        if (status != 0i32) { exit (raw report(status, "source sweep failed")); }
+        if (!all) { exit 0i32; }
+    }
     int32:source_status = raw check_eval_source();
     if (source_status != 0i32) { exit (raw report(source_status, "eval source fixture failed")); }
     int32:eval_status = raw check_eval();
@@ -110,7 +127,8 @@ func:main = int32(cstring[]:argv) {
     if (budget_status != 0i32) { exit budget_status; }
     int32:values = raw check_values();
     if (values != 0i32) { exit values; }
-    int32:binary64 = raw check_binary64((argv.len - 1i64) =>! flt64);
+    int64:argc = is (all) : 1i64 : 2i64;
+    int32:binary64 = raw check_binary64((argv.len - argc) =>! flt64);
     if (binary64 != 0i32) { exit binary64; }
     int32:equality = raw check_number_equality();
     if (equality != 0i32) { exit equality; }

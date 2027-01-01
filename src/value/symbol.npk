@@ -174,27 +174,5 @@ pub func:symbol_to_string = ValueResult(Heap->:h, RootViews:views, Value:v, Symb
     defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
     Value[1]:input = [v];
     if (!(raw root_values(h, views, input[0i64...1i64]))) { pass raw allocation_result(h, NO_HANDLE); }
-    fixed uint8[]:prefix = string_bytes("Symbol(");
-    int64:n = 0i64;
-    if (desc.value.kind == ValueKind.String) { n = raw unit_count(h, desc.value.handle); }
-    if (!(raw charge_work(@h.work, prefix.len + n + 1i64))) { pass VALUE_LIMIT; }
-    HeapHandle:out = (raw allocate_text(h, views, prefix.len + n + 1i64, -1i64)) ?? NO_HANDLE;
-    if (out.slot.index == 0u32) { pass raw allocation_result(h, NO_HANDLE); }
-    int64:i = raw slot_index(h, out, ValueKind.String);
-    for (int64:j in 0i64...prefix.len) {
-        h.cells[i].text[2i64 * j] = prefix[j];
-        h.cells[i].text[2i64 * j + 1i64] = 0u8;
-    }
-    if (n > 0i64) {
-        int64:src = raw slot_index(h, desc.value.handle, ValueKind.String);
-        if (src < 0i64) {
-            if (!(raw release_slot(h, out))) { !!! Unreachable; }
-            pass INVALID_VALUE;
-        }
-        for (int64:j in 0i64...(2i64 * n)) { h.cells[i].text[2i64 * prefix.len + j] = h.cells[src].text[j]; }
-    }
-    int64:close = 2i64 * (prefix.len + n);
-    h.cells[i].text[close] = 41u8;
-    h.cells[i].text[close + 1i64] = 0u8;
-    pass raw allocation_result(h, out);
+    pass raw enclose_text(h, views, "Symbol(", desc.value, 41u8);
 };
