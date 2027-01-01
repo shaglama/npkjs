@@ -20,6 +20,7 @@ from eval_calls import check_eval
 from exceptions import check_exceptions
 from finalizers import check_finalizers
 from function_apply import check_function_apply
+from function_bind import check_function_bind
 from function_call import check_function_call
 from functions import check_functions
 from limits import check_demo, check_limits
@@ -96,6 +97,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check_functions(check, fail)
     check_function_call(check, fail)
     check_function_apply(check, fail)
+    check_function_bind(check, fail)
     check_console(check, fail)
     check_conversion(check, fail)
     check_constructors(check, fail)

@@ -1,0 +1,118 @@
+mod:bound;
+
+use "../code/program.npk".*;
+use "../contracts.npk".*;
+use "../work.npk".*;
+use "../heap/allocate.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/utf16.npk".*;
+use "../object/function_name.npk".*;
+use "../object/ordinary.npk".*;
+use "../object/property.npk".*;
+use "../object/property_read.npk".*;
+use "../value/integer.npk".*;
+use "../value/value.npk".*;
+use "./instance.npk".*;
+use "./realm.npk".*;
+use "./roots.npk".*;
+
+// The caller still roots the target and every supplied argument.
+// Keep the immutable vector separate from the editable property table.
+pub func:make_bound = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b,
+    Value:target, fixed Value[]:args) never fails {
+    int64:n = is (args.len == 0i64) : 2i64 : args.len + 1i64;
+    if (!(raw charge_work(@h.work, n))) { pass VALUE_LIMIT; }
+    Value:proto = raw parent_of(h, b, target);
+    HeapHandle:payload = (raw allocate_slot(h, views, ValueKind.Object, n * #size_of<Value>())) ?? NO_HANDLE;
+    if (raw absent_handle(payload)) { pass raw allocation_refusal(h); }
+    List<Value>:values = raw list_init::<Value>(n);
+    drop list_push(@values, target);
+    if (args.len == 0i64) { drop list_push(@values, UNDEFINED); }
+    for (int64:j in 0i64...args.len) { drop list_push(@values, args[j]); }
+    h.cells[raw slot_index(h, payload, ValueKind.Object)].fields = Fields.Bound(move(values));
+    ObjectHeader:header = EMPTY_OBJECT;
+    header.prototype = raw object_ref(proto.handle);
+    header.data = ObjectData.Bound(raw object_ref(payload));
+    Value[2]:edges = [proto, raw object_payload(header.data)];
+    HeapHandle:fn = (raw reserve_object_slot(h, views, edges[0i64...2i64], 0i64)) ?? NO_HANDLE;
+    if (raw absent_handle(fn)) { pass raw allocation_refusal(h); }
+    h.cells[raw slot_index(h, fn, ValueKind.Object)].fields = Fields.EmptyObject(header);
+    pass raw value_ok((raw reference_value(ValueKind.Object, fn)) ??! Unreachable);
+};
+
+// Only an own length contributes. Name uses ordinary inherited lookup.
+// Neither step coerces an object returned by an accessor.
+pub func:read_metadata = ReadStep(Heap->:h, RootViews:views, Intrinsics->:b, Value:target, bool:length) never fails {
+    if (length) {
+        ValueResult:k = raw length_key(h, views);
+        if (k.status != ValueStatus.Ok) { pass ReadStep.Done(k); }
+        pass raw read_result(h, views, raw get_own(h, views, target, k.value), target);
+    }
+    ValueResult:k = raw name_key(h, views);
+    if (k.status != ValueStatus.Ok) { pass ReadStep.Done(k); }
+    PendingMember:pending = PendingMember.None;
+    PropertyLookup:lookup = raw realm_lookup(h, views, b, target, k.value, false, @pending);
+    pass raw read_result(h, views, raw read_lookup(h, views, lookup), target);
+};
+
+pub func:bound_length = ValueStatus(Heap->:h, RootViews:views, Value:fn, Value:length) never fails {
+    flt64:n = 0.0f64;
+    if (length.kind == ValueKind.Number) {
+        int64:count = (raw field_count(h.cells[raw bound_slot(h, fn)].fields)) - 2i64;
+        n = (raw integer_or_infinity(length.number)) - (count =>! flt64);
+        if (n <= 0.0f64) { n = 0.0f64; }
+    }
+    pass raw define_metadata(h, views, fn, "length", raw number_value(n));
+};
+
+pub func:bound_name = ValueStatus(Heap->:h, RootViews:views, Value:fn, Value:name) never fails {
+    Value:suffix = is (name.kind == ValueKind.String) : name : UNDEFINED;
+    ValueResult:r = raw enclose_text(h, views, "bound ", suffix, NIL);
+    if (r.status != ValueStatus.Ok) { pass r.status; }
+    pass raw define_metadata(h, views, fn, "name", r.value);
+};
+
+// Measure the whole bound chain before touching operands. Move the
+// caller's suffix once, then fill leading arguments from right to left.
+// No guest allocation or callback can intervene between these passes.
+pub func:expand_bound = NIL(Heap->:h, VmRoots->:vm, int64:slot, int64:dest, bool:construct,
+    int64:targets, Diagnostic->:d, int64:at) never fails {
+    Value:fn = vm.operands[slot];
+    int64:out = is (construct) : dest : dest + 1i64;
+    int64:space = out - slot;
+    int64:hops = 0i64;
+    int64:i = raw bound_slot(h, fn);
+    while (i >= 0i64) decreases h.live - hops {
+        if (hops >= h.live) { pass raw diagnose(d, INTERNAL, at, "invalid bound target chain"); }
+        if (!(raw charge_work(@h.work, 1i64))) { pass raw diagnose(d, LIMIT_ERROR, at, "work limit exceeded"); }
+        hops += 1i64;
+        space += (raw field_count(h.cells[i].fields)) - 2i64;
+        if (space > MAX_STACK_SLOTS - targets - vm.operands.count) {
+            pass raw diagnose(d, LIMIT_ERROR, at, "stack limit exceeded");
+        }
+        i = raw bound_slot(h, raw field_at(h.cells[i].fields, 0i64));
+    }
+    int64:top = vm.operands.count;
+    if (space > 0i64) {
+        if (!(raw charge_work(@h.work, top - slot - 1i64 + space))) {
+            pass raw diagnose(d, LIMIT_ERROR, at, "work limit exceeded");
+        }
+        for (int64:j in 0i64...space) { drop list_push(@vm.operands, UNDEFINED); }
+        while (top > slot + 1i64) decreases top {
+            top -= 1i64;
+            vm.operands[top + space] = vm.operands[top];
+        }
+    }
+    int64:cursor = slot + space + 1i64;
+    for (int64:k in 0i64...hops) {
+        i = raw bound_slot(h, fn);
+        int64:n = raw field_count(h.cells[i].fields);
+        cursor -= n - 2i64;
+        for (int64:j in 2i64...n) { vm.operands[cursor + j - 2i64] = raw field_at(h.cells[i].fields, j); }
+        if (!construct) { vm.operands[dest] = raw field_at(h.cells[i].fields, 1i64); }
+        fn = raw field_at(h.cells[i].fields, 0i64);
+    }
+    vm.operands[out] = fn;
+    pass NIL;
+};

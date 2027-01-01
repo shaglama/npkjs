@@ -4,7 +4,7 @@
 
 Run `scripts/test.sh` from a clean checkout. It checks the roadmap and [Test262 inventory](../tests/test262/README.md), then runs the byte seed, Nitpick core tests, generated arithmetic and CLI fixtures at both optimization levels. A separate [lexical selection](../tests/test262/README.md#parse-only-checks) compares parser observations, repaired controls and reconciled variant counts in both builds. Parse checks alone give no execution credit. The [execution selection](../tests/test262/README.md#script-execution) checks actual Script completions, parse negatives and separate controls under forced collection. The optional `python3 tests/cli/differential.py` uses a local Node.js as a second opinion. To exercise all downloads locally without installing packages, use `NPKJS_CI_SKIP_APT=1 .github/ci/setup-tools.sh` first. The default local toolchain script only bootstraps Nitpick. Local LLVM must already be present. Delete only the affected ignored cache under `.tools/` after diagnosing a mismatch. Changing a pin requires rebuilding cold, confirming provenance and comparing results with the old pin.
 
-[The core binary](../tests/unit/core.npk) without arguments runs all checks in one process. The [gate](../scripts/test.sh) gives each group ten seconds. Run `build/O0/core base < build/identifier-flags.bin` for the base checks and `build/O0/core objects` for object and realm fixtures. The `core` selector still runs both together. Run `build/O0/core sweep-0` through `sweep-63` separately for the [source refusal sweeps](../tests/unit/eval_source.npk), then repeat at O2. Each sweep group measures the successful execution in both collection modes. Assign every work allowance, allocation index and code limit to the group matching its remainder modulo 64. This interleaves the more expensive late cutoffs. Require silent success from the object fixtures and each sweep, and `5` from the base checks. An unknown selector must exit 2.
+[The core binary](../tests/unit/core.npk) without arguments runs all checks in one process. The [gate](../scripts/test.sh) gives each group ten seconds. Run `build/O0/core base < build/identifier-flags.bin` for the base checks and `build/O0/core objects` for object and realm fixtures. The `core` selector still runs both together. Run `build/O0/core sweep-0` through `sweep-255` separately for the [source refusal sweeps](../tests/unit/eval_source.npk), then repeat at O2. Each sweep group measures the successful execution in both collection modes. Assign every work allowance, allocation index and code limit to the group matching its remainder modulo 256. This interleaves the more expensive late cutoffs. Require silent success from the object fixtures and each sweep, and `5` from the base checks. An unknown selector must exit 2.
 
 [Builds](../scripts/build.sh) check the LLVM IR emitted by Nitpick and the output of `opt` before lowering. The [flag check](../scripts/check-fp.awk) rejects [LLVM fast-math flags](https://releases.llvm.org/20.1.0/docs/LangRef.html#fast-math-flags) and function attributes that relax floating-point behavior. It targets the textual form emitted by the pinned tools. Run `bash tests/unit/check-fp.sh` to exercise the policy. For a failing build, inspect the reported IR line and compare it with the unoptimized file.
 
@@ -122,7 +122,7 @@ The [native fixture](../tests/unit/diagnostic_tests.npk) rejects out-of-range na
 
 The [CLI cases](../tests/cli/diagnostics.py) compare exact JSON bytes at both optimization levels, including CRLF, U+2028, astral columns, escaped identifiers, invalid filename bytes, normal and overriding finalizers, earlier stdout, and stats order. A script plus 15 calls fits. One more call sets `truncated`. Check the deepest permitted recursion too. A host refusal during thrown-value display must leave no guest frames. The [driver tests](../tests/cli/check.py) send diagnostics to `/dev/full` and require exit 3.
 
-Run `python3 -B tests/cli/trace_matrix.py` after `scripts/test.sh` for an optional [cross-build comparison](../tests/cli/trace_matrix.py). It generates 1,680 call chains with distinct names, CRLF separators and an astral character on each function line. There are 420 chains apiece for plain calls, `Function.prototype.call`, `Function.prototype.apply` and construction. The construction cases use `new` for calls that retain a frame. The generator computes offsets and columns while assembling each source. For 672 chains the generator selects all or alternating function callers for strict tail calls. Omit replaced frames before applying the 16-frame limit. It checks the entire diagnostic against those locations and requires zero live cells after collection for every build and collection mode.
+Run `python3 -B tests/cli/trace_matrix.py` after `scripts/test.sh` for an optional [cross-build comparison](../tests/cli/trace_matrix.py). It generates 2,100 call chains with distinct names, CRLF separators and an astral character on each function line. There are 420 chains apiece for plain calls, `Function.prototype.call`, `Function.prototype.apply`, bound functions and construction. The construction cases use `new` for calls that retain a frame. The generator computes offsets and columns while assembling each source. For 840 chains the generator selects all or alternating function callers for strict tail calls. Omit replaced frames before applying the 16-frame limit. It checks the entire diagnostic against those locations and requires zero live cells after collection for every build and collection mode.
 
 The native conversion test exercises an abrupt `Conversion.String` request. The [diagnostic tests](../tests/cli/diagnostics.py) install a function called `toString` at array index zero and as a named method on an ordinary object. Calling it explicitly must print 91 and throw 92. Throwing the container must produce `[Array]` or `[Object]` with no stdout. For the 04.08 fault in a disposable copy, change [dispatch](../src/vm/run.npk) immediately before the `Throw` case to replace a thrown array with its first element and execute `Call` with zero arguments. Require the unexpected 91 and the changed exception on both builds. The [accessor fixture](../tests/unit/accessors.npk) also installs a throwing `toString` getter. An explicit read throws 91. Reporting the object must still produce `[Object]` and a single script frame.
 
@@ -1446,6 +1446,58 @@ Run the [unscored object probe](../tests/test262/README.md#optional-object-and-f
 | Full object probe | 1,187 | 359 | 299 | 238 | 167 | 2 | 122 |
 
 The new group had zero passes at #105. Of 70 previously unsupported at runtime, 55 now pass and 15 reach a `ReferenceError`. All 23 runtime mismatches are `ReferenceError` results. Recheck the wrapper cases when the global `String`, `Number` and `Boolean` bindings land, and the error assertions after `TypeError` and the realm helper. The two `this-not-callable` files stop during parsing. The `length`, `name` and resizable buffer cases stop in helpers. Leave the scored selections unchanged.
+
+### Function.prototype.bind
+
+Run `scripts/test.sh`. The [CLI checks](../tests/cli/function_bind.py) include all 16 binding examples and the bound constructor from [the previous handoff](https://github.com/shaglama/npkjs/blob/d7ab467/roadmap/STATUS.md#next-for-0505). Each of these 17 returned `42` in both modes and both collection settings. Before this change, all stopped at the method lookup. Repeat the [parameter](../tests/cli/parameters.py), [rest](../tests/cli/rest.py), [call](#functionprototypecall) and [apply](#functionprototypeapply) checks in the same gate.
+
+The [realm tests](../tests/unit/realms.npk) retry lazy method installation. The [native accessor tests](../tests/unit/accessors.npk) install getters on a function’s `length`, `name` and `Symbol.hasInstance`. Check read order, abrupt completion, truncation, both infinities and non-string names without coercion. Exercise a custom hook on primitive candidates, a bound hook, a missing method and a non-callable method. Using `bind` itself as the length getter must stop with the call depth limit. Delete the getter and call a saved function in the same session.
+
+After building [the session probe](../tests/unit/sessionprobe.npk), install the intrinsic itself as an accessor. These commands print `0` for the setup script and `42` for each remaining script at O0 and O2. Deleting the public method leaves both endpoints and the saved function intact. The setter discards its bound result.
+
+```sh
+build/O2/sessionprobe --accessor Function.prototype.bind Function.prototype.bind \
+    'function f(x){return x}0' 'let g=f.x;g.name==="bound f"?g(42):0' '(f.x=42)' \
+    'delete Function.prototype.bind;f.x(42)' 'try{({}).x}catch{42}' 'g(42)' 'f.x.length+41'
+build/O2/sessionprobe --conversion Function.prototype.bind \
+    'function f(s){return s==="number"?42:0}0' '+f' 'delete Function.prototype.bind;+f'
+```
+
+The [source sweeps](../tests/unit/eval_source.npk) cover a cycle with a nested bound call and a constructor followed by `instanceof`. Refuse each allocation and work charge, collect, verify the heap and retry in both collection modes. For the following CLI checks, use `--gc-stress --stats -p`. At the exact limits and one unit above require `42`. Test every smaller work limit, heap limits from zero in steps of 17 bytes and one byte below each peak. Each build had 4,906 clean refusals with exit 6, no output and no live cells after collection.
+
+| Source | Work | Peak bytes | Requests |
+| --- | ---: | ---: | ---: |
+| `function f(x,y){return this.n+x.n+y}let g=f.bind({n:38},{n:2}).bind(0);g.self=g;f=0;g.apply(null,[eval('2')])` | 585 | 13,312 | 78 |
+| `function F(x){this.n=new.target===F?x:0}let G=F.bind({},42);let x=new G;F.name==='F'&&x instanceof G?eval('x.n'):0` | 555 | 13,302 | 79 |
+| `let g=(1).constructor.bind(null,{valueOf(){return eval('42')}});new g().valueOf()` | 597 | 13,558 | 86 |
+| `let n=0,f=(()=>0).bind(null);try{new f(n=42)}catch{n}` | 354 | 7,600 | 59 |
+
+As a negative control in a disposable copy, change the mode selected for bound construction in [dispatch](../src/vm/run.npk) from `CallMode.Construct` to `CallMode.Explicit`. This makes the target use the bound receiver. The following program returned `0` at both optimization levels and `42` in the clean builds.
+
+```js
+function F(x){this.x=x}let o={x:0},B=F.bind(o,42);let a=new B();o.x===0&&a instanceof F&&a instanceof B?a.x:0
+```
+
+The [trace test](../tests/cli/tracing.py) checks two strict tail replacements with a bound prefix and depth one. The [diagnostic comparison](#diagnostic-stacks) includes 420 bound chains. With `--heap-bytes 32768 --stats`, run these scripts separately at 100 and 10,000 iterations. Both return `42`. Peak sizes remain at 7,832 and 26,714 bytes respectively, or 7,830 and 12,490 under forced collection.
+
+```js
+'use strict';function f(x,n){return n?g(n-1):this.x+x}let g=f.bind({x:40},2);g(10000)
+
+function f(x){return this.n+x.n}let n=0;for(let i=0;i<10000;i++){let g=f.bind({n:40},{n:2});g.self=g;n+=g()}n===42*10000?42:0
+```
+
+To test the [stack limit](runtime.md#resource-limits), start with `function f(){return 42}let g=f`. In a loop of 255 iterations assign `g=g.bind(null,1,…)` with 4,096 individual ones per iteration. A call with 4,080 more arguments returns `42`. With 4,096 more arguments both builds exit 6 at the call with `stack limit exceeded`. For depth alone, bind `F` once with a prefix, rebind 512 times without arguments and exercise calls, construction and `instanceof` under forced collection.
+
+The [effect comparison](../tests/cli/differential.py) adds 768 cases across four bodies, four initial prefixes, optional rebinding, four property edits and six invocation forms. Another 320 cover 20 native targets with four conversions and four invocation forms. The [session matrix](../tests/cli/session_matrix.py) adds 512 seven-script sequences across collections and 32 more with bound accessors and tag getters.
+
+Run the [unscored object probe](../tests/test262/README.md#optional-object-and-function-probe). Compare the earlier 1,187 variants to [#106](https://github.com/shaglama/npkjs/pull/106). Both `Symbol.hasInstance/this-val-bound-target.js` variants now pass. The other 1,185 verdicts match. All observations agree across builds.
+
+| Selection | Variants | Pass | Runtime mismatch | Unsupported in test | Unsupported in helper | Helper threw | Async skipped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Function.prototype.bind | 200 | 60 | 126 | 2 | 12 | 0 | 0 |
+| Full object probe | 1,387 | 421 | 425 | 238 | 179 | 2 | 122 |
+
+All 100 files under `built-ins/Function/prototype/bind/` are included. At #106 two variants passed and 138 stopped at runtime as unsupported. Of those 138, 58 now pass, 48 reach a `ReferenceError` and 32 reach a `TypeError`. The 40 total `TypeError` results stop at Object methods such as `defineProperty` and `getPrototypeOf`. Recheck them during 05.06. The 86 `ReferenceError` results include missing global constructors, `Reflect.construct` and realm helpers. Keep the scored selections unchanged.
 
 ## Values and heap checkpoint
 

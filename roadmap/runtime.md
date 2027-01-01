@@ -204,7 +204,7 @@ Each ordinary guest function starts with a writable, non-enumerable, non-configu
 
 A strict ordinary function sees the exact receiver. A non-strict function substitutes the realm’s global object for `null` or `undefined` and boxes other primitives once. Arrows keep their lexical receiver. Built-ins perform their own checks, so `Object.prototype.toString.call(null)` returns `"[object Null]"`. Calling `eval` this way is always indirect.
 
-The method has name `"call"` and length 1. It is writable, configurable and non-enumerable. Constructing it, detaching it and calling it as a plain function, or using a non-callable target throws `TypeError`. The built-in `bind` method is pending.
+The method has name `"call"` and length 1. It is writable, configurable and non-enumerable. Constructing it, detaching it and calling it as a plain function, or using a non-callable target throws `TypeError`.
 
 ### Function.prototype.apply
 
@@ -213,6 +213,14 @@ The method has name `"call"` and length 1. It is writable, configurable and non-
 Omitting the list or passing `null` or `undefined` supplies zero arguments. Any other primitive throws `TypeError`. For an object, read `length` once and convert it with `ToLength`. For example, `"2.9"` supplies two arguments. Look up each index from zero in order. A hole may find an inherited property. An absent property supplies `undefined`. A getter can change later values, even when it also changes `length`. A throw stops the reads and prevents the call. The iterator is never consulted.
 
 The method has name `"apply"` and length 2. The property is writable, configurable and non-enumerable. Construction throws `TypeError`. Forwarded `eval` runs indirectly. A list too large for the remaining [VM stack](#resource-limits) fails with `LimitError` before the first index lookup.
+
+### Function.prototype.bind
+
+[`fn.bind(receiver, arg1, arg2)`](engine.md#functionprototypebind) creates a fresh function that saves the receiver and leading arguments. Supply the arguments individually. Subsequent calls append their arguments to the prefix. Rebinding adds another prefix after the first. The first receiver wins, even for a call through `call` or `apply`. Sloppy functions box a primitive receiver anew on each invocation. Arrows retain their lexical receiver. Calling bound `eval` is indirect.
+
+The method has name `"bind"` and length 1. Its property is writable, configurable and non-enumerable. A non-callable target and `new Function.prototype.bind` throw `TypeError`. The returned function has configurable, read-only, non-enumerable `length` and `name` properties. For example, binding one argument of `function add(a,b){}` gives length 1 and name `"bound add"`.
+
+A bound function starts without an own `prototype` property. Construction requires a constructible target and uses its current prototype. The target sees the new receiver and itself as `new.target`, even after repeated binding. An explicit object result still replaces that receiver. Default `instanceof` delegates to the target, including a custom `Symbol.hasInstance` hook. Assigning `prototype` to the bound function leaves these rules unchanged.
 
 ### Eval calls
 
@@ -256,7 +264,7 @@ The fresh receiver is available to parameter defaults, arrows and direct eval. O
 
 [`instanceof`](engine.md#instance-checks) evaluates both operands before reading `Symbol.hasInstance` on the right. A custom method receives the right object as `this` and the left value as its only argument. This also works for an inherited method or a getter returning a method. A getter or method can throw. A primitive right operand, a non-callable method or a non-callable object with no method raises a TypeError.
 
-Ordinary functions inherit `Function.prototype[Symbol.hasInstance]`. The method returns false for a primitive candidate. For an object, the current `prototype` must be an object or the method throws a TypeError. The check follows parent links by identity. Changing the candidate’s `constructor` property has no effect. The method itself has length 1 and name `[Symbol.hasInstance]`.
+Ordinary functions inherit `Function.prototype[Symbol.hasInstance]`. A [bound function](#functionprototypebind) delegates to its target first. For other callables, the method returns false for a primitive candidate. For an object, the current `prototype` must be an object or the method throws a TypeError. The check follows parent links by identity. Changing the candidate’s `constructor` property has no effect. The method itself has length 1 and name `[Symbol.hasInstance]`.
 
 ### Strict tail calls
 

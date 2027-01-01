@@ -77,15 +77,19 @@ func:define = ValueStatus(Heap->:h, RootViews:views, Value:owner, string:key, Va
     pass raw required(raw define_own(h, views, owner, k, d));
 };
 
+pub func:define_metadata = ValueStatus(Heap->:h, RootViews:views, Value:fn, string:key, Value:v) never fails {
+    pass raw define(h, views, fn, key, v, false, false, true);
+};
+
 func:install_function = ValueStatus(Heap->:h, RootViews:views, Value:fn, Value:parent, string:name, flt64:length) never fails {
     ValueStatus:s = raw required(raw set_prototype(h, views, fn, parent));
     if (s != ValueStatus.Ok) { pass s; }
-    s = raw define(h, views, fn, "length", raw number_value(length), false, false, true);
+    s = raw define_metadata(h, views, fn, "length", raw number_value(length));
     if (s != ValueStatus.Ok) { pass s; }
     HeapHandle?:ref = raw intern_utf8(h, views, name);
     if (ref == NIL) { pass (raw allocation_refusal(h)).status; }
     Value:v = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
-    pass raw define(h, views, fn, "name", v, false, false, true);
+    pass raw define_metadata(h, views, fn, "name", v);
 };
 
 // %ThrowTypeError% has an empty name and locked metadata. Its
@@ -128,7 +132,8 @@ func:install_method = ValueStatus(Heap->:h, RootViews:views, Value:owner, Value:
     Value:fn = UNDEFINED;
     ValueStatus:s = raw protect(h, views, raw allocate_builtin(h, views, kind), @fn);
     if (s != ValueStatus.Ok) { pass s; }
-    bool:unary = kind == Builtin.FunctionCall || kind == Builtin.ArrayIsArray || kind == Builtin.NumberToString
+    bool:unary = kind == Builtin.FunctionCall || kind == Builtin.FunctionBind
+        || kind == Builtin.ArrayIsArray || kind == Builtin.NumberToString
         || kind == Builtin.SymbolFor || kind == Builtin.SymbolKeyFor;
     flt64:length = is (unary) : 1.0f64 : 0.0f64;
     if (kind == Builtin.FunctionApply) { length = 2.0f64; }
@@ -432,8 +437,7 @@ pub func:function_member = PendingMember(Heap->:h, Value:key) never fails {
     if (raw ascii_matches(h, key.handle, 0i64, n, "caller") || raw ascii_matches(h, key.handle, 0i64, n, "arguments")) {
         pass PendingMember.Restricted;
     }
-    if (raw ascii_matches(h, key.handle, 0i64, n, "toString")
-        || raw ascii_matches(h, key.handle, 0i64, n, "bind")) {
+    if (raw ascii_matches(h, key.handle, 0i64, n, "toString")) {
         pass PendingMember.Method;
     }
     pass PendingMember.None;
@@ -443,12 +447,17 @@ pub func:function_member = PendingMember(Heap->:h, Value:key) never fails {
 // The flag survives deletion without retaining a deleted function. A
 // refused definition leaves first use available to a later script.
 pub func:ensure_function_method = ValueStatus(Heap->:h, RootViews:views, Intrinsics->:b, Value:key) never fails {
-    if (key.kind != ValueKind.String || (b.call_installed && b.apply_installed)) { pass ValueStatus.Ok; }
+    if (key.kind != ValueKind.String || (b.call_installed && b.apply_installed && b.bind_installed)) { pass ValueStatus.Ok; }
     int64:n = raw unit_count(h, key.handle);
     Value:p = b.function_prototype;
     if (!b.call_installed && raw ascii_matches(h, key.handle, 0i64, n, "call")) {
         ValueStatus:s = raw install_method(h, views, p, p, Builtin.FunctionCall, "call", false);
         if (s == ValueStatus.Ok) { b.call_installed = true; }
+        pass s;
+    }
+    if (!b.bind_installed && raw ascii_matches(h, key.handle, 0i64, n, "bind")) {
+        ValueStatus:s = raw install_method(h, views, p, p, Builtin.FunctionBind, "bind", false);
+        if (s == ValueStatus.Ok) { b.bind_installed = true; }
         pass s;
     }
     if (!b.apply_installed && raw ascii_matches(h, key.handle, 0i64, n, "apply")) {
@@ -467,10 +476,11 @@ func:function_lookup = PropertyLookup(Heap->:h, RootViews:views, Intrinsics->:b,
     bool:guest = (raw builtin_of(h, tail)) != Builtin.FunctionPrototype;
     bool:had_call = b.call_installed;
     bool:had_apply = b.apply_installed;
+    bool:had_bind = b.bind_installed;
     ValueStatus:s = raw ensure_function_method(h, views, b, key);
     if (s != ValueStatus.Ok) { pass PropertyLookup.Table(OwnResult{ status: s, at: -1i64, property: NIL }); }
     PendingMember:member = raw function_member(h, key);
-    if (guest || had_call != b.call_installed || had_apply != b.apply_installed) {
+    if (guest || had_call != b.call_installed || had_apply != b.apply_installed || had_bind != b.bind_installed) {
         OwnResult:entry = raw get_own(h, views, b.function_prototype, key);
         if (entry.status != ValueStatus.Ok || entry.property != NIL) { pass PropertyLookup.Table(entry); }
     }

@@ -100,7 +100,7 @@ func:check_function = bool(Heap->:h, Value:fn, Builtin:target, string:name, Valu
         || target == Builtin.StringIterator || target == Builtin.StringNext;
     flt64:length = is (target == Builtin.FunctionPrototype || method) : 0.0f64 : 1.0f64;
     int64:count = is (target == Builtin.Eval || target == Builtin.ArrayIsArray || target == Builtin.HasInstance || method) : 2i64 : 3i64;
-    if (target == Builtin.FunctionCall) { count = 2i64; }
+    if (target == Builtin.FunctionCall || target == Builtin.FunctionBind) { count = 2i64; }
     if (target == Builtin.FunctionApply) { count = 2i64; length = 2.0f64; }
     if (target == Builtin.Array) { count = 4i64; }
     count += extra;
@@ -132,13 +132,15 @@ func:graph = bool(Program->:p) never fails {
 func:check_graph = bool(Heap->:h, Value:receiver, Intrinsics:b) never fails {
     int64:methods = is (b.call_installed) : 1i64 : 0i64;
     if (b.apply_installed) { methods += 1i64; }
+    if (b.bind_installed) { methods += 1i64; }
     pass raw collect_heap(h, NO_ROOTS) && raw verify_heap(h)
         && raw parent(h, receiver, b.object_prototype) && raw parent(h, b.object_prototype, JS_NULL)
         && !(raw callable(h, b.object_prototype)) && (raw own_count(h, b.object_prototype)) == 3i64
         && raw method_at(h, b, b.object_prototype, 1i64, "toString", Builtin.ObjectToString)
         && raw method_at(h, b, b.object_prototype, 2i64, "valueOf", Builtin.ObjectValueOf)
         && (!b.call_installed || raw method_at(h, b, b.function_prototype, 3i64, "call", Builtin.FunctionCall))
-        && (!b.apply_installed || raw method_at(h, b, b.function_prototype, 2i64 + methods, "apply", Builtin.FunctionApply))
+        && (!b.apply_installed || raw method_at(h, b, b.function_prototype, 4i64, "apply", Builtin.FunctionApply))
+        && (!b.bind_installed || raw method_at(h, b, b.function_prototype, 5i64, "bind", Builtin.FunctionBind))
         && raw check_function(h, b.function_prototype, Builtin.FunctionPrototype, "", b.object_prototype, methods)
         && raw function_shape(h, b.object_constructor, Builtin.Object, "Object", b.function_prototype)
         && raw function_shape(h, b.function_constructor, Builtin.Function, "Function", b.function_prototype)
@@ -443,7 +445,7 @@ func:warm_retry = int32(bool:stress, int64:refusal, int64:budget, Cost->:cost) n
     Diagnostic:d = raw no_error();
     int64:first = raw add_script(@p, "first", "eval===Function;(function(){return arguments})();this", @d);
     int64:second = raw add_script(@p, "later", "eval.name==='eval'&&this.constructor.constructor===Function"
-        + "&&eval.call===Function.call&&eval.apply===Function.apply", @d);
+        + "&&eval.call===Function.call&&eval.apply===Function.apply&&eval.bind===Function.bind", @d);
     Value:global = raw execute_program(@p, first, "", @d);
     Intrinsics:b = p.builtins;
     if (d.code != OK || b.object_prototype.kind != ValueKind.Undefined
@@ -481,7 +483,8 @@ func:warm_retry = int32(bool:stress, int64:refusal, int64:budget, Cost->:cost) n
         v = raw execute_program(@p, second, "", @d);
     }
     if (d.code != OK || v.kind != ValueKind.Boolean || !v.boolean || !(raw graph(@p))
-        || !p.builtins.call_installed || !p.builtins.apply_installed || !(raw same(@p.heap, global, p.receiver))
+        || !p.builtins.call_installed || !p.builtins.apply_installed || !p.builtins.bind_installed
+        || !(raw same(@p.heap, global, p.receiver))
         || !(raw same(@p.heap, b.evaluator, p.builtins.evaluator))
         || !(raw same(@p.heap, b.function_constructor, p.builtins.function_constructor))
         || !(raw same(@p.heap, b.array_values, p.builtins.array_values))

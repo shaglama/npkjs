@@ -154,18 +154,19 @@ pub func:concat_strings = HeapHandle?(Heap->:h, RootViews:views, HeapHandle:a, H
     pass raw copy_ranges(h, views, a, 0i64, n, b, m);
 };
 
-// Copy a rooted guest string between an ASCII prefix and closing
+// Copy a rooted guest string between an ASCII prefix and optional closing
 // character in one allocation. An omitted Symbol description is empty.
 // Reacquire the source slot after a possible collection.
-pub func:enclose_text = ValueResult(Heap->:h, RootViews:views, string:opening, Value:text, uint8:closing) never fails {
+pub func:enclose_text = ValueResult(Heap->:h, RootViews:views, string:opening, Value:text, uint8?:closing) never fails {
     fixed uint8[]:prefix = string_bytes(opening);
     int64:n = 0i64;
     if (text.kind == ValueKind.String) {
         n = raw unit_count(h, text.handle);
         if (n < 0i64) { pass INVALID_VALUE; }
     } else if (text.kind != ValueKind.Undefined) { pass INVALID_VALUE; }
-    if (!(raw charge_work(@h.work, prefix.len + n + 1i64))) { pass VALUE_LIMIT; }
-    HeapHandle:out = (raw allocate_text(h, views, prefix.len + n + 1i64, -1i64)) ?? NO_HANDLE;
+    int64:size = prefix.len + n + (is (closing == NIL) : 0i64 : 1i64);
+    if (!(raw charge_work(@h.work, size))) { pass VALUE_LIMIT; }
+    HeapHandle:out = (raw allocate_text(h, views, size, -1i64)) ?? NO_HANDLE;
     if (out.slot.index == 0u32) { pass raw allocation_refusal(h); }
     int64:i = raw slot_index(h, out, ValueKind.String);
     for (int64:j in 0i64...prefix.len) {
@@ -180,9 +181,11 @@ pub func:enclose_text = ValueResult(Heap->:h, RootViews:views, string:opening, V
         }
         for (int64:j in 0i64...(2i64 * n)) { h.cells[i].text[2i64 * prefix.len + j] = h.cells[src].text[j]; }
     }
-    int64:close = 2i64 * (prefix.len + n);
-    h.cells[i].text[close] = closing;
-    h.cells[i].text[close + 1i64] = 0u8;
+    if (closing != NIL) {
+        int64:close = 2i64 * (prefix.len + n);
+        h.cells[i].text[close] = closing ??! Unreachable;
+        h.cells[i].text[close + 1i64] = 0u8;
+    }
     pass raw value_ok((raw reference_value(ValueKind.String, out)) ??! Unreachable);
 };
 

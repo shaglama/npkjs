@@ -1172,6 +1172,22 @@ for form, length, index, dynamic in product(
                           "console.log(x);return y}try{" + expr + "}finally{console.log(typeof p.apply)}")
 compare_effects("function apply", function_apply)
 
+# Change both receiver and prefix across a second bind. Construction
+# substitutes the original target and picks up its current prototype.
+function_bind = []
+for body, first, second, edit, expr in product(
+        ("return this===o?7:8", "return {n:9}", "throw 10", "return eval('new.target===F?11:12')"),
+        ("o", "null,1", "o,1,2", "42,undefined"),
+        ("", ".bind({n:4},3)"),
+        ("", "F.prototype={n:6}", "B.prototype={n:0}", "delete F.name;delete F.length"),
+        ("B(4)", "B.call({n:5},4)", "B.apply(null,[4])", "new B(4)", "new B", "B.bind(null,4)()")):
+    function_bind.append("let o={n:2};function F(x,y){'use strict';console.log(this===o);"
+                         "console.log(new.target===F);console.log(arguments.length);console.log(x);console.log(y);"
+                         + body + "}let B=F.bind(" + first + ")" + second + ";" + edit + ";"
+                         "console.log(B.name);console.log(B.length);let r=" + expr + ";"
+                         "if(typeof r==='object'){console.log(r.n);console.log(r instanceof B)}else console.log(r)")
+compare_effects("function bind", function_bind)
+
 # Wrapper methods check their brand before converting an argument.
 # Other natives ignore the argument or read properties on the receiver.
 # A conversion hook can delete the very method awaiting its result.
@@ -1207,6 +1223,17 @@ for (target, receiver, suffix), body, form in product(
                         + "console.log(hint);delete Function.prototype.apply;" + body + "}}}};"
                         + form.format(receiver=receiver) + suffix)
 compare_effects("applied native", native_apply)
+
+native_bind = []
+for (target, receiver, suffix), body, form in product(
+        native_targets, ("return 2", "return eval('2')", "throw 42", "return 'return 42'"),
+        ("fn.bind({receiver},x)()", "fn.bind({receiver})(x)", "fn.bind({receiver}).apply(null,[x])",
+         "fn.bind({receiver},x).call(null)")):
+    native_bind.append("let o={length:1,get 0(){console.log(4);return 42},"
+                       "get [Symbol.toStringTag](){console.log(5);return 'OK'}},fn=" + target
+                       + ",x={[Symbol.toPrimitive](hint){console.log(hint);delete Function.prototype.bind;"
+                       + body + "}};" + form.format(receiver=receiver) + suffix)
+compare_effects("bound native", native_bind)
 
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):

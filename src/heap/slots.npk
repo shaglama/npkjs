@@ -88,7 +88,7 @@ pub struct:SavedError = {
 
 #[derive(Copy)]
 pub enum:Builtin = {
-    None; ScriptRunner; Eval; Function; Object; Array; ArrayIsArray; FunctionPrototype; FunctionCall; FunctionApply; ThrowTypeError; HasInstance; ConsoleLog; ObjectValueOf; ObjectToString;
+    None; ScriptRunner; Eval; Function; Object; Array; ArrayIsArray; FunctionPrototype; FunctionCall; FunctionApply; FunctionBind; ThrowTypeError; HasInstance; ConsoleLog; ObjectValueOf; ObjectToString;
     ArrayValues; ArrayKeys; ArrayEntries; ArrayNext; StringIterator; StringNext; IteratorIdentity;
     Boolean; Number; BigInt; BooleanValueOf; NumberValueOf; BigIntValueOf;
     BooleanToString; NumberToString; BigIntToString;
@@ -116,6 +116,8 @@ pub enum:IterationKind = { Keys; Values; Entries; String; };
 pub struct:IteratorCursor = { Value:source; int64:next; IterationKind:kind; };
 
 pub enum:Fields = {
+    // Private, immutable [target, receiver, ...leading arguments].
+    Bound(List<Value>);
     Cursor(IteratorCursor);
     Atom(Atom);
     EmptyObject(ObjectHeader); InitialFunction(InitialFunction); Ordinary(PropertyTable);
@@ -480,6 +482,7 @@ pub func:field_count = int64(Fields:f) never fails {
         (Fields.Context(ctx)) { pass ctx.links.count; },
         (Fields.Cursor(cursor)) { pass 1i64; },
         (Fields.Captured(v)) { pass 1i64; },
+        (Fields.Bound(values)) { pass values.count; },
         (Fields.Strong(values)) { pass values.count; },
         (Fields.Name(info)) { pass 1i64; },
         (Fields.BigInt(integer)) { pass 0i64; },
@@ -516,6 +519,7 @@ pub func:field_at = Value(Fields:f, int64:i) never fails {
         (Fields.Context(ctx)) { pass ctx.links[i]; },
         (Fields.Cursor(cursor)) { pass cursor.source; },
         (Fields.Captured(v)) { pass v; },
+        (Fields.Bound(values)) { pass values[i]; },
         (Fields.Strong(values)) { pass values[i]; },
         (Fields.BigInt(integer)) { !!! Unreachable; },
         (Fields.Name(info)) {
@@ -567,24 +571,40 @@ pub func:builtin_of = Builtin(Heap->:h, Value:v) never fails {
     pass h.cells[i].native;
 };
 
+func:function_data = ObjectData(Heap->:h, Value:v) never fails {
+    if (v.kind != ValueKind.Object) { pass ObjectData.None; }
+    int64:i = raw slot_index(h, v.handle, ValueKind.Object);
+    if (i < 0i64) { pass ObjectData.None; }
+    pick (h.cells[i].fields) {
+        (Fields.EmptyObject(state)) { pass state.data; },
+        (Fields.InitialFunction(fn)) { pass fn.header.data; },
+        (Fields.Ordinary(table)) { pass table.header.data; },
+        (*) { pass ObjectData.None; }
+    }
+};
+
 pub func:callable = bool(Heap->:h, Value:v) never fails {
-    pass (raw closure_of(h, v)) != NIL || (raw builtin_of(h, v)) != Builtin.None;
+    pick (raw function_data(h, v)) {
+        (ObjectData.Closure(_)) { pass true; },
+        (ObjectData.Bound(_)) { pass true; },
+        (*) { pass (raw builtin_of(h, v)) != Builtin.None; }
+    }
+};
+
+// Only use the index while the function is rooted. Never expose the
+// vector through property lookup or allow ordinary edge replacement.
+pub func:bound_slot = int64(Heap->:h, Value:v) never fails {
+    pick (raw function_data(h, v)) {
+        (ObjectData.Bound(ref)) { pass raw slot_index(h, raw object_handle(ref), ValueKind.Object); },
+        (*) { pass -1i64; }
+    }
 };
 
 pub func:closure_of = Closure?(Heap->:h, Value:v) never fails {
-    if (v.kind != ValueKind.Object) { pass NIL; }
-    int64:i = raw slot_index(h, v.handle, ValueKind.Object);
-    if (i < 0i64) { pass NIL; }
-    ObjectHeader:header;
-    pick (h.cells[i].fields) {
-        (Fields.EmptyObject(state)) { header = state; },
-        (Fields.InitialFunction(fn)) { header = fn.header; },
-        (Fields.Ordinary(table)) { header = table.header; },
-        (*) { pass NIL; }
-    }
-    pick (header.data) {
+    ObjectData:data = raw function_data(h, v);
+    pick (data) {
         (ObjectData.Closure(fn)) {
-            pass Closure{ owner: fn.owner, body: fn.body, outer: raw object_payload(header.data) };
+            pass Closure{ owner: fn.owner, body: fn.body, outer: raw object_payload(data) };
         },
         (*) { pass NIL; }
     }

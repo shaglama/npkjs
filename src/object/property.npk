@@ -42,7 +42,7 @@ pub struct:ClosureInfo = { int32:owner; int32:body; ObjectRef:outer; };
 
 #[derive(Copy)]
 pub enum:ObjectData = {
-    Closure(ClosureInfo);
+    Closure(ClosureInfo); Bound(ObjectRef);
     None; Boolean(bool); Number(flt64); BigInt(ObjectRef); String(ObjectRef); Symbol(ObjectRef); Iterator(ObjectRef);
 };
 
@@ -65,6 +65,7 @@ pub func:object_payload = Value(ObjectData:data) never fails {
         (ObjectData.Symbol(ref)) { pass raw payload_reference(ValueKind.Symbol, ref); },
         (ObjectData.String(ref)) { pass raw payload_reference(ValueKind.String, ref); },
         (ObjectData.BigInt(ref)) { pass raw payload_reference(ValueKind.BigInt, ref); },
+        (ObjectData.Bound(ref)) { pass raw payload_reference(ValueKind.Object, ref); },
         (ObjectData.Iterator(ref)) { pass raw payload_reference(ValueKind.Object, ref); }
     }
 };

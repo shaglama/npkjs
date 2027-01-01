@@ -176,6 +176,15 @@ def check_traces(check, binary, work):
         assert (code, out, error) == (0, b"42\n", None)
         assert prefix == steps[:limit] and summary["truncated"]
 
+    # A bound invocation keeps the original site, including in a tail
+    # call where the prefix supplies an extra argument.
+    source = ("let b;function f(x,n){'use strict';return n?b(n-1):x+this.n}"
+              "b=f.bind({n:40},2);b(2)")
+    code, out, error, steps, _, _ = observe(binary, work, source, flags=("--gc-stress",))
+    assert (code, out, error) == (0, b"42\n", None)
+    assert max(step["depth"] for step in steps) == 1
+    assert [(s["op"], s["offset"]) for s in steps if s.get("tail")] == [("Call", source.index("(n-1"))] * 2
+
     # Both operands need two calls. The suspended operator appears
     # once, and each implicit call enters at the next frame depth.
     source = "let a=Object();a.valueOf=()=>a;a.toString=()=>21;a+a"

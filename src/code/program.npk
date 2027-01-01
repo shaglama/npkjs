@@ -41,13 +41,14 @@ pub struct:Intrinsics = {
     Value:object_constructor; Value:function_constructor; Value:evaluator; Value:console;
     bool:call_installed;
     bool:apply_installed;
+    bool:bind_installed;
 };
 pub fixed Intrinsics:NO_INTRINSICS = Intrinsics{
     numbers: NO_WRAPPER, booleans: NO_WRAPPER, bigints: NO_WRAPPER, strings: NO_WRAPPER, symbols: NO_WRAPPER, arrays: NO_WRAPPER,
     array_values: UNDEFINED, iterator_prototype: UNDEFINED, array_iterator_prototype: UNDEFINED, string_iterator_prototype: UNDEFINED,
     object_prototype: UNDEFINED, function_prototype: UNDEFINED, has_instance: UNDEFINED, throw_type_error: UNDEFINED,
     object_constructor: UNDEFINED, function_constructor: UNDEFINED, evaluator: UNDEFINED, console: UNDEFINED,
-    call_installed: false, apply_installed: false
+    call_installed: false, apply_installed: false, bind_installed: false
 };
 
 pub struct:Program = {
