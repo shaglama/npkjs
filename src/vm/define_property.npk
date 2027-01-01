@@ -79,7 +79,7 @@ func:proposal = Descriptor(VmRoots->:vm, int64:first) never fails {
 
 // Apply only after all observable conversion, including ArraySetLength.
 // A false result can include a partial shrink and a locked length.
-func:apply_definition = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b,
+pub func:apply_definition = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b,
     Value:target, Value:key, Descriptor:desc, Diagnostic->:d, int64:at) never fails {
     if (!(raw valid_prototype(h, target))) {
         drop diagnose(d, UNSUPPORTED, at, "unsupported property access");

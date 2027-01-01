@@ -133,6 +133,7 @@ func:install_method = ValueStatus(Heap->:h, RootViews:views, Value:owner, Value:
     ValueStatus:s = raw protect(h, views, raw allocate_builtin(h, views, kind), @fn);
     if (s != ValueStatus.Ok) { pass s; }
     bool:unary = kind == Builtin.FunctionCall || kind == Builtin.FunctionBind
+        || kind == Builtin.LookupGetter || kind == Builtin.LookupSetter
         || kind == Builtin.ObjectGetOwnPropertyDescriptors || kind == Builtin.ReflectOwnKeys
         || kind == Builtin.ObjectGetOwnPropertyNames || kind == Builtin.ObjectGetOwnPropertySymbols
         || kind == Builtin.ObjectKeys || kind == Builtin.ObjectValues || kind == Builtin.ObjectEntries
@@ -142,6 +143,7 @@ func:install_method = ValueStatus(Heap->:h, RootViews:views, Value:owner, Value:
     flt64:length = is (unary) : 1.0f64 : 0.0f64;
     if (kind == Builtin.ObjectGetPrototypeOf || kind == Builtin.ReflectGetPrototypeOf) { length = 1.0f64; }
     if (kind == Builtin.FunctionApply || kind == Builtin.ObjectIs || kind == Builtin.ObjectHasOwn
+        || kind == Builtin.DefineGetter || kind == Builtin.DefineSetter
         || kind == Builtin.ObjectGetOwnPropertyDescriptor || kind == Builtin.ReflectGetOwnPropertyDescriptor
         || kind == Builtin.ObjectSetPrototypeOf || kind == Builtin.ReflectSetPrototypeOf
         || kind == Builtin.ReflectGet || kind == Builtin.ReflectHas || kind == Builtin.ReflectDeleteProperty
@@ -485,7 +487,7 @@ pub func:ensure_function_method = ValueStatus(Heap->:h, RootViews:views, Intrins
 // creation order. Builtin.None means this entry needs no lazy method.
 // The index selects a bit in both object_methods and removed_initial_keys.
 pub struct:InitialName = { string:name; Builtin:method; };
-pub fixed InitialName[43]:INITIAL_NAMES = [
+pub fixed InitialName[49]:INITIAL_NAMES = [
     InitialName{ name: "length", method: Builtin.None },
     InitialName{ name: "name", method: Builtin.None },
     InitialName{ name: "prototype", method: Builtin.None },
@@ -506,11 +508,17 @@ pub fixed InitialName[43]:INITIAL_NAMES = [
     InitialName{ name: "values", method: Builtin.ObjectValues },
 
     InitialName{ name: "constructor", method: Builtin.None },
+    InitialName{ name: "__defineGetter__", method: Builtin.DefineGetter },
+    InitialName{ name: "__defineSetter__", method: Builtin.DefineSetter },
     InitialName{ name: "hasOwnProperty", method: Builtin.HasOwnProperty },
+    InitialName{ name: "__lookupGetter__", method: Builtin.LookupGetter },
+    InitialName{ name: "__lookupSetter__", method: Builtin.LookupSetter },
     InitialName{ name: "isPrototypeOf", method: Builtin.IsPrototypeOf },
     InitialName{ name: "propertyIsEnumerable", method: Builtin.PropertyIsEnumerable },
     InitialName{ name: "toString", method: Builtin.None },
     InitialName{ name: "valueOf", method: Builtin.None },
+    InitialName{ name: "__proto__", method: Builtin.ProtoGetter },
+    InitialName{ name: "toLocaleString", method: Builtin.ObjectToLocaleString },
 
     InitialName{ name: "defineProperty", method: Builtin.ReflectDefineProperty },
     InitialName{ name: "deleteProperty", method: Builtin.ReflectDeleteProperty },
@@ -544,10 +552,10 @@ pub struct:InitialRange = { int64:first; int64:stop; };
 pub func:initial_range = InitialRange(Intrinsics->:b, Value:owner) never fails {
     uint32:id = owner.handle.slot.index;
     if (id == b.object_constructor.handle.slot.index) { pass InitialRange{ first: 0i64, stop: 18i64 }; }
-    if (id == b.object_prototype.handle.slot.index) { pass InitialRange{ first: 18i64, stop: 24i64 }; }
-    if (id == b.reflect.handle.slot.index) { pass InitialRange{ first: 24i64, stop: 33i64 }; }
-    if (id == b.global_object.handle.slot.index) { pass InitialRange{ first: 33i64, stop: 34i64 }; }
-    if (id == b.function_prototype.handle.slot.index) { pass InitialRange{ first: 34i64, stop: 43i64 }; }
+    if (id == b.object_prototype.handle.slot.index) { pass InitialRange{ first: 18i64, stop: 30i64 }; }
+    if (id == b.reflect.handle.slot.index) { pass InitialRange{ first: 30i64, stop: 39i64 }; }
+    if (id == b.global_object.handle.slot.index) { pass InitialRange{ first: 39i64, stop: 40i64 }; }
+    if (id == b.function_prototype.handle.slot.index) { pass InitialRange{ first: 40i64, stop: 49i64 }; }
     pass InitialRange{ first: 0i64, stop: 0i64 };
 };
 
@@ -591,14 +599,34 @@ func:lazy_method = LazyMethod(Heap->:h, Intrinsics->:b, Value:owner, Value:key) 
     pass LazyMethod{ bit: bit, kind: INITIAL_NAMES[i].method, owner: owner };
 };
 
+// Publish both endpoints together. The caller roots the key and
+// releases the private function roots after the descriptor is installed.
+func:install_proto_accessor = ValueStatus(Heap->:h, RootViews:views, Intrinsics->:b, Value:key) never fails {
+    Descriptor:d = EMPTY_DESCRIPTOR;
+    d.configurable = true;
+    ValueStatus:s = raw protect(h, views, raw allocate_builtin(h, views, Builtin.ProtoGetter), @d.getter);
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw install_function(h, views, d.getter, b.function_prototype, "get __proto__", 0.0f64);
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw protect(h, views, raw allocate_builtin(h, views, Builtin.ProtoSetter), @d.setter);
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw install_function(h, views, d.setter, b.function_prototype, "set __proto__", 1.0f64);
+    if (s != ValueStatus.Ok) { pass s; }
+    pass raw required(raw define_own(h, views, b.object_prototype, key, d));
+};
+
 func:materialize_method = ValueStatus(Heap->:h, RootViews:views, Intrinsics->:b, LazyMethod:m, Value:key) never fails {
     // A with binding can have a freshly interned key outside the stack.
     RootScope:scope = raw begin_roots(h);
     defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
     Value[1]:group = [key];
     if (!(raw root_values(h, views, group[0i64...1i64]))) { pass (raw allocation_refusal(h)).status; }
-    string:name = (raw to_utf8(h, key.handle, Utf8Policy.Strict)) ??! Unreachable;
-    ValueStatus:s = raw install_method(h, views, m.owner, b.function_prototype, m.kind, name, false);
+    ValueStatus:s;
+    if (m.kind == Builtin.ProtoGetter) { s = raw install_proto_accessor(h, views, b, key); }
+    else {
+        string:name = (raw to_utf8(h, key.handle, Utf8Policy.Strict)) ??! Unreachable;
+        s = raw install_method(h, views, m.owner, b.function_prototype, m.kind, name, false);
+    }
     if (s == ValueStatus.Ok) { b.object_methods = b.object_methods | m.bit; }
     pass s;
 };

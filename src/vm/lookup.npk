@@ -358,11 +358,7 @@ func:with_target = Target?(Heap->:h, Dispatch->:code, Chunk->:c, VmRoots->:vm, I
                 drop diagnose(d, UNSUPPORTED, at, "unsupported with property");
                 pass Target.Unresolvable;
             }
-            if (!array_member && key == WithKey.ObjectMember) {
-                int64:n = raw unit_count(h, name.handle);
-                if (raw ascii_matches(h, name.handle, 0i64, n, "toString")
-                    || raw ascii_matches(h, name.handle, 0i64, n, "valueOf")) { pass NIL; }
-            }
+            if (!array_member && key == WithKey.ObjectMember) { pass NIL; }
         }
     }
     if (key == WithKey.Length && kind != IndexedKind.Array) {

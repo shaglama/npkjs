@@ -95,6 +95,7 @@ func:function_shape = bool(Heap->:h, Value:fn, Builtin:target, string:name, Valu
 
 func:check_function = bool(Heap->:h, Value:fn, Builtin:target, string:name, Value:base, int64:extra) never fails {
     bool:method = target == Builtin.ConsoleLog || target == Builtin.ObjectValueOf || target == Builtin.ObjectToString
+        || target == Builtin.ObjectToLocaleString || target == Builtin.ProtoGetter
         || target == Builtin.ArrayKeys || target == Builtin.ArrayEntries || target == Builtin.ArrayValues
         || target == Builtin.ArrayNext || target == Builtin.IteratorIdentity
         || target == Builtin.StringIterator || target == Builtin.StringNext;
@@ -104,6 +105,7 @@ func:check_function = bool(Heap->:h, Value:fn, Builtin:target, string:name, Valu
     if (target == Builtin.FunctionApply || target == Builtin.ObjectIs || target == Builtin.ObjectHasOwn
         || target == Builtin.ObjectGetOwnPropertyDescriptor || target == Builtin.ReflectGetOwnPropertyDescriptor
         || target == Builtin.ReflectGet || target == Builtin.ReflectHas || target == Builtin.ReflectDeleteProperty
+        || target == Builtin.DefineGetter || target == Builtin.DefineSetter
         || target == Builtin.ObjectCreate || target == Builtin.ObjectDefineProperties || target == Builtin.ObjectAssign
         || target == Builtin.ObjectSetPrototypeOf
         || target == Builtin.ReflectSetPrototypeOf) {
@@ -111,6 +113,7 @@ func:check_function = bool(Heap->:h, Value:fn, Builtin:target, string:name, Valu
         length = 2.0f64;
     }
     if (target == Builtin.HasOwnProperty || target == Builtin.PropertyIsEnumerable || target == Builtin.IsPrototypeOf
+        || target == Builtin.LookupGetter || target == Builtin.LookupSetter || target == Builtin.ProtoSetter
         || target == Builtin.ObjectGetOwnPropertyDescriptors || target == Builtin.ReflectOwnKeys
         || target == Builtin.ObjectGetOwnPropertyNames || target == Builtin.ObjectGetOwnPropertySymbols
         || target == Builtin.ObjectKeys || target == Builtin.ObjectValues || target == Builtin.ObjectEntries
@@ -973,10 +976,56 @@ func:enumeration = int32(bool:stress) never fails {
     pass 0i32;
 };
 
+// The physical order reflects first use, even for an accessor pair.
+// Descriptor snapshots must expose the intrinsic order instead.
+func:prototype_methods = int32(bool:stress) never fails {
+    Session:s = (raw new_session(262144i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute_script(@s, "save", "let p=Object.prototype,l=p.toLocaleString,"
+        + "ls=p.__lookupSetter__,lg=p.__lookupGetter__,dg=p.__defineGetter__,ds=p.__defineSetter__;"
+        + "let get=lg.call(p,'__proto__'),set=ls.call(p,'__proto__');p", @d);
+    {
+        Heap->:h = @s.program.heap;
+        Intrinsics:b = s.program.builtins;
+        if (d.code != OK || !(raw same(h, v, b.object_prototype))
+            || !(raw method_at(h, b, v, 3i64, "toLocaleString", Builtin.ObjectToLocaleString))
+            || !(raw method_at(h, b, v, 4i64, "__lookupSetter__", Builtin.LookupSetter))
+            || !(raw method_at(h, b, v, 5i64, "__lookupGetter__", Builtin.LookupGetter))
+            || !(raw method_at(h, b, v, 6i64, "__defineGetter__", Builtin.DefineGetter))
+            || !(raw method_at(h, b, v, 7i64, "__defineSetter__", Builtin.DefineSetter))) { pass 98i32; }
+        OwnResult:entry = raw get_own(h, NO_ROOTS, v, raw key(h, "__proto__"));
+        if (entry.status != ValueStatus.Ok || entry.at != 8i64 || entry.property == NIL) { pass 99i32; }
+        Descriptor:desc = raw describe_property(entry.property ??! Unreachable);
+        if ((desc.enumerable ?? true) || !(desc.configurable ?? false) || desc.writable != NIL
+            || !(raw function_shape(h, desc.getter, Builtin.ProtoGetter, "get __proto__", b.function_prototype))
+            || !(raw function_shape(h, desc.setter, Builtin.ProtoSetter, "set __proto__", b.function_prototype))) {
+            pass 100i32;
+        }
+    }
+    v = raw execute_script(@s, "order", "Object.getOwnPropertyDescriptors(p)", @d);
+    fixed string[12]:names = ["constructor","__defineGetter__","__defineSetter__","hasOwnProperty",
+        "__lookupGetter__","__lookupSetter__","isPrototypeOf","propertyIsEnumerable",
+        "toString","valueOf","__proto__","toLocaleString"];
+    if (d.code != OK || !(raw bag_order(@s.program.heap, v, names[0i64...12i64]))) { pass 101i32; }
+    v = raw execute_script(@s, "delete", "delete p.__proto__;delete p.toLocaleString;"
+        + "delete p.__defineGetter__;delete p.__defineSetter__;delete p.__lookupGetter__;delete p.__lookupSetter__;"
+        + "Reflect.ownKeys(p).length", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 6.0f64
+        || !(raw collect_heap(@s.program.heap, NO_ROOTS)) || !(raw verify_heap(@s.program.heap))) { pass 102i32; }
+    v = raw execute_script(@s, "reuse", "let o={},q={toString(){return this.x+2}},g=function(){return this.n};"
+        + "set.call(o,q);dg.call(q,'x',g);ds.call(q,'x',function(v){this.n=v});o.x=40;"
+        + "get.call(o)===q&&lg.call(o,'x')===g&&ls.call(o,'x')===ls.call(q,'x')?l.call(o):0", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64 || !(raw finish(@s))) { pass 103i32; }
+    pass 0i32;
+};
+
 pub func:check_realms = int32() never fails {
     for (int64:i in 0i64...2i64) {
         bool:stress = i == 1i64;
-        int32:r = raw enumeration(stress);
+        int32:r = raw prototype_methods(stress);
+        if (r != 0i32) { pass r; }
+        r = raw enumeration(stress);
         if (r != 0i32) { pass r; }
         r = raw reflect_access(stress);
         if (r != 0i32) { pass r; }

@@ -1932,6 +1932,58 @@ Compare each [unscored probe](../tests/test262/README.md#optional-object-and-fun
 | Object.assign | 76 | 32 | 36 | 2 | 6 | 0 | 0 |
 | Full object probe | 7,263 | 2,586 | 2,004 | 832 | 1,717 | 2 | 122 |
 
+### Object prototype methods
+
+The first 28 programs in [the CLI suite](../tests/cli/object_prototype.py) reproduce [the handoff at #116](https://github.com/shaglama/npkjs/blob/0bf0b92d0728a16e52d1f577fd45799826eeac83/roadmap/STATUS.md#next-for-0506). Evaluate each program separately with `-p` and `--gc-stress -p` at O0 and O2, then in fresh Node.js v22.22.1 Script contexts. All 78 positive programs return `42`. The 28 diagnostics cover nullish receivers, invalid methods, constructor misuse, prototype cycles, locked properties, recursion and guarded descriptors.
+
+Run `scripts/test.sh`. The [realm fixture](../tests/unit/realms.npk) reads methods in a different order from the [initial names](../src/vm/realm.npk), checks each function and the accessor pair, compares all twelve descriptor keys, deletes the six properties and calls saved functions after a collection. The [source sweeps](../tests/unit/eval_source.npk) force reentry through a method getter, two key conversions and a Symbol setter. A getter that invokes the locale method while a tag read is serving as a setter must finish before the setter discards its result. The following regression formerly exited with code 85 at O0.
+
+```js
+let o={n:41,toString(){this.n++;return 'X'}};Object.defineProperty(o,Symbol.toStringTag,{get:Object.prototype.toLocaleString});Object.defineProperty(o,'x',{set:Object.prototype.toString});(o.x=2)===2?o.n:0
+```
+
+In a disposable build, convert the delegated object result in [LocaleResult](../src/vm/forward.npk) to a string using the String hint and `Conversion.String` before returning it. Line 3 of the handoff now returns `undefined`. In [lookup_accessor](../src/vm/object_query.npk), continue to the parent's descriptor on a data match. Line 22 now returns `0`. Both builds reproduced both failures with forced collection.
+
+Use the numbered handoff lines below with `--gc-stress --stats -p`. At the exact `--work-limit` and `--heap-bytes` bounds and again with both raised by one, both builds returned `42` with the same counters and one collection per request. Try every smaller work limit at the exact heap bound. At the exact work limit, try all lower heap sizes in steps of 17 starting from zero and one byte below the peak. Each build reported `LimitError`, exit 6, empty stdout and zero live cells for 8,357 work and 9,458 heap refusals.
+
+| Handoff line | Work | Peak bytes | Requests |
+| ---: | ---: | ---: | ---: |
+| 2 | 385 | 7,720 | 59 |
+| 4 | 511 | 12,850 | 77 |
+| 8 | 630 | 12,878 | 77 |
+| 11 | 470 | 12,414 | 64 |
+| 12 | 539 | 12,890 | 69 |
+| 15 | 533 | 12,872 | 71 |
+| 18 | 734 | 13,958 | 82 |
+| 19 | 638 | 8,886 | 66 |
+| 21 | 781 | 13,240 | 72 |
+| 23 | 1,663 | 25,864 | 162 |
+| 27 | 669 | 13,052 | 75 |
+| 28 | 804 | 13,860 | 99 |
+
+Repeat each loop at 100 and 10,000 iterations with `--heap-bytes 32768 --stats -p` in both collection modes. Both builds agreed on all counters and returned `42` with zero live cells. With forced collection the peaks stayed at 7,816, 7,906, 8,188 and 7,926 bytes respectively.
+
+```js
+let o={n:42,get toString(){return function(){return this.n}}};for(let i=0;i<10000;i++){if(o.toLocaleString()!==42)throw 0}42
+let p={n:42},q={},o={};for(let i=0;i<10000;i++){o.__proto__=q;o.__proto__=p}o.n
+let o={};for(let i=0;i<10000;i++){o.__defineGetter__('x',()=>42);if(o.__lookupGetter__('x')()!==42)throw 0;delete o.x}42
+let o={get toString(){throw 42}},n=0;for(let i=0;i<10000;i++){try{o.toLocaleString()}catch(e){n=e}}n
+```
+
+The [effect comparison](../tests/cli/differential.py) adds 1,024 cases each for locale delegation, the prototype accessor and the four legacy accessor methods. Check getter and method calls, primitive and object parents, data shadows, inherited setters and abrupt completions. The [session matrix](../tests/cli/session_matrix.py) adds 512 sequences per group. Drop references to methods and inputs, then check returned objects, changed links and saved endpoints after collection.
+
+Compare [unscored object probe](../tests/test262/README.md#optional-object-and-function-probe) records by path and variant with [#116](https://github.com/shaglama/npkjs/pull/116). Only the two `Object/getOwnPropertyDescriptor/15.2.3.3-4-33.js` variants changed in the old selection. Both advanced from `TypeError` to pass. The six new directories contributed 52 passes from zero. Their remaining six runtime `TypeError` outcomes come from `define-non-extensible.js` and `set-non-extensible.js`. Recheck those files after adding integrity levels. Both builds produced identical reports.
+
+| Selection | Variants | Pass | Runtime mismatch | Unsupported in test | Unsupported in helper | Helper threw | Async skipped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `toLocaleString` | 22 | 8 | 8 | 2 | 4 | 0 | 0 |
+| `__proto__` | 30 | 8 | 16 | 0 | 6 | 0 | 0 |
+| `__defineGetter__` | 22 | 2 | 10 | 0 | 10 | 0 | 0 |
+| `__defineSetter__` | 22 | 2 | 10 | 0 | 10 | 0 | 0 |
+| `__lookupGetter__` | 32 | 16 | 10 | 0 | 6 | 0 | 0 |
+| `__lookupSetter__` | 32 | 16 | 10 | 0 | 6 | 0 | 0 |
+| Full object probe | 7,423 | 2,640 | 2,066 | 834 | 1,759 | 2 | 122 |
+
 ## Values and heap checkpoint
 
 Run `python3 -B tests/limits/replay.py` immediately after `scripts/test.sh` to capture the [milestone 03 results](../research/values.md). The [CLI cases](../tests/cli/limits.py) enforce exact counters, positions, exit codes and output around both boundaries. The [Nitpick checks](../tests/limits/budgets.npk) exercise each intermediate work cutoff, verify constant and result types, force reclamation during evaluation and check that a final collection removes every cell. Refusing one charge must leave the accepted total unchanged. The [allocation checks](../tests/unit/allocation.npk) ensure that a retry never repeats a work charge.

@@ -515,6 +515,20 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     status = raw sweep(shard, "let k=Symbol(),o={get x(){return eval('42')},[k]:1};"
         + "Reflect.ownKeys(o)[1]===k?Object.values(o)[0]:0");
     if (status != 0i32) { pass status; }
+    // The locale method reads and invokes separately. Key conversion
+    // can reenter before the new accessor has any other reachable edge.
+    status = raw sweep(shard, "let o={n:40,get toString(){return eval('function f(){return this.n+2}f')}};"
+        + "o.toLocaleString()");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let a=[],k={toString(){return eval('2')}};"
+        + "a.__defineGetter__(k,()=>42);a[2]");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let o={},p={get x(){return this.n}},k={toString(){o.__proto__=p;return eval(\"'x'\")}};"
+        + "o.n=42;o.__lookupGetter__(k).call(o)");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let o={},k=Symbol();o.__defineSetter__(k,function(v){this.n=eval('v.n')});"
+        + "o[k]={n:42};o.n");
+    if (status != 0i32) { pass status; }
     // Bound edges survive metadata allocation, ordinary property edits,
     // nested calls, construction and the instance check on the result.
     status = raw sweep(shard, "function f(x,y){return this.n+x.n+y}let g=f.bind({n:38},{n:2}).bind(0);"

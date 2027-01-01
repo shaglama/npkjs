@@ -20,29 +20,51 @@ use "./instance.npk".*;
 use "./primitive.npk".*;
 use "./realm.npk".*;
 use "./own_keys.npk".*;
+use "./define_property.npk".*;
 
 func:descriptor_query = bool(Builtin:fn) never fails {
     pass fn == Builtin.ObjectGetOwnPropertyDescriptor || fn == Builtin.ReflectGetOwnPropertyDescriptor;
 };
 
+func:defines_accessor = bool(Builtin:fn) never fails {
+    pass fn == Builtin.DefineGetter || fn == Builtin.DefineSetter;
+};
+
+func:looks_up_accessor = bool(Builtin:fn) never fails {
+    pass fn == Builtin.LookupGetter || fn == Builtin.LookupSetter;
+};
+
 pub func:is_query = bool(Builtin:fn) never fails {
     pass fn == Builtin.ObjectIs || fn == Builtin.ObjectHasOwn || fn == Builtin.HasOwnProperty
         || fn == Builtin.PropertyIsEnumerable || fn == Builtin.IsPrototypeOf
+        || raw defines_accessor(fn) || raw looks_up_accessor(fn)
+        || fn == Builtin.ProtoGetter || fn == Builtin.ProtoSetter
         || raw descriptor_query(fn) || fn == Builtin.ObjectGetOwnPropertyDescriptors
         || fn == Builtin.ObjectSetPrototypeOf || fn == Builtin.ReflectSetPrototypeOf
         || fn == Builtin.ObjectGetPrototypeOf || fn == Builtin.ReflectGetPrototypeOf;
 };
 
 // Static Object queries box before key conversion. Reflect requires an object.
-// The prototype methods leave their receiver untouched until afterwards.
-// A missing result asks the caller to finish the rooted [base, key] pair.
+// hasOwnProperty and propertyIsEnumerable box after key conversion.
+// A missing result leaves [base, key] and any accessor rooted for conversion.
 pub func:start_query = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, Builtin:fn,
     int64:dest, int64:count, int64:targets, Diagnostic->:d, int64:at) never fails {
     int64:slot = vm.operands.count - count - 1i64;
     Value:x = is (count > 0i64) : vm.operands[slot + 1i64] : UNDEFINED;
     Value:y = is (count > 1i64) : vm.operands[slot + 2i64] : UNDEFINED;
     Value:base = is (dest < slot) : vm.operands[dest] : UNDEFINED;
-    if (fn == Builtin.ObjectSetPrototypeOf || fn == Builtin.ReflectSetPrototypeOf) {
+    if (fn == Builtin.ProtoGetter) { x = base; }
+    if (fn == Builtin.ProtoSetter) {
+        // The legacy setter checks the receiver first, ignores an
+        // invalid parent or primitive receiver and never returns either.
+        if (base.kind == ValueKind.Null || base.kind == ValueKind.Undefined) { pass TYPE_ERROR; }
+        if (base.kind != ValueKind.Object || (x.kind != ValueKind.Null && x.kind != ValueKind.Object)) {
+            pass raw value_ok(UNDEFINED);
+        }
+        y = x;
+        x = base;
+    }
+    if (fn == Builtin.ObjectSetPrototypeOf || fn == Builtin.ReflectSetPrototypeOf || fn == Builtin.ProtoSetter) {
         bool:reflect = fn == Builtin.ReflectSetPrototypeOf;
         if ((reflect && x.kind != ValueKind.Object) || x.kind == ValueKind.Null || x.kind == ValueKind.Undefined) {
             drop uncaught(d, GuestError.Type, at, "invalid prototype target");
@@ -65,11 +87,11 @@ pub func:start_query = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics
         if (current.status != ValueStatus.Ok) { pass current; }
         ValueResult:r = raw change_prototype(h, views, raw realm_parents(b), x, y);
         if (r.status != ValueStatus.Ok || reflect) { pass r; }
-        if (r.value.boolean) { pass raw value_ok(x); }
+        if (r.value.boolean) { pass raw value_ok(is (fn == Builtin.ProtoSetter) : UNDEFINED : x); }
         drop uncaught(d, GuestError.Type, at, "cannot set prototype");
         pass TYPE_ERROR;
     }
-    if (fn == Builtin.ObjectGetPrototypeOf || fn == Builtin.ReflectGetPrototypeOf
+    if (fn == Builtin.ProtoGetter || fn == Builtin.ObjectGetPrototypeOf || fn == Builtin.ReflectGetPrototypeOf
         || fn == Builtin.ObjectGetOwnPropertyDescriptors) {
         RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
             operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
@@ -103,10 +125,23 @@ pub func:start_query = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics
         base = r.value;
         x = y;
     }
-    if (dest + 2i64 + targets > MAX_STACK_SLOTS) { pass VALUE_LIMIT; }
+    bool:define = raw defines_accessor(fn);
+    if (define || raw looks_up_accessor(fn)) {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        ValueResult:r = raw object_value(h, views, base, b);
+        if (r.status != ValueStatus.Ok) { pass r; }
+        base = r.value;
+        if (define && !(raw callable(h, y))) {
+            drop uncaught(d, GuestError.Type, at, "accessor must be callable");
+            pass TYPE_ERROR;
+        }
+    }
+    if (dest + (is (define) : 3i64 : 2i64) + targets > MAX_STACK_SLOTS) { pass VALUE_LIMIT; }
     vm.operands[dest] = base;
     drop list_truncate(@vm.operands, dest + 1i64);
     drop list_push(@vm.operands, x);
+    if (define) { drop list_push(@vm.operands, y); }
     pass raw value_ok(MISSING);
 };
 
@@ -202,6 +237,32 @@ func:all_descriptors = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b,
     pass out;
 };
 
+// Stop on the first descriptor, including a data shadow or a
+// missing accessor half. Virtual string units and function metadata
+// are data too. No value or guest getter needs to be evaluated.
+func:lookup_accessor = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b,
+    Value:base, Value:key, bool:getter, Diagnostic->:d, int64:at) never fails {
+    PendingMember:pending = PendingMember.None;
+    PropertyLookup:found = raw realm_lookup(h, views, b, base, key, false, @pending);
+    if (pending != PendingMember.None) {
+        drop diagnose(d, UNSUPPORTED, at, "unsupported intrinsic descriptor");
+        pass INVALID_VALUE;
+    }
+    pick (found) {
+        (PropertyLookup.Table(entry)) {
+            if (entry.status != ValueStatus.Ok) { pass ValueResult{ status: entry.status, value: EMPTY_COMPLETION }; }
+            if (entry.property != NIL) {
+                pick ((entry.property ??! Unreachable).body) {
+                    (PropertyBody.Accessor(pair)) { pass raw value_ok(is (getter) : pair.getter : pair.setter); },
+                    (PropertyBody.Data(_)) {}
+                }
+            }
+        },
+        (*) {}
+    }
+    pass raw value_ok(UNDEFINED);
+};
+
 // Consult the current descriptor only once all user code has run.
 // Publishing the converted key in its current slot keeps it alive across
 // boxing and lazy method installation without retaining a table view.
@@ -231,6 +292,23 @@ pub func:finish_query = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsic
     }
     RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
         operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+    if (raw looks_up_accessor(fn)) {
+        pass raw lookup_accessor(h, views, b, base, key, fn == Builtin.LookupGetter, d, at);
+    }
+    if (raw defines_accessor(fn)) {
+        Descriptor:desc = EMPTY_DESCRIPTOR;
+        desc.configurable = true;
+        desc.enumerable = true;
+        if (fn == Builtin.DefineGetter) { desc.getter = vm.operands[dest + 2i64]; }
+        else { desc.setter = vm.operands[dest + 2i64]; }
+        ValueResult:r = raw apply_definition(h, views, b, base, key, desc, d, at);
+        if (r.status != ValueStatus.Ok) { pass r; }
+        if (!r.value.boolean) {
+            drop uncaught(d, GuestError.Type, at, "cannot define property");
+            pass TYPE_ERROR;
+        }
+        pass raw value_ok(UNDEFINED);
+    }
     ValueStatus:s = raw ensure_own_method(h, views, b, base, key);
     if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
     bool:inspect = raw descriptor_query(fn);

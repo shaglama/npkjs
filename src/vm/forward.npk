@@ -5,6 +5,8 @@ use "../code/chunk.npk".*;
 use "../code/program.npk".*;
 use "../heap/slots.npk".*;
 use "../heap/collect.npk".*;
+use "../heap/utf16.npk".*;
+use "../heap/allocate.npk".*;
 use "../object/property_read.npk".*;
 use "../value/value.npk".*;
 use "../value/coerce.npk".*;
@@ -29,6 +31,7 @@ pub enum:ForwardStep = {
     ListRead(ApplyCall); Ready; Argument;
     BindLength; BindName; FinishBind;
     Instance; Hook; HookResult;
+    LocaleRead; LocaleInvoke; LocaleResult;
     Query(Builtin); QueryKey(Builtin); Define(DefineCall); Reflect(ReflectCall); Enumerate(Enumeration);
 };
 
@@ -146,6 +149,30 @@ func:hook_call = Access(Heap->:h, VmRoots->:vm, Intrinsics->:b, List<ForwardCall
     pass Access.None;
 };
 
+// Object.prototype.toLocaleString performs Invoke(this, "toString").
+// Use the ordinary method read so strict accessors and strict methods
+// see the original primitive. Neither call receives the outer arguments.
+func:locale_read = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
+    ForwardCall:job, int64:targets, int64:at, Diagnostic->:d) never fails {
+    int64:dest = job.destination;
+    if (dest == vm.operands.count - job.count - 1i64) { vm.operands[dest] = UNDEFINED; }
+    if (dest + 3i64 + targets > MAX_STACK_SLOTS) {
+        drop diagnose(d, LIMIT_ERROR, at, "stack limit exceeded");
+        pass Access.None;
+    }
+    drop list_truncate(@vm.operands, dest + 1i64);
+    HeapHandle?:ref;
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        ref = raw intern_utf8(h, views, "toString");
+    }
+    if (ref == NIL) { drop property_error(h, d, at, (raw allocation_refusal(h)).status); pass Access.None; }
+    drop list_push(@vm.operands, (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable);
+    ElementRef:member = ElementRef{ slot: dest, width: 2i64, at: at, strict: true };
+    pass raw read_member(h, c, vm, b, member, Op.GetMethod, d);
+};
+
 // A query can itself be a getter, a setter or a conversion method.
 // Keep its original delivery mode while guest key conversion runs.
 func:query = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, List<ForwardCall>->:jobs,
@@ -199,6 +226,21 @@ pub func:advance_forward = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics-
             job.count = <-count;
         },
         (ForwardStep.Ready) {},
+        (ForwardStep.LocaleRead) {
+            (<-jobs)[last].step = ForwardStep.LocaleInvoke;
+            pass raw locale_read(h, c, vm, b, job, targets, at, d);
+        },
+        (ForwardStep.LocaleInvoke) {
+            if (!(raw callable(h, vm.operands[dest + 1i64]))) {
+                drop uncaught(d, GuestError.Type, at, "value is not callable");
+                pass Access.None;
+            }
+            // Implicit zero-argument calls consume the receiver and
+            // callee. Retain the original result destination for setters.
+            (<-jobs)[last].step = ForwardStep.LocaleResult;
+            pass Access.Getter;
+        },
+        (ForwardStep.LocaleResult) { pass raw finish(vm, jobs, vm.operands[dest]); },
         (ForwardStep.Reflect(call)) {
             ReflectCall:pending = call;
             Value:out = MISSING;
