@@ -1,8 +1,50 @@
 """Symbol identity, wrappers and primitive conversion hooks."""
 
 
+WELL_KNOWN = ("asyncIterator", "hasInstance", "isConcatSpreadable", "iterator", "match", "matchAll",
+              "replace", "search", "species", "split", "toPrimitive", "toStringTag", "unscopables")
+
+
 def check_symbols(check, fail):
+    for name in WELL_KNOWN:
+        source = (f"let k=Symbol.{name};Symbol.{name}=0;"
+                  f"typeof k==='symbol'&&k.description==='Symbol.{name}'&&k===Symbol['{name}']"
+                  f"&&Symbol.keyFor(k)===undefined&&k!==Symbol.for(k.description)&&!delete Symbol.{name}")
+        check(["--gc-stress", "--stats", "-p", source], b"true\n", stats={})
+        source = f"'use strict';try{{Symbol.{name}=1}}catch{{42}}"
+        check(["--gc-stress", "-p", source], b"42\n")
     for source, expected in (
+        ("typeof Symbol.toStringTag", "symbol"),
+        ("Symbol.iterator===Symbol.match", "false"),
+        ("let a=Object();a[Symbol.toStringTag]='Widget';a.toString()", "[object Widget]"),
+        ("let p=(1n).constructor.prototype;delete p[Symbol.toStringTag];p.tag=Object.prototype.toString;(1n).tag()",
+         "[object Object]"),
+        ("let t=Symbol.toStringTag,b=Object(Symbol());b.tag=Object.prototype.toString;"
+         "delete Symbol.prototype[t];b.tag()", "[object Object]"),
+        ("let t=Symbol.toStringTag,b=Object(0n);b[t]='ignored';b[t]", "BigInt"),
+        ("let t=Symbol.toStringTag;Symbol.prototype[t]='ignored';Symbol()[t]", "Symbol"),
+        ("let t=Symbol.toStringTag;delete Symbol.prototype[t];Symbol.prototype[t]='Key';Symbol()[t]", "Key"),
+        ("let t=Symbol.toStringTag;Object.prototype[t]='Base';let o=Object();o[t]='Own';"
+         "o.toString()+delete o[t]+o.toString()", "[object Own]true[object Base]"),
+        ("let a=Object();a[Symbol.for('Symbol.toStringTag')]='Widget';a.toString()", "[object Object]"),
+        ("let a=Object();a[Symbol.toStringTag]='';a.toString()", "[object ]"),
+        (r"let a=Object();a[Symbol.toStringTag]='\0🌍\ud800';a.toString()==='[object \0🌍\ud800]'", "true"),
+        ("let a=Object(),v=Object();v.toString=()=>{throw 1};a[Symbol.toStringTag]=v;a.toString()", "[object Object]"),
+        ("let t=Symbol.toStringTag;Object.prototype[t]='Z';let f=Object.prototype.toString;f()", "[object Undefined]"),
+        ("let t=Symbol.toStringTag,p=Object.prototype;p[t]='Z';Object.tag=p.toString;Object.tag()", "[object Z]"),
+        ("function f(...a){return a[0]()}f(Object.prototype.toString)", "[object Array]"),
+        ("function f(){return arguments[0]()}f(Object.prototype.toString)", "[object Arguments]"),
+        ("Object.prototype[Symbol.toStringTag]='List';function f(...a){return a[0]()}f(Object.prototype.toString)",
+         "[object List]"),
+        ("Object.prototype[Symbol.toStringTag]='List';function f(){return arguments[0]()}f(Object.prototype.toString)",
+         "[object List]"),
+        ("Object.tag=Object.prototype.toString;Object[Symbol.toStringTag]=42;Object.tag()", "[object Function]"),
+        ("let t=Symbol.toStringTag,p=Object.prototype;p[t]='Key';let a=Object();a['[object Key]']=42;a[Object()]", "42"),
+        ("let t=Symbol.toStringTag,a=Object();a[t]='Thing';Function('return '+(a+''==='[object Thing]'?42:0))()", "42"),
+        ("let t=Symbol.toStringTag,a=Object();a[t]='Old';a+(a[t]='New',1)", "[object New]1"),
+        ("let a=Object();a[Symbol.toStringTag]='A';a.toString(a[Symbol.toStringTag]='B')", "[object B]"),
+        ("let n=0,o=Object(),t=Symbol.toPrimitive;o[t]=()=>++n;o+(o[t]=()=>42,0)", "42"),
+        ("let o=Object(),t=Symbol.toPrimitive;o[t]=()=>1;try{o+(o[t]=()=>{throw 42},0)}catch(e){e}", "42"),
         ("typeof Symbol", "function"),
         ("typeof Symbol()", "symbol"),
         ("Symbol.length", "0"),

@@ -228,8 +228,8 @@ func:length_conversion = int32(bool:stress) never fails {
 
 // Create the Symbol key independently of the realm constructor. A
 // getter returning a fresh function can be its only owner on return.
-pub func:install_conversion_getter = bool(Session->:s, string:source) never fails {
-    ValueResult:k = raw well_known_symbol(@s.program.heap, NO_ROOTS, WellKnown.ToPrimitive);
+pub func:install_symbol_getter = bool(Session->:s, WellKnown:id, string:source) never fails {
+    ValueResult:k = raw well_known_symbol(@s.program.heap, NO_ROOTS, id);
     if (k.status != ValueStatus.Ok) { pass false; }
     Diagnostic:d = raw no_error();
     Value:fn = raw execute_script(s, "hook", source, @d);
@@ -239,6 +239,44 @@ pub func:install_conversion_getter = bool(Session->:s, string:source) never fail
     desc.configurable = true;
     ValueResult:r = raw define_own(@s.program.heap, NO_ROOTS, s.program.builtins.object_prototype, k.value, desc);
     pass r.status == ValueStatus.Ok && r.value.boolean;
+};
+
+func:install_conversion_getter = bool(Session->:s, string:source) never fails {
+    pass raw install_symbol_getter(s, WellKnown.ToPrimitive, source);
+};
+
+// A tag getter can replace its own frame, trigger a second conversion
+// or throw through an interrupted lookup. No return may consume a saved
+// assignment result, method target or a different conversion's operands.
+func:tag_getters = int32(bool:stress) never fails {
+    Session:s = (raw new_session(262144i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    WellKnown:id = WellKnown.ToStringTag;
+    string:get = "(function(){'use strict';seen=this;delete Object.prototype[t];return eval(\"'Wid'+'get'\")})";
+    if (!(raw install_symbol_getter(@s, id, get))
+        || !(raw number(@s, "let t=Symbol.toStringTag,a=Object(),seen,p=(1).constructor.prototype;"
+            + "p.tag=Object.prototype.toString;(42).tag()==='[object Widget]'&&a.toString()==='[object Object]'"
+            + "&&typeof seen==='object'?seen.valueOf():0", 42.0f64))
+        || !(raw install_symbol_getter(@s, id, "(function(){'use strict';return this===a?b.toString():'B'})"))
+        || !(raw number(@s, "let b=Object();function f(){'use strict';return a.toString()}"
+            + "f()==='[object [object B]]'&&a+''===f()?42:0", 42.0f64))
+        || !(raw install_symbol_getter(@s, id, "(function(){throw 42})"))
+        || !(raw number(@s, "try{b[a]=0}catch(e){delete Object.prototype[t];a.toString()==='[object Object]'?e:0}", 42.0f64))
+        || !(raw install_symbol_getter(@s, id, "(function(){'use strict';return Function(k)})"))
+        || !(raw number(@s, "let k=Object();k.toString=()=>eval(\"'return 2'\");a.toString()==='[object Object]'?42:0", 42.0f64))
+        || !(raw install_symbol_getter(@s, id, "(function(){seen=this;return 'X'})"))
+        || !(raw install_endpoint(@s, "label", "Object.prototype.toString", false))
+        || !(raw number(@s, "(a.label=42)===42&&seen===a?42:0", 42.0f64))
+        || !(raw install_endpoint(@s, "label", "(function(){'use strict';return b.toString()})", false))
+        || !(raw number(@s, "(a.label=42)===42&&seen===b?42:0", 42.0f64))
+        || !(raw install_symbol_getter(@s, id, "Object.prototype.valueOf"))
+        || !(raw number(@s, "a.toString()==='[object Object]'?42:0", 42.0f64))
+        || !(raw install_symbol_getter(@s, id, "Object.prototype.toString"))) { pass 87i32; }
+    Diagnostic:d = raw no_error();
+    discard(raw execute_script(@s, "recursive", "a.toString()", @d));
+    if (d.code != LIMIT_ERROR || !string_equals(d.message, "call depth limit exceeded")
+        || !(raw ready(@s.program)) || !(raw clean(@s))) { pass 88i32; }
+    pass 0i32;
 };
 
 func:conversion_hooks = int32(bool:stress) never fails {
@@ -384,7 +422,9 @@ func:retry = int32(bool:stress, Cost->:cost, int64:refusal, int64:budget) never 
     int64:get = raw add_script(@p, "get", "(function(){return Object()})", @d);
     int64:convert = raw add_script(@p, "convert", "(function(){return function(){return 40n+1n}})", @d);
     int64:set = raw add_script(@p, "set", "(function(v){if(v!==42n)throw 0;return v+1n})", @d);
-    int64:test = raw add_script(@p, "update", "Object().x++===41n?42:0", @d);
+    int64:tag = raw add_script(@p, "tag", "(function(){return 'Wid'+'get'})", @d);
+    int64:test = raw add_script(@p, "update",
+        "Object().x++===41n&&Object().toString()==='[object Widget]'?42:0", @d);
     Value:fn = raw execute_program(@p, get, "", @d);
     if (d.code != OK || !(raw install(@p.heap, p.builtins.object_prototype, "x", fn, true))) { pass 52i32; }
     fn = raw execute_program(@p, convert, "", @d);
@@ -392,6 +432,13 @@ func:retry = int32(bool:stress, Cost->:cost, int64:refusal, int64:budget) never 
     fn = raw execute_program(@p, set, "", @d);
     if (d.code != OK || !(raw install(@p.heap, p.builtins.object_prototype, "x", fn, false))
         || !(raw ready(@p))) { pass 53i32; }
+    // Also interrupt the tag getter and the copy of its fresh string.
+    ValueResult:k = raw well_known_symbol(@p.heap, NO_ROOTS, WellKnown.ToStringTag);
+    if (k.status != ValueStatus.Ok) { pass 58i32; }
+    Descriptor:desc = EMPTY_DESCRIPTOR;
+    desc.getter = raw execute_program(@p, tag, "", @d);
+    ValueResult:r = raw define_own(@p.heap, NO_ROOTS, p.builtins.object_prototype, k.value, desc);
+    if (d.code != OK || r.status != ValueStatus.Ok || !r.value.boolean || !(raw ready(@p))) { pass 59i32; }
     int64:roots = p.heap.roots.count;
     int64:start = p.heap.alloc.requests;
     p.heap.work = raw new_work(budget);
@@ -430,6 +477,8 @@ pub func:check_accessors = int32() never fails {
         r = raw conversion(stress);
         if (r != 0i32) { pass r; }
         r = raw conversion_hooks(stress);
+        if (r != 0i32) { pass r; }
+        r = raw tag_getters(stress);
         if (r != 0i32) { pass r; }
         r = raw primitive_accessors(stress);
         if (r != 0i32) { pass r; }

@@ -692,6 +692,26 @@ for left in ("s", "Object(s)", "a"):
                                f"{left}{op}(console.log(1),b)")
 compare_effects("Symbol.toPrimitive", primitive_hooks)
 
+# Borrow Object.prototype.toString before edits. Keep non-string tags
+# uncoerced, even when their conversion would throw or log a call.
+tag_cases = []
+for value in ("Object()", "Object('x')", "Object(1)", "Object(false)", "Object(42n)", "Object(Symbol())",
+              "Object", "Function.prototype", "Symbol.prototype", "(1n).constructor.prototype"):
+    for tag in ("'Widget'", "''", "'🌍'", "null", "undefined", "false", "42n", "Symbol()", "bad", "Object('Tag')"):
+        setup = ("let t=Symbol.toStringTag,bad=Object(),a=" + value + ";"
+                 "bad[Symbol.toPrimitive]=()=>{console.log(1);throw 2};a.tag=Object.prototype.toString;")
+        for edit in ("a[t]=v", "Object.prototype[t]=v", "a[t]=v;delete a[t]",
+                     "delete Symbol.prototype[t];delete (0n).constructor.prototype[t];Object.prototype[t]=v",
+                     "a['Symbol.toStringTag']=v", "a[Object(t)]=v"):
+            for strict in ("", "'use strict';"):
+                tag_cases.append(strict + setup + f"let v={tag};{edit};a.tag()")
+for method in ("function read(...a){return a[0]()}", "function read(){return arguments[0]()}"):
+    for tag in ("'Bag'", "''", "null", "undefined", "false", "42n", "Symbol()", "Object('Tag')"):
+        for action in ("read(f)", "eval('read(f)')", "f()", "read(f)+'!'"):
+            tag_cases.append(method + "let f=Object.prototype.toString;"
+                             f"Object.prototype[Symbol.toStringTag]={tag};{action}")
+compare_effects("object tag", tag_cases)
+
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
     for expr in ("x++", "--x", "++(x)", "(x)--", "x+=x++", "x*=(x=3)", "x+=(x=5n)", "x=(x++,x)"):

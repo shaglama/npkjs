@@ -281,41 +281,10 @@ pub func:resume_operand = Access(Heap->:h, Chunk->:c, VmRoots->:vm, List<Coercio
     drop advance(h, c, vm, jobs, job, v, d);
     pass Access.Conversion;
 };
-
-// These are ordinary writable prototype methods, including when
-// borrowed or called directly.
-pub func:object_method = ValueResult(Heap->:h, RootViews:views, Builtin:kind, Value:owner, Intrinsics->:b) never fails {
-    // Borrowed Object methods apply ToObject themselves. valueOf
-    // exposes the result, so each call must produce a fresh wrapper.
-    if (raw boxable(owner)) {
-        ValueResult:r = raw box_primitive(h, views, b, owner);
-        if (r.status != ValueStatus.Ok) { pass r; }
-        owner = r.value;
-    }
-    if (kind == Builtin.ObjectValueOf) {
-        if (owner.kind == ValueKind.Undefined || owner.kind == ValueKind.Null) { pass TYPE_ERROR; }
-        if (owner.kind != ValueKind.Object) { pass INVALID_VALUE; }
-        pass raw value_ok(owner);
-    }
-    string:tag = "[object Object]";
-    if (owner.kind == ValueKind.Undefined) { tag = "[object Undefined]"; }
-    else if (owner.kind == ValueKind.Null) { tag = "[object Null]"; }
-    else if (raw callable(h, owner)) { tag = "[object Function]"; }
-    else if ((raw indexed_kind(h, owner)) == IndexedKind.Array) { tag = "[object Array]"; }
-    else if ((raw indexed_kind(h, owner)) != IndexedKind.None) { tag = "[object Arguments]"; }
-    else {
-        Value:data = raw boxed_value(h, owner);
-        if (data.kind == ValueKind.String) { tag = "[object String]"; }
-        else if (data.kind == ValueKind.Boolean) { tag = "[object Boolean]"; }
-        else if (data.kind == ValueKind.Symbol || (owner.kind == ValueKind.Object
-            && owner.handle.slot.index == b.symbols.prototype.handle.slot.index)) { tag = "[object Symbol]"; }
-        else if (data.kind == ValueKind.Number) { tag = "[object Number]"; }
-        // Until @@toStringTag lookup, include the unboxed prototype
-        // that supplies the initial BigInt tag to its instances.
-        else if (data.kind == ValueKind.BigInt || (owner.kind == ValueKind.Object
-            && owner.handle.slot.index == b.bigints.prototype.handle.slot.index)) { tag = "[object BigInt]"; }
-    }
-    HeapHandle?:ref = raw intern_utf8(h, views, tag);
-    if (ref == NIL) { pass raw allocation_refusal(h); }
-    pass raw value_ok((raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable);
+// Object.prototype.valueOf exposes the fresh wrapper to the caller.
+pub func:object_value = ValueResult(Heap->:h, RootViews:views, Value:owner, Intrinsics->:b) never fails {
+    if (raw boxable(owner)) { pass raw box_primitive(h, views, b, owner); }
+    if (owner.kind == ValueKind.Null || owner.kind == ValueKind.Undefined) { pass TYPE_ERROR; }
+    if (owner.kind != ValueKind.Object) { pass INVALID_VALUE; }
+    pass raw value_ok(owner);
 };

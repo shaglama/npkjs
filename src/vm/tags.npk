@@ -1,0 +1,96 @@
+mod:tags;
+
+use "../code/program.npk".*;
+use "../heap/allocate.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/indexed.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/utf16.npk".*;
+use "../object/ordinary.npk".*;
+use "../object/property_read.npk".*;
+use "../value/symbol.npk".*;
+use "../value/value.npk".*;
+use "./realm.npk".*;
+
+// Object.prototype.toString selects the fallback before Get. No
+// borrowed string, receiver handle or property survives a guest call.
+#[derive(Copy)]
+pub enum:ObjectTag = { Undefined; Null; Array; Arguments; Function; Error; Boolean; Number; String; Object; };
+
+func:default_tag = ObjectTag(Heap->:h, Value:v) never fails {
+    if (v.kind == ValueKind.Undefined) { pass ObjectTag.Undefined; }
+    if (v.kind == ValueKind.Null) { pass ObjectTag.Null; }
+    IndexedKind:indexed = raw indexed_kind(h, v);
+    if (indexed == IndexedKind.Array) { pass ObjectTag.Array; }
+    if (indexed != IndexedKind.None) { pass ObjectTag.Arguments; }
+    if (raw callable(h, v)) { pass ObjectTag.Function; }
+    int64:i = raw slot_index(h, v.handle, ValueKind.Object);
+    if (i >= 0i64) {
+        pick (h.cells[i].fields) {
+            (Fields.Exception(_)) { pass ObjectTag.Error; },
+            (*) {}
+        }
+    }
+    Value:data = raw boxed_value(h, v);
+    if (data.kind == ValueKind.Boolean) { pass ObjectTag.Boolean; }
+    if (data.kind == ValueKind.Number) { pass ObjectTag.Number; }
+    if (data.kind == ValueKind.String) { pass ObjectTag.String; }
+    pass ObjectTag.Object;
+};
+
+func:default_text = string(ObjectTag:tag) never fails {
+    pick (tag) {
+        (ObjectTag.Undefined) { pass "[object Undefined]"; },
+        (ObjectTag.Null) { pass "[object Null]"; },
+        (ObjectTag.Array) { pass "[object Array]"; },
+        (ObjectTag.Arguments) { pass "[object Arguments]"; },
+        (ObjectTag.Function) { pass "[object Function]"; },
+        (ObjectTag.Error) { pass "[object Error]"; },
+        (ObjectTag.Boolean) { pass "[object Boolean]"; },
+        (ObjectTag.Number) { pass "[object Number]"; },
+        (ObjectTag.String) { pass "[object String]"; },
+        (ObjectTag.Object) { pass "[object Object]"; }
+    }
+};
+
+// The data property or getter result remains reachable during copying.
+// Ignore a non-string tag without attempting another conversion.
+pub func:finish_tag = ValueResult(Heap->:h, RootViews:views, ObjectTag:fallback, Value:tag) never fails {
+    if (tag.kind == ValueKind.String) { pass raw enclose_text(h, views, "[object ", tag, 93u8); }
+    HeapHandle?:ref = raw intern_utf8(h, views, raw default_text(fallback));
+    if (ref == NIL) { pass raw allocation_refusal(h); }
+    pass raw value_ok((raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable);
+};
+
+pub func:object_tag = ReadStep(Heap->:h, RootViews:views, Value:owner, Intrinsics->:b, ObjectTag->:fallback) never fails {
+    // Unlike a direct primitive member read, this Get uses the boxed
+    // object as receiver. A getter may keep the box alive after return.
+    if (raw boxable(owner)) {
+        ValueResult:r = raw box_primitive(h, views, b, owner);
+        if (r.status != ValueStatus.Ok) { pass ReadStep.Done(r); }
+        owner = r.value;
+    }
+    <-fallback = raw default_tag(h, owner);
+    HeapHandle:key = h.known[(WellKnown.ToStringTag =>! int32) => int64];
+    // Nullish values skip Get. A key that has never been issued
+    // cannot be present on the receiver or any prototype.
+    if (owner.kind != ValueKind.Object || raw absent_handle(key)) {
+        pass ReadStep.Done(raw finish_tag(h, views, <-fallback, UNDEFINED));
+    }
+    Value:k = (raw reference_value(ValueKind.Symbol, key)) ??! Unreachable;
+    Value:start = owner;
+    if ((raw object_header(h, owner)) == NIL) {
+        // Indexed objects, errors and guest closures have no own
+        // Symbol storage yet. Start at their nearest available prototype
+        // and still pass the actual object to an inherited getter.
+        start = is ((<-fallback) == ObjectTag.Function) : b.function_prototype : b.object_prototype;
+    }
+    ReadStep:step = raw ordinary_get(h, views, start, k, owner);
+    pick (step) {
+        (ReadStep.Done(r)) {
+            if (r.status != ValueStatus.Ok) { pass ReadStep.Done(r); }
+            pass ReadStep.Done(raw finish_tag(h, views, <-fallback, r.value));
+        },
+        (ReadStep.Call(call)) { pass ReadStep.Call(call); }
+    }
+};
