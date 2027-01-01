@@ -126,7 +126,7 @@ func:inherited = int32(bool:stress) never fails {
     Value:k = (raw new_symbol(@h, NO_ROOTS, UNDEFINED)).value;
     Value:arg = (raw ordinary_object(@h, NO_ROOTS, JS_NULL)).value;
     int32:id = raw issue_code(@h);
-    Value:fn = (raw allocate_closure(@h, NO_ROOTS, id, 0i64, UNDEFINED)).value;
+    Value:fn = (raw allocate_closure(@h, NO_ROOTS, id, 0i64, 0i32, UNDEFINED)).value;
     Descriptor:d = EMPTY_DESCRIPTOR;
     d.setter = fn;
     if (!(raw answer(raw define_own(@h, NO_ROOTS, base, k, d), true))) { pass 21i32; }

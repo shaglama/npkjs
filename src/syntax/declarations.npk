@@ -50,6 +50,7 @@ func:collect_function = NIL(Script->:p, List<Declared>->:names, int64:id, int64:
     Formals:list = raw formals(p, n.b);
     p.plan.scopes[fn].arrow = n.token.kind == Kind.Arrow;
     p.plan.scopes[fn].method = n.method;
+    p.plan.scopes[fn].arity = list.arity;
     p.plan.scopes[fn].rest = list.rest;
     if (list.has_default) {
         vars = raw add_layout(@p.plan, RecordKind.Variables, fn, n.strict);

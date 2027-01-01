@@ -34,9 +34,10 @@ func:wrong_plan = int32(bool:stress) never fails {
     if ((raw verify(@b, @h, t.len)) != 0i64) { pass 74i32; }
     b.plan.owner = owner;
     int64:before = h.alloc.requests;
-    if ((raw allocate_closure(@h, NO_ROOTS, 0i32, 3i64, UNDEFINED)).status != ValueStatus.Invalid
-        || (raw allocate_closure(@h, NO_ROOTS, b.plan.owner, 2147483648i64, UNDEFINED)).status != ValueStatus.Invalid
-        || (raw allocate_closure(@h, NO_ROOTS, h.last_code + 1i32, 3i64, UNDEFINED)).status != ValueStatus.Invalid) {
+    if ((raw allocate_closure(@h, NO_ROOTS, 0i32, 3i64, 0i32, UNDEFINED)).status != ValueStatus.Invalid
+        || (raw allocate_closure(@h, NO_ROOTS, b.plan.owner, 3i64, -1i32, UNDEFINED)).status != ValueStatus.Invalid
+        || (raw allocate_closure(@h, NO_ROOTS, b.plan.owner, 2147483648i64, 0i32, UNDEFINED)).status != ValueStatus.Invalid
+        || (raw allocate_closure(@h, NO_ROOTS, h.last_code + 1i32, 3i64, 0i32, UNDEFINED)).status != ValueStatus.Invalid) {
         pass 71i32;
     }
     if ((raw enter_closure(@h, NO_ROOTS, @b.plan, fn)) != ValueStatus.Invalid

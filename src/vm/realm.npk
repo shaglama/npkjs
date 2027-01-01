@@ -375,7 +375,7 @@ func:pending_array_member = bool(Heap->:h, Value:key) never fails {
 // Missing intrinsic properties must not silently resolve to an unrelated
 // Object.prototype member. Distinguish writable methods from locked data.
 #[derive(Copy)]
-pub enum:PendingMember = { None; Array; Method; Metadata; Prototype; Restricted; HasInstance; };
+pub enum:PendingMember = { None; Array; Method; Name; Prototype; Restricted; HasInstance; };
 
 pub func:function_member = PendingMember(Heap->:h, Value:key, bool:guest) never fails {
     if (key.kind == ValueKind.Symbol) {
@@ -387,9 +387,7 @@ pub func:function_member = PendingMember(Heap->:h, Value:key, bool:guest) never 
     int64:n = raw unit_count(h, key.handle);
     if (n > 9i64) { pass PendingMember.None; }
     if (guest) {
-        if (raw ascii_matches(h, key.handle, 0i64, n, "name") || raw ascii_matches(h, key.handle, 0i64, n, "length")) {
-            pass PendingMember.Metadata;
-        }
+        if (raw ascii_matches(h, key.handle, 0i64, n, "name")) { pass PendingMember.Name; }
         if (raw ascii_matches(h, key.handle, 0i64, n, "prototype")) { pass PendingMember.Prototype; }
     }
     if (raw ascii_matches(h, key.handle, 0i64, n, "caller") || raw ascii_matches(h, key.handle, 0i64, n, "arguments")) {
@@ -409,7 +407,7 @@ func:function_lookup = PropertyLookup(Heap->:h, RootViews:views, Intrinsics->:b,
     PropertyLookup:found, PendingMember->:pending) never fails {
     bool:guest = (raw builtin_of(h, tail)) != Builtin.FunctionPrototype;
     PendingMember:member = raw function_member(h, key, guest);
-    if (guest && member != PendingMember.Metadata && member != PendingMember.Prototype) {
+    if (guest && member != PendingMember.Name && member != PendingMember.Prototype) {
         OwnResult:entry = raw get_own(h, views, b.function_prototype, key);
         if (entry.status != ValueStatus.Ok || entry.property != NIL) { pass PropertyLookup.Table(entry); }
     }
@@ -575,7 +573,7 @@ func:pristine = bool(Heap->:h, Value:v, Builtin:kind) never fails {
     if (i < 0i64) { pass false; }
     pick (h.cells[i].fields) {
         (Fields.EmptyObject(header)) {
-            pass header.extensible && !header.immutable_prototype && raw absent_handle(header.prototype)
+            pass header.extensible && !header.immutable_prototype && raw null_ref(header.prototype)
                 && (raw boxed_value(h, v)).kind == ValueKind.Missing;
         },
         (*) { pass false; }

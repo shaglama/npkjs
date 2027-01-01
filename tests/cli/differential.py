@@ -958,6 +958,24 @@ for expr in ("()=>42", "function f(){return 42}", "({m(){return 42}}).m", "Funct
                         + "try{" + use + "}catch(e){if(e===7)console.log(7);else throw e}")
 compare_effects("function property", function_properties)
 
+# Compare the public count before and after changing an own or inherited
+# descriptor. Defaults and rest affect the count, never the call target.
+function_lengths = []
+for params in ("", "x", "x,y,z", "...r", "x,...r", "x=1,y", "x,y=1,z,...r", "x,y,z=1,w=2"):
+    for expr in (f"function named({params}){{return 42}}", f"({params})=>42",
+                 f"({{m({params}){{return 42}}}}).m", f"eval('({params})=>42')",
+                 f"Function('{params}','return 42')"):
+        for setup in ("", "delete f.length;", "delete Function.prototype.length;",
+                      "delete f.length;delete Function.prototype.length;"):
+            for edit in ("f.length++", "f.length+=2", "f.length=(delete f.length,40)",
+                         "delete f.length", "child.length=40", "f['len'+'gth']=eval('2')"):
+                for strict in ("", "'use strict';"):
+                    function_lengths.append(strict + f"let f={expr},child={{__proto__:f}};f[0]=1;f.x=2;"
+                        + "console.log(f.length);" + setup + "try{" + edit + "}catch(e){console.log(7)}"
+                        + "console.log('length' in f);console.log(f.length);console.log(child.length);"
+                        + "console.log(({...f}).length);f()")
+compare_effects("function length", function_lengths)
+
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
     for expr in ("x++", "--x", "++(x)", "(x)--", "x+=x++", "x*=(x=3)", "x+=(x=5n)", "x=(x++,x)"):

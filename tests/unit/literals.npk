@@ -302,6 +302,15 @@ func:inspect_properties = int32(Heap->:h, Value:o) never fails {
     pass 0i32;
 };
 
+func:method_length = bool(Heap->:h, Value:fn, flt64:expected) never fails {
+    ValueResult:k = raw length_key(h, NO_ROOTS);
+    if (k.status != ValueStatus.Ok) { pass false; }
+    OwnResult:r = raw get_own(h, NO_ROOTS, fn, k.value);
+    if (r.status != ValueStatus.Ok || r.property == NIL) { pass false; }
+    Value:v = (raw describe_property(r.property ??! Unreachable)).value;
+    pass v.kind == ValueKind.Number && v.number == expected;
+};
+
 func:inspect_methods = int32(Heap->:h, Value:o) never fails {
     if (!(raw collect_heap(h, NO_ROOTS)) || !(raw verify_heap(h)) || (raw own_count(h, o)) != 3i64) { pass 19i32; }
     string[3]:names = ["x", "m", "y"];
@@ -318,7 +327,10 @@ func:inspect_methods = int32(Heap->:h, Value:o) never fails {
         } else {
             if (desc.writable != NIL || desc.value.kind != ValueKind.AbsentField
                 || !(raw callable(h, desc.setter))) { pass 24i32; }
-            if (i == 0i64 && !(raw callable(h, desc.getter))) { pass 25i32; }
+            if (!(raw method_length(h, desc.setter, 1.0f64))) { pass 52i32; }
+            if (i == 0i64 && (!(raw callable(h, desc.getter)) || !(raw method_length(h, desc.getter, 0.0f64)))) {
+                pass 25i32;
+            }
             if (i == 2i64 && desc.getter.kind != ValueKind.Undefined) { pass 26i32; }
         }
     }

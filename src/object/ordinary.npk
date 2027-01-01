@@ -33,7 +33,7 @@ pub func:valid_prototype = bool(Heap->:h, Value:v) never fails {
 pub func:ordinary_object = ValueResult(Heap->:h, RootViews:views, Value:proto) never fails {
     if (!(raw valid_prototype(h, proto))) { pass INVALID_VALUE; }
     ObjectHeader:header = EMPTY_OBJECT;
-    header.prototype = proto.handle;
+    header.prototype = raw object_ref(proto.handle);
     pass raw new_object(h, views, header);
 };
 
@@ -48,19 +48,19 @@ pub func:boxed_value = Value(Heap->:h, Value:owner) never fails {
 pub func:wrapper_object = ValueResult(Heap->:h, RootViews:views, Value:proto, Value:v) never fails {
     if (!(raw valid_prototype(h, proto)) || !(raw valid_value(h, v))) { pass INVALID_VALUE; }
     ObjectHeader:header = EMPTY_OBJECT;
-    header.prototype = proto.handle;
+    header.prototype = raw object_ref(proto.handle);
     pick (v.kind) {
         (ValueKind.Number) { header.data = ObjectData.Number(v.number); },
         (ValueKind.Boolean) { header.data = ObjectData.Boolean(v.boolean); },
         (ValueKind.String) {
-            header.data = ObjectData.String(ObjectRef{ slot: v.handle.slot, generation: v.handle.generation });
+            header.data = ObjectData.String(raw object_ref(v.handle));
             pass raw string_object(h, views, header, proto, v);
         },
         (ValueKind.BigInt) {
-            header.data = ObjectData.BigInt(ObjectRef{ slot: v.handle.slot, generation: v.handle.generation });
+            header.data = ObjectData.BigInt(raw object_ref(v.handle));
         },
         (ValueKind.Symbol) {
-            header.data = ObjectData.Symbol(ObjectRef{ slot: v.handle.slot, generation: v.handle.generation });
+            header.data = ObjectData.Symbol(raw object_ref(v.handle));
         },
         (*) { pass INVALID_VALUE; }
     }
@@ -122,8 +122,8 @@ pub func:iterator_object = ValueResult(Heap->:h, RootViews:views, Value:proto, V
     h.cells[raw slot_index(h, ref, ValueKind.Object)].fields = Fields.Cursor(IteratorCursor{
         source: source, next: 0i64, kind: kind });
     ObjectHeader:header = EMPTY_OBJECT;
-    header.prototype = proto.handle;
-    header.data = ObjectData.Iterator(ObjectRef{ slot: ref.slot, generation: ref.generation });
+    header.prototype = raw object_ref(proto.handle);
+    header.data = ObjectData.Iterator(raw object_ref(ref));
     pass raw new_object(h, views, header);
 };
 
@@ -175,14 +175,30 @@ func:prefix_count = int64(Heap->:h, Value:owner) never fails {
     pass is (v.kind == ValueKind.String) : raw unit_count(h, v.handle) : 0i64;
 };
 
+pub func:length_name = bool(Heap->:h, Value:key) never fails {
+    pass key.kind == ValueKind.String && raw ascii_matches(h, key.handle, 0i64,
+        raw unit_count(h, key.handle), "length");
+};
+
+func:has_inline_length = bool(Heap->:h, Value:owner) never fails {
+    ObjectHeader?:state = raw object_header(h, owner);
+    pass state != NIL && (state ??! Unreachable).inline_length >= 0i32;
+};
+
 pub func:own_count = int64(Heap->:h, Value:owner) never fails {
     int64:n = raw stored_count(h, owner);
     int64:prefix = raw prefix_count(h, owner);
     if (n < 0i64 || prefix < 0i64) { pass -1i64; }
-    pass n + prefix;
+    pass n + prefix + (is (raw has_inline_length(h, owner)) : 1i64 : 0i64);
 };
 
-// An index key is allocated only when a caller asks to enumerate it.
+pub func:length_key = ValueResult(Heap->:h, RootViews:views) never fails {
+    HeapHandle?:ref = raw intern_utf8(h, views, "length");
+    if (ref == NIL) { pass raw allocation_refusal(h); }
+    pass raw value_ok((raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable);
+};
+
+// Allocate a virtual key only when a caller asks to enumerate it.
 pub func:own_key = ValueResult(Heap->:h, RootViews:views, Value:owner, int64:at) never fails {
     int64:prefix = raw prefix_count(h, owner);
     if (prefix < 0i64) { pass INVALID_VALUE; }
@@ -192,7 +208,17 @@ pub func:own_key = ValueResult(Heap->:h, RootViews:views, Value:owner, int64:at)
         pass raw value_ok((raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable);
     }
     if (at < 0i64) { pass raw value_ok(MISSING); }
-    pass raw value_ok(raw stored_key(h, owner, at - prefix));
+    Value:key = raw stored_key(h, owner, at - prefix);
+    // Inline length follows the indices. Inspect adjacent keys so a
+    // complete enumeration stays linear, even on sparse functions.
+    if (raw has_inline_length(h, owner) && (raw array_index(h, key)) == NIL) {
+        if (at > 0i64) {
+            Value:prev = raw stored_key(h, owner, at - 1i64);
+            if ((raw array_index(h, prev)) == NIL) { pass raw value_ok(prev); }
+        }
+        pass raw length_key(h, views);
+    }
+    pass raw value_ok(key);
 };
 
 // The virtual String prefix is immutable. Remember its extent and
@@ -202,13 +228,33 @@ pub func:snapshot_keys = ValueResult(Heap->:h, RootViews:views, Value:owner, int
     <-prefix = raw prefix_count(h, owner);
     int64:n = raw stored_count(h, owner);
     if (n < 0i64 || (<-prefix) < 0i64) { pass INVALID_VALUE; }
+    // An earlier indexed getter can make length enumerable before
+    // spread reaches it. With no preceding keys it is safe to skip.
+    bool:length = raw has_inline_length(h, owner) && raw has_index_keys(h, owner);
+    if (length) { n += 1i64; }
     <-count = (<-prefix) + n;
     if (!(raw charge_work(@h.work, <-count))) { pass VALUE_LIMIT; }
     if (n == 0i64) { pass raw value_ok(UNDEFINED); }
-    HeapHandle:ref = (raw allocate_slot(h, views, ValueKind.Object, n * #size_of<Value>())) ?? NO_HANDLE;
+    Value[1]:pending = [UNDEFINED];
+    if (length) {
+        ValueResult:key = raw length_key(h, views);
+        if (key.status != ValueStatus.Ok) { pass key; }
+        pending[0i64] = key.value;
+    }
+    HeapHandle:ref = (raw reserve_object_slot(h, views, pending[0i64...1i64], n * #size_of<Value>())) ?? NO_HANDLE;
     if (ref.slot.index == 0u32) { pass raw allocation_refusal(h); }
     List<Value>:keys = raw list_init::<Value>(n);
-    for (int64:j in 0i64...n) { drop list_push(@keys, raw stored_key(h, owner, j)); }
+    int64:source = 0i64;
+    for (int64:j in 0i64...n) {
+        Value:key = raw stored_key(h, owner, source);
+        if (length && (raw array_index(h, key)) == NIL) {
+            drop list_push(@keys, pending[0i64]);
+            length = false;
+        } else {
+            drop list_push(@keys, key);
+            source += 1i64;
+        }
+    }
     h.cells[raw slot_index(h, ref, ValueKind.Object)].fields = Fields.Strong(move(keys));
     pass raw value_ok((raw reference_value(ValueKind.Object, ref)) ??! Unreachable);
 };
@@ -224,9 +270,11 @@ pub struct:OwnResult = { ValueStatus:status; int64:at; Property?:property; };
 fixed OwnResult:BAD_LOOKUP = OwnResult{ status: ValueStatus.Invalid, at: -1i64, property: NIL };
 fixed OwnResult:LOOKUP_LIMIT = OwnResult{ status: ValueStatus.Limit, at: -1i64, property: NIL };
 
-// A miss supplies the insertion point. Count the lookup, every visited
-// entry and each potential full string comparison before doing the work.
-func:stored_own = OwnResult(Heap->:h, Value:owner, Value:key) never fails {
+// A miss supplies the insertion point. For an inline length, stop at
+// the first stored name so redefinition can insert there. Charge each
+// visited entry and potential full comparison before doing the work.
+func:stored_own = OwnResult(Heap->:h, Value:owner, Value:key, int32:inline_length) never fails {
+    bool:length = inline_length >= 0i32 && raw length_name(h, key);
     int64:names = raw stored_count(h, owner);
     int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
     int64:rank = raw key_rank(h, key);
@@ -236,7 +284,7 @@ func:stored_own = OwnResult(Heap->:h, Value:owner, Value:key) never fails {
         OwnEntry:entry = raw entry_at(h.cells[i].fields, j);
         if (!(raw is_property_key(h, entry.key))) { pass BAD_LOOKUP; }
         int64:other = raw key_rank(h, entry.key);
-        if (other > rank) { break; }
+        if (other > rank || (length && other == rank)) { break; }
         at = j + 1i64;
         if (other != rank) { continue; }
         if (key.kind == ValueKind.String && key.handle.slot.index != entry.key.handle.slot.index) {
@@ -248,6 +296,11 @@ func:stored_own = OwnResult(Heap->:h, Value:owner, Value:key) never fails {
             if (!(raw valid_property(h, entry.property))) { pass BAD_LOOKUP; }
             pass OwnResult{ status: ValueStatus.Ok, at: j, property: entry.property };
         }
+    }
+    if (length) {
+        DataProperty:data = DataProperty{ value: raw number_value(inline_length =>! flt64), writable: false };
+        Property:p = Property{ body: PropertyBody.Data(data), enumerable: false, configurable: true };
+        pass OwnResult{ status: ValueStatus.Ok, at: at, property: p };
     }
     pass OwnResult{ status: ValueStatus.Ok, at: at, property: NIL };
 };
@@ -272,7 +325,7 @@ func:lookup_own = PropertyLookup(Heap->:h, Value:owner, Value:key) never fails {
             pass PropertyLookup.Unit(StringUnit{ index: j, code_unit: raw unit_at(h, v.handle, j) });
         }
     }
-    pass PropertyLookup.Table(raw stored_own(h, owner, key));
+    pass PropertyLookup.Table(raw stored_own(h, owner, key, (state ??! Unreachable).inline_length));
 };
 
 // Materialize a descriptor only for reads. The unit can be zero or
@@ -300,7 +353,11 @@ pub func:get_own = OwnResult(Heap->:h, RootViews:views, Value:owner, Value:key) 
     pick (lookup) {
         (PropertyLookup.Table(entry)) {
             if (entry.status != ValueStatus.Ok) { pass entry; }
-            pass OwnResult{ status: entry.status, at: entry.at + (raw prefix_count(h, owner)), property: entry.property };
+            int64:at = entry.at + (raw prefix_count(h, owner));
+            if (raw has_inline_length(h, owner) && !(raw length_name(h, key)) && (raw array_index(h, key)) == NIL) {
+                at += 1i64;
+            }
+            pass OwnResult{ status: entry.status, at: at, property: entry.property };
         },
         (PropertyLookup.Unit(item)) { pass raw read_lookup(h, views, lookup); }
     }
@@ -309,8 +366,7 @@ pub func:get_own = OwnResult(Heap->:h, RootViews:views, Value:owner, Value:key) 
 // Array internal methods take already converted property keys. The
 // length sentinel is never a valid array index or a user-visible key.
 pub func:array_slot_key = int64?(Heap->:h, Value:key) never fails {
-    if (key.kind == ValueKind.String && raw ascii_matches(h, key.handle, 0i64,
-        raw unit_count(h, key.handle), "length")) { pass LENGTH_KEY; }
+    if (raw length_name(h, key)) { pass LENGTH_KEY; }
     pass raw array_index(h, key);
 };
 
@@ -354,7 +410,7 @@ pub func:find_explicit = PropertyLookup(Heap->:h, Value:owner, Value:key, bool:r
             if ((raw builtin_of(h, owner)) == Builtin.FunctionPrototype) { <-tail = owner; pass r; }
             pick (header.data) {
                 (ObjectData.Closure(_)) {
-                    if (raw absent_handle(header.prototype)) { <-tail = owner; pass r; }
+                    if (raw null_ref(header.prototype)) { <-tail = owner; pass r; }
                 },
                 (*) {}
             }
@@ -470,8 +526,14 @@ func:apply_definition = ValueResult(Heap->:h, RootViews:views, Value:owner, Valu
                 (PropertyBody.Data(data)) { if (!data.writable) { pass raw value_ok(raw boolean_value(true)); } }
             }
         }
-        removed = 1i64;
-        key = raw stored_key(h, owner, found.at);
+        if (header.inline_length >= 0i32 && raw length_name(h, key)) {
+            // Insert the replacement at the original creation position.
+            // Publish the removal of the inline descriptor atomically.
+            header.inline_length = -1i32;
+        } else {
+            removed = 1i64;
+            key = raw stored_key(h, owner, found.at);
+        }
     }
     OwnEntry:entry = OwnEntry{ key: key, property: r.property ??! Unreachable };
     pass raw publish(h, views, owner, header, found.at, removed, entry);
@@ -487,6 +549,10 @@ pub func:delete_own = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:
     if (found.property == NIL) { pass raw value_ok(raw boolean_value(true)); }
     if (!(found.property ??! Unreachable).configurable) { pass raw value_ok(raw boolean_value(false)); }
     ObjectHeader:header = (raw object_header(h, owner)) ??! Unreachable;
+    if (header.inline_length >= 0i32 && raw length_name(h, key)) {
+        header.inline_length = -1i32;
+        pass raw publish(h, views, owner, header, 0i64, 0i64, NIL);
+    }
     pass raw publish(h, views, owner, header, found.at, 1i64, NIL);
 };
 
@@ -521,6 +587,6 @@ pub func:set_prototype = ValueResult(Heap->:h, RootViews:views, Value:owner, Val
         cursor = raw prototype_value(parent ??! Unreachable);
         left -= 1i64;
     }
-    header.prototype = proto.handle;
+    header.prototype = raw object_ref(proto.handle);
     pass raw publish(h, views, owner, header, 0i64, 0i64, NIL);
 };

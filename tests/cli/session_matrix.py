@@ -442,6 +442,22 @@ def function_property_programs():
                "f[k]===Function?-1:f[k]()", "saved[k]()", "f()"]
 
 
+def function_length_programs():
+    # Save an older closure and a child across changes to both the
+    # function and its shared parent. New closures still start fresh.
+    for expr, setup, edit, dynamic in product(
+            ("function f(a,a){}", "(x,y,...r)=>x", "(x=1,y)=>x", "({m(x,y,z=1){}}).m",
+             "eval('(x,y,z)=>x')", "Function('x,y=1','return x')", "(...r)=>r", "x=>x"),
+            ("0", "delete p.length", "delete f.length", "delete p.length;delete f.length"),
+            ("f.length=40", "delete f.length", "f.length++", "child.length=40",
+             "delete p.length;p.length=7", "delete f.length;f.length=2",
+             "f.length=(delete f.length,42)", "'use strict';f.length=1"), (False, True)):
+        start = f"let p=Function.prototype,make=()=>({expr}),f=make(),child={{__proto__:f}};f.length"
+        action = "eval(" + json.dumps(edit) + ")" if dynamic else edit
+        yield [start, setup + ";0", action + ";0", "f.length", "child.length",
+               "let b={...f};'length' in b?b.length:-1", "make().length"]
+
+
 def array_child_programs():
     # Publish a shared property after saving a child. Check the parent,
     # the child's own copy and the result after removing any override.
@@ -564,9 +580,10 @@ def main():
              *tag_programs(), *literal_programs(), *method_programs(), *spread_programs(), *array_programs(),
              *array_property_programs(), *array_descriptor_programs(), *array_prototype_programs(),
              *array_child_programs(), *array_child_descriptor_programs(), *array_iterator_programs(),
-             *array_spread_programs(), *string_iterator_programs(), *function_property_programs()]
-    if len(cases) != 13156 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 13,156 distinct sessions")
+             *array_spread_programs(), *string_iterator_programs(), *function_property_programs(),
+             *function_length_programs()]
+    if len(cases) != 13668 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 13,668 distinct sessions")
     oracle = subprocess.run(["node", "-e", REFERENCE], input=json.dumps(cases), text=True,
                             stdout=subprocess.PIPE, check=True, timeout=30)
     expected = json.loads(oracle.stdout)

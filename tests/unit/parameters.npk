@@ -33,6 +33,12 @@ func:check_entry = int32() never fails {
         || c.instructions[pc + 3i64].op != Op.Init || c.instructions[pc + 4i64].operand != b
         || c.instructions[pc + 6i64].op != Op.Load || c.instructions[pc + 6i64].operand != a
         || c.instructions[pc + 8i64].op != Op.StartBody) { pass 212i32; }
+    // Both arguments have defaults. A later guard cannot stand in
+    // for the first one, even if the proposed length is in range.
+    if (c.plan.scopes[fn].arity != 0i32 || c.bodies[body].parameters != 2i64) { pass 232i32; }
+    c.plan.scopes[fn].arity = 1i32;
+    if ((raw verify(@c, @h, s.len)) != 0i64) { pass 233i32; }
+    c.plan.scopes[fn].arity = 0i32;
     c.plan.bindings[local].copy_from = local;
     if ((raw verify(@c, @h, s.len)) != 0i64) { pass 213i32; }
     c.plan.bindings[local].copy_from = a;

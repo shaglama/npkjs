@@ -34,6 +34,8 @@ pub func:fixed_global = bool(BindingKind:k) never fails {
 #[derive(Copy)]
 pub struct:Layout = {
     RecordKind:kind;
+    // Function length at creation. Independent of the binding count.
+    int32:arity;
     int64:parent;
     int64:variable;
     // Nearest lexical object environment including this layout, or -1.
@@ -142,7 +144,7 @@ pub func:add_layout = int64(Plan->:q, RecordKind:kind, int64:parent, bool:strict
     }
     int64:nearest = is (parent < 0i64) : -1i64 : q.scopes[parent].with_scope;
     if (kind == RecordKind.With) { nearest = id; }
-    drop list_push(@q.scopes, Layout{ kind: kind, parent: parent, variable: variable, strict: strict,
+    drop list_push(@q.scopes, Layout{ kind: kind, arity: 0i32, parent: parent, variable: variable, strict: strict,
         with_scope: nearest, eval_visible: false, extensible: false, under_eval: false,
         arrow: false, method: false, receiver: -1i64, rest: -1i64, arguments: -1i64,
         outer: -1i64, cells: 0i64, first: -1i64, last: -1i64, count: 0i64 });
