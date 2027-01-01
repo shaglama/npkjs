@@ -1520,6 +1520,64 @@ for setup, value, target, receiver, dynamic in product(
                            "Object.getOwnPropertyDescriptor(a,'length').writable")
 compare_effects("Reflect length conversion", reflect_lengths)
 
+# Enumerate string and Symbol keys in order without depending on an
+# array formatter. Distinguish key-only visits from getter calls.
+key_methods = ("Reflect.ownKeys", "Object.getOwnPropertyNames", "Object.getOwnPropertySymbols",
+               "Object.keys", "Object.values", "Object.entries", "Object.values.bind(null)",
+               "Object.entries.bind(null)")
+key_lists = []
+for method, target, edit, dynamic in product(
+        key_methods,
+        ("{}", "[,2]", "Object.create({z:0})", "Object('hi')", "(()=>0).bind(null)",
+         "(()=>0)", "Object.create(null)", "(function(x){return arguments})(2)"),
+        ("o.x=1", "o[10]=3;o[2]=4", "o[s]=5", "o[s]=6;o.y=1;o[t]=7",
+         "o.x=1;o.y=2;delete o.x;o.x=3", "Object.defineProperty(o,'x',{value:8})",
+         "o[4294967295]=1;o[4294967294]=2", "Object.defineProperty(o,'x',{enumerable:true,get(){throw 7}})"),
+        (False, True)):
+    call = "f(o)"
+    if dynamic:
+        call = "eval(" + json.dumps(call) + ")"
+    key_lists.append("let s=Symbol(),t=Symbol(),f=" + method + ",o=" + target + ";" + edit
+                     + ";let a=" + call + ";for(let i=0;i<a.length;i++){let v=a[i];"
+                     "if(Array.isArray(v)){console.log(v[0]);console.log(v[1])}"
+                     "else console.log(v===s?'s':v===t?'t':typeof v==='symbol'?'iterator':v)}a.length")
+compare_effects("own key lists", key_lists)
+
+key_effects = []
+for method, key, change, visible, dynamic in product(
+        key_methods, ("'x'", "s", "2", "'z'"),
+        ("delete this[k]", "this[k]=8", "this.y=9", "throw 7", "delete this[k];this[k]=5",
+         "Object.defineProperty(this,k,{enumerable:false})", "Object.defineProperty(this,k,{enumerable:true})",
+         "eval('this[k]=10')"), ("true", "false"), (False, True)):
+    call = "f(o)"
+    if dynamic:
+        call = "eval(" + json.dumps(call) + ")"
+    key_effects.append("let s=Symbol(),k=" + key + ",f=" + method
+                       + ",o={get first(){console.log(1);" + change + ";return 3}};"
+                       "Object.defineProperty(o,k,{enumerable:" + visible
+                       + ",configurable:true,writable:true,value:4});let a=" + call
+                       + ";for(let i=0;i<a.length;i++){let v=a[i];if(Array.isArray(v)){console.log(v[0]);"
+                       "console.log(v[1])}else console.log(v===s?'s':v)}a.length")
+compare_effects("enumeration effects", key_effects)
+
+assign_effects = []
+for key, target, change, call, dynamic in product(
+        ("'x'", "1", "s", "'z'"),
+        ("{}", "[]", "Object('hi')", "Object.defineProperty({},k,{value:1})",
+         "{set [k](v){console.log(v);this.n=v}}", "Object.create({set [k](v){console.log(v);throw 8}})",
+         "{set [k](v){delete p.y;later.a=7}}", "{get [k](){return 5}}"),
+        ("delete this.y", "this.y=2", "this.z=3", "later.a=6", "throw 1",
+         "Object.defineProperty(this,'y',{enumerable:false})", "eval('this.y=8')", "r.n=42"),
+        ("copy(r,p,null,later)", "copy.bind(null,r)(p,p,later)"), (False, True)):
+    if dynamic:
+        call = "eval(" + json.dumps(call) + ")"
+    assign_effects.append("let s=Symbol(),k=" + key + ",copy=Object.assign,r=" + target
+                          + ",p={get [k](){console.log(1);" + change + ";return 4},y:0},later={};"
+                          "try{console.log(" + call + "===r)}catch(e){console.log(typeof e)}"
+                          "console.log(Object.hasOwn(r,k));console.log(r[k]);console.log(r.n);"
+                          "console.log(r.y);console.log(r.a);Object.keys(r).length")
+compare_effects("assignment effects", assign_effects)
+
 # Observe the original receiver, including through inherited getters,
 # index holes and a setter that replaces the parent during the write.
 prototype_targets = ("{}", "[]", "[,2]", "(function(){return arguments})()", "Object.create(null)",

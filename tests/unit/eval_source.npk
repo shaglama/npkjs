@@ -501,6 +501,20 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     status = raw sweep(shard, "let o={x:42},k={toString(){return eval(\"'x'\")}},n=o.x;"
         + "Reflect.deleteProperty(o,k)&&!Reflect.has(o,'x')?n:0");
     if (status != 0i32) { pass status; }
+    // The array builder retains the first pair while a later getter
+    // compiles. Assignment can suspend in the source or on the target.
+    status = raw sweep(shard, "let o={x:{n:40},get y(){return eval('2')}};"
+        + "let a=Object.entries(o);a[0][1].n+a[1][1]");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let o={set x(v){this.n=eval('v.n')}};"
+        + "Object.assign(o,{get x(){return {n:40}}},{y:2});o.n+o.y");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let a=[40,0],n=0,v={valueOf(){return ++n===1?1:eval('1')}};"
+        + "Object.assign(a,{length:v});a.length===1?a[0]+n:0");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let k=Symbol(),o={get x(){return eval('42')},[k]:1};"
+        + "Reflect.ownKeys(o)[1]===k?Object.values(o)[0]:0");
+    if (status != 0i32) { pass status; }
     // Bound edges survive metadata allocation, ordinary property edits,
     // nested calls, construction and the instance check on the result.
     status = raw sweep(shard, "function f(x,y){return this.n+x.n+y}let g=f.bind({n:38},{n:2}).bind(0);"

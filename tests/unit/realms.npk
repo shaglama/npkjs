@@ -104,14 +104,16 @@ func:check_function = bool(Heap->:h, Value:fn, Builtin:target, string:name, Valu
     if (target == Builtin.FunctionApply || target == Builtin.ObjectIs || target == Builtin.ObjectHasOwn
         || target == Builtin.ObjectGetOwnPropertyDescriptor || target == Builtin.ReflectGetOwnPropertyDescriptor
         || target == Builtin.ReflectGet || target == Builtin.ReflectHas || target == Builtin.ReflectDeleteProperty
-        || target == Builtin.ObjectCreate || target == Builtin.ObjectDefineProperties
+        || target == Builtin.ObjectCreate || target == Builtin.ObjectDefineProperties || target == Builtin.ObjectAssign
         || target == Builtin.ObjectSetPrototypeOf
         || target == Builtin.ReflectSetPrototypeOf) {
         count = 2i64;
         length = 2.0f64;
     }
     if (target == Builtin.HasOwnProperty || target == Builtin.PropertyIsEnumerable || target == Builtin.IsPrototypeOf
-        || target == Builtin.ObjectGetOwnPropertyDescriptors
+        || target == Builtin.ObjectGetOwnPropertyDescriptors || target == Builtin.ReflectOwnKeys
+        || target == Builtin.ObjectGetOwnPropertyNames || target == Builtin.ObjectGetOwnPropertySymbols
+        || target == Builtin.ObjectKeys || target == Builtin.ObjectValues || target == Builtin.ObjectEntries
         || target == Builtin.ObjectGetPrototypeOf || target == Builtin.ReflectGetPrototypeOf) {
         count = 2i64;
     }
@@ -863,14 +865,15 @@ func:bulk_descriptors = int32(bool:stress) never fails {
     if (d.code != OK || !(raw bag_order(@s.program.heap, v, function[0i64...3i64]))) { pass 84i32; }
     v = raw execute_script(@s, "order", "Object.setPrototypeOf;Object.z=3;Object.is=2;Object[1]=0;"
         + "delete Object.hasOwn;Object[k]=1;Object.hasOwn=42;let c=all(Object);c", @d);
-    fixed string[15]:ctor = ["1","length","name","prototype","getOwnPropertyDescriptor",
-        "getOwnPropertyDescriptors","is","create","defineProperties","defineProperty","getPrototypeOf","setPrototypeOf","z","hasOwn","@"];
-    if (d.code != OK || !(raw bag_order(@s.program.heap, v, ctor[0i64...15i64]))) { pass 85i32; }
+    fixed string[21]:ctor = ["1","length","name","prototype","assign","getOwnPropertyDescriptor",
+        "getOwnPropertyDescriptors","getOwnPropertyNames","getOwnPropertySymbols","is","create",
+        "defineProperties","defineProperty","getPrototypeOf","setPrototypeOf","keys","entries","values","z","hasOwn","@"];
+    if (d.code != OK || !(raw bag_order(@s.program.heap, v, ctor[0i64...21i64]))) { pass 85i32; }
     v = raw execute_script(@s, "reflect", "Reflect.extra=0;Reflect.setPrototypeOf;"
         + "delete Reflect.getPrototypeOf;Reflect.getPrototypeOf=2;let r=all(Reflect);r", @d);
-    fixed string[10]:names = ["defineProperty","deleteProperty","get","getOwnPropertyDescriptor",
-        "has","set","setPrototypeOf","extra","getPrototypeOf","@"];
-    if (d.code != OK || !(raw bag_order(@s.program.heap, v, names[0i64...10i64]))
+    fixed string[11]:names = ["defineProperty","deleteProperty","get","getOwnPropertyDescriptor",
+        "has","ownKeys","set","setPrototypeOf","extra","getPrototypeOf","@"];
+    if (d.code != OK || !(raw bag_order(@s.program.heap, v, names[0i64...11i64]))
         || !(raw collect_heap(@s.program.heap, NO_ROOTS)) || !(raw verify_heap(@s.program.heap))) { pass 86i32; }
     v = raw execute_script(@s, "retain", "fn.prototype.value.constructor===F&&data[k].value===3"
         + "&&c.is.value===2&&r.extra.value===0?c.hasOwn.value:0", @d);
@@ -940,10 +943,42 @@ func:reflect_access = int32(bool:stress) never fails {
     pass 0i32;
 };
 
+func:enumeration = int32(bool:stress) never fails {
+    Session:s = (raw new_session(262144i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute_script_with_compilation(@s, "collect", "let keys=Object.keys,vals=Object.values,"
+        + "pairs=Object.entries,names=Object.getOwnPropertyNames,syms=Object.getOwnPropertySymbols,"
+        + "copy=Object.assign,all=Reflect.ownKeys,k=Symbol(),o={x:{n:40},get y(){return eval('2')},[k]:1};"
+        + "let rows=pairs(o),items=all(o);o=null;rows[0][1].n", @d);
+    Intrinsics:b = s.program.builtins;
+    Value:ctor = b.object_constructor;
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 40.0f64
+        || !(raw method_at(@s.program.heap, b, ctor, 3i64, "keys", Builtin.ObjectKeys))
+        || !(raw method_at(@s.program.heap, b, ctor, 4i64, "values", Builtin.ObjectValues))
+        || !(raw method_at(@s.program.heap, b, ctor, 5i64, "entries", Builtin.ObjectEntries))
+        || !(raw method_at(@s.program.heap, b, ctor, 6i64, "getOwnPropertyNames", Builtin.ObjectGetOwnPropertyNames))
+        || !(raw method_at(@s.program.heap, b, ctor, 7i64, "getOwnPropertySymbols", Builtin.ObjectGetOwnPropertySymbols))
+        || !(raw method_at(@s.program.heap, b, ctor, 8i64, "assign", Builtin.ObjectAssign))
+        || !(raw method_at(@s.program.heap, b, b.reflect, 1i64, "ownKeys", Builtin.ReflectOwnKeys))) {
+        pass 95i32;
+    }
+    v = raw execute_script(@s, "detach", "delete Object.keys;delete Object.entries;delete Object.assign;"
+        + "delete Reflect.ownKeys;delete Reflect.setPrototypeOf;delete this.Reflect", @d);
+    if (d.code != OK || v.kind != ValueKind.Boolean || !v.boolean
+        || !(raw collect_heap(@s.program.heap, NO_ROOTS)) || !(raw verify_heap(@s.program.heap))) { pass 96i32; }
+    v = raw execute_script(@s, "reuse", "let r=copy({},{[items[0]]:rows[0][1],[items[2]]:rows[1][1]});"
+        + "keys(r).length===1&&syms(r)[0]===k&&names(r)[0]==='x'&&all(r)[1]===k?pairs(r)[0][1].n+r[k]:0", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64 || !(raw finish(@s))) { pass 97i32; }
+    pass 0i32;
+};
+
 pub func:check_realms = int32() never fails {
     for (int64:i in 0i64...2i64) {
         bool:stress = i == 1i64;
-        int32:r = raw reflect_access(stress);
+        int32:r = raw enumeration(stress);
+        if (r != 0i32) { pass r; }
+        r = raw reflect_access(stress);
         if (r != 0i32) { pass r; }
         r = raw definition_collection(stress);
         if (r != 0i32) { pass r; }

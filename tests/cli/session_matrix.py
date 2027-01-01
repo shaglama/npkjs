@@ -797,6 +797,43 @@ def bulk_definition_programs():
                call + "===a?1:0", "p=null;a[1]", "+a.length", "a.x", "a[0]", "hits"]
 
 
+def enumeration_programs():
+    # Retain arrays of keys or values after discarding the source and
+    # public methods. An early getter can change the next descriptor.
+    keys = ("'x'", "1", "Symbol()", "'z'")
+    for key, method, change, dynamic in product(
+            keys, ("Object.keys", "Object.values", "Object.entries", "Object.getOwnPropertyNames",
+                   "Object.getOwnPropertySymbols", "Reflect.ownKeys", "Object.values.bind(null)",
+                   "Object.entries.bind(null)"),
+            ("hits++", "delete this[k]", "this[k]={n:3}", "this.y=4", "throw 8",
+             "Object.defineProperty(this,k,{enumerable:false})", "eval('this[k]={n:9}')",
+             "delete this[k];this[k]={n:2}"), (False, True)):
+        call = "f(o)"
+        if dynamic:
+            call = "eval(" + json.dumps(call) + ")"
+        yield ["let k=" + key + ",hits=0,a=[],f=" + method + ",o={get first(){" + change
+               + ";return {n:40}},[k]:{n:42}};0", "a=" + call + ";a.length",
+               "o=f=null;delete Object.keys;delete Object.entries;delete Object.values;hits",
+               "function read(v){return v?.n??v?.[1]?.n??(v===k?1:0)}read(a[0])",
+               "read(a[1])", "a[0]=0;a.length", "read(a[1])"]
+
+    # Compare partial writes, including setters that throw or compile
+    # code before a later source is enumerated.
+    for key, receiver, change, dynamic in product(
+            keys, ("{}", "[1,2]", "Object.create(null)", "Object.defineProperty({},k,{value:7})",
+                   "{set [k](v){this.n=v.n}}", "{set [k](v){this.n=v.n;throw 8}}",
+                   "Object.create({set [k](v){this.n=eval('v.n')}})", "{get [k](){return 4}}"),
+            ("hits++", "throw 8", "delete this.y", "this.z=1", "later.y=9", "eval('hits+=2')",
+             "Object.defineProperty(this,'y',{enumerable:false})", "later.z=42"), (False, True)):
+        call = "copy(r,o,null,later)"
+        if dynamic:
+            call = "eval(" + json.dumps(call) + ")"
+        yield ["let k=" + key + ",r=" + receiver + ",copy=Object.assign,hits=0,later={},"
+               + "o={get [k](){" + change + ";return {n:40}},y:2};0",
+               "delete Object.assign;" + call + "===r?1:0", "o=later=copy=null;hits", "r.n",
+               "let v=r[k];v?.n??v", "r.y", "r.z?.n??r.z"]
+
+
 def reflect_access_programs():
     # Save the methods and separate the property holder, lookup start
     # and receiver. Observe writes and deletion in later compilations.
@@ -1110,9 +1147,9 @@ def main():
              *function_apply_programs(), *function_bind_programs(), *forwarding_accessors(), *object_query_programs(),
              *prototype_read_programs(), *prototype_change_programs(), *own_descriptor_programs(),
              *bulk_descriptor_programs(mapped_checks), *definition_programs(), *bulk_definition_programs(),
-             *reflect_access_programs()]
-    if len(cases) != 27948 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 27,948 distinct sessions")
+             *reflect_access_programs(), *enumeration_programs()]
+    if len(cases) != 28972 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 28,972 distinct sessions")
     # Bound the number of VM contexts in a single reference process as
     # the matrix grows. Each sequence still runs in one shared realm.
     expected = []

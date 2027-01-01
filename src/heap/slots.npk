@@ -101,6 +101,8 @@ pub struct:SavedError = {
 pub enum:Builtin = {
     None; ScriptRunner; Eval; Function; Object; Array; ArrayIsArray; FunctionPrototype; FunctionCall; FunctionApply; FunctionBind; ThrowTypeError; HasInstance; ConsoleLog; ObjectValueOf; ObjectToString;
     ObjectGetOwnPropertyDescriptor; ReflectGetOwnPropertyDescriptor; ObjectGetOwnPropertyDescriptors;
+    ObjectAssign; ObjectKeys; ObjectValues; ObjectEntries;
+    ObjectGetOwnPropertyNames; ObjectGetOwnPropertySymbols; ReflectOwnKeys;
     ReflectGet; ReflectSet; ReflectHas; ReflectDeleteProperty;
     ObjectDefineProperty; ReflectDefineProperty; ObjectDefineProperties;
     ObjectSetPrototypeOf; ReflectSetPrototypeOf; ObjectGetPrototypeOf; ReflectGetPrototypeOf; ObjectCreate; ObjectIs; ObjectHasOwn; HasOwnProperty; PropertyIsEnumerable; IsPrototypeOf;

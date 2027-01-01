@@ -1,0 +1,245 @@
+mod:enumerate;
+
+use "../contracts.npk".*;
+use "../code/chunk.npk".*;
+use "../code/program.npk".*;
+use "../heap/array_build.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/indexed.npk".*;
+use "../heap/slots.npk".*;
+use "../object/ordinary.npk".*;
+use "../object/property_read.npk".*;
+use "../value/value.npk".*;
+use "./elements.npk".*;
+use "./own_keys.npk".*;
+use "./primitive.npk".*;
+use "./realm.npk".*;
+use "./reflect_access.npk".*;
+use "./roots.npk".*;
+
+#[derive(Copy)]
+enum:Phase = { Start; Source; Next; Read; Write; };
+
+// Only indices survive guest calls. The operands hold result, sources,
+// the current key snapshot and any pending getter or write operands.
+#[derive(Copy)]
+pub struct:Enumeration = {
+    hidden Builtin:method;
+    hidden Phase:phase;
+    hidden int64:source;
+    hidden int64:keys;
+    hidden int64:next;
+    hidden int64:count;
+    hidden SetPhase:write;
+};
+
+pub func:is_enumeration = bool(Builtin:fn) never fails {
+    pass fn == Builtin.ReflectOwnKeys || fn == Builtin.ObjectGetOwnPropertyNames
+        || fn == Builtin.ObjectGetOwnPropertySymbols || fn == Builtin.ObjectKeys
+        || fn == Builtin.ObjectValues || fn == Builtin.ObjectEntries || fn == Builtin.ObjectAssign;
+};
+
+pub func:start_enumeration = Enumeration(Builtin:fn) never fails {
+    pass Enumeration{ method: fn, phase: Phase.Start, source: 0i64, keys: 0i64,
+        next: 0i64, count: 0i64, write: SetPhase.Ready };
+};
+
+func:to_object = Value(Heap->:h, RootViews:views, Intrinsics->:b, Value:v, Diagnostic->:d, int64:at) never fails {
+    ValueResult:r = raw object_value(h, views, v, b);
+    if (r.status == ValueStatus.TypeError) {
+        drop uncaught(d, GuestError.Type, at, "cannot convert null or undefined to object");
+    } else if (r.status != ValueStatus.Ok) { drop property_error(h, d, at, r.status); }
+    else if (!(raw valid_prototype(h, r.value))) { drop diagnose(d, UNSUPPORTED, at, "unsupported property access"); }
+    pass r.value;
+};
+
+func:begin = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, Enumeration->:job,
+    int64:dest, int64:count, int64:targets, Diagnostic->:d, int64:at) never fails {
+    int64:first = vm.operands.count - count;
+    Value:v = is (count > 0i64) : vm.operands[first] : UNDEFINED;
+    if (job.method == Builtin.ReflectOwnKeys && v.kind != ValueKind.Object) {
+        pass raw uncaught(d, GuestError.Type, at, "Reflect target must be an object");
+    }
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        v = raw to_object(h, views, b, v, d, at);
+    }
+    if (d.code != OK) { pass NIL; }
+    // Array.prototype has reserved method names and @@unscopables
+    // without descriptors. Its enumerable own properties are complete.
+    if (v.handle.slot.index == b.arrays.prototype.handle.slot.index
+        && (job.method == Builtin.ReflectOwnKeys || job.method == Builtin.ObjectGetOwnPropertyNames
+            || job.method == Builtin.ObjectGetOwnPropertySymbols)) {
+        pass raw diagnose(d, UNSUPPORTED, at, "unsupported intrinsic descriptor");
+    }
+    job.source = dest + 1i64;
+    job.phase = Phase.Source;
+    if (job.method == Builtin.ObjectAssign) {
+        // Box the target once. Keep even the last source alive while
+        // the first source's getters and the target's setters run.
+        vm.operands[dest] = v;
+        for (int64:i in 1i64...count) { vm.operands[dest + i] = vm.operands[first + i]; }
+        job.keys = dest + count;
+        drop list_truncate(@vm.operands, job.keys);
+        pass NIL;
+    }
+    if (dest + 3i64 + targets > MAX_STACK_SLOTS) { pass raw diagnose(d, LIMIT_ERROR, at, "stack limit exceeded"); }
+    drop list_truncate(@vm.operands, dest);
+    drop list_push(@vm.operands, UNDEFINED);
+    drop list_push(@vm.operands, v);
+    job.keys = dest + 2i64;
+    ValueResult:r;
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        r = raw open_array(h, views, dest);
+    }
+    if (r.status != ValueStatus.Ok) { pass raw property_error(h, d, at, r.status); }
+    vm.operands[dest] = r.value;
+    pass NIL;
+};
+
+// Snapshot each source only when reached. An earlier write can change
+// the keys of a later source, even when both arguments are identical.
+func:begin_source = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, Enumeration->:job,
+    int64:targets, Diagnostic->:d, int64:at) never fails {
+    Value:v = vm.operands[job.source];
+    if (v.kind == ValueKind.Null || v.kind == ValueKind.Undefined) {
+        job.source += 1i64;
+        pass NIL;
+    }
+    if (job.keys + 1i64 + targets > MAX_STACK_SLOTS) { pass raw diagnose(d, LIMIT_ERROR, at, "stack limit exceeded"); }
+    if (job.method == Builtin.ObjectAssign) {
+        Value:source;
+        {
+            RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+            source = raw to_object(h, views, b, v, d, at);
+        }
+        if (d.code != OK) { pass NIL; }
+        vm.operands[job.source] = source;
+    }
+    ValueResult:r;
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        r = raw save_own_keys(h, views, b, vm.operands[job.source], @job.count);
+    }
+    if (r.status != ValueStatus.Ok) { pass raw property_error(h, d, at, r.status); }
+    drop list_push(@vm.operands, r.value);
+    job.next = 0i64;
+    job.phase = Phase.Next;
+    pass NIL;
+};
+
+func:append = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, Value:v, Diagnostic->:d, int64:at) never fails {
+    RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+        operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+    ValueStatus:s = raw append_array(h, views, v);
+    if (s != ValueStatus.Ok) { pass raw property_error(h, d, at, s); }
+    pass NIL;
+};
+
+func:next_key = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Enumeration->:job,
+    int64:dest, int64:targets, Diagnostic->:d, int64:at) never fails {
+    int64:i = raw slot_index(h, vm.operands[job.keys].handle, ValueKind.Object);
+    Value:key = raw field_at(h.cells[i].fields, job.next);
+    job.next += 1i64;
+    Builtin:fn = job.method;
+    bool:assign = fn == Builtin.ObjectAssign;
+    if (!assign && fn != Builtin.ReflectOwnKeys
+        && (key.kind == ValueKind.Symbol) != (fn == Builtin.ObjectGetOwnPropertySymbols)) { pass Access.None; }
+    Value:source = vm.operands[job.source];
+    if (!assign && fn != Builtin.ObjectEntries && fn != Builtin.ObjectValues) {
+        if (fn == Builtin.ObjectKeys) {
+            ValueResult:r = raw query_own(h, source, key, true);
+            if (r.status != ValueStatus.Ok) { drop property_error(h, d, at, r.status); pass Access.None; }
+            if (!r.value.boolean) { pass Access.None; }
+        }
+        drop append(h, c, vm, key, d, at);
+        pass Access.None;
+    }
+    // Read only currently enumerable own properties. The read may
+    // suspend, leaving its result immediately after the saved key.
+    if (job.keys + (is (assign) : 5i64 : 4i64) + targets > MAX_STACK_SLOTS) {
+        drop diagnose(d, LIMIT_ERROR, at, "stack limit exceeded");
+        pass Access.None;
+    }
+    ReadStep?:step;
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        step = raw read_enumerable(h, views, source, key);
+    }
+    if (step == NIL) { pass Access.None; }
+    if (assign) { Value:target = vm.operands[dest]; drop list_push(@vm.operands, target); }
+    drop list_push(@vm.operands, key);
+    job.phase = Phase.Read;
+    pass raw push_read(h, vm, step ??! Unreachable, at, d);
+};
+
+pub func:advance_enumeration = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
+    Enumeration->:job, List<Coercion>->:conversions, int64:depth, int64:site, int64:dest, int64:count,
+    int64:targets, Value->:out, Diagnostic->:d) never fails {
+    int64:at = c.instructions[site].lo;
+    if (job.phase == Phase.Start) {
+        drop begin(h, c, vm, b, job, dest, count, targets, d, at);
+        if (d.code != OK) { pass Access.None; }
+    }
+    if (job.phase == Phase.Source) {
+        if (job.source == job.keys) { <-out = vm.operands[dest]; pass Access.None; }
+        drop begin_source(h, c, vm, b, job, targets, d, at);
+        if (d.code != OK || job.phase == Phase.Source) { pass Access.None; }
+    }
+    if (job.phase == Phase.Next) {
+        if (job.next < job.count) { pass raw next_key(h, c, vm, job, dest, targets, d, at); }
+        drop list_truncate(@vm.operands, job.keys);
+        vm.operands[job.source] = UNDEFINED;
+        if (job.method == Builtin.ObjectAssign) {
+            job.source += 1i64;
+            job.phase = Phase.Source;
+            pass Access.None;
+        }
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        ValueStatus:s = raw close_array(h, views, vm.operands[dest]);
+        if (s != ValueStatus.Ok) { drop property_error(h, d, at, s); pass Access.None; }
+        <-out = vm.operands[dest];
+        pass Access.None;
+    }
+    int64:first = job.keys + 1i64;
+    if (job.method == Builtin.ObjectAssign) {
+        if (job.phase == Phase.Read) {
+            // Complete the write tuple with the target as receiver.
+            Value:target = vm.operands[dest];
+            drop list_push(@vm.operands, target);
+            job.write = SetPhase.Ready;
+            job.phase = Phase.Write;
+        }
+        Value:written = MISSING;
+        Access:a = raw advance_set(h, c, vm, b, @job.write, conversions, depth, site, first, @written, d);
+        if (d.code != OK || written.kind == ValueKind.Missing) { pass a; }
+        if (!written.boolean) {
+            drop uncaught(d, GuestError.Type, at, "cannot assign property");
+            pass Access.None;
+        }
+    } else {
+        Value:v = vm.operands[first + 1i64];
+        if (job.method == Builtin.ObjectEntries) {
+            ValueResult:pair;
+            {
+                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                pair = raw rest_array(h, views, vm.operands[first...first + 2i64]);
+            }
+            if (pair.status != ValueStatus.Ok) { drop property_error(h, d, at, pair.status); pass Access.None; }
+            v = pair.value;
+            vm.operands[first + 1i64] = v;
+        }
+        drop append(h, c, vm, v, d, at);
+    }
+    drop list_truncate(@vm.operands, first);
+    job.phase = Phase.Next;
+    pass Access.None;
+};
