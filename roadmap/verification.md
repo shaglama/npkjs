@@ -165,7 +165,7 @@ Each of these changes in a disposable copy failed the [fixture](../tests/unit/se
 * In [dispatch](../src/vm/run.npk) change the test that selects `child.outer` to `goal.kind == SourceKind.Direct || globals != NIL`. Indirect eval and the constructor see the caller's 7 in place of the global 40. The sum changes from 87 to 21 and `compilation` returns 53.
 * In [global_target](../src/vm/lookup.npk) pass `operands: NIL` when pinning a new global. The last call in `generated_scopes` relies on the operand stack to keep its callee alive through 64 new names. The fixture returns 70.
 
-Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Node.js v22.22.1 agreed on 41,328 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion, 720 with optional chains, 256 with console changes, 128 with array length conversions, 96 with wrapper prototype edits, 240 with String wrappers and 512 with accessors on primitive receivers. Host errors and unexpected values fail the comparison.
+Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Node.js v22.22.1 agreed on 43,344 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion, 720 with optional chains, 256 with console changes, 128 with array length conversions, 96 with wrapper prototype edits, 240 with String wrappers, 512 with accessors on primitive receivers, 64 with Symbol registry and binding changes and 224 with conversion getters. Host errors and unexpected values fail the comparison.
 
 ### Guest source
 
@@ -643,6 +643,39 @@ let p=Object(0).constructor.prototype;p.who=function(){"use strict";return typeo
 ```
 
 In a second disposable copy, pass `k.holder` as the final argument of `ordinary_set` in [member resolution](../src/vm/elements.npk). At both levels `--gc-stress -p '"use strict";false.x=2'` then prints `2` and exits 0. The original throws TypeError at column 19, prints nothing to stdout and exits 1.
+
+### Symbol wrappers and conversion hooks
+
+Run `scripts/test.sh`. The [shell cases](../tests/cli/symbols.py) cover names, registry growth, descriptions, property keys, receiver checks and abrupt completions. The [realm fixture](../tests/unit/realms.npk) checks the getter and hook descriptors and keeps a wrapper as the only owner of a local Symbol. It checks both header layouts, a failed edit and a stale generation. The [accessor fixture](../tests/unit/accessors.npk) installs a getter that deletes itself and compiles its result.
+
+Run each program separately with `--gc-stress --stats -p` at O0 and O2. Use the work and heap limits below, then raise both by one. Require `42`, identical counters, one collection per reservation and zero live cells at exit. With the other limit fixed, try every lower work allowance, heap limits from zero in steps of 17 and one byte below the peak. Require exit 6, LimitError, empty stdout and zero live cells. The [native sweep](../tests/unit/eval_source.npk) also refuses every dispatch reservation for the first program, tests the code limit, verifies the heap and retries recoverable failures with and without forced collection.
+
+| Program | Work | Peak bytes | Reservations |
+| --- | ---: | ---: | ---: |
+| Return a registered key through eval | 710 | 14,794 | 107 |
+| Recover a boxed description after edits | 668 | 14,260 | 92 |
+| Look up equal keys from different strings | 673 | 14,390 | 90 |
+| Reject an object returned by the hook | 683 | 14,331 | 98 |
+
+```js
+let a=Object(),s=Symbol.for('k'),k=Object();a[s]=42;k[Symbol.toPrimitive]=h=>eval('s');a[k]
+
+let b=Object(Symbol('4'+'2'));b.x=b;delete b.x;+b.description
+
+let s=Symbol.for('a'+'b');Symbol.keyFor(s)==='ab'&&Symbol.for('ab')===s?42:0
+
+let o=Object();o[Symbol.toPrimitive]=()=>o;o.valueOf=()=>0;try{+o}catch{42}
+```
+
+Run `python3 -B tests/cli/differential.py` for 1,200 [Symbol programs and 974 hook programs](../tests/cli/differential.py). The last 54 vary the left operand across a Symbol, a wrapper and a hooked object. A right expression always runs, even when converting the left will throw. Compare the logged hints and effects before the error. Run `python3 -B tests/cli/session_matrix.py` for [64 binding and registry sequences and 224 getter sequences](../tests/cli/session_matrix.py).
+
+Both reference drivers set `displayErrors` to false when running a script. In Node.js v22.22.1, formatting an uncaught exception could itself invoke an inherited `Symbol.toPrimitive`. With a logging hook on `Object.prototype`, `Symbol.keyFor(Object())` threw TypeError in both modes but formatting added ten calls after the throw. Exclude those host effects from the guest comparison.
+
+In a disposable copy of [conversion](../src/vm/primitive.npk), let an object returned by attempt zero continue to ordinary conversion in `resume_operand`. The fourth program then prints `0`. In a separate copy of [table publication](../src/object/ordinary.npk), drop the Symbol payload on an edit and run the program below with `--gc-stress -p`. It also prints `0`. Each original prints `42` at both optimization levels.
+
+```js
+let s=Symbol("k"),b=Object(s);b.x=1;try{b.valueOf()===s?42:1}catch{0}
+```
 
 ## Values and heap checkpoint
 

@@ -13,6 +13,7 @@ use "../../src/heap/verify.npk".*;
 use "../../src/object/descriptor.npk".*;
 use "../../src/object/ordinary.npk".*;
 use "../../src/value/value.npk".*;
+use "../../src/value/symbol.npk".*;
 use "../../src/vm/realm.npk".*;
 use "../../src/vm/run.npk".*;
 use "../../src/vm/session.npk".*;
@@ -225,6 +226,38 @@ func:length_conversion = int32(bool:stress) never fails {
     pass 0i32;
 };
 
+// Create the Symbol key independently of the realm constructor. A
+// getter returning a fresh function can be its only owner on return.
+pub func:install_conversion_getter = bool(Session->:s, string:source) never fails {
+    ValueResult:k = raw well_known_symbol(@s.program.heap, NO_ROOTS, WellKnown.ToPrimitive);
+    if (k.status != ValueStatus.Ok) { pass false; }
+    Diagnostic:d = raw no_error();
+    Value:fn = raw execute_script(s, "hook", source, @d);
+    if (d.code != OK || !(raw callable(@s.program.heap, fn))) { pass false; }
+    Descriptor:desc = EMPTY_DESCRIPTOR;
+    desc.getter = fn;
+    desc.configurable = true;
+    ValueResult:r = raw define_own(@s.program.heap, NO_ROOTS, s.program.builtins.object_prototype, k.value, desc);
+    pass r.status == ValueStatus.Ok && r.value.boolean;
+};
+
+func:conversion_hooks = int32(bool:stress) never fails {
+    Session:s = (raw new_session(262144i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    string:get = "(function(){this.n++;delete Object.prototype[Symbol.toPrimitive];"
+        + "return eval('function hook(h){return h===\"number\"?this.n:0}hook')})";
+    if (!(raw install_conversion_getter(@s, get))
+        || !(raw number(@s, "let a=Object();a.n=41;a.valueOf=()=>1;+a===42&&+a===1?a.n:0", 42.0f64))
+        || !(raw install_conversion_getter(@s, "(function(){throw this.n})"))
+        || !(raw number(@s, "try{a+0}catch(e){e}", 42.0f64))
+        || !(raw install_conversion_getter(@s, "(function(){this.valueOf=()=>42;return null})"))
+        || !(raw number(@s, "+a", 42.0f64))
+        || !(raw install_conversion_getter(@s, "(function(){return ()=>this})"))
+        || !(raw number(@s, "try{+a}catch{42}", 42.0f64))
+        || !(raw clean(@s))) { pass 86i32; }
+    pass 0i32;
+};
+
 // The receiver passed to an accessor belongs to its own call frame.
 // Boxing it must leave the saved base intact for a setter or method.
 func:primitive_accessors = int32(bool:stress) never fails {
@@ -395,6 +428,8 @@ pub func:check_accessors = int32() never fails {
         r = raw abrupt(stress);
         if (r != 0i32) { pass r; }
         r = raw conversion(stress);
+        if (r != 0i32) { pass r; }
+        r = raw conversion_hooks(stress);
         if (r != 0i32) { pass r; }
         r = raw primitive_accessors(stress);
         if (r != 0i32) { pass r; }

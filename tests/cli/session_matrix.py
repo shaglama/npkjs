@@ -239,6 +239,31 @@ def primitive_programs():
                "g?.valueOf()===a?1:0", "s?.valueOf()===a?1:0"]
 
 
+def symbol_programs():
+    # Retain identity and descriptions through registry growth and
+    # replacement or deletion of the global name in another script.
+    for key, kind, edit in product(
+            ("''", "'a'+'b'", "'🌍'", "42n"), ("S", "S.for", "eval('S')", "eval('S.for')"),
+            ("var Symbol", "delete Symbol", "Symbol=7", "let Symbol=8")):
+        setup = f"let S=Symbol,k={key},s={kind}(k),b=Object(s),o=Object();o[s]=42;0"
+        yield [setup, edit + ";0", "let i=0;while(i<20)S.for('n'+i++);0", "o[b]",
+               "s===S.for(k)?1:0", "b.constructor===S?1:0", "typeof Symbol==='function'?1:0"]
+
+    # Read the well-known key through a native descriptor. A getter
+    # can remove itself before returning an unowned function.
+    for result, op, remove, dynamic in product(
+            ("return null", "return 7", "throw 8", "return ()=>this", "return ()=>s", "return ()=>42",
+             "return function(h){seen=this;hint=h;return 7}", "return eval('()=>42')"),
+            ("+a", "a+1", "a==7?1:0", "o[a]", "a in o?1:0", "a*2", "a===7?1:0"),
+            ("", "delete Object.prototype[Symbol.toPrimitive];"), (False, True)):
+        getter = "(function(){count++;" + remove + result + "})"
+        setup = ("let s=Symbol.for('x'),o=Object(),a=Object(),count=0,seen,hint;"
+                 "o[s]=2;o[7]=3;a.valueOf=()=>4;a.toString=()=>7;0")
+        run = "eval(" + json.dumps(op) + ")" if dynamic else op
+        yield ["--conversion", getter, setup, run, "count", "seen===a?1:0",
+               "hint==='number'?1:hint==='string'?2:hint==='default'?3:0", "o[s]", "count"]
+
+
 def accessor_programs():
     # Install the very same functions in each engine. Only the host
     # definition step differs until JS descriptor conversion is ready.
@@ -271,9 +296,15 @@ const results = cases.map(inputs => {
         new vm.Script(`Object.defineProperty(Object.prototype, "x", {configurable:true, get:${get}, set:${set}})`)
             .runInContext(realm);
     }
+    if (inputs[0] === '--conversion') {
+        const [, get] = inputs.splice(0, 2);
+        new vm.Script(`Object.defineProperty(Object.prototype,Symbol.toPrimitive,{configurable:true,get:${get}})`)
+            .runInContext(realm);
+    }
     return inputs.map(source => {
         try {
-            const value = new vm.Script(source).runInContext(realm);
+            // Rendering a host stack can invoke a guest prototype hook.
+            const value = new vm.Script(source).runInContext(realm, {displayErrors:false});
             if (value === undefined || typeof value === 'number') return String(value);
         } catch (e) {
             if (typeof e === 'number') return 'Uncaught';
@@ -290,9 +321,9 @@ process.stdout.write(JSON.stringify(results));
 def main():
     cases = [*programs(), *dynamic_programs(), *deletion_programs(), *member_programs(),
              *console_programs(), *optional_programs(), *presence_programs(), *accessor_programs(),
-             *length_programs(), *wrapper_programs(), *string_programs(), *primitive_programs()]
-    if len(cases) != 5904 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 5,904 distinct sessions")
+             *length_programs(), *wrapper_programs(), *string_programs(), *primitive_programs(), *symbol_programs()]
+    if len(cases) != 6192 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 6,192 distinct sessions")
     oracle = subprocess.run(["node", "-e", REFERENCE], input=json.dumps(cases), text=True,
                             stdout=subprocess.PIPE, check=True, timeout=30)
     expected = json.loads(oracle.stdout)

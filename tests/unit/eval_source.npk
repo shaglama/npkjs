@@ -266,6 +266,11 @@ pub func:check_eval_source = int32() never fails {
     // through conversion of a numeric key on first use.
     status = raw sweep("let s='1'+'2';40+(+s[eval('1')])");
     if (status != 0i32) { pass status; }
+    // A hook can regenerate code while a registered Symbol is retained
+    // as a key. Refuse first-use setup, key creation and every call step.
+    status = raw sweep("let a=Object(),s=Symbol.for('k'),k=Object();a[s]=42;"
+        + "k[Symbol.toPrimitive]=h=>eval('s');a[k]");
+    if (status != 0i32) { pass status; }
     // Recompile during the second length conversion, then allocate
     // the truncated vector while the original object is still live.
     status = raw sweep("function f(...a){let k=Object(),n=0;k.valueOf=()=>++n===1?1:eval('1');"

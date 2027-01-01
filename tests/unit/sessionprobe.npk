@@ -23,6 +23,11 @@ func:probe = int32(Session->:s, cstring[]:argv) never fails {
             pass INTERNAL;
         }
         first = 4i64;
+    } else if (argv.len > 1i64 && string_equals(string_from_bytes(argv[1i64].ptr, argv[1i64].len), "--conversion")) {
+        if (argv.len < 4i64) { pass 2i32; }
+        string:getter = string_from_bytes(argv[2i64].ptr, argv[2i64].len);
+        if (!(raw install_conversion_getter(s, getter))) { pass INTERNAL; }
+        first = 3i64;
     }
     for (int64:i in first...argv.len) {
         string:text = string_from_bytes(argv[i].ptr, argv[i].len);

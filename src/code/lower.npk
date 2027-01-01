@@ -81,7 +81,7 @@ func:logical_code = Op?(Kind:k) never fails {
 };
 
 #[derive(Copy)]
-enum:Role = { Value; Assign; Modify; Query; Delete; Method; Pair; Branch; Unsupported; };
+enum:Role = { Value; Assign; Modify; Query; Delete; Method; Pair; Branch; };
 
 struct:Emission = {
     RootViews:live;
@@ -141,25 +141,13 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
                 bool:pair = raw crosses_with(@p.plan, base.left, base.right);
                 if (base.right == UNRESOLVED) {
                     string:w = raw name_value(s, base.token);
-                    if (string_equals(w, "Symbol")) {
-                        e.roles[id] = Role.Unsupported;
-                    } else if (p.plan.eval_code || string_equals(w, "eval")) { pair = true; }
+                    if (p.plan.eval_code || string_equals(w, "eval")) { pair = true; }
                 } else if (p.plan.bindings[base.right].eval_name
                     || raw eval_declaration(@p.plan, p.plan.bindings[base.right])) { pair = true; }
                 if (pair && e.roles[id] == Role.Value) {
                     e.roles[id] = Role.Method;
                     e.roles[i] = Role.Method;
                 }
-            }
-        } else if (raw member_access(n)) {
-            Node:base = p.nodes[n.left];
-            // A missing base is a runtime ReferenceError, possibly on
-            // a path skipped by an earlier guard. Keep the explicit
-            // unsupported diagnostic for the pending Symbol intrinsic.
-            if (!p.plan.eval_code && base.kind == Expr.Reference && base.right == UNRESOLVED
-                && !p.plan.scopes[GLOBAL_OBJECT].eval_visible
-                && string_equals(raw name_value(s, base.token), "Symbol")) {
-                e.roles[n.left] = Role.Unsupported;
             }
         } else if (n.kind == Expr.Assignment || n.kind == Expr.Prefix || n.kind == Expr.Postfix
             || (n.kind == Expr.Unary && (raw is_word(s, n.token, "typeof") || raw is_word(s, n.token, "delete")))) {
@@ -182,6 +170,7 @@ func:global_kind = BindingKind(string:w) never fails {
     if (string_equals(w, "eval")) { pass BindingKind.Eval; }
     if (string_equals(w, "console")) { pass BindingKind.Console; }
     if (string_equals(w, "Object")) { pass BindingKind.ObjectConstructor; }
+    if (string_equals(w, "Symbol")) { pass BindingKind.SymbolConstructor; }
     if (string_equals(w, "Function")) { pass BindingKind.Constructor; }
     if (string_equals(w, "globalThis")) { pass BindingKind.GlobalThis; }
     if (string_equals(w, "undefined")) { pass BindingKind.Undefined; }
@@ -217,6 +206,8 @@ func:copy_layouts = NIL(Script->:p, Chunk->:c, SourceView->:s) never fails {
                 b.kind = BindingKind.ConstructorVar;
             } else if (k == BindingKind.ObjectConstructor && b.owner == GLOBAL_OBJECT && b.kind == BindingKind.Var) {
                 b.kind = BindingKind.ObjectVar;
+            } else if (k == BindingKind.SymbolConstructor && b.owner == GLOBAL_OBJECT && b.kind == BindingKind.Var) {
+                b.kind = BindingKind.SymbolVar;
             } else if (k == BindingKind.Console && b.owner == GLOBAL_OBJECT && b.kind == BindingKind.Var) {
                 b.kind = BindingKind.ConsoleVar;
             } else if (k == BindingKind.GlobalThis && b.owner == GLOBAL_OBJECT && b.kind == BindingKind.Var) {
@@ -256,9 +247,6 @@ func:global_slot = int64(Plan->:q, SourceView->:s, Token:t, string:w, int64:node
 
 func:emit_name = NIL(Script->:p, Chunk->:c, SourceView->:s, Token:t, int64:scope, int64:id, Role:role) never fails {
     string:w = raw name_value(s, t);
-    if (role == Role.Unsupported) {
-        pass raw diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token");
-    }
     if (id == UNRESOLVED || raw eval_declaration(@c.plan, c.plan.bindings[id])) {
         id = raw global_slot(@c.plan, s, t, w, p.nodes.count);
     }

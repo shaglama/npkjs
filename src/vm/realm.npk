@@ -9,6 +9,7 @@ use "../object/descriptor.npk".*;
 use "../object/property.npk".*;
 use "../object/ordinary.npk".*;
 use "../value/value.npk".*;
+use "../value/symbol.npk".*;
 
 // Pass one creates all identities without following any dependency.
 // Pin each immediately so even a collection before the next allocation
@@ -94,11 +95,49 @@ func:install_method = ValueStatus(Heap->:h, RootViews:views, Value:owner, Value:
     Value:fn = UNDEFINED;
     ValueStatus:s = raw protect(h, views, raw allocate_builtin(h, views, kind), @fn);
     if (s != ValueStatus.Ok) { pass s; }
-    // Only Number.prototype.toString counts its optional radix in length.
-    flt64:length = is (kind == Builtin.NumberToString) : 1.0f64 : 0.0f64;
+    bool:unary = kind == Builtin.NumberToString || kind == Builtin.SymbolFor || kind == Builtin.SymbolKeyFor;
+    flt64:length = is (unary) : 1.0f64 : 0.0f64;
     s = raw install_function(h, views, fn, parent, name, length);
     if (s != ValueStatus.Ok) { pass s; }
     pass raw define(h, views, owner, name, fn, true, enumerable, true);
+};
+
+// description is a getter. The conversion hook is a separate function
+// from valueOf, keyed by the agent's well-known Symbol.
+func:symbol_members = ValueStatus(Heap->:h, RootViews:views, Value:ctor, Value:proto, Value:parent) never fails {
+    ValueStatus:s = raw install_method(h, views, ctor, parent, Builtin.SymbolFor, "for", false);
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw install_method(h, views, ctor, parent, Builtin.SymbolKeyFor, "keyFor", false);
+    if (s != ValueStatus.Ok) { pass s; }
+    ValueResult:key = raw well_known_symbol(h, views, WellKnown.ToPrimitive);
+    if (key.status != ValueStatus.Ok) { pass key.status; }
+    s = raw define(h, views, ctor, "toPrimitive", key.value, false, false, false);
+    if (s != ValueStatus.Ok) { pass s; }
+
+    RootScope:scope = raw begin_roots(h);
+    defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
+    Value:fn = UNDEFINED;
+    s = raw protect(h, views, raw allocate_builtin(h, views, Builtin.SymbolDescription), @fn);
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw install_function(h, views, fn, parent, "get description", 0.0f64);
+    if (s != ValueStatus.Ok) { pass s; }
+    HeapHandle?:ref = raw intern_utf8(h, views, "description");
+    if (ref == NIL) { pass (raw allocation_refusal(h)).status; }
+    Value:name = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
+    Descriptor:d = EMPTY_DESCRIPTOR;
+    d.getter = fn;
+    d.configurable = true;
+    s = raw required(raw define_own(h, views, proto, name, d));
+    if (s != ValueStatus.Ok) { pass s; }
+
+    s = raw protect(h, views, raw allocate_builtin(h, views, Builtin.SymbolToPrimitive), @fn);
+    if (s != ValueStatus.Ok) { pass s; }
+    s = raw install_function(h, views, fn, parent, "[Symbol.toPrimitive]", 1.0f64);
+    if (s != ValueStatus.Ok) { pass s; }
+    d = EMPTY_DESCRIPTOR;
+    d.value = fn;
+    d.configurable = true;
+    pass raw required(raw define_own(h, views, proto, key.value, d));
 };
 
 // Build each pair only when first used. Publish both identities after
@@ -114,8 +153,7 @@ func:wrapper_pair = ValueStatus(Heap->:h, RootViews:views, Value:object, Value:f
     Builtin:value;
     Builtin:text;
     ValueResult:r;
-    // The Boolean, String and Number prototypes carry data. The
-    // BigInt prototype is an ordinary object without [[BigIntData]].
+    // Only the Boolean, String and Number prototypes carry data.
     pick (kind) {
         (Builtin.String) {
             name = "String"; value = Builtin.StringValueOf; text = Builtin.StringToString;
@@ -132,6 +170,10 @@ func:wrapper_pair = ValueStatus(Heap->:h, RootViews:views, Value:object, Value:f
             name = "Number"; value = Builtin.NumberValueOf; text = Builtin.NumberToString;
             r = raw wrapper_object(h, views, object, raw number_value(0.0f64));
         },
+        (Builtin.Symbol) {
+            name = "Symbol"; value = Builtin.SymbolValueOf; text = Builtin.SymbolToString;
+            r = raw ordinary_object(h, views, object);
+        },
         (Builtin.BigInt) {
             name = "BigInt"; value = Builtin.BigIntValueOf; text = Builtin.BigIntToString;
             r = raw ordinary_object(h, views, object);
@@ -144,7 +186,8 @@ func:wrapper_pair = ValueStatus(Heap->:h, RootViews:views, Value:object, Value:f
     if (s != ValueStatus.Ok) { pass s; }
     s = raw protect(h, views, raw allocate_builtin(h, views, kind), @ctor);
     if (s != ValueStatus.Ok) { pass s; }
-    s = raw install_function(h, views, ctor, function, name, 1.0f64);
+    flt64:length = is (kind == Builtin.Symbol) : 0.0f64 : 1.0f64;
+    s = raw install_function(h, views, ctor, function, name, length);
     if (s != ValueStatus.Ok) { pass s; }
     s = raw pair(h, views, ctor, proto);
     if (s != ValueStatus.Ok) { pass s; }
@@ -152,15 +195,24 @@ func:wrapper_pair = ValueStatus(Heap->:h, RootViews:views, Value:object, Value:f
     if (s != ValueStatus.Ok) { pass s; }
     s = raw install_method(h, views, proto, function, value, "valueOf", false);
     if (s != ValueStatus.Ok) { pass s; }
+    if (kind == Builtin.Symbol) {
+        s = raw symbol_members(h, views, ctor, proto, function);
+        if (s != ValueStatus.Ok) { pass s; }
+    }
     if (!(raw commit_roots(h, scope))) { !!! Unreachable; }
     published = true;
     <-cache = WrapperIntrinsics{ constructor: ctor, prototype: proto };
     pass ValueStatus.Ok;
 };
 
+pub func:symbol_constructor = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b) never fails {
+    ValueStatus:s = raw wrapper_pair(h, views, b.object_prototype, b.function_prototype, @b.symbols, Builtin.Symbol);
+    pass ValueResult{ status: s, value: b.symbols.constructor };
+};
+
 pub func:boxable = bool(Value:v) never fails {
     pass v.kind == ValueKind.Number || v.kind == ValueKind.Boolean
-        || v.kind == ValueKind.BigInt || v.kind == ValueKind.String;
+        || v.kind == ValueKind.BigInt || v.kind == ValueKind.String || v.kind == ValueKind.Symbol;
 };
 
 // The VM keeps the argument rooted across lazy prototype construction.
@@ -181,6 +233,10 @@ pub func:box_primitive = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b, 
         (ValueKind.Boolean) {
             s = raw wrapper_pair(h, views, object, function, @b.booleans, Builtin.Boolean);
             proto = b.booleans.prototype;
+        },
+        (ValueKind.Symbol) {
+            s = (raw symbol_constructor(h, views, b)).status;
+            proto = b.symbols.prototype;
         },
         (ValueKind.BigInt) {
             s = raw wrapper_pair(h, views, object, function, @b.bigints, Builtin.BigInt);

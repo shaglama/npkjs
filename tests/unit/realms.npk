@@ -133,6 +133,26 @@ func:invoke = Value(Program->:p, Value:fn, string:source, Diagnostic->:d) never 
     pass raw execute_program(p, index, "f", d);
 };
 
+func:symbol_descriptors = bool(Heap->:h, Intrinsics:b) never fails {
+    Value:proto = b.symbols.prototype;
+    if ((raw boxed_value(h, proto)).kind != ValueKind.Missing
+        || !(raw parent(h, proto, b.object_prototype))) { pass false; }
+    OwnResult:r = raw get_own(h, NO_ROOTS, proto, raw key(h, "description"));
+    if (r.status != ValueStatus.Ok || r.property == NIL) { pass false; }
+    Descriptor:d = raw describe_property(r.property ??! Unreachable);
+    if (d.setter.kind != ValueKind.Undefined || (d.enumerable ??! Unreachable) || !(d.configurable ??! Unreachable)
+        || (raw builtin_of(h, d.getter)) != Builtin.SymbolDescription
+        || !(raw property_at(h, d.getter, 1i64, "name", raw key(h, "get description"), false, true))) { pass false; }
+    ValueResult:k = raw well_known_symbol(h, NO_ROOTS, WellKnown.ToPrimitive);
+    if (k.status != ValueStatus.Ok || !(raw property_at(h, b.symbols.constructor, 5i64,
+        "toPrimitive", k.value, false, false))) { pass false; }
+    r = raw get_own(h, NO_ROOTS, proto, k.value);
+    if (r.status != ValueStatus.Ok || r.property == NIL) { pass false; }
+    d = raw describe_property(r.property ??! Unreachable);
+    pass !(d.writable ??! Unreachable) && !(d.enumerable ??! Unreachable) && (d.configurable ??! Unreachable)
+        && (raw builtin_of(h, d.value)) == Builtin.SymbolToPrimitive;
+};
+
 func:native_calls = int32(bool:stress) never fails {
     Program:p = (raw new_program(65536i64)) ??! Unreachable;
     p.heap.alloc.stress = stress;
@@ -161,10 +181,16 @@ func:native_calls = int32(bool:stress) never fails {
     v = raw invoke(@p, b.object_constructor, "var f; f('te'+'xt')", @d);
     if (d.code != OK || !(raw parent(@p.heap, v, p.builtins.strings.prototype))
         || (raw unit_count(@p.heap, (raw boxed_value(@p.heap, v)).handle)) != 4i64) { pass 19i32; }
-    // Only a direct Symbol argument to the call form is descriptive.
+    // Inject a local Symbol before the script has used its constructor.
     Value:sym = (raw new_symbol(@p.heap, NO_ROOTS, raw key(@p.heap, "x"))).value;
     Value[1]:pending = [sym];
     if (!(raw root_values(@p.heap, NO_ROOTS, pending[0i64...1i64]))) { pass 20i32; }
+    v = raw invoke(@p, sym, "var f;let b=Object(f),o=Object(),s=f.constructor('x'),n=0;"
+        + "o[f]=42;o[s]=1;o.m=f.valueOf;try{o.m()}catch{++n}"
+        + "b.valueOf()===f&&b!==Object(f)&&f.description==='x'&&s!==f&&o[b]===42&&n===1", @d);
+    if (d.code != OK || v.kind != ValueKind.Boolean || !v.boolean
+        || !(raw symbol_descriptors(@p.heap, p.builtins))) { pass 70i32; }
+    // Only a direct Symbol argument to the String call is descriptive.
     string:s = "var f;let S=Object('').constructor,k=Object(),n=0;k.toString=()=>f;"
         + "try{new S(f)}catch{++n}try{S(k)}catch{++n}S(f)==='Symbol(x)'&&n===2";
     v = raw invoke(@p, sym, s, @d);
@@ -180,20 +206,23 @@ func:finish = bool(Session->:s) never fails {
         && s.program.heap.aux_bytes == 0i64 && raw verify_heap(@s.program.heap);
 };
 
-// The wrapper is the only owner of the integer. Follow its edge from
-// both header shapes, then deliberately leave a stale generation.
-func:wrapper_edges = int32(bool:stress) never fails {
+// The wrapper is the only owner of a BigInt or a local Symbol and its
+// description. Follow each header shape, then leave a stale generation.
+func:wrapper_edges = int32(bool:stress, bool:symbol) never fails {
     Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
     h.alloc.stress = stress;
     RootScope:scope = raw begin_roots(@h);
-    Value:big = (raw number_to_big(@h, NO_ROOTS, -42.0f64)).value;
-    Value:obj = (raw wrapper_object(@h, NO_ROOTS, JS_NULL, big)).value;
-    if (!(raw try_root(@h, obj)) || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 2i64
-        || !(raw same(@h, raw boxed_value(@h, obj), big)) || !(raw verify_heap(@h))) { pass 61i32; }
+    Value:payload;
+    if (symbol) { payload = (raw new_symbol(@h, NO_ROOTS, raw key(@h, "local"))).value; }
+    else { payload = (raw number_to_big(@h, NO_ROOTS, -42.0f64)).value; }
+    int64:live = is (symbol) : 3i64 : 2i64;
+    Value:obj = (raw wrapper_object(@h, NO_ROOTS, JS_NULL, payload)).value;
+    if (!(raw try_root(@h, obj)) || !(raw collect_heap(@h, NO_ROOTS)) || h.live != live
+        || !(raw same(@h, raw boxed_value(@h, obj), payload)) || !(raw verify_heap(@h))) { pass 61i32; }
     Value:k = raw key(@h, "x");
     if (!(raw accepted(raw write_own_data(@h, NO_ROOTS, obj, k, obj)))
-        || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 3i64
-        || !(raw same(@h, raw boxed_value(@h, obj), big))) { pass 62i32; }
+        || !(raw collect_heap(@h, NO_ROOTS)) || h.live != live + 1i64
+        || !(raw same(@h, raw boxed_value(@h, obj), payload))) { pass 62i32; }
     h.alloc.fail_at = h.alloc.requests + 1i64;
     if ((raw write_own_data(@h, NO_ROOTS, obj, k, JS_NULL)).status != ValueStatus.Limit) { pass 63i32; }
     OwnResult:prior = raw get_own(@h, NO_ROOTS, obj, k);
@@ -204,9 +233,9 @@ func:wrapper_edges = int32(bool:stress) never fails {
     if (!(raw accepted(raw write_own_data(@h, NO_ROOTS, obj, k, JS_NULL)))
         || !(raw accepted(raw delete_own(@h, NO_ROOTS, obj, k)))
         || !(raw accepted(raw prevent_extensions(@h, NO_ROOTS, obj)))
-        || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 2i64 || !(raw verify_heap(@h))
-        || !(raw same(@h, raw boxed_value(@h, obj), big))) { pass 64i32; }
-    if (!(raw release_slot(@h, big.handle)) || raw verify_heap(@h) || raw collect_heap(@h, NO_ROOTS)
+        || !(raw collect_heap(@h, NO_ROOTS)) || h.live != live || !(raw verify_heap(@h))
+        || !(raw same(@h, raw boxed_value(@h, obj), payload))) { pass 64i32; }
+    if (!(raw release_slot(@h, payload.handle)) || raw verify_heap(@h) || raw collect_heap(@h, NO_ROOTS)
         || !(raw end_roots(@h, scope)) || !(raw collect_heap(@h, NO_ROOTS))
         || h.live != 0i64 || h.aux_bytes != 0i64 || !(raw verify_heap(@h))) { pass 65i32; }
     pass 0i32;
@@ -415,7 +444,9 @@ pub func:check_realms = int32() never fails {
         if (r != 0i32) { pass r; }
         r = raw native_calls(stress);
         if (r != 0i32) { pass r; }
-        r = raw wrapper_edges(stress);
+        r = raw wrapper_edges(stress, false);
+        if (r != 0i32) { pass r; }
+        r = raw wrapper_edges(stress, true);
         if (r != 0i32) { pass r; }
         r = raw independent(stress);
         if (r != 0i32) { pass r; }

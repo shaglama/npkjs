@@ -7,7 +7,7 @@
 
 **Status** · The [shell](roadmap/runtime.md) runs small JavaScript programs with `var`, `let` and `const` declarations, nested blocks, assignments, `typeof`, `++` and `--`. You can calculate with Numbers and BigInts, compare values, use bitwise operators, build strings and choose a result with `?:`, `&&`, `||` or `??`. It executes `if`, `while`, `do…while`, classic `for`, `switch`, labels, `break` and `continue`. You can [throw and catch values](tests/cli/exceptions.py), [run cleanup with `finally`](tests/cli/finalizers.py), [call functions](tests/cli/functions.py), write [arrows](tests/cli/arrows.py), pass callbacks, recurse and return closures. [Strict tail calls](roadmap/runtime.md#strict-tail-calls) reuse a stack frame. Non-strict `with` works on [rest arrays and arguments objects](tests/cli/with_scope.py). You can [evaluate JavaScript strings](roadmap/runtime.md#eval-calls) that read and update live variables, or [build a function](roadmap/runtime.md#function-constructor) from parameters and a body. The engine parses the whole script, verifies its bytecode and executes it without another JavaScript runtime.
 
-Use `Object()` to create an ordinary object. You can [read, write and delete properties](tests/cli/members.py), check for inherited properties with `in` and call methods with their original receiver. [Optional chains](tests/cli/optional.py) support named properties, computed keys, calls and deletion.
+Use `Object()` to create an ordinary object. You can [read, write and delete properties](tests/cli/members.py), check for inherited properties with `in` and call methods with their original receiver. [Symbols](tests/cli/symbols.py) work as unique property keys and let objects define how they convert to primitives. [Optional chains](tests/cli/optional.py) support named properties, computed keys, calls and deletion.
 
 The shell accepts a leading hashbang, comments, Unicode whitespace and escaped identifiers. For example, `\u0063onsole.l\u{6f}g(42)` prints `42`. The shell provides a writable `console` object. You can replace its `log` method, save it as a callback or shadow `console` with a local declaration.
 
@@ -243,7 +243,7 @@ console.log((counter[operation])(2))
 
 `new Object()` and `Object(null)` also create fresh objects. Passing an existing object returns it unchanged. The shell displays ordinary objects as `[Object]`. The VM can run JavaScript getters and setters installed through native descriptors. Defining accessors from JavaScript and properties on user-defined functions are pending. Global variables and properties on `this` still use separate storage.
 
-`Object(value)` and `new Object(value)` can [wrap a Number, Boolean, BigInt or String](tests/cli/boxing.py). Each call creates a fresh object. You can attach properties and retrieve the original primitive with `valueOf()`. The wrapper itself is truthy even when it holds `false`.
+`Object(value)` and `new Object(value)` can [wrap a Number, Boolean, BigInt, String or Symbol](tests/cli/boxing.py). Each call creates a fresh object. You can attach properties and retrieve the original primitive with `valueOf()`. The wrapper itself is truthy even when it holds `false`.
 
 ```js
 const count = Object(40n)
@@ -253,9 +253,9 @@ console.log(count.valueOf() === 40n)      // true
 console.log(Object(false) ? "yes" : "no") // yes
 ```
 
-You can [read properties and call methods](tests/cli/receivers.py) directly on these four primitives. For example, `"cat"[1]` returns `"a"` and `(0).constructor(42n)` returns the Number `42`. A strict method sees the primitive as `this`. A non-strict method gets a fresh wrapper for each call. To keep a property you add, save an explicit wrapper with `Object(value)`. Assigning a new data property directly to a primitive has no effect in non-strict code and throws `TypeError` in strict code.
+You can [read properties and call methods](tests/cli/receivers.py) directly on these five primitives. For example, `"cat"[1]` returns `"a"` and `(0).constructor(42n)` returns the Number `42`. A strict method sees the primitive as `this`. A non-strict method gets a fresh wrapper for each call. To keep a property you add, save an explicit wrapper with `Object(value)`. Assigning a new data property directly to a primitive has no effect in non-strict code and throws `TypeError` in strict code.
 
-The global names `Number`, `Boolean`, `BigInt` and `String` are planned for the [standard library](roadmap/steps/06-library.md). Symbol wrappers are still pending.
+The global names `Number`, `Boolean`, `BigInt` and `String` are planned for the [standard library](roadmap/steps/06-library.md).
 
 A [boxed string](roadmap/engine.md#string-exotic-objects) counts UTF-16 code units. In the example below the globe occupies two positions. The indices inside the string and its `length` are read-only. You can add other properties, including indices beyond the end, without changing the string.
 
@@ -279,7 +279,23 @@ shipment[crate] = 2
 console.log(shipment.pears * crate)
 ```
 
-Arithmetic tries `valueOf` first and computed keys try `toString` first. If the first method is missing, is uncallable or returns another object, the engine tries the other method. If neither produces a primitive, the operation throws a catchable `TypeError`. A thrown exception stops conversion immediately. Converting functions, rest arrays and arguments objects is still pending.
+An object can define a [`Symbol.toPrimitive` method](tests/cli/symbols.py). It receives one hint. Addition passes `"default"`, multiplication passes `"number"` and a computed key passes `"string"`. A present, non-nullish hook must be callable and return a primitive. Otherwise conversion throws `TypeError`.
+
+If the hook is missing, `undefined` or `null`, arithmetic tries `valueOf` first and computed keys try `toString` first. If the first method is missing, is uncallable or returns another object, the engine tries the other method. If neither produces a primitive, the operation throws a catchable `TypeError`. A thrown exception stops conversion immediately. Ordinary conversion of functions, rest arrays and arguments objects is still pending.
+
+Two calls to `Symbol("score")` produce distinct keys. Use `Symbol.for("score")` to share a key across scripts in one agent. A [conversion hook](tests/cli/symbols.py) can return that key directly.
+
+```js
+const score = Symbol.for("score")
+const player = Object()
+player[score] = 42
+const key = Object()
+key[Symbol.toPrimitive] = hint => hint === "string" ? score : 0
+console.log(player[key], player[Object(score)]) // 42 42
+console.log(score.description, Symbol.keyFor(score)) // score score
+```
+
+`Symbol.keyFor` returns `undefined` for local and well-known Symbols. The shell displays `Symbol("x")` as `Symbol(x)`. Implicit string conversion and `new Symbol()` throw `TypeError`. Of the [well-known Symbols](src/value/symbol.npk), only `Symbol.toPrimitive` is currently available to scripts.
 
 Assigning an ordinary object to a [rest array’s length](tests/cli/rest.py) converts it twice. Both calls can run guest code. In this example the first call returns 1 and the second returns 2. The write throws `RangeError` and the catch prints the unchanged length of 3.
 
@@ -386,8 +402,6 @@ The result is `Need 3 more`. You can also catch runtime errors such as BigInt di
 
 The [checkout demo](examples/checkout.js) reserves stock for each item in a basket. The first basket requests 4 items and then 8 from a stock of 10. When the second request fails, `finally` restores all 10 before `catch` reports the shortage. The next basket buys 9. Cleanup also runs on `return`, `break` and `continue`. A return or throw from `finally` replaces the pending result. A resource limit stops the run immediately, even during cleanup.
 
-The engine has [internal Symbol operations](src/value/symbol.npk). Two local Symbols with the same description are distinct. Looking up the same string in the registry returns the same Symbol across realm tables in one heap. The [tests](tests/unit/symbols.npk) also check that private names stay out of public property keys. The shell can parse calls such as `Symbol.for("x")` with `--check`. Running them still gives an unsupported-feature diagnostic. The public constructor and prototype are planned for [06.01](roadmap/steps/06-library.md).
-
 ## Trace a script
 
 The [ticket demo](examples/tickets.js) closes each request in `finally`. It skips a cancelled request and stops when it encounters a duplicate ticket. Trace the run to see both labelled transfers and the caught exception.
@@ -454,13 +468,13 @@ The [allocation tests](tests/unit/allocation.npk) force collection before every 
 
 Run `python3 -B tests/unit/bigint_model.py` for an optional [comparison with Python integers](tests/unit/bigint_model.py). It checks both builds on 15,667 cases, including signed division, shifts, powers, bitwise operations, width truncation and output in bases 2 through 36.
 
-For an optional [session comparison](tests/cli/session_matrix.py) with a local Node.js that supports `vm.constants.DONT_CONTEXTIFY`, run `python3 -B tests/cli/session_matrix.py`. It checks 5,904 sequences of seven scripts on each build. These include 768 assignments and updates on data properties, 128 method calls, 1,008 accessor cases, 256 sequences for property presence and deletion, 576 for name deletion, 720 for optional chains with inherited getters, 256 for console bindings and methods, 128 for array length conversion, 96 for wrapper prototypes, 240 for boxed strings and 512 for primitive receivers with inherited accessors. The probe collects between scripts and before guest reservations.
+For an optional [session comparison](tests/cli/session_matrix.py) with a local Node.js that supports `vm.constants.DONT_CONTEXTIFY`, run `python3 -B tests/cli/session_matrix.py`. It checks 6,192 sequences of seven scripts on each build. These include 768 assignments and updates on data properties, 128 method calls, 1,008 accessor cases, 256 sequences for property presence and deletion, 576 for name deletion, 720 for optional chains with inherited getters, 256 for console bindings and methods, 128 for array length conversion, 96 for wrapper prototypes, 240 for boxed strings, 512 for primitive receivers with inherited accessors, 64 for Symbol identities and 224 for conversion getters. The probe collects between scripts and before guest reservations.
 
 The [trace model](tests/cli/trace_model.py) independently evaluates 1,200 generated programs in the CLI suite. It checks each result or throw, every branch decision and the order of handler entries and resumptions. To replay a seed, run `python3 -B tests/cli/trace_model.py build/O2/npkjs 411000`. See [trace verification](roadmap/verification.md#execution-traces) for the failure files.
 
 With Node.js installed, `python3 -B tests/unit/coercion_model.py` compares 14 [conversion results](tests/unit/coerceprobe.npk) per input for 3,540 UTF-16 strings. These include every midpoint for clamping a byte, strings containing unpaired surrogates and large signed numbers.
 
-After the suite passes, `python3 tests/cli/differential.py` optionally compares both builds with a locally installed Node.js. It checks 512 console cases, 672 ordinary object conversions, 636 primitive boxing cases, 352 explicit numeric conversions, 1,612 String wrapper cases, 1,700 primitive receiver cases, 1,101 binding cases, 1,280 expression branches, 1,255 statement cases, 1,020 call cases, 1,000 defaults, 1,000 rest cases, 128 indexed edits, 768 array length conversions, 384 nested assignments, 1,177 `arguments` cases, 2,088 receiver cases, 640 optional chains, 1,920 arrow cases, 1,312 exception cases, 1,920 `finally` cases, 2,000 `with` cases, 1,216 non-string `eval` cases, 1,024 string `eval` cases, 1,288 name lookups, 1,608 declaration cases, 1,856 `Function` constructor cases, 768 object arguments to `Function` and 1,536 strict call cases under forced collection for matching results, output order and error classes. Nine results differ from Node.js v22.22.1. The comparison checks [two finalizers](roadmap/verification.md#finalizer-results), [one strict assignment](roadmap/verification.md#eval-name-lookup), [three declaration cases](roadmap/verification.md#eval-declarations), [one computed key](roadmap/verification.md#ordinary-object-conversion) and [two array lengths](roadmap/verification.md#array-length-conversion) separately against ECMAScript. The suite covers primitive comparisons, shifts, BigInt operations and special powers, plus 3,000 arithmetic expressions, 94 identifier cases, 322 numeric spellings, 289 string and template cases, 1,017 expression syntax cases, 1,040 function expression syntax cases, 480 default parameter syntax cases, 512 rest signatures, 1,136 arrow syntax cases and 577 statement syntax cases. A [test-only reader](tests/unit/textprobe.npk) compares 1,200 raw and cooked UTF-16 values with Node.js. The script also compares the exact output bytes of 2,416 string expressions.
+After the suite passes, `python3 tests/cli/differential.py` optionally compares both builds with a locally installed Node.js. It checks 512 console cases, 672 ordinary object conversions, 636 primitive boxing cases, 352 explicit numeric conversions, 1,612 String wrapper cases, 1,700 primitive receiver cases, 1,200 Symbol cases, 974 conversion hook cases, 1,101 binding cases, 1,280 expression branches, 1,255 statement cases, 1,020 call cases, 1,000 defaults, 1,000 rest cases, 128 indexed edits, 768 array length conversions, 384 nested assignments, 1,177 `arguments` cases, 2,088 receiver cases, 640 optional chains, 1,920 arrow cases, 1,312 exception cases, 1,920 `finally` cases, 2,000 `with` cases, 1,216 non-string `eval` cases, 1,024 string `eval` cases, 1,288 name lookups, 1,608 declaration cases, 1,856 `Function` constructor cases, 768 object arguments to `Function` and 1,536 strict call cases under forced collection for matching results, output order and error classes. Nine results differ from Node.js v22.22.1. The comparison checks [two finalizers](roadmap/verification.md#finalizer-results), [one strict assignment](roadmap/verification.md#eval-name-lookup), [three declaration cases](roadmap/verification.md#eval-declarations), [one computed key](roadmap/verification.md#ordinary-object-conversion) and [two array lengths](roadmap/verification.md#array-length-conversion) separately against ECMAScript. The suite covers primitive comparisons, shifts, BigInt operations and special powers, plus 3,000 arithmetic expressions, 94 identifier cases, 322 numeric spellings, 289 string and template cases, 1,017 expression syntax cases, 1,040 function expression syntax cases, 480 default parameter syntax cases, 512 rest signatures, 1,136 arrow syntax cases and 577 statement syntax cases. A [test-only reader](tests/unit/textprobe.npk) compares 1,200 raw and cooked UTF-16 values with Node.js. The script also compares the exact output bytes of 2,416 string expressions.
 
 The same script checks decimal output on both sides of every positive, representable power of two. A [Number probe](tests/unit/numberprobe.npk) compares arithmetic, equality and decimal round trips on 2,624 pairs of binary64 values, including subnormals, infinities and NaNs. An independent rational model checks nondecimal output. The script also checks agreement between builds on 1,000 byte inputs.
 

@@ -31,6 +31,7 @@ def check_receivers(check, fail):
         ("delete 'x'[1]", "true"),
         ("delete true.toString&&true.toString()", "true"),
         ("(255).toString(16)", "ff"),
+        ("(1).constructor.constructor('return 42')()", "42"),
         ("let p=Object(0).constructor.prototype;p.who=function(){'use strict';return typeof this};(1).who()", "number"),
         ("let p=Object(0).constructor.prototype;p.who=function(){return typeof this};(1).who()", "object"),
         ("let p=(1).constructor.prototype;p.m=function(){return this};(1).m()!==(1).m()", "true"),

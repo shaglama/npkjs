@@ -55,6 +55,7 @@ pub enum:Builtin = {
     Boolean; Number; BigInt; BooleanValueOf; NumberValueOf; BigIntValueOf;
     BooleanToString; NumberToString; BigIntToString;
     String; StringValueOf; StringToString;
+    Symbol; SymbolFor; SymbolKeyFor; SymbolValueOf; SymbolToString; SymbolDescription; SymbolToPrimitive;
 };
 
 // A non-strict eval can extend one invocation's variable record.
@@ -628,6 +629,36 @@ func:destroy_payload = NIL(Heap->:h, int64:i) never fails {
     h.aux_bytes -= h.cells[i].aux_bytes;
     h.cells[i].aux_bytes = 0i64;
     pass NIL;
+};
+
+// A program owns its whole agent. After the last realm closes, demote
+// registry entries and well-known Symbols to local identities. Their
+// descriptions and any incoming edges stay valid until the final sweep.
+func:detach_symbol = bool(Heap->:h, HeapHandle:ref, NameRole:role) never fails {
+    int64:i = raw slot_index(h, ref, ValueKind.Symbol);
+    if (i < 0i64) { pass false; }
+    Identity:info = raw identity_of(h.cells[i].fields);
+    if (info.role != role || h.cells[i].root_count != 0i64) { pass false; }
+    h.cells[i].fields = Fields.Name(Identity{ role: NameRole.Local, description: info.description, hash: 0i64 });
+    pass true;
+};
+
+pub func:close_symbol_tables = bool(Heap->:h) never fails {
+    if (h.scope_id != 0i64 || h.roots.count != 0i64 || h.records.count != 0i64) { pass false; }
+    for (int64:i in 0i64...h.registry.count) {
+        HeapHandle:ref = h.registry[i];
+        if (raw absent_handle(ref)) { continue; }
+        if (!(raw detach_symbol(h, ref, NameRole.Registered))) { pass false; }
+        h.registered -= 1i64;
+        h.registry[i] = NO_HANDLE;
+    }
+    for (int64:i in 0i64...h.known.len) {
+        HeapHandle:ref = h.known[i];
+        if (raw absent_handle(ref)) { continue; }
+        if (!(raw detach_symbol(h, ref, NameRole.WellKnown))) { pass false; }
+        h.known[i] = NO_HANDLE;
+    }
+    pass h.registered == 0i64;
 };
 
 pub func:release_slot = bool(Heap->:h, HeapHandle:ref) never fails {
