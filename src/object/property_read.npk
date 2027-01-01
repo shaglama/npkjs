@@ -51,8 +51,8 @@ pub func:read_result = ReadStep(Heap->:h, RootViews:views, OwnResult:r, Value:re
 // without a getter instead supplies a present undefined value.
 pub func:read_enumerable = ReadStep?(Heap->:h, RootViews:views, Value:owner, Value:key) never fails {
     Definition:r;
-    if ((raw indexed_kind(h, owner)) == IndexedKind.Array) {
-        r = raw array_get_own(h, owner, key);
+    if ((raw indexed_kind(h, owner)) != IndexedKind.None) {
+        r = raw indexed_get_own(h, owner, key);
     } else {
         OwnResult:entry = raw get_own(h, views, owner, key);
         r = Definition{ status: entry.status, property: entry.property };

@@ -56,14 +56,14 @@ func:shrink = int32(Heap->:h, Value:a) never fails {
         ValueResult:r = raw array_define(h, NO_ROOTS, a, LENGTH_KEY, cut);
         h.alloc.fail_at = 0i64;
         if (r.status != ValueStatus.Limit) { pass 30i32 + (budget =>! int32); }
-        if ((raw array_length(h, a)) != 4i64 || !(raw array_state(h, a)).writable
+        if ((raw array_length(h, a)) != 4i64 || !(raw indexed_state(h, a)).writable
             || (raw element_count(h, a)) != 4i64 || h.aux_bytes != bytes) { pass 2i32; }
         if (!(raw live(h))) { pass 26i32; }
     }
     h.work = raw new_work(DEFAULT_WORK_LIMIT);
     if (!(raw answer(raw array_define(h, NO_ROOTS, a, LENGTH_KEY, cut), false))
         || (raw array_length(h, a)) != 2i64 || (raw element_count(h, a)) != 2i64
-        || (raw indexed_get(h, a, 1i64)).number != 1.0f64 || (raw array_state(h, a)).writable
+        || (raw indexed_get(h, a, 1i64)).number != 1.0f64 || (raw indexed_state(h, a)).writable
         || !(raw answer(raw indexed_set(h, NO_ROOTS, a, 2i64, a), false))
         || !(raw live(h))) { pass 3i32; }
     cut.value = raw number_value(2.0f64);
@@ -75,9 +75,9 @@ func:shrink = int32(Heap->:h, Value:a) never fails {
 };
 
 func:attributes = int32(Heap->:h, Value:a, Value:proto) never fails {
-    if ((raw array_property(h, a, 1i64)) != NIL || (raw array_own_count(h, a)) != 2i64) { pass 6i32; }
-    Descriptor:first = raw describe_property((raw array_property(h, a, 0i64)) ??! Unreachable);
-    Descriptor:length = raw describe_property((raw array_property(h, a, LENGTH_KEY)) ??! Unreachable);
+    if ((raw indexed_property(h, a, 1i64)) != NIL || (raw array_own_count(h, a)) != 2i64) { pass 6i32; }
+    Descriptor:first = raw describe_property((raw indexed_property(h, a, 0i64)) ??! Unreachable);
+    Descriptor:length = raw describe_property((raw indexed_property(h, a, LENGTH_KEY)) ??! Unreachable);
     if (!(first.enumerable ?? false) || !(first.configurable ?? false) || !(first.writable ?? false)
         || (length.configurable ?? true) || (length.enumerable ?? true) || !(length.writable ?? false)
         || length.value.number != 2.0f64) { pass 7i32; }
@@ -109,7 +109,7 @@ func:attributes = int32(Heap->:h, Value:a, Value:proto) never fails {
     if ((raw array_own_count(h, a)) != 6i64) { pass 15i32; }
     for (int64:j in 0i64...6i64) {
         ValueResult:k = raw array_own_key(h, NO_ROOTS, a, j);
-        if (k.status != ValueStatus.Ok || (raw array_get_own(h, a, k.value)).property == NIL) { pass 16i32; }
+        if (k.status != ValueStatus.Ok || (raw indexed_get_own(h, a, k.value)).property == NIL) { pass 16i32; }
         if (j < keys.len) {
             if (!(raw ascii_matches(h, k.value.handle, 0i64, raw unit_count(h, k.value.handle), keys[j]))) { pass 17i32; }
         } else if (!(raw same_symbol(h, k.value, symbol.value))) { pass 18i32; }
@@ -129,7 +129,7 @@ func:native_owner = bool(Heap->:h, Value:proto) never fails {
     if (!(raw answer(raw array_define_own(h, NO_ROOTS, a.value, proto, key.value, d), true))) { pass false; }
     d.value = raw number_value(42.0f64);
     if (!(raw answer(raw array_define_own(h, NO_ROOTS, a.value, proto, key.value, d), true))) { pass false; }
-    Definition:r = raw array_get_own(h, a.value, key.value);
+    Definition:r = raw indexed_get_own(h, a.value, key.value);
     pass r.status == ValueStatus.Ok && r.property != NIL
         && (raw describe_property(r.property ??! Unreachable)).value.number == 42.0f64 && raw live(h);
 };
@@ -188,7 +188,7 @@ func:accessors = int32(Session->:s) never fails {
         s.program.heap.alloc.fail_at = 0i64;
         if (attempt < 3i64) {
             if (r.status != ValueStatus.Limit || (raw indexed_get(@s.program.heap, a, 1i64)).number != 7.0f64
-                || (raw array_state(@s.program.heap, a)).custom) { pass 42i32; }
+                || (raw indexed_state(@s.program.heap, a)).custom) { pass 42i32; }
         } else if (!(raw answer(r, true))) { pass 43i32; }
         if (!(raw live(@s.program.heap))) { pass 44i32; }
     }
@@ -206,7 +206,7 @@ func:accessors = int32(Session->:s) never fails {
         || !(raw number(s, "pair[1]()", 42.0f64))) { pass 53i32; }
     change = raw literal_data(raw number_value(42.0f64));
     if (!(raw answer(raw array_define(@s.program.heap, NO_ROOTS, a, 1i64, change), true))
-        || (raw array_state(@s.program.heap, a)).custom || !(raw number(s, "pair[1]", 42.0f64))) { pass 47i32; }
+        || (raw indexed_state(@s.program.heap, a)).custom || !(raw number(s, "pair[1]", 42.0f64))) { pass 47i32; }
 
     Value:hole = raw execute_script(s, "hole", "let hole=[40];hole", @d);
     if (d.code != OK) { pass 50i32; }

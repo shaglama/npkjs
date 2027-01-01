@@ -105,12 +105,8 @@ func:check_prototypes = bool(Heap->:h, List<int64>->:marks) never fails {
                 (Fields.EmptyObject(header)) { state = header; },
                 (Fields.InitialFunction(fn)) { state = fn.header; },
                 (Fields.Ordinary(table)) { state = table.header; },
-                // Only arrays may end an explicit prototype chain here.
-                // Their remaining parents are fixed realm intrinsics.
-                (Fields.Indexed(a)) {
-                    if (i != start && a.kind != IndexedKind.Array) { pass false; }
-                    state = EMPTY_OBJECT;
-                },
+                // Arrays and arguments end in fixed realm intrinsics.
+                (Fields.Indexed(_)) { state = EMPTY_OBJECT; },
                 (*) { if (i != start) { pass false; } state = EMPTY_OBJECT; }
             }
             HeapHandle:parent = (raw prototype_value(state)).handle;
@@ -148,9 +144,9 @@ func:check_header = bool(Heap->:h, int64:i, ObjectHeader:header) never fails {
     }
 };
 
-// A named array table cannot duplicate a sparse index or the
-// non-configurable length. Validate the key before reading its units.
-func:check_array_names = bool(Heap->:h, HeapHandle:ref) never fails {
+// Neither table can duplicate a sparse index. Only arguments move
+// length to the table. Validate the key before reading its units.
+func:check_indexed_names = bool(Heap->:h, HeapHandle:ref, bool:args) never fails {
     int64:i = raw slot_index(h, ref, ValueKind.Object);
     if (i < 0i64) { pass false; }
     pick (h.cells[i].fields) {
@@ -160,7 +156,7 @@ func:check_array_names = bool(Heap->:h, HeapHandle:ref) never fails {
             for (int64:j in 0i64...t.items.count) {
                 Value:key = t.items[j].key;
                 if (!(raw is_property_key(h, key)) || (raw array_index(h, key)) != NIL) { pass false; }
-                if (key.kind == ValueKind.String && raw ascii_matches(h, key.handle, 0i64,
+                if (!args && key.kind == ValueKind.String && raw ascii_matches(h, key.handle, 0i64,
                     raw unit_count(h, key.handle), "length")) { pass false; }
             }
             pass true;
@@ -220,7 +216,10 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
                 || h.cells[i].aux_bytes != a.items.cap * #size_of<Element>()) { pass false; }
             if (a.kind == IndexedKind.None) { pass false; }
             bool:args = a.kind != IndexedKind.Array;
-            if (!(raw absent_handle(a.names)) && (args || !(raw check_array_names(h, a.names)))) { pass false; }
+            if (!(raw absent_handle(a.names))) {
+                if (!(raw check_indexed_names(h, a.names, args))) { pass false; }
+                if (a.items.count > 0i64 && a.items[0i64].ordinal == 0u32) { pass false; }
+            }
             if (a.enumerable_length && (!args || a.items.count == 0i64 || a.items[0i64].ordinal != 0u32)) { pass false; }
             // Arguments indices and their length property are deletable.
             // The original count still bounds the surviving parameter map.

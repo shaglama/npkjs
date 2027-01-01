@@ -8,6 +8,52 @@ def check_arguments(check, fail):
          "cannot access binding before initialization", 1, "ReferenceError")
 
     for source, expected in (
+        # Attaching a name moves length into the ordered table and keeps
+        # the existing mapping, including for an escaped arguments object.
+        ("function f(x){arguments.x=2;arguments[0]=40;return x+arguments.x}f(1)", "42"),
+        ("function f(x){'use strict';arguments.x=2;arguments[0]=40;return x+arguments.x}f(1)", "3"),
+        ("let k=Symbol('k');function f(x,x){let a=arguments;a[k]=()=>x;a[0]=2;return a}"
+         "let a=f(0,1);a[1]=40;a[Symbol('k')]=0;a.x=0;delete a.x;a[k]()+a[0]", "42"),
+        ("function f(x=0){arguments.y=2;arguments[0]=1;return x+arguments.y}f(40)", "42"),
+        ("function f(x){arguments.self=arguments;arguments.inc=()=>++x;return arguments}"
+         "let a=f(40);a.self.inc();let b={...a};a.inc();b[0]+(b.self===a)", "42"),
+        ("function f(x){let a=arguments;a['01']=1;a[4294967295]=2;a[4294967294]=38;"
+         "return a['01']+a[4294967295]+a[4294967294]+a.length}f(1)", "42"),
+        ("function f(x){let a=arguments;delete a[0];a.y=2;a[0]=0;return x+a.y}f(40)", "42"),
+        ("function f(x){let a=arguments;a.y=2;delete a[0];a[0]=0;return x+a.y}f(40)", "42"),
+        ("function f(){arguments.length={n:40};arguments.y=2;let o={...arguments};"
+         "return 'length' in o?0:arguments.length.n+o.y}f()", "42"),
+        ("function f(){let a=arguments;delete a.length;a.length=40;a.x=2;let b={...a};return b.length+b.x}f()", "42"),
+        ("function f(){let a=arguments;delete a.length;a.x=2;if('length' in a)return 0;"
+         "a.length=40;let b={...a};return b.length+b.x}f()", "42"),
+        ("function f(){arguments.length+=(arguments.n=40,1);return arguments.n+arguments.length}f(1)", "42"),
+        ("function f(){let a=arguments;a.x=42;delete a.length;a.length=1;return [...a][0]}f(42)", "42"),
+        ("Object.prototype.length=40;function f(){let a=arguments;delete a.length;"
+         "if(!('length' in a))return 0;a.length+=2;return a.length}f()", "42"),
+        ("Object.prototype[0]=40;Array.prototype[0]=0;function f(x){let a=arguments;delete a[0];"
+         "a[0]+=2;return x===1&&delete a[0]&&0 in a?a[0]+2:0}f(1)", "42"),
+        ("let k=Symbol();Object.prototype[k]=40;Array.prototype[k]=0;function f(){let a=arguments;"
+         "a[k]+=2;let o={...a};return delete a[k]&&a[k]===40?o[k]:0}f()", "42"),
+        ("function f(){arguments.n=40;arguments.m=function(){return this.n};return {__proto__:arguments,n:42}}f().m()", "42"),
+        ("function f(x){let a=arguments;a.n=2;let o={__proto__:a};o[0]=0;o.n=0;"
+         "return delete o[0]&&delete o.n?o[0]+o.n:0}f(40)", "42"),
+        ("function f(){return arguments.constructor===Object&&arguments.toString()==='[object Arguments]'}f()", "true"),
+        ("function f(){arguments[Symbol.toStringTag]='Samples';return ''+arguments}f()", "[object Samples]"),
+        ("function f(x){let a=arguments;a[Symbol.toPrimitive]=h=>h==='number'?x:0;return +a}f(42)", "42"),
+        ("function f(x){arguments[Symbol.hasInstance]=function(v){return this[0]===v};return x instanceof arguments}f(42)", "true"),
+        ("function f(){let a=arguments;a.next=function(){this.done=this.value===42;this.value=42;return this};"
+         "return [...{[Symbol.iterator](){return a}}][0]}f()", "42"),
+        ("function f(){with(arguments)return toString()}f()", "[object Arguments]"),
+        ("let valueOf=42;delete Object.prototype.valueOf;function f(){with(arguments)return valueOf}f()", "42"),
+        ("let length=40;function f(){let a=arguments;with(a){try{(function(){'use strict';"
+         "length+=(delete a.length,2)})();return 0}catch(e){return 'length' in a?0:length+2}}}f(1)", "42"),
+        ("function f(){arguments.toString=()=> 'return 42';return Function(arguments)()}f()", "42"),
+        ("function f(){let a=arguments;a.values=40;a.inc=function(){return this.values+2};"
+         "with(a){return inc()}}f()", "42"),
+        ("function f(){with(arguments){length=(arguments.a=40,2);return length+a}}f(1)", "42"),
+        ("function f(){let a=arguments;a.n=40;with(a){n+=2;return eval('n')}}f()", "42"),
+        ("function f(){let a=arguments;a.n=0;with(a){delete n;return n}}let n=42;f()", "42"),
+        ("function f(){let a=arguments;a.valueOf=()=>{throw 42};try{+a}catch(e){return e}}f()", "42"),
         # Only a supplied last occurrence of a sloppy simple parameter maps.
         ("function f(x){x=4;return arguments[0]} f(1)", "4"),
         ("function f(x){x=4;return arguments[0]} f()", "undefined"),

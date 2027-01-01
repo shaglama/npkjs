@@ -63,8 +63,9 @@ def check_constructors(check, fail):
 
     source = "function F(){return new F()}new F()"
     fail(source, source.index("new F") + 1, "call depth limit exceeded", 6, "LimitError")
-    source = "function F(){}function g(){F.prototype=arguments;return new F()}g()"
-    fail(source, source.index("new F") + 1, "unsupported constructor prototype", 4, "Unsupported")
+    source = ("function F(){}function g(x){F.prototype=arguments;arguments.n=2;let o=new F;"
+              "x=40;return o instanceof F&&o instanceof Object&&!(o instanceof Array)?o[0]+o.n:0}g(1)")
+    check(["--gc-stress", "-p", source], b"42\n")
 
     for source, result in (
         ('Function("x","return x+1")(5)', "6"),

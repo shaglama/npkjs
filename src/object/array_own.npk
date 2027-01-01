@@ -1,6 +1,7 @@
 mod:array_own;
 
 use "./descriptor.npk".*;
+use "./property.npk".*;
 use "./ordinary.npk".*;
 use "../heap/allocate.npk".*;
 use "../heap/collect.npk".*;
@@ -14,7 +15,7 @@ use "../value/symbol.npk".*;
 pub func:array_own_count = int64(Heap->:h, Value:owner) never fails {
     if ((raw indexed_kind(h, owner)) != IndexedKind.Array) { pass -1i64; }
     int64:n = (raw element_count(h, owner)) + 1i64;
-    Value:table = raw array_names(h, owner);
+    Value:table = raw indexed_names(h, owner);
     if (table.kind == ValueKind.Object) { n += raw own_count(h, table); }
     pass n;
 };
@@ -25,7 +26,7 @@ pub func:array_own_key = ValueResult(Heap->:h, RootViews:views, Value:owner, int
     if ((raw indexed_kind(h, owner)) != IndexedKind.Array) { pass INVALID_VALUE; }
     if (at < 0i64 || at >= (raw array_own_count(h, owner))) { pass raw value_ok(MISSING); }
     int64:n = raw element_count(h, owner);
-    if (at > n) { pass raw own_key(h, views, raw array_names(h, owner), at - n - 1i64); }
+    if (at > n) { pass raw own_key(h, views, raw indexed_names(h, owner), at - n - 1i64); }
     string:name = "length";
     if (at < n) {
         int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
@@ -36,30 +37,31 @@ pub func:array_own_key = ValueResult(Heap->:h, RootViews:views, Value:owner, int
     pass raw value_ok((raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable);
 };
 
-pub func:array_get_own = Definition(Heap->:h, Value:owner, Value:key) never fails {
-    OwnResult:r = raw array_entry(h, owner, key);
+pub func:indexed_get_own = Definition(Heap->:h, Value:owner, Value:key) never fails {
+    OwnResult:r = raw indexed_entry(h, owner, key);
     pass Definition{ status: r.status, property: r.property };
 };
 
 // An existing named table and its sparse owner have distinct storage.
-// Enforce extensibility on the array before allowing a new table entry.
+// Enforce extensibility on the owner before allowing a new table entry.
 // For an assignment, the caller already checked inherited descriptors.
-func:apply_array = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:proto, Value:key,
+func:apply_indexed = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:proto, Value:key,
     Descriptor:d, bool:assignment) never fails {
-    if ((raw indexed_kind(h, owner)) != IndexedKind.Array || !(raw is_property_key(h, key))) { pass INVALID_VALUE; }
+    IndexedKind:kind = raw indexed_kind(h, owner);
+    if (kind == IndexedKind.None || !(raw is_property_key(h, key))) { pass INVALID_VALUE; }
     int64?:index = raw array_slot_key(h, key);
-    if (index != NIL) {
+    if (index != NIL && !((index ??! Unreachable) == LENGTH_KEY && raw table_length(h, owner))) {
         if (assignment) { pass raw indexed_set(h, views, owner, index ??! Unreachable, d.value); }
         pass raw array_define(h, views, owner, index ??! Unreachable, d);
     }
-    Value:table = raw array_names(h, owner);
-    if (!(raw array_state(h, owner)).extensible) {
+    Value:table = raw indexed_names(h, owner);
+    if (!(raw indexed_state(h, owner)).extensible) {
         if (table.kind == ValueKind.Missing) { pass raw value_ok(raw boolean_value(false)); }
         OwnResult:entry = raw get_own(h, views, table, key);
         if (entry.status != ValueStatus.Ok) { pass ValueResult{ status: entry.status, value: EMPTY_COMPLETION }; }
         if (entry.property == NIL) { pass raw value_ok(raw boolean_value(false)); }
     }
-    // The table has no back edge to its array. Keep the owner alive
+    // The table has no back edge to its owner. Keep the owner alive
     // even on later edits made without a VM operand stack.
     RootScope:scope = raw begin_roots(h);
     defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
@@ -74,6 +76,19 @@ func:apply_array = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:pro
     ValueResult:r = raw ordinary_object(h, views, proto);
     if (r.status != ValueStatus.Ok) { pass r; }
     table = r.value;
+    if (kind != IndexedKind.Array) {
+        Property?:length = raw indexed_property(h, owner, LENGTH_KEY);
+        if (length != NIL) {
+            // Keep the unpublished table alive while interning length.
+            // The old sparse entry roots its value until attach_names.
+            Value[1]:hold = [table];
+            if (!(raw root_values(h, views, hold[0i64...1i64]))) { pass raw allocation_refusal(h); }
+            r = raw length_key(h, views);
+            if (r.status != ValueStatus.Ok) { pass r; }
+            r = raw define_own(h, views, table, r.value, raw describe_property(length ??! Unreachable));
+            if (r.status != ValueStatus.Ok || !r.value.boolean) { pass r; }
+        }
+    }
     r = raw define_own(h, views, table, key, d);
     if (r.status != ValueStatus.Ok || !r.value.boolean) { pass r; }
     ValueStatus:status = raw attach_names(h, views, owner, table);
@@ -83,9 +98,9 @@ func:apply_array = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:pro
 
 pub func:array_define_own = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:proto, Value:key,
     Descriptor:d) never fails {
-    pass raw apply_array(h, views, owner, proto, key, d, false);
+    pass raw apply_indexed(h, views, owner, proto, key, d, false);
 };
 
-pub func:write_array_data = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:proto, Value:key, Value:v) never fails {
-    pass raw apply_array(h, views, owner, proto, key, raw literal_data(v), true);
+pub func:write_indexed_data = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:proto, Value:key, Value:v) never fails {
+    pass raw apply_indexed(h, views, owner, proto, key, raw literal_data(v), true);
 };

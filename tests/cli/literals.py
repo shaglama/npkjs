@@ -176,7 +176,7 @@ def check_literals(check, fail):
     fail("({...})", 6, "expected expression")
     fail("({...f(...x)})", 8, "unsupported token", 4, "Unsupported")
     check(["-p", "({__proto__:function(){}}).constructor===Function"], b"true\n")
-    fail("function f(){return {__proto__:arguments}}f()", 31, "unsupported literal prototype", 4, "Unsupported")
+    check(["--gc-stress", "-p", "function f(){return {__proto__:arguments}}f(42)[0]"], b"42\n")
 
     demo = Path("examples/expression-tree.js").resolve()
     for flags in ([], ["--gc-stress"]):

@@ -236,7 +236,7 @@ func:instance_stack = int32() never fails {
 // Each shard checks both collection modes against the same successful
 // counters. Interleave the more expensive late cutoffs evenly. With no
 // shard selected, run the original exhaustive sequence in one process.
-pub fixed int64:SWEEP_SHARDS = 32i64;
+pub fixed int64:SWEEP_SHARDS = 64i64;
 
 func:sweep = int32(int64:shard, string:s) never fails {
     Cost:cost = Cost{ work: 0i64, requests: 0i64, bytes: 0i64 };
@@ -374,6 +374,13 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     status = raw sweep(shard, "function F(){return eval('()=>new.target')}let read=new F;read()===F?42:0");
     if (status != 0i32) { pass status; }
     status = raw sweep(shard, "function F(x=()=>eval('new.target')){return x}let read=new F;read()===F?42:0");
+    if (status != 0i32) { pass status; }
+    // A refused first name must leave the sparse length and live cell
+    // intact. Exercise a Symbol first with an already deleted length too.
+    status = raw sweep(shard, "function f(x){arguments.n=eval('2');arguments[0]=40;return x+arguments.n}f(1)");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let k=Symbol();function f(x=0){delete arguments.length;arguments[k]=x;return arguments}"
+        + "let a=f(40);a.length=eval('2');let b={...a};b[k]+b.length");
     if (status != 0i32) { pass status; }
     // Exercise lazy installation without Symbol, then reenter through
     // an inherited getter while both original operands are live.

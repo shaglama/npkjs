@@ -30,7 +30,7 @@ pub func:object_header = ObjectHeader?(Heap->:h, Value:owner) never fails {
 
 pub func:valid_prototype = bool(Heap->:h, Value:v) never fails {
     if (v.kind == ValueKind.Null) { pass raw absent_handle(v.handle); }
-    pass (raw object_header(h, v)) != NIL || (raw indexed_kind(h, v)) == IndexedKind.Array;
+    pass (raw object_header(h, v)) != NIL || (raw indexed_kind(h, v)) != IndexedKind.None;
 };
 
 pub func:ordinary_object = ValueResult(Heap->:h, RootViews:views, Value:proto) never fails {
@@ -410,22 +410,22 @@ pub func:get_own = OwnResult(Heap->:h, RootViews:views, Value:owner, Value:key) 
     }
 };
 
-// Array internal methods take already converted property keys. The
+// Indexed operations take already converted property keys. The
 // length sentinel is never a valid array index or a user-visible key.
 pub func:array_slot_key = int64?(Heap->:h, Value:key) never fails {
     if (raw length_name(h, key)) { pass LENGTH_KEY; }
     pass raw array_index(h, key);
 };
 
-// Read an array descriptor without allocating. Its sparse index or
+// Read an indexed descriptor without allocating. Its sparse index or
 // private table offset is never an edit position on an ordinary child.
-pub func:array_entry = OwnResult(Heap->:h, Value:owner, Value:key) never fails {
-    if (!(raw is_property_key(h, key)) || (raw indexed_kind(h, owner)) != IndexedKind.Array) { pass BAD_LOOKUP; }
+pub func:indexed_entry = OwnResult(Heap->:h, Value:owner, Value:key) never fails {
+    if (!(raw is_property_key(h, key)) || (raw indexed_kind(h, owner)) == IndexedKind.None) { pass BAD_LOOKUP; }
     int64?:index = raw array_slot_key(h, key);
-    if (index != NIL) {
-        pass OwnResult{ status: ValueStatus.Ok, at: -1i64, property: raw array_property(h, owner, index ??! Unreachable) };
+    if (index != NIL && !((index ??! Unreachable) == LENGTH_KEY && raw table_length(h, owner))) {
+        pass OwnResult{ status: ValueStatus.Ok, at: -1i64, property: raw indexed_property(h, owner, index ??! Unreachable) };
     }
-    Value:table = raw array_names(h, owner);
+    Value:table = raw indexed_names(h, owner);
     if (table.kind == ValueKind.Missing) { pass OwnResult{ status: ValueStatus.Ok, at: -1i64, property: NIL }; }
     pick (raw lookup_own(h, table, key)) {
         (PropertyLookup.Table(entry)) { pass entry; },
@@ -440,8 +440,8 @@ pub func:find_explicit = PropertyLookup(Heap->:h, Value:owner, Value:key, bool:r
     <-tail = MISSING;
     int64:left = h.live;
     while (left > 0i64) decreases left {
-        if ((raw indexed_kind(h, owner)) == IndexedKind.Array) {
-            OwnResult:entry = raw array_entry(h, owner, key);
+        if ((raw indexed_kind(h, owner)) != IndexedKind.None) {
+            OwnResult:entry = raw indexed_entry(h, owner, key);
             if (entry.status == ValueStatus.Ok && entry.property == NIL) { <-tail = owner; }
             pass PropertyLookup.Table(entry);
         }
@@ -755,9 +755,9 @@ pub func:set_prototype = ValueResult(Heap->:h, RootViews:views, Value:owner, Val
     while (cursor.kind != ValueKind.Null) decreases left {
         if (left == 0i64) { pass INVALID_VALUE; }
         if (!(raw charge_work(@h.work, 1i64))) { pass VALUE_LIMIT; }
-        // Arrays cannot point back to the child through their fixed
-        // intrinsic parents. Indexed arguments are never valid here.
-        if ((raw indexed_kind(h, cursor)) == IndexedKind.Array) { break; }
+        // Both arrays and arguments have fixed intrinsic parents.
+        // Neither can point back to this child through its prototype.
+        if ((raw indexed_kind(h, cursor)) != IndexedKind.None) { break; }
         ObjectHeader?:parent = raw object_header(h, cursor);
         if (parent == NIL) { pass INVALID_VALUE; }
         if (owner.handle.slot.index == cursor.handle.slot.index) { pass raw value_ok(raw boolean_value(false)); }

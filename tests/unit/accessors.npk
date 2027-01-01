@@ -95,7 +95,7 @@ func:inherited = int32(bool:stress) never fails {
     Value:source = raw execute_script(@s, "source", "let src=[40];src.first=0;src.next=0;src", @d);
     Value:fn = raw execute_script(@s, "getter",
         "(function(){delete this.next;this.extra=0;this[0]=0;return eval('this.length+1')})", @d);
-    if (d.code != OK || !(raw install(@s.program.heap, raw array_names(@s.program.heap, source), "first", fn, true))
+    if (d.code != OK || !(raw install(@s.program.heap, raw indexed_names(@s.program.heap, source), "first", fn, true))
         || !(raw number(@s, "let out={...src};'extra' in out||'next' in out?0:out[0]+out.first", 42.0f64))
         || !(raw ready(@s.program))) { pass 91i32; }
     if (!(raw clean(@s))) { pass 7i32; }
@@ -526,10 +526,45 @@ func:function_members = int32(bool:stress) never fails {
     pass 0i32;
 };
 
+// Getters must see the public receiver. A recreated length follows
+// earlier strings and precedes Symbols, even with an escaped mapping.
+func:argument_members = int32(bool:stress) never fails {
+    Session:s = (raw new_session(262144i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    if (!(raw install_endpoint(@s, "total", "(function(){return this[0]+this.n})", true))
+        || !(raw install_endpoint(@s, "total", "(function(v){this[0]=v-this.n})", false))
+        || !(raw number(@s, "function f(x){arguments.n=2;arguments.read=()=>x;return arguments}"
+            + "let a=f(1);a.total=42;a.read()+a.n", 42.0f64))
+        || !(raw number(@s, "let o={__proto__:a,n:1};o.total=42;o.total===42&&a[0]===40?o[0]+1:0", 42.0f64))) {
+        pass 101i32;
+    }
+    if (!(raw install_endpoint(@s, "0", "(function(){return this.n+40})", true))
+        || !(raw install_endpoint(@s, "length", "(function(){return this.n+40})", true))
+        || !(raw number(@s, "delete a[0];delete a.length;a.length===42?a[0]:0", 42.0f64))
+        || !(raw number(@s, "'use strict';try{a[0]=0;0}catch(e){a.read()+2}", 42.0f64))
+        || !(raw number(@s, "function g(){delete arguments.length;return 'length' in arguments}"
+            + "let before=g();delete Object.prototype.length;delete Object.prototype[0];before&&!g()?42:0", 42.0f64))) {
+        pass 102i32;
+    }
+    Diagnostic:d = raw no_error();
+    Value:source = raw execute_script(@s, "order",
+        "let k=Symbol();let b=f(40);b[k]=2;b.first=0;delete b.length;b.length=1;b", @d);
+    Value:fn = raw execute_script(@s, "change",
+        "(function(){this.length=2;delete this[k];this[0]=0;return this===b})", @d);
+    if (d.code != OK || !(raw install(@s.program.heap, raw indexed_names(@s.program.heap, source), "first", fn, true))
+        || !(raw number(@s, "let copy={...b};copy.first&&!(k in copy)&&b.read()===0?copy[0]+copy.length:0", 42.0f64))) {
+        pass 103i32;
+    }
+    if (!(raw clean(@s))) { pass 104i32; }
+    pass 0i32;
+};
+
 pub func:check_accessors = int32() never fails {
     for (int64:i in 0i64...2i64) {
         bool:stress = i == 1i64;
         int32:r = raw function_members(stress);
+        if (r != 0i32) { pass r; }
+        r = raw argument_members(stress);
         if (r != 0i32) { pass r; }
         r = raw inherited(stress);
         if (r != 0i32) { pass r; }

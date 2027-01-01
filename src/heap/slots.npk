@@ -57,10 +57,11 @@ pub func:custom_element = bool(Element:item) never fails {
 pub enum:IndexedKind = { None; Array; Arguments; MappedArguments; };
 
 // For arrays, length is the live uint32 length. For arguments it is
-// the original number of actuals. Their writable length is entry -1.
+// the original number of actuals. Length starts at entry -1.
 // Deleting arguments.length and assigning it again creates an
 // enumerable own property. Changing its original value does not.
-// An array's first named or Symbol write attaches an ordinary table.
+// The first named or Symbol write attaches an ordinary table and
+// transfers any arguments length to it in string creation order.
 // Its edge follows the indexed entries and is never itself an index.
 pub struct:Elements = {
     IndexedKind:kind; bool:enumerable_length; bool:fixed_length; bool:closed; bool:custom;

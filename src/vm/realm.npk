@@ -263,7 +263,7 @@ func:iterator_method = ValueStatus(Heap->:h, RootViews:views, Value:owner, Value
 
 func:array_methods = ValueStatus(Heap->:h, RootViews:views, Intrinsics->:b, Value:proto,
     Value->:iterator, Value->:array_iterator) never fails {
-    Value:table = raw array_names(h, proto);
+    Value:table = raw indexed_names(h, proto);
     Value:parent = b.function_prototype;
     ValueStatus:s = raw install_method(h, views, table, parent, Builtin.ArrayEntries, "entries", false);
     if (s != ValueStatus.Ok) { pass s; }
@@ -378,6 +378,15 @@ func:pending_array_member = bool(Heap->:h, Value:key) never fails {
 #[derive(Copy)]
 pub enum:PendingMember = { None; Array; Method; Restricted; };
 
+// These initial own properties have special descriptors. Keep them
+// explicit until both creation modes can supply the real intrinsics.
+pub func:pending_arguments_member = bool(Heap->:h, Value:key) never fails {
+    if (key.kind == ValueKind.Symbol) {
+        pass key.handle.slot.index == h.known[(WellKnown.Iterator =>! int32) => int64].slot.index;
+    }
+    pass raw ascii_matches(h, key.handle, 0i64, raw unit_count(h, key.handle), "callee");
+};
+
 pub func:function_member = PendingMember(Heap->:h, Value:key) never fails {
     if (key.kind == ValueKind.Symbol) { pass PendingMember.None; }
     int64:n = raw unit_count(h, key.handle);
@@ -416,7 +425,12 @@ pub func:realm_lookup = PropertyLookup(Heap->:h, RootViews:views, Intrinsics->:b
     Value:tail = MISSING;
     PropertyLookup:found = raw find_explicit(h, owner, key, true, @tail);
     if (tail.kind == ValueKind.Missing) { pass found; }
-    if ((raw indexed_kind(h, tail)) != IndexedKind.Array) {
+    IndexedKind:kind = raw indexed_kind(h, tail);
+    if (kind != IndexedKind.Array) {
+        if (kind != IndexedKind.None && raw pending_arguments_member(h, key)) {
+            <-pending = PendingMember.Restricted;
+            pass found;
+        }
         // A default constructor prototype is an ordinary object.
         // Its implicit parent is distinct from an explicitly null one.
         if (!(raw callable(h, tail))) { pass raw find_property(h, b.object_prototype, key); }
@@ -431,7 +445,7 @@ pub func:realm_lookup = PropertyLookup(Heap->:h, RootViews:views, Intrinsics->:b
     }
     Value:proto = b.arrays.prototype;
     if (proto.kind == ValueKind.Object && proto.handle.slot.index != tail.handle.slot.index) {
-        OwnResult:entry = raw array_entry(h, proto, key);
+        OwnResult:entry = raw indexed_entry(h, proto, key);
         if (entry.status != ValueStatus.Ok || entry.property != NIL) { pass PropertyLookup.Table(entry); }
     }
     if (!intrinsic && raw pending_array_member(h, key)) { <-pending = PendingMember.Array; }
@@ -439,11 +453,11 @@ pub func:realm_lookup = PropertyLookup(Heap->:h, RootViews:views, Intrinsics->:b
     pass raw find_property(h, b.object_prototype, key);
 };
 
-// Saved exceptions and arguments have no named storage yet. Start
+// Saved exceptions have no named storage yet. Start
 // their symbol search on Object.prototype but retain the real receiver.
 pub func:read_symbol = ReadStep(Heap->:h, RootViews:views, Intrinsics->:b, Value:owner, Value:key) never fails {
     Value:start = owner;
-    if ((raw indexed_kind(h, owner)) != IndexedKind.Array && (raw object_header(h, owner)) == NIL) {
+    if ((raw indexed_kind(h, owner)) == IndexedKind.None && (raw object_header(h, owner)) == NIL) {
         start = b.object_prototype;
     }
     PendingMember:pending = PendingMember.None;
@@ -453,7 +467,7 @@ pub func:read_symbol = ReadStep(Heap->:h, RootViews:views, Intrinsics->:b, Value
 
 // Object environments use the same lookup, with extra restrictions on
 // accessors and names of methods that are still pending.
-pub func:array_lookup = OwnResult(Heap->:h, RootViews:views, Intrinsics->:b, Value:owner,
+pub func:with_lookup = OwnResult(Heap->:h, RootViews:views, Intrinsics->:b, Value:owner,
     Value:key, bool:overrides_only) never fails {
     PendingMember:pending = PendingMember.None;
     pass raw read_lookup(h, views, raw realm_lookup(h, views, b, owner, key, overrides_only, @pending));

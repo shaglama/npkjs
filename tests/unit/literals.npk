@@ -253,10 +253,10 @@ func:properties = int32(bool:stress) never fails {
         Heap->:h = @s.program.heap;
         if (!(raw collect_heap(h, NO_ROOTS)) || !(raw verify_heap(h))
             || (raw array_length(h, named)) != 10i64 || (raw element_count(h, named)) != 2i64
-            || (raw own_count(h, raw array_names(h, named))) != 3i64) { pass 40i32; }
+            || (raw own_count(h, raw indexed_names(h, named))) != 3i64) { pass 40i32; }
         // Deliberately violate the storage split through the lower
         // level API. The verifier must catch either duplicate key.
-        Value:table = raw array_names(h, named);
+        Value:table = raw indexed_names(h, named);
         string[2]:invalid = ["length", "2"];
         for (int64:j in 0i64...invalid.len) {
             HeapHandle:key = (raw intern_utf8(h, NO_ROOTS, invalid[j])) ??! Unreachable;

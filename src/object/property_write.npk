@@ -64,8 +64,8 @@ pub func:set_result = WriteStep(Heap->:h, RootViews:views, Value:owner, Value:ke
         }
     }
     if (receiver.kind != ValueKind.Object) { pass raw refused(); }
-    if ((raw indexed_kind(h, receiver)) == IndexedKind.Array) {
-        pass WriteStep.Done(raw write_array_data(h, views, receiver, owner, key, v));
+    if ((raw indexed_kind(h, receiver)) != IndexedKind.None) {
+        pass WriteStep.Done(raw write_indexed_data(h, views, receiver, owner, key, v));
     }
     pass WriteStep.Done(raw write_own_data(h, views, receiver, key, v));
 };

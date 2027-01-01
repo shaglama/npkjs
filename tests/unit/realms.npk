@@ -633,7 +633,7 @@ func:iterator_retry = int32(bool:text, bool:stress, int64:refusal, int64:budget,
         if ((raw iterator_setup(@p, !text)).status != ValueStatus.Ok
             || !(raw same(@p.heap, shared, p.builtins.iterator_prototype))
             || !(raw graph(@p)) || !(raw string_descriptors(@p.heap, p.builtins))
-            || !(raw iterator_descriptors(@p.heap, p.builtins, raw array_names(@p.heap, p.builtins.arrays.prototype)))) {
+            || !(raw iterator_descriptors(@p.heap, p.builtins, raw indexed_names(@p.heap, p.builtins.arrays.prototype)))) {
             pass 72i32;
         }
     }
@@ -643,11 +643,11 @@ func:iterator_retry = int32(bool:text, bool:stress, int64:refusal, int64:budget,
     }
     Value:ctor = r.value;
     Value:proto = p.builtins.arrays.prototype;
-    Value:table = raw array_names(@p.heap, proto);
+    Value:table = raw indexed_names(@p.heap, proto);
     if (!(raw iterator_descriptors(@p.heap, p.builtins, table))
         || !(raw function_shape(@p.heap, ctor, Builtin.Array, "Array", p.builtins.function_prototype))
         || !(raw property_at(@p.heap, ctor, 2i64, "prototype", proto, false, false))
-        || (raw array_length(@p.heap, proto)) != 0i64 || !(raw array_state(@p.heap, proto)).writable
+        || (raw array_length(@p.heap, proto)) != 0i64 || !(raw indexed_state(@p.heap, proto)).writable
         || !(raw parent(@p.heap, table, p.builtins.object_prototype))
         || !(raw property_at(@p.heap, table, 0i64, "constructor", ctor, true, true))) { pass 67i32; }
     OwnResult:entry = raw get_own(@p.heap, NO_ROOTS, ctor, raw key(@p.heap, "isArray"));

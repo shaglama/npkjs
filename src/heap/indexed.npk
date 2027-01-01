@@ -91,7 +91,7 @@ pub func:indexed_kind = IndexedKind(Heap->:h, Value:v) never fails {
     }
 };
 
-pub func:array_names = Value(Heap->:h, Value:owner) never fails {
+pub func:indexed_names = Value(Heap->:h, Value:owner) never fails {
     if (owner.kind != ValueKind.Object) { pass MISSING; }
     int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
     if (i < 0i64) { pass MISSING; }
@@ -101,7 +101,7 @@ pub func:array_names = Value(Heap->:h, Value:owner) never fails {
     }
 };
 
-// Trace edges also include the optional property table. Array edits
+// Trace edges also include the optional property table. Sparse edits
 // and enumeration must count just the physical index entries.
 pub func:element_count = int64(Heap->:h, Value:owner) never fails {
     int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
@@ -112,11 +112,22 @@ pub func:element_count = int64(Heap->:h, Value:owner) never fails {
     }
 };
 
+// Once a name is added, arguments.length lives in the same ordered
+// table. Deleting and recreating it then follows ordinary string order.
+pub func:table_length = bool(Heap->:h, Value:owner) never fails {
+    pass (raw indexed_kind(h, owner)) != IndexedKind.Array && (raw indexed_names(h, owner)).kind == ValueKind.Object;
+};
+
 pub func:array_length = int64(Heap->:h, Value:v) never fails {
+    if ((raw indexed_kind(h, v)) != IndexedKind.Array) { pass -1i64; }
+    pass raw stored_length(h, v);
+};
+
+func:stored_length = int64(Heap->:h, Value:v) never fails {
     int64:i = raw slot_index(h, v.handle, ValueKind.Object);
     if (v.kind != ValueKind.Object || i < 0i64) { pass -1i64; }
     pick (h.cells[i].fields) {
-        (Fields.Indexed(a)) { pass is (a.kind == IndexedKind.Array) : a.length : -1i64; },
+        (Fields.Indexed(a)) { pass a.length; },
         (*) { pass -1i64; }
     }
 };
@@ -124,7 +135,7 @@ pub func:array_length = int64(Heap->:h, Value:v) never fails {
 // Dense prefixes permit a direct lookup. Past the first gap, find the
 // insertion point without allocating the missing range.
 func:position = int64(Elements:a, int64:key) never fails {
-    int64:direct = key + (is (a.kind == IndexedKind.Array) : 0i64 : 1i64);
+    int64:direct = key + (is (a.items.count > 0i64 && a.items[0i64].ordinal == 0u32) : 1i64 : 0i64);
     if (direct >= 0i64 && direct < a.items.count && (raw element_index(a.items[direct])) == key) { pass direct; }
     int64:lo = 0i64;
     int64:hi = a.items.count;
@@ -186,40 +197,42 @@ pub func:element_property = Property?(Heap->:h, Element:item) never fails {
     pass Property{ body: body, enumerable: item.enumerable, configurable: item.configurable };
 };
 
-pub func:array_property = Property?(Heap->:h, Value:owner, int64:key) never fails {
+pub func:indexed_property = Property?(Heap->:h, Value:owner, int64:key) never fails {
     int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
     if (owner.kind != ValueKind.Object || i < 0i64 || key < LENGTH_KEY || key >= MAX_LENGTH) { pass NIL; }
     pick (h.cells[i].fields) {
         (Fields.Indexed(a)) {
-            if (a.kind != IndexedKind.Array) { pass NIL; }
-            if (key == LENGTH_KEY) {
+            if (a.kind == IndexedKind.Array && key == LENGTH_KEY) {
                 DataProperty:data = DataProperty{ value: raw number_value(a.length =>! flt64), writable: !a.fixed_length };
                 pass Property{ body: PropertyBody.Data(data), enumerable: false, configurable: false };
             }
             int64:j = raw position(a, key);
             if (j == a.items.count || (raw element_index(a.items[j])) != key) { pass NIL; }
-            pass raw element_property(h, a.items[j]);
+            Element:item = a.items[j];
+            if (item.value.kind == ValueKind.Captured) { item.value = raw indexed_get(h, owner, key); }
+            if (key == LENGTH_KEY) { item.enumerable = a.enumerable_length; }
+            pass raw element_property(h, item);
         },
         (*) { pass NIL; }
     }
 };
 
 #[derive(Copy)]
-pub struct:ArrayState = { bool:extensible; bool:writable; bool:custom; };
+pub struct:IndexedState = { bool:extensible; bool:writable; bool:custom; };
 
-pub func:array_state = ArrayState(Heap->:h, Value:owner) never fails {
+pub func:indexed_state = IndexedState(Heap->:h, Value:owner) never fails {
     int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
     if (i >= 0i64 && owner.kind == ValueKind.Object) {
         pick (h.cells[i].fields) {
             (Fields.Indexed(a)) {
-                if (a.kind == IndexedKind.Array) {
-                    pass ArrayState{ extensible: !a.closed, writable: !a.fixed_length, custom: a.custom };
-                }
+                // Only a writable Array length triggers ToUint32 on assignment.
+                pass IndexedState{ extensible: !a.closed, writable: a.kind == IndexedKind.Array && !a.fixed_length,
+                    custom: a.custom };
             },
             (*) {}
         }
     }
-    pass ArrayState{ extensible: false, writable: false, custom: false };
+    pass IndexedState{ extensible: false, writable: false, custom: false };
 };
 
 #[derive(Copy)]
@@ -233,7 +246,7 @@ func:edit_result = ValueResult(ValueStatus:s, bool:ok) never fails {
 pub func:array_prevent_extensions = ValueResult(Heap->:h, RootViews:views, Value:owner) never fails {
     int64:length = raw array_length(h, owner);
     if (length < 0i64) { pass INVALID_VALUE; }
-    if (!(raw array_state(h, owner)).extensible) { pass raw value_ok(raw boolean_value(true)); }
+    if (!(raw indexed_state(h, owner)).extensible) { pass raw value_ok(raw boolean_value(true)); }
     pass raw edit_result(raw edit_elements(h, views, owner, IndexedKind.Array, length,
         raw element_count(h, owner), -1i64, 0i64, NIL, MISSING, EditMode.Close), true);
 };
@@ -255,9 +268,9 @@ func:define_length = ValueResult(Heap->:h, RootViews:views, Value:owner, Descrip
         length = n =>! int64;
         d.value = raw number_value(length =>! flt64);
     }
-    Definition:checked = raw validate_descriptor(h, raw array_property(h, owner, LENGTH_KEY), false, d);
+    Definition:checked = raw validate_descriptor(h, raw indexed_property(h, owner, LENGTH_KEY), false, d);
     if (checked.property == NIL) { pass raw edit_result(checked.status, false); }
-    bool:lock = !(d.writable ?? true) && (raw array_state(h, owner)).writable;
+    bool:lock = !(d.writable ?? true) && (raw indexed_state(h, owner)).writable;
     if (length == before && !lock) { pass raw value_ok(raw boolean_value(true)); }
     int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
     int64:count;
@@ -266,7 +279,7 @@ func:define_length = ValueResult(Heap->:h, RootViews:views, Value:owner, Descrip
         (*) { pass INVALID_VALUE; }
     }
     bool:ok = true;
-    if ((raw array_state(h, owner)).custom) {
+    if ((raw indexed_state(h, owner)).custom) {
         int64:j = raw element_count(h, owner);
         while (j > count) decreases j {
             if (!(raw charge_work(@h.work, 1i64))) { pass VALUE_LIMIT; }
@@ -303,9 +316,9 @@ pub func:array_define = ValueResult(Heap->:h, RootViews:views, Value:owner, int6
     int64:length = raw array_length(h, owner);
     if (length < 0i64 || key < LENGTH_KEY || key >= MAX_LENGTH) { pass INVALID_VALUE; }
     if (key == LENGTH_KEY) { pass raw define_length(h, views, owner, d); }
-    ArrayState:state = raw array_state(h, owner);
+    IndexedState:state = raw indexed_state(h, owner);
     if (key >= length && !state.writable) { pass raw value_ok(raw boolean_value(false)); }
-    Property?:prior = raw array_property(h, owner, key);
+    Property?:prior = raw indexed_property(h, owner, key);
     Definition:r = raw validate_descriptor(h, prior, state.extensible, d);
     if (r.property == NIL) { pass raw edit_result(r.status, false); }
     if (prior != NIL && !(prior ??! Unreachable).configurable) {
@@ -350,8 +363,9 @@ pub func:indexed_set = ValueResult(Heap->:h, RootViews:views, Value:owner, int64
     IndexedKind:kind = raw indexed_kind(h, owner);
     if (kind == IndexedKind.None || key < LENGTH_KEY || key >= MAX_LENGTH
         || !(raw is_guest(v)) || !(raw valid_value(h, v))) { pass INVALID_VALUE; }
+    if (key == LENGTH_KEY && raw table_length(h, owner)) { pass INVALID_VALUE; }
     if (kind == IndexedKind.Array && key == LENGTH_KEY) {
-        if (!(raw array_state(h, owner)).writable) { pass raw value_ok(raw boolean_value(false)); }
+        if (!(raw indexed_state(h, owner)).writable) { pass raw value_ok(raw boolean_value(false)); }
         Descriptor:d = EMPTY_DESCRIPTOR;
         d.value = v;
         pass raw define_length(h, views, owner, d);
@@ -437,13 +451,16 @@ pub func:indexed_delete = ValueResult(Heap->:h, RootViews:views, Value:owner, in
 };
 
 // Publish the first named property together with the edge to its
-// complete table. A failed reservation leaves the old array intact.
+// complete table. Drop the migrated length only at the commit point.
 pub func:attach_names = ValueStatus(Heap->:h, RootViews:views, Value:owner, Value:names) never fails {
-    int64:length = raw array_length(h, owner);
-    if (length < 0i64 || (raw array_names(h, owner)).kind != ValueKind.Missing
+    IndexedKind:kind = raw indexed_kind(h, owner);
+    int64:length = raw stored_length(h, owner);
+    if (length < 0i64 || (raw indexed_names(h, owner)).kind != ValueKind.Missing
         || names.kind != ValueKind.Object || !(raw valid_value(h, names))) { pass ValueStatus.Invalid; }
-    pass raw edit_elements(h, views, owner, IndexedKind.Array, length, raw element_count(h, owner),
-        -1i64, 0i64, NIL, names, EditMode.Preserve);
+    bool:transfer = kind != IndexedKind.Array && (raw indexed_has(h, owner, LENGTH_KEY)).value.boolean;
+    int64:removed = is (transfer) : 1i64 : 0i64;
+    pass raw edit_elements(h, views, owner, kind, length, (raw element_count(h, owner)) - removed,
+        0i64, removed, NIL, names, EditMode.Preserve);
 };
 
 // Array resizing copies a prefix (at == -1). Removing an entry keeps

@@ -1221,7 +1221,8 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             }
             if (operand >= 0i64) {
                 if (builtins.object_prototype.kind == ValueKind.Undefined
-                    && (raw object_header(h, vm.operands[operand])) != NIL) {
+                    && ((raw object_header(h, vm.operands[operand])) != NIL
+                        || (raw indexed_kind(h, vm.operands[operand])) != IndexedKind.None)) {
                     ValueStatus:s = raw ensure_realm(h, c, @vm, builtins);
                     if (s != ValueStatus.Ok) { drop failure(h, d, c.instructions[call_site], s); continue; }
                 }
@@ -1345,7 +1346,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             }
             if (builtins.object_prototype.kind == ValueKind.Undefined
                 && ((raw object_header(h, vm.operands[slot])) != NIL
-                    || raw array_needs_realm(h, @vm, slot, width)
+                    || raw indexed_needs_realm(h, @vm, slot, width)
                     || (op != Op.Has && raw boxable(vm.operands[slot])))) {
                 ValueStatus:s = raw ensure_realm(h, c, @vm, builtins);
                 if (s != ValueStatus.Ok) { drop failure(h, d, ins, s); continue; }

@@ -15,6 +15,7 @@ use "../object/ordinary.npk".*;
 use "../object/property.npk".*;
 use "../object/property_write.npk".*;
 use "../value/symbol.npk".*;
+use "../value/numeric_text.npk".*;
 use "../heap/collect.npk".*;
 use "../resolve/layout.npk".*;
 use "../value/value.npk".*;
@@ -231,33 +232,33 @@ func:with_target = Target?(Heap->:h, Dispatch->:code, Chunk->:c, VmRoots->:vm, I
         drop diagnose(d, INTERNAL, at, "invalid with environment");
         pass Target.Unresolvable;
     }
-    if (kind == IndexedKind.Array && key == WithKey.Constructor) {
+    if (key == WithKey.Constructor || (kind != IndexedKind.Array && key == WithKey.ObjectMember)) {
         ValueStatus:status = raw ensure_realm(h, c, vm, builtins);
         if (status != ValueStatus.Ok) { drop property_error(h, d, at, status); pass Target.Unresolvable; }
     }
-    if (kind == IndexedKind.Array && builtins.object_prototype.kind == ValueKind.Object) {
+    if (builtins.object_prototype.kind == ValueKind.Object) {
         RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
             operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-        if (key == WithKey.Constructor) {
+        if (kind == IndexedKind.Array && key == WithKey.Constructor) {
             ValueResult:ctor = raw array_constructor(h, views, builtins);
             if (ctor.status != ValueStatus.Ok) { drop property_error(h, d, at, ctor.status); pass Target.Unresolvable; }
         }
         HeapHandle:mask = h.known[(WellKnown.Unscopables =>! int32) => int64];
         if (!(raw absent_handle(mask))) {
             Value:symbol = (raw reference_value(ValueKind.Symbol, mask)) ??! Unreachable;
-            OwnResult:r = raw array_lookup(h, views, builtins, base, symbol, true);
+            OwnResult:r = raw with_lookup(h, views, builtins, base, symbol, true);
             if (r.status != ValueStatus.Ok) { drop property_error(h, d, at, r.status); pass Target.Unresolvable; }
             if (r.property != NIL) {
                 drop diagnose(d, UNSUPPORTED, at, "unsupported with unscopables");
                 pass Target.Unresolvable;
             }
         }
-        if (key == WithKey.Blocked) { pass NIL; }
-        if (key != WithKey.Length) {
+        if (kind == IndexedKind.Array && key == WithKey.Blocked) { pass NIL; }
+        if (key != WithKey.Length || !(raw indexed_has(h, base, LENGTH_KEY)).value.boolean) {
             Value:name = raw with_name(h, views, code, @c.plan, id, at, d);
             if (d.code != OK) { pass Target.Unresolvable; }
             bool:pending = key == WithKey.ArrayMember || key == WithKey.ObjectMember;
-            OwnResult:r = raw array_lookup(h, views, builtins, base, name, pending);
+            OwnResult:r = raw with_lookup(h, views, builtins, base, name, pending);
             if (r.status != ValueStatus.Ok) { drop property_error(h, d, at, r.status); pass Target.Unresolvable; }
             if (r.property != NIL) {
                 pick ((r.property ??! Unreachable).body) {
@@ -272,9 +273,21 @@ func:with_target = Target?(Heap->:h, Dispatch->:code, Chunk->:c, VmRoots->:vm, I
                     }
                 }
             }
-            // A deleted constructor can disappear from both prototypes.
+            // A deleted built-in can expose an outer binding. Keep
+            // reporting unsupported methods that were never installed.
             if (key == WithKey.Constructor) { pass NIL; }
+            if (kind != IndexedKind.Array && key == WithKey.ObjectMember) {
+                int64:n = raw unit_count(h, name.handle);
+                if (raw ascii_matches(h, name.handle, 0i64, n, "toString")
+                    || raw ascii_matches(h, name.handle, 0i64, n, "valueOf")) { pass NIL; }
+            }
         }
+    }
+    if (key == WithKey.Length && kind != IndexedKind.Array) {
+        Value:length = raw indexed_get(h, base, LENGTH_KEY);
+        if (length.kind == ValueKind.Missing) { pass NIL; }
+        // The RHS can attach a table before the saved reference is used.
+        pass Target.Named(WithName{ owner: base, binding: id, value: length, strict: strict });
     }
     if (!(raw with_member(kind, key))) { pass NIL; }
     if (key == WithKey.Length) {
@@ -289,16 +302,29 @@ pub func:edit_with_name = ValueResult(Heap->:h, Dispatch->:code, Chunk->:c, VmRo
     WithName:target, Value:v, int64:at, Diagnostic->:d) never fails {
     RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
         operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+    if (c.plan.bindings[target.binding].with_key == WithKey.Length && !(raw table_length(h, target.owner))) {
+        if (v.kind == ValueKind.Missing) { pass raw indexed_delete(h, views, target.owner, LENGTH_KEY); }
+        if ((raw indexed_has(h, target.owner, LENGTH_KEY)).value.boolean) {
+            pass raw indexed_set(h, views, target.owner, LENGTH_KEY, v);
+        }
+        // The RHS removed the sparse entry. A realm, if initialized,
+        // can supply an inherited descriptor for the saved reference.
+        if (builtins.object_prototype.kind != ValueKind.Object) {
+            if (!target.strict) { pass raw indexed_set(h, views, target.owner, LENGTH_KEY, v); }
+            drop uncaught(d, GuestError.Reference, at, "name is not defined");
+            pass INVALID_VALUE;
+        }
+    }
     Value:key = raw with_name(h, views, code, @c.plan, target.binding, at, d);
     if (d.code != OK) { pass INVALID_VALUE; }
     if (v.kind == ValueKind.Missing) {
-        Value:table = raw array_names(h, target.owner);
+        Value:table = raw indexed_names(h, target.owner);
         if (table.kind == ValueKind.Missing) { pass raw value_ok(raw boolean_value(true)); }
         pass raw delete_own(h, views, table, key);
     }
     // Recheck the entire chain on the saved receiver after the RHS.
     // Only a sloppy write may recreate a vanished name.
-    OwnResult:entry = raw array_lookup(h, views, builtins, target.owner, key, false);
+    OwnResult:entry = raw with_lookup(h, views, builtins, target.owner, key, false);
     if (entry.status != ValueStatus.Ok) { pass ValueResult{ status: entry.status, value: EMPTY_COMPLETION }; }
     if (target.strict && entry.property == NIL) {
         drop uncaught(d, GuestError.Reference, at, "name is not defined");

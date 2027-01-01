@@ -4,7 +4,7 @@
 
 Run `scripts/test.sh` from a clean checkout. It checks the roadmap and [Test262 inventory](../tests/test262/README.md), then runs the byte seed, Nitpick core tests, generated arithmetic and CLI fixtures at both optimization levels. A separate [lexical selection](../tests/test262/README.md#parse-only-checks) compares parser observations, repaired controls and reconciled variant counts in both builds. Parse checks alone give no execution credit. The [execution selection](../tests/test262/README.md#script-execution) checks actual Script completions, parse negatives and separate controls under forced collection. The optional `python3 tests/cli/differential.py` uses a local Node.js as a second opinion. To exercise all downloads locally without installing packages, use `NPKJS_CI_SKIP_APT=1 .github/ci/setup-tools.sh` first. The default local toolchain script only bootstraps Nitpick. Local LLVM must already be present. Delete only the affected ignored cache under `.tools/` after diagnosing a mismatch. Changing a pin requires rebuilding cold, confirming provenance and comparing results with the old pin.
 
-[The core binary](../tests/unit/core.npk) without arguments runs all checks in one process. The [gate](../scripts/test.sh) gives each group ten seconds. Run `build/O0/core base < build/identifier-flags.bin` for the base checks and `build/O0/core objects` for object and realm fixtures. The `core` selector still runs both together. Run `build/O0/core sweep-0` through `sweep-31` separately for the [source refusal sweeps](../tests/unit/eval_source.npk), then repeat at O2. Each sweep group measures the successful execution in both collection modes. Assign every work allowance, allocation index and code limit to the group matching its remainder modulo 32. This interleaves the more expensive late cutoffs. Require silent success from the object fixtures and each sweep, and `5` from the base checks. An unknown selector must exit 2.
+[The core binary](../tests/unit/core.npk) without arguments runs all checks in one process. The [gate](../scripts/test.sh) gives each group ten seconds. Run `build/O0/core base < build/identifier-flags.bin` for the base checks and `build/O0/core objects` for object and realm fixtures. The `core` selector still runs both together. Run `build/O0/core sweep-0` through `sweep-63` separately for the [source refusal sweeps](../tests/unit/eval_source.npk), then repeat at O2. Each sweep group measures the successful execution in both collection modes. Assign every work allowance, allocation index and code limit to the group matching its remainder modulo 64. This interleaves the more expensive late cutoffs. Require silent success from the object fixtures and each sweep, and `5` from the base checks. An unknown selector must exit 2.
 
 [Builds](../scripts/build.sh) check the LLVM IR emitted by Nitpick and the output of `opt` before lowering. The [flag check](../scripts/check-fp.awk) rejects [LLVM fast-math flags](https://releases.llvm.org/20.1.0/docs/LangRef.html#fast-math-flags) and function attributes that relax floating-point behavior. It targets the textual form emitted by the pinned tools. Run `bash tests/unit/check-fp.sh` to exercise the policy. For a failing build, inspect the reported IR line and compare it with the unoptimized file.
 
@@ -1203,6 +1203,47 @@ Run the [optional probe](../tests/test262/README.md#optional-object-and-function
 All 547 synchronous variants now pass `sta.js`. In helper code, 110 variants stop at `for-in` in `propertyHelper.js` and 18 at `for-of` in `resizableArrayBufferUtils.js`. Two variants of `detach-typedarray-in-progress.js` need `Float64Array` in `testTypedArray.js`. The adapter records these helper throws as infrastructure failures.
 
 For the new selection, 40 mismatches are ReferenceErrors for missing globals or host hooks, including the error constructors and `$262`. The 14 TypeErrors come from missing `Object.defineProperty`, `Object.create` and `Object.getOwnPropertyDescriptor`. The four unsupported test bodies require `bind` or `call`. Rerun after each relevant change and inspect any changed verdict by path and variant.
+
+### Arguments properties
+
+Run `scripts/test.sh`. The [CLI cases](../tests/cli/arguments.py) exercise simple, repeated, default and strict parameters, Symbol identity, conversion, methods, object spread, prototype lookup and deletion. The [native accessor cases](../tests/unit/accessors.npk) check the receiver through inherited getters and setters. During spread an earlier getter changes a recreated `length`, deletes a later Symbol and writes through a mapped index. The copy must keep the previous index value and read the new length.
+
+The [escaped object fixture](../tests/unit/arguments.npk) refuses each reservation for a first named write, collects the heap, checks the sparse storage and retries the same operation on the same object. Its old `length` points to the owner itself. Check both mapping modes, the surviving cell and reclamation of the cycle. The [source sweeps](../tests/unit/eval_source.npk) also exercise a first Symbol write after deletion of `length`. A group of the previous 32-way split timed out under load and took 9.44 seconds in isolation. The 64 groups retain all cutoffs and the ten-second limit.
+
+Run the [effect comparison](../tests/cli/differential.py) and [session matrix](../tests/cli/session_matrix.py). The 1,024 programs compare the parameter, object, child and spread copy across eight keys and eight edits. The 512 sessions put the arguments object on a constructor’s prototype chain after the function returns. Collect between scripts, then repeat direct and evaluated edits, including a throwing right side. The reference runs in batches of at most 4,096 sessions to bound the number of contexts per Node.js process.
+
+Repeat the [work and heap checks](#array-constructor-and-prototype). Both builds returned `42` at the listed costs with a collection on every request. Each produced 5,357 clean refusals below those limits.
+
+| Source | Work | Peak bytes | Requests |
+| --- | ---: | ---: | ---: |
+| `function f(x){arguments.n=eval('2');arguments[0]=40;return x+arguments.n}f(1)` | 307 | 7,630 | 59 |
+| `let k=Symbol();function f(x=0){delete arguments.length;arguments[k]=x;return arguments}let a=f(40);a.length=eval('2');let b={...a};b[k]+b.length` | 1,481 | 25,900 | 162 |
+| `function f(){with(arguments){length=(arguments.a=40,2);return length+a}}f(1)` | 334 | 7,796 | 60 |
+| `function F(){}function f(x){F.prototype=arguments;arguments.n=2;x=40;let o=new F;return o[0]+o.n}f(1)` | 342 | 7,766 | 62 |
+
+Run each line with `--stats --heap-bytes 32768 -p`. Repeat with `--gc-stress`, then replace both occurrences of 10000 with 100 and repeat both modes. Each run returned `42` with no live cells after teardown. Peak guest bytes stayed constant as the call count grew. The mapped cycle used 26,844 bytes normally and 8,340 under forced collection. The strict cycle used 29,138 and 25,790 respectively.
+
+```js
+function f(x){let a=arguments;a.self=a;a.read=()=>x;a[0]=40;a.n=2;return a.read()+a.self.n}let n=0;for(let i=0;i<10000;i++)n+=f(1);n===42*10000?42:0
+
+let k=Symbol();function f(x){'use strict';let a=arguments;delete a.length;a[k]=a;a.length=2;a[0]=0;return x+a[k].length}let n=0;for(let i=0;i<10000;i++)n+=f(40);n===42*10000?42:0
+```
+
+In a disposable copy of [indexed storage](../src/heap/indexed.npk), preserve `a.names` only for arrays when `edit_elements` receives a missing table. Run this with forced collection. The index insertion loses the name and returns `0` on both altered builds. Clean builds return `42`.
+
+```js
+function f(x){let a=arguments;a.n=2;a[1]=9;x=40;return a.n===2?a[0]+a.n:0}f(1)
+```
+
+Run the [unscored object probe](../tests/test262/README.md#optional-object-and-function-probe). Extend the [previous selection](#instance-checks) with all 263 files under `test/language/arguments-object/`. Both builds agreed on all observations. The new passes include one negative parse test. Keep these results separate from the required execution baseline.
+
+| Selection | Variants | Pass | Runtime mismatch | Unsupported in test | Unsupported in helper | Helper threw | Async skipped |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Previous 279 files | 549 | 165 | 200 | 52 | 128 | 2 | 2 |
+| Arguments objects | 460 | 60 | 43 | 208 | 29 | 0 | 120 |
+| Total | 1,009 | 225 | 243 | 260 | 157 | 2 | 122 |
+
+Compared with the previous binaries on the same 460 variants, both forms of `S10.6_A2.js` now pass the constructor prototype check. Both forms of `S10.6_A3_T1.js` and `S10.6_A5_T1.js` now reach the missing `Object.prototype.hasOwnProperty` call and throw a test error. The other 454 verdicts stayed the same. Of the 208 unsupported test bodies, 192 stop during parsing and 16 during execution. All 29 unsupported helpers in this group stop in `propertyHelper.js`.
 
 ## Values and heap checkpoint
 

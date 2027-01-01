@@ -54,11 +54,11 @@ func:read_step = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, strin
             key = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
         }
     }
-    // Until 05.05, saved errors and arguments have
+    // Saved errors have
     // no own next, done or value entries. Preserve the receiver when
     // an inherited getter supplies one of these or @@iterator.
     Value:owner = vm.operands[slot];
-    if (owner.kind == ValueKind.Object && (raw indexed_kind(h, owner)) != IndexedKind.Array
+    if (owner.kind == ValueKind.Object && (raw indexed_kind(h, owner)) == IndexedKind.None
         && (raw object_header(h, owner)) == NIL) {
         Value:proto = b.object_prototype;
         ReadStep:step;
@@ -184,7 +184,7 @@ pub func:dynamic_array = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:
     if (s != ValueStatus.Ok) { pass raw failed(h, d, at, s); }
     IndexedKind:kind = raw indexed_kind(h, source);
     if (kind == IndexedKind.Arguments || kind == IndexedKind.MappedArguments) {
-        // Arguments currently has only indexed entries and length. Its
+        // Until the own @@iterator descriptor is installed, the
         // implicit iterator uses the original %Array.prototype.values%
         // regardless of later changes to the shared Array prototype.
         ValueResult:r;

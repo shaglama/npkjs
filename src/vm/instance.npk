@@ -21,6 +21,8 @@ func:parent_of = Value(Heap->:h, Intrinsics->:b, Value:owner) never fails {
         pass b.object_prototype;
     }
     ObjectHeader?:header = raw object_header(h, owner);
+    // Arguments inherit directly from Object.prototype, even after
+    // they acquire a private table of named properties.
     if (header == NIL) { pass b.object_prototype; }
     ObjectHeader:state = header ??! Unreachable;
     if (state.object_parent) { pass b.object_prototype; }

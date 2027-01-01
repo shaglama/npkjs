@@ -10,6 +10,10 @@ use "../../src/heap/slots.npk".*;
 use "../../src/heap/verify.npk".*;
 use "../../src/heap/indexed.npk".*;
 use "../../src/heap/collect.npk".*;
+use "../../src/heap/utf16.npk".*;
+use "../../src/object/ordinary.npk".*;
+use "../../src/object/array_own.npk".*;
+use "../../src/object/descriptor.npk".*;
 use "../../src/vm/run.npk".*;
 
 func:check_map = int32() never fails {
@@ -49,7 +53,7 @@ func:reclaimed = bool(Heap->:h) never fails {
 
 // Once the activation is gone the mapped object retains just its cell.
 // Unmapped objects retain the supplied values without a context or cell.
-func:check_escaped = int32(bool:mapped) never fails {
+func:check_escaped = int32(bool:mapped, int64:refusal, int64->:requests) never fails {
     string:s = is (mapped) : "function f(x){return arguments}f(3)" : "function f(x=4){return arguments}f(3)";
     Heap:h = (raw new_heap(4096i64)) ??! Unreachable;
     h.alloc.stress = true;
@@ -71,8 +75,38 @@ func:check_escaped = int32(bool:mapped) never fails {
     h.alloc.fail_at = h.alloc.requests + 1i64;
     if ((raw indexed_set(@h, NO_ROOTS, a, LENGTH_KEY, a)).status != ValueStatus.Limit
         || (raw indexed_get(@h, a, LENGTH_KEY)).number != 1.0f64 || !(raw verify_heap(@h))) { pass 9i32; }
-    if ((raw indexed_set(@h, NO_ROOTS, a, LENGTH_KEY, a)).status != ValueStatus.Ok
-        || (raw indexed_set(@h, NO_ROOTS, a, 0i64, a)).status != ValueStatus.Ok
+    if ((raw indexed_set(@h, NO_ROOTS, a, LENGTH_KEY, a)).status != ValueStatus.Ok) { pass 10i32; }
+
+    // Refuse every reservation of the first named write. Inspect the
+    // same escaped object after collection and retry without rebuilding it.
+    HeapHandle:ref = (raw intern_utf8(@h, views, "n")) ??! Unreachable;
+    Value:key = (raw reference_value(ValueKind.String, ref)) ??! Unreachable;
+    int64:start = h.alloc.requests;
+    if (refusal != 0i64) {
+        h.alloc.fail_at = start + refusal;
+        ValueResult:failed = raw write_indexed_data(@h, NO_ROOTS, a, JS_NULL, key, a);
+        if (failed.status != ValueStatus.Limit || h.alloc.requests != start + refusal
+            || (raw indexed_names(@h, a)).kind != ValueKind.Missing || !(raw collect_heap(@h, views))
+            || !(raw verify_heap(@h)) || (raw indexed_get(@h, a, LENGTH_KEY)).handle.slot.index != a.handle.slot.index
+            || (raw field_at(h.cells[i].fields, 1i64)).kind != v.kind
+            || (raw indexed_get(@h, a, 0i64)).number != 3.0f64) { pass 21i32; }
+        h.alloc.fail_at = 0i64;
+        ref = (raw intern_utf8(@h, views, "n")) ??! Unreachable;
+        key = (raw reference_value(ValueKind.String, ref)) ??! Unreachable;
+    }
+    ValueResult:written = raw write_indexed_data(@h, NO_ROOTS, a, JS_NULL, key, a);
+    if (refusal == 0i64) { <-requests = h.alloc.requests - start; }
+    if (written.status != ValueStatus.Ok || !written.value.boolean || !(raw collect_heap(@h, views))
+        || !(raw verify_heap(@h)) || (raw element_count(@h, a)) != 1i64
+        || (raw field_at(h.cells[i].fields, 0i64)).kind != v.kind
+        || (raw indexed_get_own(@h, a, key)).property == NIL) { pass 22i32; }
+    ValueResult:length = raw length_key(@h, views);
+    Definition:own = raw indexed_get_own(@h, a, length.value);
+    if (length.status != ValueStatus.Ok || own.property == NIL || (own.property ??! Unreachable).enumerable
+        || (raw describe_property(own.property ??! Unreachable)).value.handle.slot.index != a.handle.slot.index) {
+        pass 23i32;
+    }
+    if ((raw indexed_set(@h, NO_ROOTS, a, 0i64, a)).status != ValueStatus.Ok
         || (raw indexed_get(@h, a, 0i64)).kind != ValueKind.Object || !(raw reclaimed(@h))) { pass 10i32; }
     pass 0i32;
 };
@@ -115,8 +149,14 @@ pub func:check_arguments = int32() never fails {
     if (status != 0i32) { pass status; }
     for (int64:i in 0i64...2i64) {
         bool:mapped = i != 0i64;
-        status = raw check_escaped(mapped);
+        int64:requests = 0i64;
+        status = raw check_escaped(mapped, 0i64, @requests);
         if (status != 0i32) { pass status; }
+        if (requests < 4i64) { pass 24i32; }
+        for (int64:j in 1i64...(requests + 1i64)) {
+            status = raw check_escaped(mapped, j, @requests);
+            if (status != 0i32) { pass status; }
+        }
         for (int64:mode in 0i64...2i64) {
             for (int64:j in 0i64...58i64) {
                 status = raw exercise_arguments(mapped, mode != 0i64, j, 0i64);
