@@ -12,6 +12,7 @@ use "../../src/object/array_own.npk".*;
 use "../../src/object/property.npk".*;
 use "../../src/object/descriptor.npk".*;
 use "../../src/value/value.npk".*;
+use "../../src/value/symbol.npk".*;
 use "../../src/object/ordinary.npk".*;
 use "../../src/value/numeric_text.npk".*;
 use "../../src/vm/session.npk".*;
@@ -150,7 +151,7 @@ func:copies = int32(Session->:s) never fails {
     if (d.code != OK || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, a, 0i64, desc), true))
         || !(raw key_at(@s.program.heap, a, 0i64, "0")) || !(raw key_at(@s.program.heap, a, 2i64, "length"))
         || !(raw number(s, "let out={...src};1 in out||2 in out||'first' in out?0:out[0]+out.length", 42.0f64))
-        || (raw indexed_own_count(@s.program.heap, a)) != 5i64
+        || (raw indexed_own_count(@s.program.heap, a)) != 6i64
         || !(raw key_at(@s.program.heap, a, 2i64, "callee"))
         || !(raw key_at(@s.program.heap, a, 3i64, "first"))
         || !(raw key_at(@s.program.heap, a, 4i64, "length"))) { pass 20i32; }
@@ -303,6 +304,57 @@ func:callees = int32(Session->:s) never fails {
     pass 0i32;
 };
 
+func:iterator_at = bool(Heap->:h, Value:a, int64:at) never fails {
+    ValueResult:key = raw indexed_own_key(h, NO_ROOTS, a, at);
+    pass key.status == ValueStatus.Ok && raw iterator_name(h, key.value);
+};
+
+func:iterators = int32(Session->:s) never fails {
+    Diagnostic:d = raw no_error();
+    Value:a = raw execute_script(s, "iterator", "let ik=Symbol.iterator,items=f(40);items", @d);
+    ValueResult:k = raw well_known_symbol(@s.program.heap, NO_ROOTS, WellKnown.Iterator);
+    if (d.code != OK || k.status != ValueStatus.Ok || (raw indexed_own_count(@s.program.heap, a)) != 4i64
+        || !(raw iterator_at(@s.program.heap, a, 3i64))) { pass 50i32; }
+    Definition:r = raw indexed_get_own(@s.program.heap, a, k.value);
+    if (r.status != ValueStatus.Ok || r.property == NIL) { pass 51i32; }
+    Descriptor:desc = raw describe_property(r.property ??! Unreachable);
+    if (!(desc.writable ?? false) || (desc.enumerable ?? true) || !(desc.configurable ?? false)
+        || (raw builtin_of(@s.program.heap, desc.value)) != Builtin.ArrayValues
+        || desc.value.handle.slot.index != s.program.builtins.array_values.handle.slot.index
+        || !(raw number(s, "items[Symbol('iterator')]=0;items.n=2;[...items][0]+items.n", 42.0f64))
+        || !(raw iterator_at(@s.program.heap, a, 4i64))
+        || !(raw number(s, "delete items[ik];items[ik]=2;({...items})[ik]+read()", 42.0f64))
+        || !(raw iterator_at(@s.program.heap, a, 5i64))) { pass 52i32; }
+
+    // An earlier indexed getter recreates the hidden Symbol. The new
+    // descriptor is visible to the copy, the extra Symbol is absent.
+    Value:b = raw execute_script(s, "snapshot", "let changingIter=strict(1),extra=Symbol();changingIter", @d);
+    desc = EMPTY_DESCRIPTOR;
+    desc.getter = raw execute_script(s, "recreate",
+        "(function(){delete this[ik];this[extra]=0;this[ik]=2;return 40})", @d);
+    if (d.code != OK || !(raw answer(raw indexed_define(@s.program.heap, NO_ROOTS, b, 0i64, desc), true))
+        || !(raw number(s, "let snapIter={...changingIter};extra in snapIter?0:snapIter[0]+snapIter[ik]", 42.0f64))
+        || !(raw iterator_at(@s.program.heap, b, 4i64))) { pass 53i32; }
+
+    // An accessor may replace the initial property on a closed object.
+    // It sees the real receiver, reenters the VM and can throw.
+    Value:c = raw execute_script(s, "access", "let accessIter=strict(1),hits=0;accessIter", @d);
+    if (d.code != OK || !(raw answer(raw indexed_prevent_extensions(@s.program.heap, NO_ROOTS, c), true))) {
+        pass 54i32;
+    }
+    desc = EMPTY_DESCRIPTOR;
+    desc.getter = raw execute_script(s, "hook", "(function(){hits++;if(this===accessIter)throw 42;"
+        + "return eval('(function(){return [this[0]+hits].values()})')})", @d);
+    if (d.code != OK || !(raw answer(raw indexed_define_own(@s.program.heap, NO_ROOTS, c, JS_NULL, k.value, desc), true))) {
+        pass 59i32;
+    }
+    if (!(raw number(s, "let subIter={__proto__:accessIter,0:41};[...subIter][0]", 42.0f64))) { pass 55i32; }
+    if (!(raw number(s, "try{[...accessIter]}catch(e){e}", 42.0f64))) { pass 56i32; }
+    if (!(raw number(s, "ik in {...accessIter}?0:40+hits", 42.0f64))) { pass 57i32; }
+    if (!(raw number(s, "delete accessIter[ik];accessIter[ik]=0;ik in accessIter?0:42", 42.0f64))) { pass 58i32; }
+    pass 0i32;
+};
+
 pub func:check_argument_descriptors = int32() never fails {
     for (int64:mode in 0i64...2i64) {
         Session:s = (raw new_session(262144i64)) ??! Unreachable;
@@ -318,6 +370,8 @@ pub func:check_argument_descriptors = int32() never fails {
         status = raw closed(@s);
         if (status != 0i32) { pass status; }
         status = raw callees(@s);
+        if (status != 0i32) { pass status; }
+        status = raw iterators(@s);
         if (status != 0i32) { pass status; }
         if (!(raw close_session(@s)) || !(raw live(@s.program.heap)) || s.program.heap.live != 0i64
             || s.program.heap.aux_bytes != 0i64) { pass 99i32; }

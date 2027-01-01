@@ -52,7 +52,7 @@ func:check_delete = int32(bool:stress) never fails {
     Value:a = raw execute(@c, @h, s.len, false, @d);
     Value[1]:keep = [a];
     RootViews:views = RootViews{ constants: NIL, operands: keep[0i64...1i64], realms: NIL };
-    if (d.code != OK || !(raw collect_heap(@h, views)) || h.live != 3i64 || !(raw verify_heap(@h))) { pass 11i32; }
+    if (d.code != OK || !(raw collect_heap(@h, views)) || h.live != 4i64 || !(raw verify_heap(@h))) { pass 11i32; }
     int64:start = h.alloc.requests;
     int64:bytes = h.aux_bytes;
     for (int64:i in 0i64...3i64) {
@@ -60,14 +60,14 @@ func:check_delete = int32(bool:stress) never fails {
         h.alloc.fail_at = start + 1i64;
         if ((raw indexed_delete(@h, NO_ROOTS, a, 0i64)).status != ValueStatus.Limit
             || h.alloc.requests != start + (is (i == 2i64) : 1i64 : 0i64)
-            || h.aux_bytes != bytes || !(raw collect_heap(@h, views)) || h.live != 3i64
+            || h.aux_bytes != bytes || !(raw collect_heap(@h, views)) || h.live != 4i64
             || (raw indexed_get(@h, a, 0i64)).number != 42.0f64 || !(raw verify_heap(@h))) { pass 12i32; }
     }
     h.alloc.fail_at = 0i64;
     h.work = raw new_work(2i64);
     ValueResult:r = raw indexed_delete(@h, NO_ROOTS, a, 0i64);
     if (r.status != ValueStatus.Ok || !r.value.boolean || h.work.used != 2i64
-        || !(raw collect_heap(@h, views)) || h.live != 2i64 || !(raw verify_heap(@h))) { pass 13i32; }
+        || !(raw collect_heap(@h, views)) || h.live != 3i64 || !(raw verify_heap(@h))) { pass 13i32; }
     start = h.alloc.requests;
     if ((raw indexed_has(@h, a, 0i64)).value.boolean || !(raw indexed_has(@h, a, 1i64)).value.boolean
         || (raw indexed_get(@h, a, 1i64)).kind != ValueKind.Undefined
@@ -75,11 +75,20 @@ func:check_delete = int32(bool:stress) never fails {
     h.work = raw new_work(DEFAULT_WORK_LIMIT);
     // The escaped object now owns the last reference to its closure.
     h.alloc.fail_at = h.alloc.requests + 1i64;
-    if ((raw delete_initial_callee(@h, views, a)).status != ValueStatus.Limit || !(raw collect_heap(@h, views))
-        || h.live != 2i64 || (raw initial_callee(@h, a)) == NIL || !(raw verify_heap(@h))) { pass 16i32; }
+    if ((raw delete_initial_member(@h, views, a, CALLEE_KEY)).status != ValueStatus.Limit || !(raw collect_heap(@h, views))
+        || h.live != 3i64 || (raw initial_member(@h, a, CALLEE_KEY)) == NIL || !(raw verify_heap(@h))) { pass 16i32; }
     h.alloc.fail_at = 0i64;
-    if (!(raw delete_initial_callee(@h, views, a)).value.boolean || !(raw collect_heap(@h, views))
-        || h.live != 1i64 || (raw initial_callee(@h, a)) != NIL || !(raw verify_heap(@h))) { pass 17i32; }
+    if (!(raw delete_initial_member(@h, views, a, CALLEE_KEY)).value.boolean || !(raw collect_heap(@h, views))
+        || h.live != 2i64 || (raw initial_member(@h, a, CALLEE_KEY)) != NIL || !(raw verify_heap(@h))) { pass 17i32; }
+    // Only the original iterator edge remains. Refuse its deletion
+    // before checking that a successful retry releases the function.
+    h.alloc.fail_at = h.alloc.requests + 1i64;
+    if ((raw delete_initial_member(@h, views, a, ITERATOR_KEY)).status != ValueStatus.Limit
+        || !(raw collect_heap(@h, views)) || h.live != 2i64
+        || (raw initial_member(@h, a, ITERATOR_KEY)) == NIL || !(raw verify_heap(@h))) { pass 18i32; }
+    h.alloc.fail_at = 0i64;
+    if (!(raw delete_initial_member(@h, views, a, ITERATOR_KEY)).value.boolean || !(raw collect_heap(@h, views))
+        || h.live != 1i64 || (raw initial_member(@h, a, ITERATOR_KEY)) != NIL || !(raw verify_heap(@h))) { pass 19i32; }
     if (!(raw indexed_delete(@h, NO_ROOTS, a, LENGTH_KEY)).value.boolean
         || (raw indexed_has(@h, a, LENGTH_KEY)).value.boolean || !(raw verify_heap(@h))
         || !(raw indexed_delete(@h, NO_ROOTS, a, 1i64)).value.boolean || !(raw verify_heap(@h))

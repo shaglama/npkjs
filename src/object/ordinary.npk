@@ -179,9 +179,15 @@ func:prefix_count = int64(Heap->:h, Value:owner) never fails {
     pass is (v.kind == ValueKind.String) : raw unit_count(h, v.handle) : 0i64;
 };
 
-pub func:callee_name = bool(Heap->:h, Value:key) never fails {
-    pass key.kind == ValueKind.String && raw ascii_matches(h, key.handle, 0i64,
-        raw unit_count(h, key.handle), "callee");
+pub func:iterator_name = bool(Heap->:h, Value:key) never fails {
+    pass key.kind == ValueKind.Symbol && key.handle.slot.index == h.known[(WellKnown.Iterator =>! int32) => int64].slot.index;
+};
+
+pub func:initial_name = int64?(Heap->:h, Value:key) never fails {
+    if (raw iterator_name(h, key)) { pass ITERATOR_KEY; }
+    if (key.kind == ValueKind.String && raw ascii_matches(h, key.handle, 0i64,
+        raw unit_count(h, key.handle), "callee")) { pass CALLEE_KEY; }
+    pass NIL;
 };
 
 pub func:length_name = bool(Heap->:h, Value:key) never fails {
@@ -433,7 +439,8 @@ pub func:indexed_entry = OwnResult(Heap->:h, Value:owner, Value:key) never fails
     Value:table = raw indexed_names(h, owner);
     if (table.kind == ValueKind.Missing) {
         Property?:p = NIL;
-        if (raw callee_name(h, key)) { p = raw initial_callee(h, owner); }
+        int64?:name = raw initial_name(h, key);
+        if (name != NIL) { p = raw initial_member(h, owner, name ??! Unreachable); }
         pass OwnResult{ status: ValueStatus.Ok, at: -1i64, property: p };
     }
     pick (raw lookup_own(h, table, key)) {

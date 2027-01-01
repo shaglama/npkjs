@@ -57,10 +57,9 @@ func:copy_indexed = ValueStatus(Heap->:h, RootViews:views, Value:target, Value:s
 // table. Capture both before the first read. Keep indices as Numbers
 // until needed so building the snapshot requires only one allocation.
 // Omit only the permanent Array length. A getter can recreate an
-// arguments length as enumerable or move it into a new name table.
+// arguments length, callee or iterator as an enumerable property.
 func:snapshot_indexed = ValueResult(Heap->:h, RootViews:views, Value:source, Spread->:job) never fails {
-    int64:n = raw element_count(h, source);
-    if ((raw initial_callee(h, source)) != NIL) { n += 1i64; }
+    int64:n = raw initial_key_count(h, source);
     int64:count = raw indexed_own_count(h, source);
     if ((raw indexed_kind(h, source)) == IndexedKind.Array) { count -= 1i64; }
     if (n <= 0i64 || count < n) { pass INVALID_VALUE; }
@@ -165,15 +164,9 @@ pub func:spread_object = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:
             if (key.kind == ValueKind.Number) {
                 RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                     operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-                int64:index = key.number =>! int64;
-                string:name = is (index == LENGTH_KEY) : "length" : int_to_string(index);
-                if (index == CALLEE_KEY) { name = "callee"; }
-                HeapHandle?:ref = raw intern_utf8(h, views, name);
-                if (ref == NIL) {
-                    drop property_error(h, d, at, (raw allocation_refusal(h)).status);
-                    pass Access.None;
-                }
-                key = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
+                ValueResult:r = raw materialize_key(h, views, key.number =>! int64);
+                if (r.status != ValueStatus.Ok) { drop property_error(h, d, at, r.status); pass Access.None; }
+                key = r.value;
             }
         }
         job.next += 1i64;

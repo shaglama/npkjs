@@ -164,10 +164,6 @@ func:resolve_key = MemberKey(Heap->:h, RootViews:views, Value:owner, ElementRef:
         // A BigInt must be converted to its canonical decimal spelling.
         int64?:index = raw element_key(h, key);
         if (index != NIL) { k.index = index ??! Unreachable; pass k; }
-        if (kind != IndexedKind.Array && raw pending_arguments_member(h, key)) {
-            drop diagnose(d, UNSUPPORTED, ref.at, "unsupported property key");
-            pass k;
-        }
     }
     k.name = key;
     pass k;

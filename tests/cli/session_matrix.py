@@ -580,6 +580,28 @@ def callee_programs():
                "('callee' in a?10:0)+('callee' in child?1:0)"]
 
 
+def argument_iterator_programs():
+    # The first two scripts can drop both public handles before the
+    # next call. In that case only the realm retains the original method.
+    for signature, setup, receiver, edit, dynamic in product(
+            ("(){", "(x,x){", "(x=1){", "(x){'use strict';"),
+            ("let a=f(4,5),k=Symbol.iterator", "let k=Symbol.iterator,a=f(4,5);a.n=1",
+             "let k=Symbol.iterator,a=f(4,5);delete a.callee;delete a.length;a.length=2",
+             "let k=Symbol.iterator,a"),
+            ("a", "child"),
+            ("delete t[k]", "t[k]=0", "t[k]=replacement", "delete t[k];t[k]=replacement",
+             "t[k]=missing", "t[k]=()=>{throw 7}", "t[k]=f()[k]", "delete a[k];Object.prototype[k]=replacement"),
+            (False, True)):
+        init = ("function f" + signature + "return arguments}function replacement(){let x=this[0]+1;"
+                "return {next(){let v=x;x=0;return {value:v,done:!v}}}}"
+                + setup + ";0")
+        change = "eval(" + json.dumps(edit) + ")" if dynamic else edit
+        yield [init, "Array.prototype.values.marker=42;delete Array.prototype.values;Array.prototype[k]=0;0",
+               "a??=f(4,5);let child={__proto__:a,0:8},t=" + receiver + ";a[k]===f()[k]?a[k].marker:0",
+               change + ";0", "[...a][0]", "[...child][0]",
+               "let copy={__proto__:null,...t};(k in copy?10:0)+(t[k]===f()[k]?1:0)"]
+
+
 def argument_descriptor_programs():
     # The parameter changes before the definition, then again after it.
     # Observe the cell, entries and spread independently across collections.
@@ -727,9 +749,9 @@ def main():
              *array_spread_programs(), *string_iterator_programs(), *function_property_programs(),
              *function_length_programs(), *function_name_programs(), *constructor_prototype_programs(),
              *guest_construction_programs(), *new_target_programs(), *instance_programs(), *argument_member_programs(),
-             *argument_descriptor_programs(), *callee_programs()]
-    if len(cases) != 18788 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 18,788 distinct sessions")
+             *argument_descriptor_programs(), *callee_programs(), *argument_iterator_programs()]
+    if len(cases) != 19300 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 19,300 distinct sessions")
     # Bound the number of VM contexts in a single reference process as
     # the matrix grows. Each sequence still runs in one shared realm.
     expected = []

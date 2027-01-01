@@ -381,7 +381,7 @@ pub func:enter_closure = ValueStatus(Heap->:h, RootViews:views, Plan->:q, Value:
 // declarations. With defaults, only the function record exists so far.
 // Actuals are still rooted at the end of the caller's operand stack.
 pub func:install_arguments = ValueStatus(Heap->:h, RootViews:views, Plan->:q,
-    int64:record, int64:argc, Value:callee) never fails {
+    int64:record, int64:argc, Value:callee, Value:iterator) never fails {
     int64:fn = h.records[record].layout;
     Layout:l = q.scopes[fn];
     if (l.arguments < 0i64) { pass ValueStatus.Ok; }
@@ -393,7 +393,8 @@ pub func:install_arguments = ValueStatus(Heap->:h, RootViews:views, Plan->:q,
     ValueResult:r = raw reserve_elements(h, views, values, kind);
     if (r.status != ValueStatus.Ok) { pass r.status; }
     Elements:a = raw initial_elements(values, kind);
-    a.callee = callee.handle;
+    a.callee = raw object_ref(callee.handle);
+    a.iterator = raw object_ref(iterator.handle);
     if (mapped) {
         // A repeated parameter has just one slot, with its final index.
         // Omitting that actual leaves all earlier positions independent.

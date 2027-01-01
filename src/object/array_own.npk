@@ -12,11 +12,20 @@ use "../value/value.npk".*;
 use "../value/numeric_text.npk".*;
 use "../value/symbol.npk".*;
 
+// Count the prefix stored directly on the indexed object. The
+// optional table follows it and already contains its own Symbol keys.
+pub func:initial_key_count = int64(Heap->:h, Value:owner) never fails {
+    int64:n = raw element_count(h, owner);
+    if ((raw initial_member(h, owner, CALLEE_KEY)) != NIL) { n += 1i64; }
+    if ((raw initial_member(h, owner, ITERATOR_KEY)) != NIL) { n += 1i64; }
+    pass n;
+};
+
 pub func:indexed_own_count = int64(Heap->:h, Value:owner) never fails {
     IndexedKind:kind = raw indexed_kind(h, owner);
     if (kind == IndexedKind.None) { pass -1i64; }
-    int64:n = raw element_count(h, owner);
-    if (kind == IndexedKind.Array || (raw initial_callee(h, owner)) != NIL) { n += 1i64; }
+    int64:n = raw initial_key_count(h, owner);
+    if (kind == IndexedKind.Array) { n += 1i64; }
     Value:table = raw indexed_names(h, owner);
     if (table.kind == ValueKind.Object) { n += raw own_count(h, table); }
     pass n;
@@ -28,8 +37,7 @@ pub func:indexed_own_key = ValueResult(Heap->:h, RootViews:views, Value:owner, i
     int64:count = raw indexed_own_count(h, owner);
     if (count < 0i64) { pass INVALID_VALUE; }
     if (at < 0i64 || at >= count) { pass raw value_ok(MISSING); }
-    int64:n = raw element_count(h, owner);
-    if ((raw initial_callee(h, owner)) != NIL) { n += 1i64; }
+    int64:n = raw initial_key_count(h, owner);
     if (at >= n) {
         if ((raw indexed_kind(h, owner)) == IndexedKind.Array) {
             if (at == n) { pass raw length_key(h, views); }
@@ -38,7 +46,13 @@ pub func:indexed_own_key = ValueResult(Heap->:h, RootViews:views, Value:owner, i
         pass raw own_key(h, views, raw indexed_names(h, owner), at - n);
     }
     int64:i = raw slot_index(h, owner.handle, ValueKind.Object);
-    int64:index = raw initial_key(h.cells[i].fields, at);
+    pass raw materialize_key(h, views, raw initial_key(h.cells[i].fields, at));
+};
+
+// Snapshots keep the numeric encoding until the next read. Creating
+// a Symbol description can collect just like interning a string key.
+pub func:materialize_key = ValueResult(Heap->:h, RootViews:views, int64:index) never fails {
+    if (index == ITERATOR_KEY) { pass raw well_known_symbol(h, views, WellKnown.Iterator); }
     if (index == LENGTH_KEY) { pass raw length_key(h, views); }
     string:name = is (index == CALLEE_KEY) : "callee" : int_to_string(index);
     HeapHandle?:ref = raw intern_utf8(h, views, name);
@@ -51,12 +65,13 @@ pub func:indexed_get_own = Definition(Heap->:h, Value:owner, Value:key) never fa
     pass Definition{ status: r.status, property: r.property };
 };
 
-// Until a name table is attached, callee is an inline own descriptor.
+// The initial callee and iterator can be deleted independently.
 pub func:delete_indexed_name = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:key) never fails {
     Value:table = raw indexed_names(h, owner);
     if (table.kind == ValueKind.Object) { pass raw delete_own(h, views, table, key); }
-    if ((raw callee_name(h, key)) && (raw initial_callee(h, owner)) != NIL) {
-        pass raw delete_initial_callee(h, views, owner);
+    int64?:name = raw initial_name(h, key);
+    if (name != NIL && (raw initial_member(h, owner, name ??! Unreachable)) != NIL) {
+        pass raw delete_initial_member(h, views, owner, name ??! Unreachable);
     }
     pass raw value_ok(raw boolean_value(true));
 };
@@ -74,13 +89,17 @@ func:apply_indexed = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:p
         pass raw indexed_define(h, views, owner, index ??! Unreachable, d);
     }
     Value:table = raw indexed_names(h, owner);
-    bool:initial = table.kind == ValueKind.Missing && raw callee_name(h, key) && (raw initial_callee(h, owner)) != NIL;
-    if (initial && kind == IndexedKind.Arguments) {
+    Property?:initial = NIL;
+    if (table.kind == ValueKind.Missing) {
+        int64?:name = raw initial_name(h, key);
+        if (name != NIL) { initial = raw initial_member(h, owner, name ??! Unreachable); }
+    }
+    if (initial != NIL && !(initial ??! Unreachable).configurable) {
         if (assignment) { pass raw value_ok(raw boolean_value(false)); }
-        Definition:check = raw validate_descriptor(h, raw initial_callee(h, owner), false, d);
+        Definition:check = raw validate_descriptor(h, initial, false, d);
         pass ValueResult{ status: check.status, value: raw boolean_value(check.property != NIL) };
     }
-    if (!initial && !(raw indexed_state(h, owner)).extensible) {
+    if (initial == NIL && !(raw indexed_state(h, owner)).extensible) {
         if (table.kind == ValueKind.Missing) { pass raw value_ok(raw boolean_value(false)); }
         OwnResult:entry = raw get_own(h, views, table, key);
         if (entry.status != ValueStatus.Ok) { pass ValueResult{ status: entry.status, value: EMPTY_COMPLETION }; }
@@ -102,7 +121,7 @@ func:apply_indexed = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:p
     if (r.status != ValueStatus.Ok) { pass r; }
     table = r.value;
     if (kind != IndexedKind.Array) {
-        // Migrate just the initial strings, in creation order. The
+        // Migrate the initial strings, then the original Symbol. The
         // original object retains every descriptor until publication.
         int64:first = raw element_count(h, owner);
         if ((raw indexed_has(h, owner, LENGTH_KEY)).value.boolean) { first -= 1i64; }
@@ -120,7 +139,7 @@ func:apply_indexed = ValueResult(Heap->:h, RootViews:views, Value:owner, Value:p
             if (r.status != ValueStatus.Ok || !r.value.boolean) { pass r; }
         }
     }
-    if (assignment && initial) { r = raw write_own_data(h, views, table, key, d.value); }
+    if (assignment && initial != NIL) { r = raw write_own_data(h, views, table, key, d.value); }
     else { r = raw define_own(h, views, table, key, d); }
     if (r.status != ValueStatus.Ok || !r.value.boolean) { pass r; }
     ValueStatus:status = raw attach_names(h, views, owner, table);

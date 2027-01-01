@@ -1114,6 +1114,24 @@ for signature, before, target, expr, dynamic in product(
                         + "try{console.log(a.callee===f);console.log(t.callee===f)}catch{console.log(9)}}n")
 compare_effects("arguments callee", callee_cases)
 
+# Compare the iterator receiver, the point of each abrupt completion
+# and visible edits after array and object spread, including through a child.
+argument_iterators = []
+for signature, before, receiver, edit, dynamic in product(
+        ("(){", "(x,x){", "(x=1){", "(...x){", "(x){'use strict';"),
+        ("", "a.n=2;", "delete a.callee;", "delete a.length;a.length=2;"),
+        ("a", "child"),
+        ("t[k]=method", "delete t[k]", "t[k]=0", "t[k]=()=>{throw 7}", "t[k]=()=>0",
+         "delete t[k];t[k]=method", "t[k]=(a[0]=6,f()[k])", "delete a[k];Object.prototype[k]=method"),
+        (False, True)):
+    code = "eval(" + json.dumps(edit) + ")" if dynamic else edit
+    argument_iterators.append("function f" + signature + "return arguments}let a=f(4,5),k=Symbol.iterator;"
+                              + "let child={__proto__:a,0:7},t=" + receiver + ";"
+                              + "function method(){console.log(this===t);return [this[0]+1].values()}"
+                              + before + code + ";try{let out=[...t];console.log(out.length);out[0]}"
+                              + "finally{console.log(k in {__proto__:null,...t});console.log(a[k]===f()[k])}")
+compare_effects("arguments iterator", argument_iterators)
+
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
     for expr in ("x++", "--x", "++(x)", "(x)--", "x+=x++", "x*=(x=3)", "x+=(x=5n)", "x=(x++,x)"):

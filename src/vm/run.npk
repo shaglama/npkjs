@@ -1876,13 +1876,17 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     if (status == ValueStatus.Ok) {
                         int64:layout = h.records[records].layout;
                         Value:member = callee;
-                        if (dest.plan.scopes[layout].arguments >= 0i64 && !(raw mapped_arguments(@dest.plan, layout))) {
+                        bool:needs_arguments = dest.plan.scopes[layout].arguments >= 0i64;
+                        if (needs_arguments) {
+                            status = raw ensure_array_values(h, views, builtins.function_prototype, @builtins.array_values);
+                        }
+                        if (status == ValueStatus.Ok && needs_arguments && !(raw mapped_arguments(@dest.plan, layout))) {
                             ValueResult:thrower = raw argument_thrower(h, views, builtins);
                             status = thrower.status;
                             member = thrower.value;
                         }
                         if (status == ValueStatus.Ok) {
-                            status = raw install_arguments(h, views, @dest.plan, records, ins.operand, member);
+                            status = raw install_arguments(h, views, @dest.plan, records, ins.operand, member, builtins.array_values);
                         }
                     }
                 }

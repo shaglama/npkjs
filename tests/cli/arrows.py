@@ -101,8 +101,13 @@ def check_arrows(check, fail):
     cycle = ("function make(x){return ()=>()=>this[1]+arguments[0]+(++x)}function pack(...a){return a}"
              "let n=0;for(let i=0;i<1000;++i){let a=pack(make,i);let g=a[0](4);a=0;n+=g()()}n")
     for flags in ([], ["--gc-stress"]):
-        stats = check(["--stats", *flags, "--heap-bytes", "4096", "-p", cycle], b"508500\n", stats={})
-        if stats["peakBytes"] > 4096 or (not flags and not stats["retries"]):
+        # The original values method retained by the realm takes the
+        # live set past 16 cells. Exercise both sides of the new limit.
+        check(["--stats", *flags, "--heap-bytes", "5343", "-p", cycle], code=6, stats={},
+              error=b"<eval>:1:150: LimitError: heap byte limit exceeded\n")
+        stats = check(["--stats", *flags, "--heap-bytes", "5344", "-p", cycle], b"508500\n",
+                      stats={"peakBytes": 5344})
+        if (flags and stats["requests"] != stats["collections"]) or (not flags and not stats["retries"]):
             raise AssertionError(("arrow collection", flags, stats))
     check(["--gc-stress", "--stats", str(Path("examples/pipeline.js").resolve())],
           ("0 °C = 32 °F = 273.15 K\n25 °C = 77 °F = 298.15 K\n50 °C = 122 °F = 323.15 K\n"
