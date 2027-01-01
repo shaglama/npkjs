@@ -34,6 +34,7 @@ from prototype_changes import check_prototype_changes
 from own_descriptors import check_own_descriptors
 from bulk_descriptors import check_bulk_descriptors
 from define_property import check_define_property
+from define_properties import check_define_properties
 from optional import check_optional
 from parameters import check_parameters
 from receivers import check_receivers
@@ -110,6 +111,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check_own_descriptors(check, fail)
     check_bulk_descriptors(check, fail)
     check_define_property(check, fail)
+    check_define_properties(check, fail)
     check_console(check, fail)
     check_conversion(check, fail)
     check_constructors(check, fail)

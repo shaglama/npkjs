@@ -141,7 +141,8 @@ func:install_method = ValueStatus(Heap->:h, RootViews:views, Value:owner, Value:
     if (kind == Builtin.ObjectGetPrototypeOf || kind == Builtin.ReflectGetPrototypeOf) { length = 1.0f64; }
     if (kind == Builtin.FunctionApply || kind == Builtin.ObjectIs || kind == Builtin.ObjectHasOwn
         || kind == Builtin.ObjectGetOwnPropertyDescriptor || kind == Builtin.ReflectGetOwnPropertyDescriptor
-        || kind == Builtin.ObjectSetPrototypeOf || kind == Builtin.ReflectSetPrototypeOf || kind == Builtin.ObjectCreate) { length = 2.0f64; }
+        || kind == Builtin.ObjectSetPrototypeOf || kind == Builtin.ReflectSetPrototypeOf
+        || kind == Builtin.ObjectDefineProperties || kind == Builtin.ObjectCreate) { length = 2.0f64; }
     if (kind == Builtin.ObjectDefineProperty || kind == Builtin.ReflectDefineProperty) { length = 3.0f64; }
     s = raw install_function(h, views, fn, parent, name, length);
     if (s != ValueStatus.Ok) { pass s; }
@@ -481,7 +482,7 @@ pub func:ensure_function_method = ValueStatus(Heap->:h, RootViews:views, Intrins
 // creation order. Builtin.None means this entry needs no lazy method.
 // The index selects a bit in both object_methods and removed_initial_keys.
 pub struct:InitialName = { string:name; Builtin:method; };
-pub fixed InitialName[22]:INITIAL_NAMES = [
+pub fixed InitialName[23]:INITIAL_NAMES = [
     InitialName{ name: "length", method: Builtin.None },
     InitialName{ name: "name", method: Builtin.None },
     InitialName{ name: "prototype", method: Builtin.None },
@@ -490,6 +491,7 @@ pub fixed InitialName[22]:INITIAL_NAMES = [
     InitialName{ name: "hasOwn", method: Builtin.ObjectHasOwn },
     InitialName{ name: "is", method: Builtin.ObjectIs },
     InitialName{ name: "create", method: Builtin.ObjectCreate },
+    InitialName{ name: "defineProperties", method: Builtin.ObjectDefineProperties },
     InitialName{ name: "defineProperty", method: Builtin.ObjectDefineProperty },
     InitialName{ name: "getPrototypeOf", method: Builtin.ObjectGetPrototypeOf },
     InitialName{ name: "setPrototypeOf", method: Builtin.ObjectSetPrototypeOf },
@@ -514,10 +516,10 @@ pub struct:InitialRange = { int64:first; int64:stop; };
 
 pub func:initial_range = InitialRange(Intrinsics->:b, Value:owner) never fails {
     uint32:id = owner.handle.slot.index;
-    if (id == b.object_constructor.handle.slot.index) { pass InitialRange{ first: 0i64, stop: 11i64 }; }
-    if (id == b.object_prototype.handle.slot.index) { pass InitialRange{ first: 11i64, stop: 17i64 }; }
-    if (id == b.reflect.handle.slot.index) { pass InitialRange{ first: 17i64, stop: 21i64 }; }
-    if (id == b.global_object.handle.slot.index) { pass InitialRange{ first: 21i64, stop: 22i64 }; }
+    if (id == b.object_constructor.handle.slot.index) { pass InitialRange{ first: 0i64, stop: 12i64 }; }
+    if (id == b.object_prototype.handle.slot.index) { pass InitialRange{ first: 12i64, stop: 18i64 }; }
+    if (id == b.reflect.handle.slot.index) { pass InitialRange{ first: 18i64, stop: 22i64 }; }
+    if (id == b.global_object.handle.slot.index) { pass InitialRange{ first: 22i64, stop: 23i64 }; }
     pass InitialRange{ first: 0i64, stop: 0i64 };
 };
 

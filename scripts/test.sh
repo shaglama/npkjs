@@ -25,7 +25,7 @@ for mode in O0 O2; do
     [[ "$shards" =~ ^[1-9][0-9]*$ ]]
     object_shards=$(sed -n 's/^fixed int64:OBJECT_SHARDS = \([0-9]*\)i64;$/\1/p' tests/unit/core.npk)
     [[ "$object_shards" =~ ^[1-9][0-9]*$ ]]
-    groups=(base)
+    groups=(scripts execution data syntax)
     for ((i = 0; i < object_shards; i++)); do groups+=("objects-$i"); done
     for ((i = 0; i < shards; i++)); do groups+=("sweep-$i"); done
     for group in "${groups[@]}"; do
@@ -37,7 +37,7 @@ for mode in O0 O2; do
             exit "$status"
         }
         expected=/dev/null
-        if [[ "$group" == base ]]; then expected=build/core.expected; fi
+        if [[ "$group" == syntax ]]; then expected=build/core.expected; fi
         cmp "$expected" "build/$mode/$group.actual"
         cmp /dev/null "build/$mode/$group.stderr"
     done

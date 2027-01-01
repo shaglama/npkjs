@@ -236,7 +236,7 @@ Both static methods have length 2 and each prototype method has length 1. All fi
 
 [`Object.getPrototypeOf(value)`](engine.md#prototype-reads-and-creation) returns the immediate prototype. It boxes primitive inputs, except `null` and `undefined` which throw `TypeError`. `Reflect.getPrototypeOf(value)` throws `TypeError` for every primitive. Both methods have length 1. They read the current parent and leave guest `constructor` and `__proto__` properties alone.
 
-`Object.create(parent)` makes an ordinary object, including when the parent is an array or a function. The parent must be an object or `null`. This method has length 2. Omit the second argument or supply `undefined`. Other descriptor arguments currently produce `Unsupported`. All three methods are writable, configurable, non-enumerable and reject construction.
+`Object.create(parent)` makes an ordinary object, including when the parent is an array or a function. The parent must be an object or `null`. This method has length 2. Omit the second argument, supply `undefined` or provide a [descriptor collection](#defining-multiple-properties). All three methods are writable, configurable, non-enumerable and reject construction.
 
 `Reflect` currently exposes `getPrototypeOf`, `setPrototypeOf`, `getOwnPropertyDescriptor`, `defineProperty` and the configurable, read-only `Symbol.toStringTag` value `"Reflect"`. Its global property is writable, non-enumerable and configurable. Deletion and assignment through the identifier or the global object update the same property. A lexical binding can shadow it. Saving the namespace or method preserves its identity after replacement. The other Reflect methods remain in [05.06](steps/05-objects.md).
 
@@ -270,7 +270,15 @@ A descriptor can inherit its fields. The engine looks for `enumerable`, `configu
 
 Defining an own property bypasses inherited setters. It can update a mapped argument, change a function’s name or install an indexed getter. Defining an array length converts an object value twice. An invalid length throws `RangeError` even through Reflect. If a non-configurable index blocks a shrink, higher configurable entries may already be gone. The length stops just past the blocking index and a requested read-only length takes effect.
 
-The shell reports `Unsupported` for unimplemented intrinsic descriptors or when a caught engine error object serves as the target or descriptor. Bulk definition and the descriptors argument to `Object.create` remain in [05.06](steps/05-objects.md).
+The shell reports `Unsupported` for unimplemented intrinsic descriptors or when a caught engine error object serves as the target or descriptor.
+
+### Defining multiple properties
+
+[`Object.defineProperties(target, properties)`](engine.md#defining-multiple-properties) requires an object target and returns it on success. The method has length 2, is writable, configurable and non-enumerable, and rejects construction. `Object.create(parent, properties)` uses the same operation on a fresh object unless `properties` is undefined. For `Object.defineProperties`, a missing, undefined or null collection throws `TypeError`. Other primitives are boxed. A nonempty string therefore supplies a character as a descriptor and fails the descriptor object check.
+
+Both methods snapshot the collection’s own string and Symbol keys, then check each key’s current enumerability. A getter can hide, reveal, remove or replace a later property. A newly added key is ignored. Each value goes through [descriptor conversion](#defining-a-property) as soon as it is read, including inherited fields on that descriptor.
+
+If a read or conversion throws, none of the queued definitions run. Once every descriptor has been collected, the definitions run in key order. A rejected change throws `TypeError` and keeps earlier writes. Converting an array length to a number happens during this second phase. Changes made by guest getters or conversion methods survive either kind of failure.
 
 ### Eval calls
 

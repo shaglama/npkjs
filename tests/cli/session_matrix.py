@@ -761,6 +761,42 @@ def definition_programs():
                "+(d.enumerable?4:0)+(d.get?8:0):-1", "hits"]
 
 
+def bulk_definition_programs():
+    # Keep only the result after collection. Exercise both phases
+    # through saved methods, direct calls and dynamic compilation.
+    for call, desc, edit, dynamic in product(
+            ("put(o,p)", "make(o,p)", "put.bind(null,o)(p)", "make.call(null,null,p)"),
+            ("{}", "{value:42}", "{value:{n:42},configurable:true}", "{value:undefined,writable:true}",
+             "{get(){return this.n}}", "{set(v){this.n=v}}", "{get:undefined}", "{value:1,get:undefined}",
+             "{get value(){return {n:40}},get writable(){return eval('true')}}", "{get get(){return ()=>42}}",
+             "{get value(){throw 7}}", "{get:0,get set(){throw 7}}", "Object.create({value:42})",
+             "{get value(){delete p[last];return 42}}", "{get enumerable(){this.value=42;return true}}",
+             "{get value(){put(o,{[k]:{value:41}});return 42}}"),
+            ("r[k]=2", "delete r[k]", "r.n=3", "put(r,{[k]:{value:0}})"), (False, True)):
+        if dynamic:
+            call = "eval(" + json.dumps(call) + ")"
+        yield ["let k=Symbol(),last=Symbol(),o={n:40},r=o,make=Object.create,put=Object.defineProperties,"
+               + "p={get x(){return {value:{n:40}}},[k]:" + desc + ",get [last](){return {value:2}}};0",
+               "r=" + call + ";r===o?1:2", "p=o=make=null;delete Object.defineProperties;delete Object.create;"
+               "function read(){let v=r[k];return v?.n??v}read()", "r.x?.n+r[last]", edit + ";0",
+               "put=null;read()", "r.n"]
+
+    # An abrupt descriptor read cancels earlier proposals. A rejected
+    # definition preserves earlier writes and may leave a shorter array.
+    for args, mode, desc, later, dynamic in product(
+            (False, True), ("locked", "frozen", "hidden", "fixed", "closed", "read", "pair", "empty"),
+            ("{value:0}", "{writable:false}", "{get(){return 42}}", "{configurable:true}"),
+            ("{value:1}", "{value:{valueOf(){hits++;return 0}},writable:false}",
+             "{get value(){throw 7}}", "{value:0,set:undefined}"), (False, True)):
+        prefix = (["--arguments", mode, "let hits=0;function f(x,y){return arguments}let a=f(40,1);"]
+                  if args else ["--array", mode])
+        call = "Object.defineProperties(a,p)"
+        if dynamic:
+            call = "eval(" + json.dumps(call) + ")"
+        yield [*prefix, "let p={1:" + desc + ",length:" + later + ",x:{value:42}};hits",
+               call + "===a?1:0", "p=null;a[1]", "+a.length", "a.x", "a[0]", "hits"]
+
+
 def prototype_change_programs():
     # Keep the parent alive only through the child. Exercise edits,
     # detachment and restoration even after deleting both public methods.
@@ -1051,9 +1087,9 @@ def main():
              *argument_descriptor_programs(), *callee_programs(), *argument_iterator_programs(), *function_call_programs(),
              *function_apply_programs(), *function_bind_programs(), *forwarding_accessors(), *object_query_programs(),
              *prototype_read_programs(), *prototype_change_programs(), *own_descriptor_programs(),
-             *bulk_descriptor_programs(mapped_checks), *definition_programs()]
-    if len(cases) != 25900 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 25,900 distinct sessions")
+             *bulk_descriptor_programs(mapped_checks), *definition_programs(), *bulk_definition_programs()]
+    if len(cases) != 26924 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 26,924 distinct sessions")
     # Bound the number of VM contexts in a single reference process as
     # the matrix grows. Each sequence still runs in one shared realm.
     expected = []

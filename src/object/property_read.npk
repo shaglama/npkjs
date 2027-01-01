@@ -46,7 +46,7 @@ pub func:read_result = ReadStep(Heap->:h, RootViews:views, OwnResult:r, Value:re
     pass raw read_property(h, views, r.property ??! Unreachable, receiver);
 };
 
-// CopyDataProperties rechecks the own descriptor after each call.
+// Spread and bulk definition recheck the own descriptor after each call.
 // A missing or hidden property skips the read altogether. A setter
 // without a getter instead supplies a present undefined value.
 pub func:read_enumerable = ReadStep?(Heap->:h, RootViews:views, Value:owner, Value:key) never fails {

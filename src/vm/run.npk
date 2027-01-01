@@ -1813,7 +1813,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 ins.op = op;
                 ins.operand = vm.operands.count - slot - 1i64;
             }
-            bool:definition = native == Builtin.ObjectDefineProperty || native == Builtin.ReflectDefineProperty;
+            bool:definition = raw is_definition(native);
             bool:query_call = op != Op.Construct && (definition || raw is_query(native));
             if (query_call || (op != Op.Construct && (native == Builtin.FunctionBind || native == Builtin.HasInstance))
                 || (raw bound_slot(h, callee)) >= 0i64) {
