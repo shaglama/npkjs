@@ -19,12 +19,32 @@ pub struct:Property = { PropertyBody:body; bool:enumerable; bool:configurable; }
 #[derive(Copy)]
 pub struct:OwnEntry = { Value:key; Property:property; };
 
+// The tag supplies the handle kind, so a boxed reference needs only
+// its slot and generation. The data survives every property table edit.
+#[derive(Copy)]
+pub struct:PrimitiveRef = { HeapSlot:slot; Generation:generation; };
+
+#[derive(Copy)]
+pub enum:PrimitiveData = { None; Boolean(bool); Number(flt64); BigInt(PrimitiveRef); };
+
+pub func:primitive_value = Value(PrimitiveData:data) never fails {
+    pick (data) {
+        (PrimitiveData.None) { pass MISSING; },
+        (PrimitiveData.Boolean(b)) { pass raw boolean_value(b); },
+        (PrimitiveData.Number(n)) { pass raw number_value(n); },
+        (PrimitiveData.BigInt(ref)) {
+            HeapHandle:handle = HeapHandle{ slot: ref.slot, generation: ref.generation, kind: ValueKind.BigInt };
+            pass Value{ kind: ValueKind.BigInt, handle: handle, boolean: false, number: 0.0f64 };
+        }
+    }
+};
+
 // The prototype handle is NO_HANDLE for null. Empty objects keep just
 // this header, avoiding a minimum-capacity vector per empty object.
 #[derive(Copy)]
-pub struct:ObjectHeader = { HeapHandle:prototype; bool:extensible; bool:immutable_prototype; };
+pub struct:ObjectHeader = { HeapHandle:prototype; bool:extensible; bool:immutable_prototype; PrimitiveData:data; };
 pub fixed ObjectHeader:EMPTY_OBJECT = ObjectHeader{
-    prototype: NO_HANDLE, extensible: true, immutable_prototype: false
+    prototype: NO_HANDLE, extensible: true, immutable_prototype: false, data: PrimitiveData.None
 };
 
 pub struct:PropertyTable = { ObjectHeader:header; List<OwnEntry>:items; };

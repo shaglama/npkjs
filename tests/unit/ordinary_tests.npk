@@ -374,7 +374,9 @@ func:check_depth = int32() never fails {
     h.work = raw new_work(4097i64);
     if (!(raw answer(raw ordinary_has(@h, top, k), false)) || h.work.used != 4097i64) { pass 78i32; }
     int64:i = raw slot_index(@h, base.handle, ValueKind.Object);
-    h.cells[i].fields = Fields.EmptyObject(ObjectHeader{ prototype: top.handle, extensible: true, immutable_prototype: false });
+    ObjectHeader:cycle = EMPTY_OBJECT;
+    cycle.prototype = top.handle;
+    h.cells[i].fields = Fields.EmptyObject(cycle);
     h.work = raw new_work(DEFAULT_WORK_LIMIT);
     pick (raw ordinary_set(@h, NO_ROOTS, top, k, JS_NULL, top)) {
         (WriteStep.Done(r)) { if (r.status != ValueStatus.Invalid) { pass 79i32; } },

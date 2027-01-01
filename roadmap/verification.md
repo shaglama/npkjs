@@ -165,7 +165,7 @@ Each of these changes in a disposable copy failed the [fixture](../tests/unit/se
 * In [dispatch](../src/vm/run.npk) change the test that selects `child.outer` to `goal.kind == SourceKind.Direct || globals != NIL`. Indirect eval and the constructor see the caller's 7 in place of the global 40. The sum changes from 87 to 21 and `compilation` returns 53.
 * In [global_target](../src/vm/lookup.npk) pass `operands: NIL` when pinning a new global. The last call in `generated_scopes` relies on the operand stack to keep its callee alive through 64 new names. The fixture returns 70.
 
-Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Node.js v22.22.1 agreed on 35,392 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion, 720 with optional chains, 256 with console changes and 128 with array length conversions. Host errors and unexpected values fail the comparison.
+Run `python3 -B tests/cli/session_matrix.py` with a local Node.js supporting `vm.constants.DONT_CONTEXTIFY`. This avoids changes to global property attributes from a proxy. The [matrix](../tests/cli/session_matrix.py) builds the [native probe](../tests/unit/sessionprobe.npk) at both levels. For every sequence, create a fresh context in the reference and a fresh session in the probe. Run seven separate scripts, continuing after guest exceptions. Compare each number, undefined result or exception category. Node.js v22.22.1 agreed on 36,064 observations per build across 640 ordinary sequences, 256 with generated reads, 320 with generated declarations or writes, 768 with data property assignments and updates, 128 with method calls, 1,008 with accessors, 256 with property presence and deletion, 576 with name deletion, 720 with optional chains, 256 with console changes, 128 with array length conversions and 96 with wrapper prototype edits. Host errors and unexpected values fail the comparison.
 
 ### Guest source
 
@@ -555,7 +555,34 @@ Run `python3 -B tests/cli/differential.py` for 768 programs with eight first res
 
 Check two negative integer cases separately. When `valueOf` returns −1 first, [ToUint32](https://262.ecma-international.org/17.0/#sec-touint32) gives 4,294,967,295. For a second result of 0, [ArraySetLength](https://262.ecma-international.org/17.0/#sec-arraysetlength) must throw RangeError. For a second result of 4,294,967,295 it must succeed. Node.js v22.22.1 accepts the first reduced case and throws on the second. Both builds follow the specification. The shared comparison uses −1.25 to exercise truncation followed by wrapping.
 
-In a disposable copy of [`resume_operand`](../src/vm/primitive.npk), replace the body of the `LengthStep.Uint32` arm with `<-length = r; pass true;`. At both optimization levels the first two [object length cases](../tests/cli/rest.py) must change from `21` and `23` to `11` and `undefined` under forced collection.
+In a disposable copy of [`resume_operand`](../src/vm/primitive.npk), replace the body of the `OperandAction.Uint32` arm with `<-length = r; pass Access.None;`. At both optimization levels the first two [object length cases](../tests/cli/rest.py) must change from `21` and `23` to `11` and `undefined` under forced collection.
+
+### Primitive boxing
+
+Run `scripts/test.sh`. The [shell cases](../tests/cli/boxing.py) cover new identities, inherited and borrowed methods, prototype data, signed zero, NaN, explicit conversions and failures. The [realm tests](../tests/unit/realms.npk) retain a computed integer through a wrapper alone, add a self-reference, refuse replacement, remove the final property and prevent extension. Releasing the integer early must fail both verification and collection. Mutating a prototype in one session leaves another session unchanged. The [native setter cases](../tests/unit/accessors.npk) keep the assignment result intact while the argument is converted, including when a guest method compiles code or throws.
+
+Run each of these four programs separately with `--gc-stress --stats -p` in both builds. Expect `42`, one collection per request and no live cells at exit. Set `--work-limit` and `--heap-bytes` to the listed limits and then raise both by one. Hold the other limit fixed while trying each lower work limit and heap limits from zero in increments of 17 plus one byte below the peak. Each refusal must exit 6 with LimitError, empty stdout and zero live cells. The [native retry test](../tests/unit/eval_source.npk) also interrupts each allocation and work allowance for the first program, retries on the same heap and checks the code budget boundary.
+
+| Program | Work | Peak bytes | Reservations |
+| --- | ---: | ---: | ---: |
+| Compile inside radix conversion | 469 | 12,526 | 75 |
+| Delete a self-reference | 409 | 8,184 | 64 |
+| Override a Boolean method | 409 | 8,200 | 66 |
+| Construct a Number from a BigInt wrapper | 550 | 13,418 | 79 |
+
+```js
+let x=Object(40n+2n),k=Object();k.valueOf=()=>eval('10');x.toString(k)==='42'?42:0
+
+let n=Object(42);n.x=n;delete n.x;+n
+
+let b=Object(false);b.valueOf=()=>41;b+1
+
+let n=Object(0).constructor;new n(Object(42n)).valueOf()
+```
+
+In `python3 -B tests/cli/differential.py`, the 636 boxing programs compare the three kinds, method borrowing, conversion order, side effects and guest error classes. The 352 numeric cases cover both directions of explicit conversion, including values one unit either side of a midpoint and both signs at overflow. Run `python3 -B tests/cli/session_matrix.py` for 96 sequences retaining a wrapper and a saved method across property changes, collection, eval and generated functions.
+
+In a disposable copy of [ordinary storage](../src/object/ordinary.npk), set `header.data = PrimitiveData.None;` immediately before installing `Fields.Ordinary`. Under forced collection, `let x=Object(40n+2n);x.k=1;try{x.valueOf()}catch{0}` must change from `42n` to `0` at both optimization levels.
 
 ## Values and heap checkpoint
 

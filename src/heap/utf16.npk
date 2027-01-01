@@ -95,10 +95,11 @@ func:intern_units = HeapHandle?(Heap->:h, RootViews:views, fixed uint16[]:units)
     int64:left = h.atoms;
     while (slot.index != 0u32) decreases left {
         int64:i = (slot.index => int64) - 1i64;
-        if (h.cells[i].atom_hash == hash && raw matches(h.cells[i].text, units)) {
+        Atom:info = raw atom_info(h.cells[i].fields);
+        if (info.hash == hash && raw matches(h.cells[i].text, units)) {
             pass HeapHandle{ slot: slot, generation: h.cells[i].generation, kind: ValueKind.String };
         }
-        slot = h.cells[i].next_atom;
+        slot = info.next;
         left -= 1i64;
     }
     HeapHandle:ref = (raw allocate_text(h, views, units.len, hash)) ?? NO_HANDLE;

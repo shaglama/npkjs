@@ -195,6 +195,19 @@ def length_programs():
         yield [setup, f"k.valueOf=function(){{++n;{method}}};0", edit, run, "n", "a.length", "a[0]"]
 
 
+def wrapper_programs():
+    # Retain an old instance and method across prototype edits. Use an
+    # explicit Number call to keep all successful observations numeric.
+    for value, owner, edit, run in product(
+            ("40+2", "false", "-(21n*2n)", "-0"), ("x", "p"),
+            ("a.valueOf=()=>17", "delete a.valueOf", "a.valueOf=Object(1n).valueOf", "a.valueOf=()=>{throw 8}"),
+            ("N(x)", "eval('N(x)')", "Function('return N(x)')()")):
+        setup = (f"let x=Object({value}),p=x.constructor.prototype,N=Object(0).constructor;"
+                 "x.saved=x.valueOf;0")
+        yield [setup, f"let a={owner};{edit};0", run, f"N(new Object({value}))",
+               "N(x.saved())", "p.valueOf=x.saved;delete x.valueOf;0", "N(x)"]
+
+
 def accessor_programs():
     # Install the very same functions in each engine. Only the host
     # definition step differs until JS descriptor conversion is ready.
@@ -246,9 +259,9 @@ process.stdout.write(JSON.stringify(results));
 def main():
     cases = [*programs(), *dynamic_programs(), *deletion_programs(), *member_programs(),
              *console_programs(), *optional_programs(), *presence_programs(), *accessor_programs(),
-             *length_programs()]
-    if len(cases) != 5056 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 5,056 distinct sessions")
+             *length_programs(), *wrapper_programs()]
+    if len(cases) != 5152 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 5,152 distinct sessions")
     oracle = subprocess.run(["node", "-e", REFERENCE], input=json.dumps(cases), text=True,
                             stdout=subprocess.PIPE, check=True, timeout=30)
     expected = json.loads(oracle.stdout)

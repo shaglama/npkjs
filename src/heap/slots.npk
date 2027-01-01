@@ -50,7 +50,11 @@ pub struct:SavedError = {
 };
 
 #[derive(Copy)]
-pub enum:Builtin = { None; ScriptRunner; Eval; Function; Object; FunctionPrototype; ConsoleLog; ObjectValueOf; ObjectToString; };
+pub enum:Builtin = {
+    None; ScriptRunner; Eval; Function; Object; FunctionPrototype; ConsoleLog; ObjectValueOf; ObjectToString;
+    Boolean; Number; BigInt; BooleanValueOf; NumberValueOf; BigIntValueOf;
+    BooleanToString; NumberToString; BigIntToString;
+};
 
 // A non-strict eval can extend one invocation's variable record.
 // The name belongs to a published declaration and its cell is traced
@@ -58,12 +62,25 @@ pub enum:Builtin = { None; ScriptRunner; Eval; Function; Object; FunctionPrototy
 #[derive(Copy)]
 pub struct:Extension = { int32:owner; int32:binding; int64:hash; Value:cell; };
 
+// Only interned strings participate in the weak index. Keep its links
+// in the payload so a larger object header does not grow every cell.
+#[derive(Copy)]
+pub struct:Atom = { int64:hash; HeapSlot:prev; HeapSlot:next; };
+
 pub enum:Fields = {
+    Atom(Atom);
     EmptyObject(ObjectHeader); Ordinary(PropertyTable);
     Extensions(List<Extension>);
     Indexed(Elements);
     None; Strong(List<Value>); Name(Identity); BigInt(Integer);
     Closure(Closure); Context(CapturedScope); Captured(Value); Exception(SavedError);
+};
+
+pub func:atom_info = Atom(Fields:f) never fails {
+    pick (f) {
+        (Fields.Atom(info)) { pass info; },
+        (*) { pass Atom{ hash: -1i64, prev: NO_HANDLE.slot, next: NO_HANDLE.slot }; }
+    }
 };
 
 pub func:identity_of = Identity(Fields:f) never fails {
@@ -93,9 +110,6 @@ pub struct:Cell = {
     buffer:text;
     bool:has_text;
     bool:marked;
-    int64:atom_hash;
-    HeapSlot:prev_atom;
-    HeapSlot:next_atom;
 };
 
 #[derive(Copy)]
@@ -236,8 +250,7 @@ func:reserve_cell = HeapHandle?(Heap->:h, ValueKind:kind, int64:extra, int64:ind
     Cell:cell = Cell{
         kind: kind, generation: gen, next_free: HeapSlot{ index: 0u32 },
         marked: false, native: Builtin.None, fields: Fields.None,
-        aux_bytes: extra, root_count: 0i64, text: buffer_new(0i64), has_text: false,
-        atom_hash: -1i64, prev_atom: HeapSlot{ index: 0u32 }, next_atom: HeapSlot{ index: 0u32 }
+        aux_bytes: extra, root_count: 0i64, text: buffer_new(0i64), has_text: false
     };
     if (fresh) { drop list_push(@h.cells, move(cell)); }
     else { h.cells[(slot.index => int64) - 1i64] = move(cell); }
@@ -314,12 +327,17 @@ pub func:try_identity = HeapHandle?(Heap->:h, Identity:info, int64:known_id) nev
 // can be reused. A bucket contains only live atoms whose hash maps to it.
 func:link_atom = NIL(Heap->:h, HeapSlot:slot) never fails {
     int64:i = (slot.index => int64) - 1i64;
-    int64:b = h.cells[i].atom_hash % h.buckets.count;
-    h.cells[i].prev_atom = HeapSlot{ index: 0u32 };
-    if (h.buckets[b].index != 0u32) {
-        h.cells[(h.buckets[b].index => int64) - 1i64].prev_atom = slot;
+    Atom:info = raw atom_info(h.cells[i].fields);
+    int64:b = info.hash % h.buckets.count;
+    info.prev = NO_HANDLE.slot;
+    info.next = h.buckets[b];
+    if (info.next.index != 0u32) {
+        int64:j = (info.next.index => int64) - 1i64;
+        Atom:next = raw atom_info(h.cells[j].fields);
+        next.prev = slot;
+        h.cells[j].fields = Fields.Atom(next);
     }
-    h.cells[i].next_atom = h.buckets[b];
+    h.cells[i].fields = Fields.Atom(info);
     h.buckets[b] = slot;
     pass NIL;
 };
@@ -334,7 +352,7 @@ func:grow_index = NIL(Heap->:h) never fails {
         h.buckets[b] = HeapSlot{ index: 0u32 };
         int64:left = h.atoms;
         while (slot.index != 0u32) decreases left {
-            HeapSlot:next = h.cells[(slot.index => int64) - 1i64].next_atom;
+            HeapSlot:next = (raw atom_info(h.cells[(slot.index => int64) - 1i64].fields)).next;
             drop link_atom(h, slot);
             slot = next;
             left -= 1i64;
@@ -344,16 +362,20 @@ func:grow_index = NIL(Heap->:h) never fails {
 };
 
 // Sweeping a whole bucket must be linear even when every hash collides.
-func:unlink_atom = NIL(Heap->:h, int64:i) never fails {
-    int64:b = h.cells[i].atom_hash % h.buckets.count;
-    HeapSlot:prev = h.cells[i].prev_atom;
-    HeapSlot:next = h.cells[i].next_atom;
-    if (prev.index == 0u32) { h.buckets[b] = next; }
-    else { h.cells[(prev.index => int64) - 1i64].next_atom = next; }
-    if (next.index != 0u32) { h.cells[(next.index => int64) - 1i64].prev_atom = prev; }
-    h.cells[i].prev_atom = HeapSlot{ index: 0u32 };
-    h.cells[i].next_atom = HeapSlot{ index: 0u32 };
-    h.cells[i].atom_hash = -1i64;
+func:unlink_atom = NIL(Heap->:h, Atom:info) never fails {
+    if (info.prev.index == 0u32) { h.buckets[info.hash % h.buckets.count] = info.next; }
+    else {
+        int64:i = (info.prev.index => int64) - 1i64;
+        Atom:prev = raw atom_info(h.cells[i].fields);
+        prev.next = info.next;
+        h.cells[i].fields = Fields.Atom(prev);
+    }
+    if (info.next.index != 0u32) {
+        int64:j = (info.next.index => int64) - 1i64;
+        Atom:next = raw atom_info(h.cells[j].fields);
+        next.prev = info.prev;
+        h.cells[j].fields = Fields.Atom(next);
+    }
     h.atoms -= 1i64;
     pass NIL;
 };
@@ -371,7 +393,7 @@ pub func:try_text = HeapHandle?(Heap->:h, int64:units, int64:hash) never fails {
     h.cells[i].text = buffer_new(units * 2i64);
     h.cells[i].has_text = true;
     if (hash >= 0i64) {
-        h.cells[i].atom_hash = hash;
+        h.cells[i].fields = Fields.Atom(Atom{ hash: hash, prev: NO_HANDLE.slot, next: NO_HANDLE.slot });
         drop link_atom(h, ref.slot);
         h.atoms += 1i64;
     }
@@ -387,10 +409,15 @@ func:reserve_aux = bool(Heap->:h, int64:i, int64:extra) never fails {
     pass true;
 };
 
+func:header_edges = int64(ObjectHeader:header) never fails {
+    pass is ((raw primitive_value(header.data)).kind == ValueKind.Missing) : 1i64 : 2i64;
+};
+
 pub func:field_count = int64(Fields:f) never fails {
     pick (f) {
-        (Fields.EmptyObject(header)) { pass 1i64; },
-        (Fields.Ordinary(table)) { pass 1i64 + 3i64 * table.items.count; },
+        (Fields.Atom(info)) { pass 0i64; },
+        (Fields.EmptyObject(header)) { pass raw header_edges(header); },
+        (Fields.Ordinary(table)) { pass (raw header_edges(table.header)) + 3i64 * table.items.count; },
         (Fields.Indexed(a)) { pass a.items.count; },
         (Fields.Exception(info)) { pass 0i64; },
         (Fields.Closure(fn)) { pass 1i64; },
@@ -406,10 +433,15 @@ pub func:field_count = int64(Fields:f) never fails {
 
 pub func:field_at = Value(Fields:f, int64:i) never fails {
     pick (f) {
-        (Fields.EmptyObject(header)) { pass raw prototype_value(header); },
+        (Fields.Atom(info)) { !!! Unreachable; },
+        (Fields.EmptyObject(header)) {
+            pass is (i == 0i64) : raw prototype_value(header) : raw primitive_value(header.data);
+        },
         (Fields.Ordinary(table)) {
             if (i == 0i64) { pass raw prototype_value(table.header); }
-            pass raw entry_edge(table.items[(i - 1i64) / 3i64], (i - 1i64) % 3i64);
+            int64:edge = i - (raw header_edges(table.header));
+            if (edge < 0i64) { pass raw primitive_value(table.header.data); }
+            pass raw entry_edge(table.items[edge / 3i64], edge % 3i64);
         },
         (Fields.Indexed(a)) { pass a.items[i].value; },
         (Fields.Exception(info)) { !!! Unreachable; },
@@ -586,7 +618,8 @@ pub func:try_resize_aux = bool(Heap->:h, HeapHandle:ref, int64:extra) never fail
 // scope. On early release, detach weak links and drop both possible owners
 // before returning the charge or publishing the free slot.
 func:destroy_payload = NIL(Heap->:h, int64:i) never fails {
-    if (h.cells[i].atom_hash >= 0i64) { drop unlink_atom(h, i); }
+    Atom:info = raw atom_info(h.cells[i].fields);
+    if (info.hash >= 0i64) { drop unlink_atom(h, info); }
     h.cells[i].native = Builtin.None;
     h.cells[i].fields = Fields.None;
     h.cells[i].text = buffer_new(0i64);

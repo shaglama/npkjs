@@ -10,24 +10,26 @@ The [CI bootstrap](https://github.com/shaglama/npkjs/pull/1) and [plan](https://
 
 [Function source arguments](https://github.com/shaglama/npkjs/pull/76) accept ordinary objects. [Dispatch](../src/vm/run.npk) suspends the constructor during guest calls, retains earlier strings across compilation and resumes at the current slot. [Verification](verification.md#function-source-conversion) covers the budget sweeps, repeated arguments and two faults.
 
-On `feat/array-length-conversion`, both previous [array length probes](../tests/cli/rest.py) pass. [Conversion](../src/vm/primitive.npk) keeps the original object rooted while it runs two independent number-hint lookups. [Indexed storage](../src/vm/elements.npk) receives the validated unsigned length after any guest edits. [Stack traces](../tests/cli/diagnostics.py) distinguish computed keys from assigned values, including across a strict tail call.
+[Array length conversion](https://github.com/shaglama/npkjs/pull/77) runs two independent number-hint lookups. [The two differences](verification.md#array-length-conversion) with Node.js v22.22.1 involve a first result of −1, which wraps to 4,294,967,295. Skipping the second lookup changed 21 and 23 to 11 and undefined at both optimization levels.
 
-`scripts/test.sh` passed at O0 and O2 with unchanged Test262 baselines. After adding the strict nested conversion and negative integer check, `python3 -B tests/cli/check.py build/O0/npkjs` and the O2 equivalent passed 3,989 cases and 1,200 traces each. `python3 -B tests/limits/replay.py` matched six observations per build and `python3 -B tests/cli/trace_matrix.py` matched 360 traces. The [four budget sweeps](verification.md#array-length-conversion) passed. Skipping the second lookup changed 21 and 23 to 11 and undefined at both levels.
+On `feat/primitive-boxing`, all three [boxing probes](../tests/cli/boxing.py) now return `42`, `true` and `42n`. [Realm setup](../src/vm/realm.npk) lazily installs per-kind prototypes and constructors. The [ordinary header](../src/object/property.npk) retains the wrapped value through property edits. Moving the weak atom links into [the string payload](../src/heap/slots.npk) keeps the cell at 128 bytes. [Dispatch](../src/vm/wrappers.npk) implements the reachable constructors, `valueOf` and `toString`. Keep the global constructor names in 06.01. See [primitive boxing](engine.md#primitive-boxing) for the BigInt prototype exception and the temporary tag handling.
 
-`python3 -B tests/cli/session_matrix.py` matched 35,392 observations across 5,056 sessions per build. Eleven selected [differential groups](../tests/cli/differential.py) matched Node.js v22.22.1 on 11,985 programs per build, including 768 array length cases. Keep the nine documented differences separate. The two new ones involve a first result of −1. The specification requires unsigned wrap to 4,294,967,295 even if the second result is zero.
+[Verification](verification.md#primitive-boxing) includes four budget sweeps, same-heap retries, stale references and realm isolation. Clearing the payload on the first property edit changed `42n` to `0` at both optimization levels. Both builds passed 1,024 additional signed integer and binary64 checks against Python with seed 503.
 
-Next, implement primitive boxing through `Object` and `new Object`, starting with Number, Boolean and BigInt. These probes currently exit 4 with `unsupported primitive boxing`. Node.js v22.22.1 returns `42`, `true` and `42n`.
+`scripts/test.sh` passed at O0 and O2 with 4,104 CLI cases and 1,200 generated traces per build. The Test262 baselines are unchanged. `python3 -B tests/limits/replay.py` matched six observations per build and `python3 -B tests/cli/trace_matrix.py` matched 360 traces. `python3 -B tests/cli/session_matrix.py` matched 36,064 observations across 5,152 sessions per build. Thirteen selected [differential groups](../tests/cli/differential.py) matched Node.js v22.22.1 on 11,517 programs per build, including 636 boxing cases and 352 explicit numeric conversions. Keep the nine documented differences separate.
+
+Next, implement [String exotic objects](https://262.ecma-international.org/17.0/#sec-string-exotic-objects) through `Object` and `new Object`. These probes exit 4 with `unsupported primitive boxing` at both levels. Node.js v22.22.1 returns `a`, `3` and `a`.
 
 ```sh
-build/O2/npkjs -p 'Object(41)+1'
-build/O2/npkjs -p 'let b=new Object(false);b.valueOf()===false&&b!==Object(false)&&Object(b)===b'
-build/O2/npkjs -p 'Object(40n)+2n'
+build/O2/npkjs -p 'Object("cat")[1]'
+build/O2/npkjs -p 'let s=Object("A🌍");s.length'
+build/O2/npkjs -p 'let s=Object("ab");s[0]="x";s[0]'
 ```
 
-1. Replace the [`Object(3)` refusal](../tests/cli/members.py) with tests for fresh identity, conversion, overridden methods, signed zero, NaN and borrowed methods with an incompatible receiver. Keep existing `Object(null)`, `Object(undefined)` and object identity behavior.
-2. Design a branded primitive slot alongside [ordinary property storage](../src/object/ordinary.npk). Trace any heap-backed payload through [field enumeration](../src/heap/slots.npk) and validate and charge storage. Check that adding, replacing or deleting the last property preserves the slot. As a fault, drop the payload during the first property edit.
-3. Create per-realm prototype identities and callable methods in [realm setup](../src/vm/realm.npk). Connect [Object dispatch](../src/vm/run.npk) and [conversion](../src/vm/primitive.npk). Use the pinned [ToObject](https://262.ecma-international.org/17.0/#sec-toobject) rules. Test collection, retry, realm isolation and the existing small-heap budgets.
-4. Continue 05.03 with boxed strings and their UTF-16 index descriptors, primitive property receivers, Symbols and conversion hooks. Keep array, arguments and function prototype behavior distinct.
+1. Replace the [string refusal](../tests/cli/members.py) with tests for identity, empty strings, NUL, unpaired surrogates, both halves of a supplementary character, strict and sloppy writes and deletion. Include `"-0"`, `"01"`, out-of-bounds keys and a numeric key that converts to `"0"`.
+2. Extend the existing header with a traced string reference. Add the per-realm constructor and empty-string prototype, `valueOf` and `toString`. Keep a computed string alive through lazy setup and guest edits. Test first-use allocation refusals, retry and realm teardown.
+3. In [own property lookup](../src/object/ordinary.npk), expose a non-enumerable length and enumerable in-range indices. Both are non-writable and non-configurable. Preserve compatible redefinitions, key order and ordinary properties outside the range. Lookup currently takes no root views. Plan for allocation when producing a one-unit string from [UTF-16](../src/heap/utf16.npk), including during inherited reads. Avoid allocating every index on construction. As a fault, count code points instead of code units.
+4. Continue 05.03 with primitive property receivers, Symbols, `Symbol.toPrimitive` and `Symbol.toStringTag`. Keep array, arguments and function prototype behavior distinct.
 
 ### Dynamic code and follow-up work
 

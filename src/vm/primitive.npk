@@ -17,7 +17,7 @@ use "./elements.npk".*;
 use "../value/number.npk".*;
 
 #[derive(Copy)]
-enum:LengthStep = { None; Uint32; Number(flt64); };
+pub enum:OperandAction = { Replace; Setter; Uint32; Number(flt64); };
 
 // An implicit call appends its receiver and callee above both original
 // operands. Its result replaces the pair. Save no code or stack views.
@@ -27,7 +27,7 @@ pub struct:Coercion = {
     int64:slot;
     int64:top;
     int64:site;
-    hidden LengthStep:length;
+    hidden OperandAction:action;
     PrimitiveRequest:request;
     int64:attempt;
     bool:getter;
@@ -98,11 +98,9 @@ pub func:array_length_target = bool(Heap->:h, VmRoots->:vm, Target:target) never
     }
 };
 
-func:preferred = Hint(Op:op) never fails {
+pub func:preferred = Hint(Op:op) never fails {
     if (op == Op.Add || op == Op.Equal || op == Op.NotEqual) { pass Hint.Default; }
-    // Function source arguments are the only implicit call operands
-    // that request conversion.
-    if (op == Op.Call || op == Op.Read || op == Op.Store || op == Op.GetElement || op == Op.GetMethod
+    if (op == Op.Read || op == Op.Store || op == Op.GetElement || op == Op.GetMethod
         || op == Op.GetPair || op == Op.DeleteElement || op == Op.Has) { pass Hint.String; }
     pass Hint.Number;
 };
@@ -157,17 +155,16 @@ func:advance = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, List<Coercion>->:jobs,
 };
 
 pub func:begin_operand = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, List<Coercion>->:jobs,
-    int64:depth, int64:slot, int64:site, Op:op, bool:length, Diagnostic->:d) never fails {
+    int64:depth, int64:slot, int64:site, Hint:hint, OperandAction:action, Diagnostic->:d) never fails {
     Value:receiver = vm.operands[slot];
     // Indexed objects and functions still need their own prototypes
     // and string conversion rules.
     if ((raw object_header(h, receiver)) == NIL || raw callable(h, receiver)) {
         pass raw diagnose(d, UNSUPPORTED, c.instructions[site].lo, "unsupported object conversion");
     }
-    Hint:hint = is (length) : Hint.Number : raw preferred(op);
     Coercion:job = Coercion{ depth: depth, slot: slot, top: vm.operands.count, site: site,
         request: raw operand_conversion(receiver, hint), attempt: 0i64, getter: false,
-        length: is (length) : LengthStep.Uint32 : LengthStep.None };
+        action: action };
     pass raw advance(h, c, vm, jobs, job, UNDEFINED, d);
 };
 
@@ -177,10 +174,10 @@ func:converted = Value(Heap->:h, Chunk->:c, VmRoots->:vm, Coercion:job, Value:v,
     RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
         operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
     int64:at = c.instructions[job.site].lo;
-    pick (job.length) {
-        (LengthStep.Uint32) { pass raw length_number(h, views, Conversion.Uint32, v, d, at); },
-        (LengthStep.Number(_)) { pass raw length_number(h, views, Conversion.Number, v, d, at); },
-        (LengthStep.None) {
+    pick (job.action) {
+        (OperandAction.Uint32) { pass raw length_number(h, views, Conversion.Uint32, v, d, at); },
+        (OperandAction.Number(_)) { pass raw length_number(h, views, Conversion.Number, v, d, at); },
+        (*) {
             ValueResult:r = raw finish_request(h, views, job.request, raw value_ok(v));
             if (r.status != ValueStatus.Ok) { drop diagnose(d, INTERNAL, at, "invalid primitive result"); }
             pass r.value;
@@ -188,50 +185,51 @@ func:converted = Value(Heap->:h, Chunk->:c, VmRoots->:vm, Coercion:job, Value:v,
     }
 };
 
-// True means the operand is ready. Otherwise the next implicit call
-// has been prepared, or a diagnostic supersedes the original operation.
-pub func:resume_operand = bool(Heap->:h, Chunk->:c, VmRoots->:vm, List<Coercion>->:jobs,
+// On success either resume the instruction, enter a prepared setter
+// or call the next conversion method. An error supersedes all three.
+pub func:resume_operand = Access(Heap->:h, Chunk->:c, VmRoots->:vm, List<Coercion>->:jobs,
     Diagnostic->:d, Value->:length) never fails {
     Coercion:job = raw list_pop(jobs);
     int64:at = c.instructions[job.site].lo;
     if (vm.operands.count != job.top + 1i64) {
         drop diagnose(d, INTERNAL, at, "invalid conversion stack");
-        pass false;
+        pass Access.Conversion;
     }
     Value:v = vm.operands[job.top];
     if (!job.getter && v.kind != ValueKind.Object) {
         Value:r = raw converted(h, c, vm, job, v, d);
-        if (d.code != OK) { pass false; }
+        if (d.code != OK) { pass Access.Conversion; }
         discard(raw list_pop(@vm.operands));
         // ArraySetLength leaves the original RHS rooted in job.slot
         // for both method lookups and for the assignment result.
-        pick (job.length) {
-            (LengthStep.None) { vm.operands[job.slot] = r; pass true; },
-            (LengthStep.Uint32) {
-                job.length = LengthStep.Number(r.number);
+        pick (job.action) {
+            (OperandAction.Replace) { vm.operands[job.slot] = r; pass Access.None; },
+            (OperandAction.Setter) { vm.operands[job.slot] = r; pass Access.Setter; },
+            (OperandAction.Uint32) {
+                job.action = OperandAction.Number(r.number);
                 job.attempt = 0i64;
                 drop advance(h, c, vm, jobs, job, UNDEFINED, d);
-                pass false;
+                pass Access.Conversion;
             },
-            (LengthStep.Number(first)) {
+            (OperandAction.Number(first)) {
                 if (!(raw number_same_value_zero(first, r.number))) {
                     drop uncaught(d, GuestError.Range, at, "invalid array length");
-                    pass false;
+                    pass Access.Conversion;
                 }
                 <-length = raw number_value(first);
-                pass true;
+                pass Access.None;
             }
         }
     }
     discard(raw list_pop(@vm.operands));
     if (!job.getter) { job.attempt += 1i64; }
     drop advance(h, c, vm, jobs, job, v, d);
-    pass false;
+    pass Access.Conversion;
 };
 
 // These are ordinary writable prototype methods, including when
-// borrowed or called directly. Primitive wrappers follow in 05.03.
-pub func:object_method = ValueResult(Heap->:h, RootViews:views, Builtin:kind, Value:owner) never fails {
+// borrowed or called directly.
+pub func:object_method = ValueResult(Heap->:h, RootViews:views, Builtin:kind, Value:owner, Value:bigint_proto) never fails {
     if (kind == Builtin.ObjectValueOf) {
         if (owner.kind == ValueKind.Undefined || owner.kind == ValueKind.Null) { pass TYPE_ERROR; }
         if (owner.kind != ValueKind.Object) { pass INVALID_VALUE; }
@@ -243,6 +241,15 @@ pub func:object_method = ValueResult(Heap->:h, RootViews:views, Builtin:kind, Va
     else if (raw callable(h, owner)) { tag = "[object Function]"; }
     else if ((raw indexed_kind(h, owner)) == IndexedKind.Array) { tag = "[object Array]"; }
     else if ((raw indexed_kind(h, owner)) != IndexedKind.None) { tag = "[object Arguments]"; }
+    else {
+        Value:data = raw boxed_value(h, owner);
+        if (data.kind == ValueKind.Boolean) { tag = "[object Boolean]"; }
+        else if (data.kind == ValueKind.Number) { tag = "[object Number]"; }
+        // Until @@toStringTag lookup, include the unboxed prototype
+        // that supplies the initial BigInt tag to its instances.
+        else if (data.kind == ValueKind.BigInt || (owner.kind == ValueKind.Object
+            && owner.handle.slot.index == bigint_proto.handle.slot.index)) { tag = "[object BigInt]"; }
+    }
     HeapHandle?:ref = raw intern_utf8(h, views, tag);
     if (ref == NIL) { pass raw allocation_refusal(h); }
     pass raw value_ok((raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable);

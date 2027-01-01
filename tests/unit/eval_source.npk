@@ -254,6 +254,10 @@ pub func:check_eval_source = int32() never fails {
     status = raw sweep("let p=Object(),b=Object();p.toString=()=> 'ar'+'g';b.toString=()=>b;"
         + "b.valueOf=()=> 'return '+ 'arg+1';new Function(p,b)(41)");
     if (status != 0i32) { pass status; }
+    // The first wrapper lazily installs its prototype and constructor.
+    // Its computed BigInt must stay alive during conversion of the radix.
+    status = raw sweep("let x=Object(40n+2n),k=Object();k.valueOf=()=>eval('10');x.toString(k)==='42'?42:0");
+    if (status != 0i32) { pass status; }
     // Recompile during the second length conversion, then allocate
     // the truncated vector while the original object is still live.
     status = raw sweep("function f(...a){let k=Object(),n=0;k.valueOf=()=>++n===1?1:eval('1');"

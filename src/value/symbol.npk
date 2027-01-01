@@ -121,7 +121,7 @@ pub func:symbol_for = ValueResult(Heap->:h, RootViews:views, Value:key) never fa
     if (key.kind != ValueKind.String) { pass INVALID_VALUE; }
     int64:i = raw slot_index(h, key.handle, ValueKind.String);
     if (i < 0i64 || !h.cells[i].has_text) { pass INVALID_VALUE; }
-    int64:hash = h.cells[i].atom_hash;
+    int64:hash = (raw atom_info(h.cells[i].fields)).hash;
     if (hash < 0i64) { hash = raw text_hash(h.cells[i].text); }
     ValueResult:found = raw find_registered(h, key.handle, hash);
     if (found.status != ValueStatus.Ok || found.value.kind != ValueKind.Undefined) { pass found; }

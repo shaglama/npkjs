@@ -8,6 +8,7 @@ from pathlib import Path
 
 from arguments import check_arguments
 from arrows import check_arrows
+from boxing import check_boxing
 from branches import check_branches
 from console import check_console
 from constructors import check_constructors
@@ -78,6 +79,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check_arrows(check, fail)
     check_receivers(check, fail)
     check_members(check, fail)
+    check_boxing(check, fail)
     check_optional(check, fail)
     check_delete_names(check, fail)
     check_arguments(check, fail)
