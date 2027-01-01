@@ -586,7 +586,7 @@ Both variants carry the prototype handle, extensibility flag and immutable-proto
 
 ### Array literals
 
-[Array initializers](https://262.ecma-international.org/17.0/#sec-array-initializer) evaluate left to right. The [parser](../src/syntax/expression.npk) emits `ArrayStart` before any expressions, a linked list of entries and the closing `Array`. A comma at the start of an entry contributes one `Hole`. A comma following an expression is its separator. The [lowerer](../src/code/lower.npk) marks only this array's own `Item` nodes, leaving call arguments and shorthand properties alone. Each open array has an independent length counter. A hole advances it without emitting code. Iterator spread still needs 05.07.
+[Array initializers](https://262.ecma-international.org/17.0/#sec-array-initializer) evaluate left to right. The [parser](../src/syntax/expression.npk) emits `ArrayStart` before any expressions, a linked list of entries and the closing `Array`. A comma at the start of an entry contributes one `Hole`. A comma following an expression is its separator. The [lowerer](../src/code/lower.npk) marks this array's own `Item` and `Spread` nodes, leaving call arguments and shorthand properties alone. Each open array has an independent length counter. A hole advances it without emitting code. Arrays without [spread](#array-spread) use the following instructions.
 
 | Instruction | Operand | Effect |
 | --- | --- | --- |
@@ -597,6 +597,23 @@ Both variants carry the prototype handle, extensibility flag and immutable-proto
 The [verifier](../src/code/chunk.npk) links each item to the previous marker using the existing target chain. Each initializer must leave exactly one value above the protected prefix. Joins must agree on both height and marker. Indices increase strictly and stay below the closing length. The count must match the opening reservation. Bound the combined backward walks by the instruction count, including for malformed chunks.
 
 No initializer can see the unfinished array. Its [reservation](../src/heap/indexed.npk) charges the entire table to the guest heap, with a one-entry minimum for an empty vector. Keep the slot and all completed values on the operand stack across nested expressions, guest calls, collection and code growth. If an element throws, ordinary unwinding drops that prefix. At [EndArray](../src/vm/elements.npk) charge one work unit per present entry and build a single sorted vector from the values and their verified indices. Publication needs no further guest allocation. Storage and closing work depend on the number of entries even when the literal has many holes.
+
+### Array spread
+
+A literal with a direct spread has an unknown final length. [Lowering](../src/code/lower.npk) selects a separate set of instructions for that literal. Nested arrays make their own choice. The [verifier](../src/code/chunk.npk) threads markers through each append, checks the opening count and requires a spread. It rejects an initializer that tries to consume the builder or jumps past a required item, even when the heights agree.
+
+| Instruction | Operand | Effect |
+| --- | --- | --- |
+| `ArrayBuilder` | Number of expressions, including spreads | Reserve the owner and start a private sparse vector. |
+| `AppendArray` | Preceding elisions | Advance past the holes and append one value. |
+| `SpreadArray` | Preceding elisions | Advance once past the holes and append each iterator value. |
+| `FinishArray` | Trailing elisions | Advance past any final holes and publish the completed array. |
+
+The [builder](../src/heap/array_build.npk) tracks the logical length separately from the stored entries. Charge each append, double capacity on demand and compact to the exact count at publication, with one slot for an empty array. Charge copies and reserve both vectors before moving any data. During collection the [heap](../src/heap/collect.npk) traces the owner and initialized elements of every active builder. A handler drops builders in the interrupted operand range before materializing a guest error. A catch inside a callback keeps its caller's builder alive. Host failure releases all remaining builders on dispatch exit.
+
+[ArrayAccumulation](https://262.ecma-international.org/17.0/#sec-runtime-semantics-arrayaccumulation) defines each yielded value directly as an own data property. This bypasses inherited setters. The [VM](../src/vm/array_spread.npk) performs [GetIterator](https://262.ecma-international.org/17.0/#sec-getiterator) once per spread, saving the iterator and its `next` on the operand stack. Keep the original receiver through getters. For [IteratorStepValue](https://262.ecma-international.org/17.0/#sec-iteratorstepvalue), call that saved method on the iterator, test the result's `done` and read `value` only when needed. A completed step or a throwing step ends the spread without reading `return`. The continuation holds only indices and a phase. Each phase consumes work and resumes at the single traced instruction after inner calls and conversions finish.
+
+Arguments objects currently expose only indices and length. Their implicit iterator uses the original Array values implementation even after changes to `Array.prototype`. Replace this special case with ordinary lookup when [05.05](steps/05-objects.md) adds their own Symbol properties.
 
 ### Array properties
 

@@ -5,6 +5,52 @@ from pathlib import Path
 
 def check_arrays(check, fail):
     for source, expected in (
+        ("let a=[,42];let b=[...a];0 in b?b[1]:0", "42"),
+        ("Array.prototype[0]=40;let a=[...[,2]];delete Array.prototype[0];a[0]+a[1]", "42"),
+        ("let a=[,...[],...[],,];a.length===2&&!(0 in a)&&!(1 in a)", "true"),
+        ("let a=[,1,...[,...[40]],,true?2:0,,];a.length===7&&2 in a&&!(4 in a)?a[3]+a[5]:0", "42"),
+        ("let a=0;let b=[a=40,...(a?[a+1]:[]),++a];b[1]+b[2]-b[0]", "42"),
+        ("let a=[40];a[Symbol.iterator]=function(){return [this[0]+2].values()};[...a][0]", "42"),
+        ("Array.prototype[Symbol.iterator]=[].keys;let a=[...Array(43)];a[42]", "42"),
+        ("let a=[40,2].values();let b=[...a,...a];b.length===2?b[0]+b[1]:0", "42"),
+        ("let a=[...[40,2].entries()];a[0][1]+a[1][1]", "42"),
+        ("function f(x){x=40;return [...arguments]}let a=f(1,2);a[0]+a[1]", "42"),
+        ("function f(x){'use strict';x=0;return [...arguments][0]}f(42)", "42"),
+        ("Array.prototype[Symbol.iterator]=0;function f(){return [...arguments][0]}f(42)", "42"),
+        ("let a={__proto__:[40,2]};let b=[...a];b[0]+b[1]", "42"),
+        ("let a={get 0(){this[1]=2;this.length=2;return 40},length:1,[Symbol.iterator]:[].values};"
+         "let b=[...a];b[0]+b[1]", "42"),
+        ("let a={get 0(){this.length=0;return 42},length:3,[Symbol.iterator]:[].values};"
+         "let b=[...a];b.length===1?b[0]:0", "42"),
+        ("let i=0,src={[Symbol.iterator](){return {next(){this.next=0;return {done:i++>0,value:42}}}}};"
+         "[...src][0]", "42"),
+        ("let n=0,src={get [Symbol.iterator](){n++;return function(){if(this!==src)throw 0;return {"
+         "get next(){n++;return function(){return {done:this.stop,value:(this.stop=true,40)}}}}}}};"
+         "let a=[...src];n+a[0]", "42"),
+        ("let n='',i={n:0,[Symbol.iterator](){return this},next(){let k=this.n++;return {"
+         "get done(){n+='d';return k?{}:0},get value(){n+='v';return 42}}}};let a=[...i];n==='dvd'?a[0]:0", "42"),
+        ("let n=0,src={[Symbol.iterator](){return {next(){return {done:true,get value(){throw 1}}},"
+         "get return(){n++}}}};[...src];42-n", "42"),
+        ("let n=0,src={[Symbol.iterator](){return {next(){return {get value(){throw 42}}},"
+         "get return(){n++}}}};try{[...src,n++]}catch(e){e-n}", "42"),
+        ("let i={next(){throw 42},[Symbol.iterator](){return this}},a=[0];"
+         "try{a=[{x:1},...i,a[0]++]}catch(e){e+a[0]}", "42"),
+        ("let n=0,i={get next(){throw 42},[Symbol.iterator](){return this},return(){n++}};"
+         "try{[...i]}catch(e){e-n}", "42"),
+        ("let x={};try{[...{get [Symbol.iterator](){throw x}}]}catch(e){e===x}", "true"),
+        ("let a=[];a[Symbol.iterator]=()=>42;try{[...a]}catch{42}", "42"),
+        ("let a=[{x:40},...{[Symbol.iterator](){try{[...null]}catch{return [2].values()}}}];a[0].x+a[1]", "42"),
+        ("let a=[{x:40},...{[Symbol.iterator](){return {n:0,next(){return {done:this.n++>0,"
+         "get value(){return eval('[...[2]][0]')}}}}}},0];a[0].x+a[1]", "42"),
+        ("let i={n:0,next(){return {get done(){throw 42}}},[Symbol.iterator](){return this}};"
+         "let a=[...[40],(()=>{try{[1,...i]}catch(e){return e-40}})()];a[0]+a[1]", "42"),
+        ("let a=[...[[...[,40]]],...[[2]]];0 in a[0]?a[0][1]+a[1][0]:0", "42"),
+        ("let a=[...{[Symbol.iterator](){return [{...{x:40}},2].values()}}];a[0].x+a[1]", "42"),
+        ("let a={...{get x(){return [...[42]][0]}}};a.x", "42"),
+        ("let a=[...{[Symbol.iterator](){return {next(){return {done:1}}}}}];a.length", "0"),
+        ("function f(a=[...[40]]){return [...a,2]}let b=f();b[0]+b[1]", "42"),
+        ("let a=[...([40]?.values()),...((...xs)=>xs)(2)];a[0]+a[1]", "42"),
+        ("let a=[...[],...[1,2],,...[40],,];a.length===5&&!(2 in a)&&!(4 in a)?a[1]+a[3]:0", "42"),
         ("Array.isArray(Array.prototype)&&!Array.isArray({[Symbol.toStringTag]:'Array'})?42:0", "42"),
         ("let a=Array(42);a[Symbol.toStringTag]='Other';Array.isArray(a)?a.length:0", "42"),
         ("let holder={__proto__:[40]};holder[1]=2;holder.length===1?holder[0]+holder[1]:0", "42"),
@@ -199,8 +245,20 @@ def check_arrays(check, fail):
     fail("([,x]=a)", 6, "unsupported assignment pattern", 4, "Unsupported")
     fail("([,])=>0", 2, "unsupported binding pattern", 4, "Unsupported")
     fail("[,missing]", 3, "name is not defined", 1, "ReferenceError")
-    fail("[...[]]", 2, "unsupported token", 4, "Unsupported")
-    fail("console.log(1);[,...[]]", 18, "unsupported token", 4, "Unsupported")
+    for source in ("null", "undefined", "42", "({})", "()=>0", "{[Symbol.iterator]:0}"):
+        fail("[..." + source + "]", 2, "value is not iterable", 1, "TypeError")
+    fail("[...{[Symbol.iterator](){return 42}}]", 2, "iterator is not an object", 1, "TypeError")
+    fail("[...{[Symbol.iterator](){return {next:0}}}]", 2, "iterator next is not callable", 1, "TypeError")
+    fail("[...{[Symbol.iterator](){return {next(){return null}}}}]", 2,
+         "iterator result is not an object", 1, "TypeError")
+    fail("[...'abc']", 2, "unsupported string iteration", 4, "Unsupported")
+    # The step result need never allocate after this point. A suspended
+    # spread must still make finite progress against the work budget.
+    endless = "let i={next(){return this},[Symbol.iterator](){return this}};[...i]"
+    for flags in ([], ["--gc-stress"]):
+        check(["--work-limit", "4096", "--stats", *flags, "-p", endless], code=6, stats={},
+              error=f"<eval>:1:{endless.index('...')+1}: LimitError: work limit exceeded\n".encode())
+    fail("console.log(1);[,...0]", 18, "value is not iterable", 1, "TypeError", b"1\n")
     fail("let a=[];a.x=1;delete a.x;a.x()", 30, "value is not callable", 1, "TypeError")
     fail("let a=[];a.x=1;+a", 16, "unsupported object conversion", 4, "Unsupported")
     fail("let a=[];a[Symbol.unscopables]={};with(a){length}", 43, "unsupported with unscopables", 4, "Unsupported")

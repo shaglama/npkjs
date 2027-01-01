@@ -882,6 +882,32 @@ for method in (".values", "[Symbol.iterator]", ".keys", ".entries"):
                                    + step + "let done=false;try{done=step()}finally{if(!done)step()}done")
 compare_effects("array iterator", array_iterators)
 
+# Spread copies iterator values, including inherited or missing indices.
+# Compare holes, effects before and after a spread, and abrupt exits.
+array_spreads = []
+for literal in ("[]", "[,40]", "[40,,]", "[undefined,2]", "Array(2)", "((...r)=>r)(40,2)",
+                "{__proto__:[40,2]}", "{0:40,1:2,length:2,[Symbol.iterator]:[].values}"):
+    for edit in ("a[1]=2", "delete a[0]", "a.length=0", "a[3]=1", "Array.prototype[0]=42",
+                 "a[Symbol.iterator]=[].keys", "Array.prototype[Symbol.iterator]=0", "delete Array.prototype.values"):
+        for expr in ("[...a]", "[,...a,,]", "[...[...a],...a]", "[log(1),...a,log(2)]"):
+            for dynamic in (False, True):
+                init = "eval(" + json.dumps(expr) + ")" if dynamic else expr
+                array_spreads.append(f"let a={literal},log=console.log;{edit};let b={init};"
+                                     "log(b.length);log(0 in b);log(b[0]);log(1 in b);log(b[1]);log(b[2]);b[3]")
+# Each getter can run code or throw. Check both receivers, caching of
+# next, absence of a return lookup and suppression of later expressions.
+for method in ("return it", "return eval('it')", "return null", "throw 1"):
+    for step in ("return result", "return eval('result')", "return 0", "throw 2"):
+        for done in ("return i++>0", "return {}", "throw 3", "return eval('i++>0')"):
+            for value in ("return 42", "throw 4", "return eval('42')", "return undefined"):
+                for strict in ("", "'use strict';"):
+                    array_spreads.append(strict + "let log=console.log,i=0,result={get done(){log(3);" + done
+                        + "},get value(){log(4);" + value + "}},it={get return(){log(5)},get next(){log(2);"
+                        + "return function(){log(this===it);" + step + "}}},src={get [Symbol.iterator](){log(1);"
+                        + "return function(){log(this===src);" + method + "}}};"
+                        + "try{let b=[log(0),...src,log(6)];log(b.length);b[1]}catch(e){if(e===1||e===2||e===3||e===4)log(e);else throw e}")
+compare_effects("array spread", array_spreads)
+
 bindings = []
 for start in ("-0", "NaN", "Infinity", "false", "null", "undefined", "'-2'", "'a'", "1", "1n", "-2n", "2n**70n"):
     for expr in ("x++", "--x", "++(x)", "(x)--", "x+=x++", "x*=(x=3)", "x+=(x=5n)", "x=(x++,x)"):

@@ -58,6 +58,16 @@ def check_traces(check, binary, work):
         ("NewArray", 2), ("ArrayItem", 1), ("ArrayItem", 2), ("EndArray", 4)]
     assert [(s["height"], s["targets"]) for s in steps if "next" in s] == [(2, 0), (3, 0)]
 
+    # Item operands count the holes since the previous append. Iterating
+    # over several elements must still trace only one spread instruction.
+    source = "[,40,,...[1,2,3],true?42:0,,,][6]"
+    code, out, error, steps, _, _ = observe(binary, work, source, flags=["--gc-stress"])
+    assert (code, out, error) == (0, b"42\n", None)
+    assert [(s["op"], s["operand"]) for s in steps if s["op"] in {
+        "ArrayBuilder", "AppendArray", "SpreadArray", "FinishArray"}] == [
+        ("ArrayBuilder", 3), ("AppendArray", 1), ("SpreadArray", 1), ("AppendArray", 0), ("FinishArray", 2)]
+    assert [(s["height"], s["targets"]) for s in steps if "next" in s] == [(1, 0), (2, 0)]
+
     # Creating the three closures must not enter their bodies.
     source = "({get x(){throw 1},set x(v){throw 2},m(){throw 3}})"
     code, out, error, steps, _, _ = observe(binary, work, source)

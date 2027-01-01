@@ -71,6 +71,11 @@ pub struct:Elements = {
     List<Element>:items;
 };
 
+// Active array literals with spread keep private vectors until the
+// final length is known. The reserved owner pays for the live capacity.
+// Like VM continuations, headers form a stack indexed by operand slot.
+pub struct:ArrayBuild = { HeapHandle:owner; int64:slot; int64:length; List<Element>:items; };
+
 // The slot owns the UTF-8 message in text and an exact-sized vector of
 // source spans. Neither contains a guest edge. Keep the slot size fixed.
 pub struct:SavedError = {
@@ -180,6 +185,7 @@ pub struct:Environment = {
 
 pub struct:Heap = {
     sealed List<Environment>:records;
+    List<ArrayBuild>:builders;
     Work:work;
     AllocationState:alloc;
     List<Cell>:cells;
@@ -217,7 +223,7 @@ pub func:new_heap = Heap?(int64:budget) never fails {
     HeapHandle[13]:known = [];
     for (int64:i in 0i64...known.len) { known[i] = NO_HANDLE; }
     pass Heap{
-        records: raw list_init::<Environment>(1i64),
+        records: raw list_init::<Environment>(1i64), builders: raw list_init::<ArrayBuild>(0i64),
         work: raw new_work(DEFAULT_WORK_LIMIT),
         registry: move(registry), registered: 0i64, known: known,
         alloc: AllocationState{ requests: 0i64, retries: 0i64, stress: false, fail_at: 0i64, invalid: false, denied: false },

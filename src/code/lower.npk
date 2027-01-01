@@ -82,10 +82,10 @@ func:logical_code = Op?(Kind:k) never fails {
 };
 
 #[derive(Copy)]
-enum:Role = { Value; Assign; Modify; Query; Delete; Method; Pair; Branch; LiteralKey; Shorthand; Prototype; ObjectSpread; ArrayItem; };
+enum:Role = { Value; Assign; Modify; Query; Delete; Method; Pair; Branch; LiteralKey; Shorthand; Prototype; ObjectSpread; ArrayItem; ArraySpread; ArrayBuilder; };
 
-// The opening instruction reserves only present entries. The closing
-// instruction supplies the logical length, including trailing holes.
+// Both openings count non-hole items. For a fixed array length is the
+// absolute index. For a builder it counts elisions since the last item.
 #[derive(Copy)]
 struct:ArrayLiteral = { int64:opening; int64:length; };
 
@@ -141,6 +141,10 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
             int64:item = n.right;
             while (item >= 0i64) decreases item {
                 if (p.nodes[item].kind == Expr.Item) { e.roles[item] = Role.ArrayItem; }
+                else if (p.nodes[item].kind == Expr.Spread) {
+                    e.roles[n.left] = Role.ArrayBuilder;
+                    e.roles[item] = Role.ArraySpread;
+                }
                 item = p.nodes[item].left;
             }
         } else if (n.kind == Expr.Object) {
@@ -392,18 +396,23 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission-
         bool:output = true;
         if (n.kind == Expr.ArrayStart) {
             drop list_push(@e.arrays, ArrayLiteral{ opening: c.instructions.count, length: 0i64 });
-            op = Op.NewArray;
-        } else if (role == Role.ArrayItem || n.kind == Expr.Hole) {
+            op = is (role == Role.ArrayBuilder) : Op.ArrayBuilder : Op.NewArray;
+        } else if (role == Role.ArrayItem || role == Role.ArraySpread || n.kind == Expr.Hole) {
             int64:last = e.arrays.count - 1i64;
             arg = e.arrays[last].length;
             e.arrays[last].length += 1i64;
             if (n.kind == Expr.Hole) { continue; }
             c.instructions[e.arrays[last].opening].operand += 1i64;
-            op = Op.ArrayItem;
+            if (c.instructions[e.arrays[last].opening].op == Op.ArrayBuilder) {
+                // Record just the elisions since the last item. Spread
+                // changes the running index by an unknown amount.
+                e.arrays[last].length = 0i64;
+                op = is (role == Role.ArraySpread) : Op.SpreadArray : Op.AppendArray;
+            } else { op = Op.ArrayItem; }
         } else if (n.kind == Expr.Array) {
             ArrayLiteral:a = raw list_pop(@e.arrays);
             arg = a.length;
-            op = Op.EndArray;
+            op = is (c.instructions[a.opening].op == Op.ArrayBuilder) : Op.FinishArray : Op.EndArray;
         } else if (n.kind == Expr.ObjectStart) { op = Op.NewObject; }
         else if (n.kind == Expr.Object) { op = Op.EndObject; }
         else if (role == Role.ObjectSpread) { op = Op.SpreadObject; }

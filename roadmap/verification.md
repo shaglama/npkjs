@@ -968,6 +968,27 @@ In a disposable copy, add a snapshot field to [ArrayCursor](../src/heap/slots.np
 
 Repeat the unscored [Test262 checks](#array-constructor-and-prototype) for `test/built-ins/ArrayIteratorPrototype/` and the `entries`, `keys`, `values` and `Symbol.iterator` directories under `test/built-ins/Array/prototype/`. Both builds accepted 120 of 122 variants from 65 files. The two variants of `entries/resizable-buffer.js` stopped at a binding pattern. Leave destructuring to 05.08. When executing the selection with the original harness, both builds reported Unsupported for all 122 variants in the first helper, `assert.js`, before reaching any test body. Running that helper separately still stops on a function property write at line 64.
 
+### Array spread
+
+Run `scripts/test.sh`. The [literal fixtures](../tests/unit/literals.npk) reject mixed fixed and dynamic markers, a missing input and a jump over an entire item. They collect with only the builder retaining the first element, refuse growth and final compaction, verify the original charge, retry and check the maximum array length. An inherited throwing setter at index zero must stay silent. The [eval sweeps](../tests/unit/eval_source.npk) use the third source below. Refuse every guest allocation, work cutoff and final byte of code in both collection modes. Check that no builder survives dispatch and that retry produces `42`.
+
+The [CLI checks](../tests/cli/arrays.py) cover overridden methods, changing length, getters at every step, reentry, nested literals, thrown values and exhaustion. Check that a returning or throwing iterator step never reads `return`. The [trace check](../tests/cli/tracing.py) counts one `SpreadArray` for multiple yields, then checks the next branch height. The [session matrix](../tests/cli/session_matrix.py) adds 512 sequences across eight sets of array descriptors, four sources, eight mutations and direct or evaluated spreads. Drop the original binding before observing the copy. The [differential matrix](../tests/cli/differential.py) adds 512 array cases and 512 custom iterator cases. Compare the complete effect log, both receivers and any thrown error.
+
+Repeat the [resource checks](#array-constructor-and-prototype) with these sources. Each must give `42` at its measured limits. Both builds gave 9,177 clean refusals each below the limits.
+
+| Source | Work | Peak bytes | Requests |
+| --- | ---: | ---: | ---: |
+| `let a=[,42];let b=[...a];0 in b?b[1]:0` | 697 | 14,222 | 110 |
+| `let a=[...[],...[1,2],,...[40],,];a.length===5&&!(2 in a)&&!(4 in a)?a[1]+a[3]:0` | 852 | 14,270 | 133 |
+| `let a=[{x:40},...{[Symbol.iterator](){return {n:0,next(){return {done:this.n++>0,get value(){return eval('2')}}}}}},0];a[0].x+a[1]` | 1,549 | 25,554 | 176 |
+| `let i={next(){throw 42},[Symbol.iterator](){return this}},a=[0];try{a=[{x:1},...i,a[0]++]}catch(e){e+a[0]}` | 1,416 | 25,116 | 148 |
+
+Run `[...[1,2,3]]` with `--stats --gc-stress -p`. Add 16,384 commas before the spread or after the last item separator. All three cases consumed 733 work units, 12 instructions, 14,254 peak bytes and 115 reservations. The [fixed literal checks](#array-literals) still require just one reservation.
+
+For an unbounded source use `--work-limit 4096 --stats -p 'let i={next(){return this},[Symbol.iterator](){return this}};[...i]'`. Require exit 6 with a work diagnostic and empty stdout, including with `--gc-stress`. Check a large finite source with `let i={n:0,[Symbol.iterator](){return this},next(){return {done:this.n===8193,value:this.n++}}};let a=[...i];a.length===8193?a[42]:0`. With ordinary collection the 1 MiB heap refused growth and the 2 MiB heap returned `42`. Check zero live bytes after collection in each run.
+
+For a negative control in a disposable copy, change [append_array](../src/heap/array_build.npk) to call `array_gap(h, 1i64)` instead of storing a yielded `undefined`. The first source changed from `42` to `0` under forced collection at both optimization levels.
+
 ## Values and heap checkpoint
 
 Run `python3 -B tests/limits/replay.py` immediately after `scripts/test.sh` to capture the [milestone 03 results](../research/values.md). The [CLI cases](../tests/cli/limits.py) enforce exact counters, positions, exit codes and output around both boundaries. The [Nitpick checks](../tests/limits/budgets.npk) exercise each intermediate work cutoff, verify constant and result types, force reclamation during evaluation and check that a final collection removes every cell. Refusing one charge must leave the accepted total unchanged. The [allocation checks](../tests/unit/allocation.npk) ensure that a retry never repeats a work charge.

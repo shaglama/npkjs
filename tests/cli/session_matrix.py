@@ -399,6 +399,21 @@ def array_iterator_programs():
         yield ["--array", mode, setup, action + ";0", "a=0;read()", "read()", "read()", "read()", "hits+read()"]
 
 
+def array_spread_programs():
+    # Retain the result across collection and a change to the source.
+    # A failed initializer must leave the previous destination intact.
+    for mode, source, edit, dynamic in product(
+            ("locked", "frozen", "hidden", "fixed", "closed", "read", "pair", "empty"),
+            ("a", "a.values()", "a.keys()", "{__proto__:a}"),
+            ("a[0]=2", "delete a[1]", "a.length=0", "a[4]=42", "Array.prototype[1]=2",
+             "Array.prototype[Symbol.iterator]=[].keys", "delete Array.prototype[Symbol.iterator]",
+             "Array.prototype[Symbol.iterator]=function(){throw 7}"), (False, True)):
+        copy = f"b=[,...{source},,];b.length"
+        run = "eval(" + json.dumps(copy) + ")" if dynamic else copy
+        yield ["--array", mode, "let b=[0,1,2];0", edit + ";0", run, "a=0;b[1]", "b[2]",
+               "2 in b?1:0", "hits+b.length"]
+
+
 def array_child_programs():
     # Publish a shared property after saving a child. Check the parent,
     # the child's own copy and the result after removing any override.
@@ -520,9 +535,10 @@ def main():
              *length_programs(), *wrapper_programs(), *string_programs(), *primitive_programs(), *symbol_programs(),
              *tag_programs(), *literal_programs(), *method_programs(), *spread_programs(), *array_programs(),
              *array_property_programs(), *array_descriptor_programs(), *array_prototype_programs(),
-             *array_child_programs(), *array_child_descriptor_programs(), *array_iterator_programs()]
-    if len(cases) != 11620 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 11,620 distinct sessions")
+             *array_child_programs(), *array_child_descriptor_programs(), *array_iterator_programs(),
+             *array_spread_programs()]
+    if len(cases) != 12132 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 12,132 distinct sessions")
     oracle = subprocess.run(["node", "-e", REFERENCE], input=json.dumps(cases), text=True,
                             stdout=subprocess.PIPE, check=True, timeout=30)
     expected = json.loads(oracle.stdout)

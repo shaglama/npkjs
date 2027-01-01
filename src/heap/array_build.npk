@@ -1,0 +1,86 @@
+mod:array_build;
+
+use "./slots.npk".*;
+use "./collect.npk".*;
+use "./allocate.npk".*;
+use "./indexed.npk".*;
+use "../value/value.npk".*;
+use "../work.npk".*;
+
+pub func:open_array = ValueResult(Heap->:h, RootViews:views, int64:slot) never fails {
+    ValueResult:r = raw reserve_array(h, views, 0i64);
+    if (r.status != ValueStatus.Ok) { pass r; }
+    drop list_push(@h.builders, ArrayBuild{ owner: r.value.handle, slot: slot,
+        length: 0i64, items: raw list_init::<Element>(1i64) });
+    pass r;
+};
+
+// Release unfinished vectors before materializing a caught error. A
+// handler inside a callback retains any builders in older frames.
+pub func:discard_arrays = NIL(Heap->:h, int64:top) never fails {
+    while (h.builders.count > 0i64 && h.builders[h.builders.count - 1i64].slot >= top)
+        decreases h.builders.count {
+        HeapHandle:ref = h.builders[h.builders.count - 1i64].owner;
+        discard(raw list_pop(@h.builders));
+        if (!(raw try_resize_aux(h, ref, 0i64))) { !!! Unreachable; }
+    }
+    pass NIL;
+};
+
+// Charge both vectors until copying finishes. Refusal leaves the old
+// contents and the charge intact. No view crosses the safe point.
+func:resize = ValueStatus(Heap->:h, RootViews:views, int64:last, int64:capacity) never fails {
+    int64:count = h.builders[last].items.count;
+    int64:previous = h.builders[last].items.cap;
+    if (previous == capacity) { pass ValueStatus.Ok; }
+    if (!(raw charge_work(@h.work, count))) { pass ValueStatus.Limit; }
+    HeapHandle:ref = h.builders[last].owner;
+    if (!(raw resize_aux(h, views, ref, (previous + capacity) * #size_of<Element>()))) {
+        pass (raw allocation_refusal(h)).status;
+    }
+    List<Element>:items = raw list_init::<Element>(capacity);
+    for (int64:i in 0i64...count) { drop list_push(@items, h.builders[last].items[i]); }
+    h.builders[last].items = move(items);
+    if (!(raw try_resize_aux(h, ref, capacity * #size_of<Element>()))) { !!! Unreachable; }
+    pass ValueStatus.Ok;
+};
+
+pub func:array_gap = ValueStatus(Heap->:h, int64:gap) never fails {
+    int64:last = h.builders.count - 1i64;
+    if (last < 0i64 || gap < 0i64) { pass ValueStatus.Invalid; }
+    if (gap > MAX_LENGTH - h.builders[last].length) { pass ValueStatus.RangeError; }
+    h.builders[last].length += gap;
+    pass ValueStatus.Ok;
+};
+
+// The caller retains v on the VM stack through possible growth.
+// Literal initialization never performs an inherited setter lookup.
+pub func:append_array = ValueStatus(Heap->:h, RootViews:views, Value:v) never fails {
+    int64:last = h.builders.count - 1i64;
+    if (last < 0i64 || !(raw is_guest(v))) { pass ValueStatus.Invalid; }
+    int64:index = h.builders[last].length;
+    if (index == MAX_LENGTH) { pass ValueStatus.RangeError; }
+    if (!(raw charge_work(@h.work, 1i64))) { pass ValueStatus.Limit; }
+    int64:capacity = h.builders[last].items.cap;
+    if (h.builders[last].items.count == capacity) {
+        capacity *= 2i64;
+        if (capacity > MAX_LENGTH) { capacity = MAX_LENGTH; }
+        ValueStatus:s = raw resize(h, views, last, capacity);
+        if (s != ValueStatus.Ok) { pass s; }
+    }
+    drop list_push(@h.builders[last].items, raw plain_element(index, v));
+    h.builders[last].length += 1i64;
+    pass ValueStatus.Ok;
+};
+
+pub func:close_array = ValueStatus(Heap->:h, RootViews:views, Value:owner) never fails {
+    int64:last = h.builders.count - 1i64;
+    if (last < 0i64 || owner.kind != ValueKind.Object || h.builders[last].owner.slot.index != owner.handle.slot.index
+        || h.builders[last].owner.generation.serial != owner.handle.generation.serial) { pass ValueStatus.Invalid; }
+    int64:count = h.builders[last].items.count;
+    ValueStatus:s = raw resize(h, views, last, is (count == 0i64) : 1i64 : count);
+    if (s != ValueStatus.Ok) { pass s; }
+    ArrayBuild:b = raw list_pop(@h.builders);
+    drop publish_array(h, owner, b.length, move(b.items));
+    pass ValueStatus.Ok;
+};

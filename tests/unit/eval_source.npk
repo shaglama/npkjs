@@ -129,6 +129,7 @@ func:retry = int32(string:s, bool:stress, Cost->:cost, int64:budget, int64:refus
     p.heap.work = raw new_work(budget);
     if (refusal > 0i64) { p.heap.alloc.fail_at = start + refusal; }
     Value:v = raw execute_shell(@p, false, @d);
+    if (p.heap.builders.count != 0i64) { pass 15i32; }
     if (cost.work == 0i64) {
         cost.work = p.heap.work.used;
         cost.requests = p.heap.alloc.requests - start;
@@ -322,6 +323,11 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     // Refuse publication of the entry pair or result after reentry.
     status = raw sweep(shard, "let i={length:{valueOf(){return 1}},get 0(){return eval('42')},v:[].entries}.v();"
         + "i.next().value[1]");
+    if (status != 0i32) { pass status; }
+    // Keep the first element alive across compilation, growth and
+    // final compaction. Retry after each possible allocation failure.
+    status = raw sweep(shard, "let a=[{x:40},...{[Symbol.iterator](){return {n:0,next(){return {done:this.n++>0,"
+        + "get value(){return eval('2')}}}}}},0];a[0].x+a[1]");
     if (status != 0i32) { pass status; }
     // Recompile during the second length conversion, then allocate
     // the truncated vector while the original object is still live.

@@ -346,6 +346,20 @@ pub func:verify_heap = bool(Heap->:h) never fails {
     int64:registered = 0i64;
     int64:known = 0i64;
     int64:bytes = 0i64;
+    for (int64:i in 0i64...h.builders.count) {
+        int64:k = raw slot_index(h, h.builders[i].owner, ValueKind.Object);
+        if (!(raw bare_slot(h, k)) || h.cells[k].aux_bytes != h.builders[i].items.cap * #size_of<Element>()
+            || h.builders[i].length < 0i64 || h.builders[i].length > 4294967295i64
+            || (i > 0i64 && h.builders[i].slot <= h.builders[i - 1i64].slot)) { pass false; }
+        int64:previous = -1i64;
+        for (int64:j in 0i64...h.builders[i].items.count) {
+            Element:item = h.builders[i].items[j];
+            int64:index = raw element_index(item);
+            if (index <= previous || index >= h.builders[i].length || raw custom_element(item)
+                || !(raw is_guest(item.value)) || !(raw valid_value(h, item.value))) { pass false; }
+            previous = index;
+        }
+    }
     for (int64:i in 0i64...h.records.count) {
         int64:n = h.records[i].slots.count;
         if (h.records[i].layout < 0i64 || h.records[i].slots.cap != (is (n == 0i64) : 1i64 : n)) { pass false; }
