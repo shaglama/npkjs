@@ -85,7 +85,7 @@ pub struct:SavedError = {
 #[derive(Copy)]
 pub enum:Builtin = {
     None; ScriptRunner; Eval; Function; Object; Array; ArrayIsArray; FunctionPrototype; ConsoleLog; ObjectValueOf; ObjectToString;
-    ArrayValues; ArrayKeys; ArrayEntries; ArrayNext; IteratorIdentity;
+    ArrayValues; ArrayKeys; ArrayEntries; ArrayNext; StringIterator; StringNext; IteratorIdentity;
     Boolean; Number; BigInt; BooleanValueOf; NumberValueOf; BigIntValueOf;
     BooleanToString; NumberToString; BigIntToString;
     String; StringValueOf; StringToString;
@@ -104,15 +104,15 @@ pub struct:Extension = { int32:owner; int32:binding; int64:hash; Value:cell; };
 pub struct:Atom = { int64:hash; HeapSlot:prev; HeapSlot:next; };
 
 #[derive(Copy)]
-pub enum:IterationKind = { Keys; Values; Entries; };
+pub enum:IterationKind = { Keys; Values; Entries; String; };
 
-// A private cell holds the source until exhaustion. The cursor can
-// also visit ordinary array-like objects with lengths up to 2^53 - 1.
+// String cursors use code unit offsets. Array-like objects may have
+// lengths up to 2^53 - 1. Keep the brand even after clearing the source.
 #[derive(Copy)]
-pub struct:ArrayCursor = { Value:source; int64:next; IterationKind:kind; };
+pub struct:IteratorCursor = { Value:source; int64:next; IterationKind:kind; };
 
 pub enum:Fields = {
-    Cursor(ArrayCursor);
+    Cursor(IteratorCursor);
     Atom(Atom);
     EmptyObject(ObjectHeader); Ordinary(PropertyTable);
     Extensions(List<Extension>);

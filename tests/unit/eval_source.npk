@@ -324,6 +324,13 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     status = raw sweep(shard, "let i={length:{valueOf(){return 1}},get 0(){return eval('42')},v:[].entries}.v();"
         + "i.next().value[1]");
     if (status != 0i32) { pass status; }
+    // Suspend String iteration during receiver conversion. Refuse
+    // its shared prototype, iterator, code point slice and result.
+    // Read done and value explicitly to keep both keys in the pool.
+    // Otherwise stress GC may reclaim them between spread steps.
+    status = raw sweep(shard, "let x={[Symbol.iterator]:''[Symbol.iterator],toString(){return eval(\"'🌍42'\")}};"
+        + "let i=x[Symbol.iterator](),r=i.next(),a=[...i];r.done||r.value.length!==2?0:+(a[0]+a[1])");
+    if (status != 0i32) { pass status; }
     // Keep the first element alive across compilation, growth and
     // final compaction. Retry after each possible allocation failure.
     status = raw sweep(shard, "let a=[{x:40},...{[Symbol.iterator](){return {n:0,next(){return {done:this.n++>0,"

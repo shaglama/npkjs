@@ -5,6 +5,9 @@ from pathlib import Path
 
 def check_arrays(check, fail):
     for source, expected in (
+        ("let a=[...['ab'],,...'🌍'];a.length===3&&!(1 in a)&&a[2]==='🌍'?42:0", "42"),
+        (r"let s='A🌍\uD800x\uDC00',a=[...s],b={...s};a.length===5&&a[1]==='🌍'&&a[2]==='\uD800'"
+         r"&&a[3]==='x'&&a[4]==='\uDC00'&&s.length===6&&b[1]===s[1]&&b[2]===s[2]", "true"),
         ("let a=[,42];let b=[...a];0 in b?b[1]:0", "42"),
         ("Array.prototype[0]=40;let a=[...[,2]];delete Array.prototype[0];a[0]+a[1]", "42"),
         ("let a=[,...[],...[],,];a.length===2&&!(0 in a)&&!(1 in a)", "true"),
@@ -251,7 +254,7 @@ def check_arrays(check, fail):
     fail("[...{[Symbol.iterator](){return {next:0}}}]", 2, "iterator next is not callable", 1, "TypeError")
     fail("[...{[Symbol.iterator](){return {next(){return null}}}}]", 2,
          "iterator result is not an object", 1, "TypeError")
-    fail("[...'abc']", 2, "unsupported string iteration", 4, "Unsupported")
+    fail("[...{[Symbol.iterator](){return 'x'}}]", 2, "iterator is not an object", 1, "TypeError")
     # The step result need never allocate after this point. A suspended
     # spread must still make finite progress against the work budget.
     endless = "let i={next(){return this},[Symbol.iterator](){return this}};[...i]"

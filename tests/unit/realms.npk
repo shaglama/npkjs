@@ -92,7 +92,8 @@ func:property_at = bool(Heap->:h, Value:owner, int64:at, string:name,
 func:function_shape = bool(Heap->:h, Value:fn, Builtin:target, string:name, Value:base) never fails {
     bool:method = target == Builtin.ConsoleLog || target == Builtin.ObjectValueOf || target == Builtin.ObjectToString
         || target == Builtin.ArrayKeys || target == Builtin.ArrayEntries || target == Builtin.ArrayValues
-        || target == Builtin.ArrayNext || target == Builtin.IteratorIdentity;
+        || target == Builtin.ArrayNext || target == Builtin.IteratorIdentity
+        || target == Builtin.StringIterator || target == Builtin.StringNext;
     flt64:length = is (target == Builtin.FunctionPrototype || method) : 0.0f64 : 1.0f64;
     int64:count = is (target == Builtin.Eval || target == Builtin.ArrayIsArray || method) : 2i64 : 3i64;
     if (target == Builtin.Array) { count = 4i64; }
@@ -198,14 +199,16 @@ func:native_calls = int32(bool:stress) never fails {
     v = raw invoke(@p, b.object_constructor, "var f; f(1)", @d);
     if (d.code != OK || !(raw same(@p.heap, raw boxed_value(@p.heap, v), raw number_value(1.0f64)))
         || !(raw parent(@p.heap, v, p.builtins.numbers.prototype))) { pass 18i32; }
-    v = raw invoke(@p, b.object_constructor, "var f; f('te'+'xt')", @d);
-    if (d.code != OK || !(raw parent(@p.heap, v, p.builtins.strings.prototype))
-        || (raw unit_count(@p.heap, (raw boxed_value(@p.heap, v)).handle)) != 4i64) { pass 19i32; }
     v = raw invoke(@p, b.object_constructor, "var f; f(1n)", @d);
     if (d.code != OK || !(raw parent(@p.heap, v, p.builtins.bigints.prototype))
         || !(raw tag_descriptor(@p.heap, p.builtins.bigints.prototype, "BigInt"))
         || p.builtins.symbols.constructor.kind != ValueKind.Undefined
         || !(raw absent_handle(p.heap.known[(WellKnown.Iterator =>! int32) => int64]))) { pass 71i32; }
+    v = raw invoke(@p, b.object_constructor, "var f; f('te'+'xt')", @d);
+    if (d.code != OK || !(raw parent(@p.heap, v, p.builtins.strings.prototype))
+        || (raw unit_count(@p.heap, (raw boxed_value(@p.heap, v)).handle)) != 4i64
+        || raw absent_handle(p.heap.known[(WellKnown.Iterator =>! int32) => int64])
+        || p.builtins.symbols.constructor.kind != ValueKind.Undefined) { pass 19i32; }
     // Inject a local Symbol before the script has used its constructor.
     Value:sym = (raw new_symbol(@p.heap, NO_ROOTS, raw key(@p.heap, "x"))).value;
     Value[1]:pending = [sym];
@@ -509,7 +512,31 @@ func:iterator_descriptors = bool(Heap->:h, Intrinsics:b, Value:table) never fail
     pass true;
 };
 
-func:array_retry = int32(bool:stress, int64:refusal, int64:budget, Cost->:cost) never fails {
+func:string_descriptors = bool(Heap->:h, Intrinsics:b) never fails {
+    Value:proto = b.string_iterator_prototype;
+    if (!(raw parent(h, proto, b.iterator_prototype)) || !(raw parent(h, b.iterator_prototype, b.object_prototype))
+        || !(raw tag_descriptor(h, proto, "String Iterator"))) { pass false; }
+    ValueResult:k = raw well_known_symbol(h, NO_ROOTS, WellKnown.Iterator);
+    OwnResult:r = raw get_own(h, NO_ROOTS, b.strings.prototype, k.value);
+    if (k.status != ValueStatus.Ok || r.status != ValueStatus.Ok || r.property == NIL) { pass false; }
+    Descriptor:d = raw describe_property(r.property ??! Unreachable);
+    if (!(d.writable ??! Unreachable) || (d.enumerable ??! Unreachable) || !(d.configurable ??! Unreachable)
+        || !(raw function_shape(h, d.value, Builtin.StringIterator, "[Symbol.iterator]", b.function_prototype))) {
+        pass false;
+    }
+    r = raw get_own(h, NO_ROOTS, proto, raw key(h, "next"));
+    if (r.status != ValueStatus.Ok || r.property == NIL) { pass false; }
+    Value:fn = (raw describe_property(r.property ??! Unreachable)).value;
+    pass raw property_at(h, proto, 0i64, "next", fn, true, true)
+        && raw function_shape(h, fn, Builtin.StringNext, "next", b.function_prototype);
+};
+
+func:iterator_setup = ValueResult(Program->:p, bool:text) never fails {
+    if (text) { pass raw string_constructor(@p.heap, NO_ROOTS, @p.builtins); }
+    pass raw array_constructor(@p.heap, NO_ROOTS, @p.builtins);
+};
+
+func:iterator_retry = int32(bool:text, bool:stress, int64:refusal, int64:budget, Cost->:cost) never fails {
     Program:p = (raw new_program(32768i64)) ??! Unreachable;
     p.heap.alloc.stress = stress;
     if ((raw prepare_realm(@p)) != ValueStatus.Ok || !(raw graph(@p))) { pass 64i32; }
@@ -518,7 +545,7 @@ func:array_retry = int32(bool:stress, int64:refusal, int64:budget, Cost->:cost) 
     int64:start = p.heap.alloc.requests;
     if (refusal != 0i64) { p.heap.alloc.fail_at = start + refusal; }
     p.heap.work = raw new_work(budget);
-    ValueResult:r = raw array_constructor(@p.heap, NO_ROOTS, @p.builtins);
+    ValueResult:r = raw iterator_setup(@p, text);
     if (refusal == 0i64 && budget == DEFAULT_WORK_LIMIT) {
         cost.requests = p.heap.alloc.requests - start;
         cost.work = p.heap.work.used;
@@ -529,6 +556,9 @@ func:array_retry = int32(bool:stress, int64:refusal, int64:budget, Cost->:cost) 
             || p.builtins.arrays.prototype.kind != ValueKind.Undefined
             || p.builtins.iterator_prototype.kind != ValueKind.Undefined
             || p.builtins.array_iterator_prototype.kind != ValueKind.Undefined
+            || p.builtins.string_iterator_prototype.kind != ValueKind.Undefined
+            || p.builtins.strings.constructor.kind != ValueKind.Undefined
+            || p.builtins.strings.prototype.kind != ValueKind.Undefined
             || p.builtins.arrays.constructor.kind != ValueKind.Undefined || p.heap.roots.count != roots
             || !(raw collect_heap(@p.heap, NO_ROOTS)) || !(raw verify_heap(@p.heap))) { pass 66i32; }
         // Issued well-known symbols and their descriptions are agent roots.
@@ -537,13 +567,26 @@ func:array_retry = int32(bool:stress, int64:refusal, int64:budget, Cost->:cost) 
         if (p.heap.live != live) { pass 66i32; }
         p.heap.alloc.fail_at = 0i64;
         p.heap.work = raw new_work(DEFAULT_WORK_LIMIT);
-        r = raw array_constructor(@p.heap, NO_ROOTS, @p.builtins);
+        r = raw iterator_setup(@p, text);
+    }
+    if (r.status != ValueStatus.Ok || p.heap.roots.count != roots + 4i64 || !(raw graph(@p))) { pass 67i32; }
+    if (refusal == 0i64 && budget == DEFAULT_WORK_LIMIT) {
+        Value:shared = p.builtins.iterator_prototype;
+        if ((raw iterator_setup(@p, !text)).status != ValueStatus.Ok
+            || !(raw same(@p.heap, shared, p.builtins.iterator_prototype))
+            || !(raw graph(@p)) || !(raw string_descriptors(@p.heap, p.builtins))
+            || !(raw iterator_descriptors(@p.heap, p.builtins, raw array_names(@p.heap, p.builtins.arrays.prototype)))) {
+            pass 72i32;
+        }
+    }
+    if (text) {
+        if (!(raw string_descriptors(@p.heap, p.builtins)) || !(raw clean(@p))) { pass 73i32; }
+        pass 0i32;
     }
     Value:ctor = r.value;
     Value:proto = p.builtins.arrays.prototype;
     Value:table = raw array_names(@p.heap, proto);
-    if (r.status != ValueStatus.Ok || p.heap.roots.count != roots + 4i64 || !(raw graph(@p))
-        || !(raw iterator_descriptors(@p.heap, p.builtins, table))
+    if (!(raw iterator_descriptors(@p.heap, p.builtins, table))
         || !(raw function_shape(@p.heap, ctor, Builtin.Array, "Array", p.builtins.function_prototype))
         || !(raw property_at(@p.heap, ctor, 2i64, "prototype", proto, false, false))
         || (raw array_length(@p.heap, proto)) != 0i64 || !(raw array_state(@p.heap, proto)).writable
@@ -581,15 +624,17 @@ pub func:check_realms = int32() never fails {
         r = raw session_retry(stress);
         if (r != 0i32) { pass r; }
         Cost:cost = Cost{ requests: 0i64, work: 0i64 };
-        r = raw array_retry(stress, 0i64, DEFAULT_WORK_LIMIT, @cost);
-        if (r != 0i32) { pass r; }
-        for (int64:j in 1i64...(cost.requests + 1i64)) {
-            r = raw array_retry(stress, j, DEFAULT_WORK_LIMIT, @cost);
+        for (int64:k in 0i64...2i64) {
+            r = raw iterator_retry(k == 1i64, stress, 0i64, DEFAULT_WORK_LIMIT, @cost);
             if (r != 0i32) { pass r; }
-        }
-        for (int64:j in 0i64...cost.work) {
-            r = raw array_retry(stress, 0i64, j, @cost);
-            if (r != 0i32) { pass r; }
+            for (int64:j in 1i64...(cost.requests + 1i64)) {
+                r = raw iterator_retry(k == 1i64, stress, j, DEFAULT_WORK_LIMIT, @cost);
+                if (r != 0i32) { pass r; }
+            }
+            for (int64:j in 0i64...cost.work) {
+                r = raw iterator_retry(k == 1i64, stress, 0i64, j, @cost);
+                if (r != 0i32) { pass r; }
+            }
         }
         r = raw console_retry(stress, 0i64, DEFAULT_WORK_LIMIT, @cost);
         if (r != 0i32) { pass r; }

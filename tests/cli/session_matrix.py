@@ -414,6 +414,20 @@ def array_spread_programs():
                "2 in b?1:0", "hits+b.length"]
 
 
+def string_iterator_programs():
+    # Keep a live cursor across an edit, then compare a fresh spread.
+    # Return lengths so isolated surrogates never reach the output codec.
+    for text, init, edit, dynamic in product(
+            ("", "42", "🌍", "A🌍B", "\0\ud800x", "\udc00\ud800", "\ud800\ud800\udc00", "a\u0301"),
+            ("s[k]()", "Object(s)[k]()", "({m,toString(){return s}}).m()", "eval('s[k]()')"),
+            ("s='Z'", "p[k]=[].values", "delete p[k]", "p[k]=null", "i.next=[].values().next",
+             "p[k]=function(){throw 7}", "i.note=2", "p.toString=()=>''"), (False, True)):
+        setup = (f"let k=Symbol.iterator,s={json.dumps(text)},p=s.constructor.prototype,m=p[k],i={init};"
+                 "function read(){let r=i.next();return r.done?-1:r.value.length}0")
+        action = "eval(" + json.dumps(edit) + ")" if dynamic else edit
+        yield [setup, "read()", action + ";0", "[...s].length", "s=0;read()", "read()", "read()"]
+
+
 def array_child_programs():
     # Publish a shared property after saving a child. Check the parent,
     # the child's own copy and the result after removing any override.
@@ -536,9 +550,9 @@ def main():
              *tag_programs(), *literal_programs(), *method_programs(), *spread_programs(), *array_programs(),
              *array_property_programs(), *array_descriptor_programs(), *array_prototype_programs(),
              *array_child_programs(), *array_child_descriptor_programs(), *array_iterator_programs(),
-             *array_spread_programs()]
-    if len(cases) != 12132 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 12,132 distinct sessions")
+             *array_spread_programs(), *string_iterator_programs()]
+    if len(cases) != 12644 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 12,644 distinct sessions")
     oracle = subprocess.run(["node", "-e", REFERENCE], input=json.dumps(cases), text=True,
                             stdout=subprocess.PIPE, check=True, timeout=30)
     expected = json.loads(oracle.stdout)

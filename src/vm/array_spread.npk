@@ -15,7 +15,7 @@ use "../heap/utf16.npk".*;
 use "../object/ordinary.npk".*;
 use "../object/property_read.npk".*;
 use "./elements.npk".*;
-use "./array_iteration.npk".*;
+use "./iteration.npk".*;
 use "./realm.npk".*;
 use "./roots.npk".*;
 
@@ -94,11 +94,7 @@ func:advance = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
     int64:slot = job.slot;
     if (job.phase == Phase.Method) {
         if (!(raw callable(h, vm.operands[slot + 1i64]))) {
-            Value:source = vm.operands[slot];
-            if (vm.operands[slot + 1i64].kind == ValueKind.Undefined
-                && (source.kind == ValueKind.String || (raw boxed_value(h, source)).kind == ValueKind.String)) {
-                drop diagnose(d, UNSUPPORTED, at, "unsupported string iteration");
-            } else { drop uncaught(d, GuestError.Type, at, "value is not iterable"); }
+            drop uncaught(d, GuestError.Type, at, "value is not iterable");
             pass Access.None;
         }
         (<-jobs)[last].phase = Phase.Iterator;

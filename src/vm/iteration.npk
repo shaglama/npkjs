@@ -1,0 +1,232 @@
+mod:iteration;
+
+use "../contracts.npk".*;
+use "../code/chunk.npk".*;
+use "../code/program.npk".*;
+use "../value/value.npk".*;
+use "../value/coerce.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/utf16.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/allocate.npk".*;
+use "../heap/indexed.npk".*;
+use "../object/ordinary.npk".*;
+use "./elements.npk".*;
+use "./primitive.npk".*;
+use "./realm.npk".*;
+use "./roots.npk".*;
+
+pub func:create_iterator = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b, Value:source, Builtin:method) never fails {
+    if (source.kind != ValueKind.Object) {
+        ValueResult:r = raw box_primitive(h, views, b, source);
+        if (r.status != ValueStatus.Ok) { pass r; }
+        source = r.value;
+    }
+    IterationKind:kind = IterationKind.Values;
+    if (method == Builtin.ArrayKeys) { kind = IterationKind.Keys; }
+    if (method == Builtin.ArrayEntries) { kind = IterationKind.Entries; }
+    pass raw iterator_object(h, views, b.array_iterator_prototype, source, kind);
+};
+
+#[derive(Copy)]
+enum:Phase = { Start; Length; Number; Element; StringSource; ConvertString; };
+
+// The destination retains the iterator, followed by its source and
+// the pending read. Even if a nested next() exhausts this cursor, the
+// outer call must still have the original source and index.
+#[derive(Copy)]
+pub struct:IteratorCall = {
+    int64:depth; int64:site; int64:slot; bool:setter;
+    hidden int64:conversions; hidden int64:constructors;
+    hidden Phase:phase; hidden int64:index; hidden IterationKind:kind;
+};
+
+func:cursor = IteratorCursor(Heap->:h, int64:i) never fails {
+    pick (h.cells[i].fields) {
+        (Fields.Cursor(state)) { pass state; },
+        (*) { !!! Unreachable; }
+    }
+};
+
+pub func:begin_iteration = NIL(Heap->:h, VmRoots->:vm, List<IteratorCall>->:jobs, int64:depth, int64:site,
+    int64:slot, bool:setter, int64:conversions, int64:constructors, Builtin:method, Value:receiver,
+    Diagnostic->:d, int64:at) never fails {
+    Phase:phase = Phase.Start;
+    IteratorCursor:state;
+    if (method == Builtin.StringIterator) {
+        if (receiver.kind == ValueKind.Undefined || receiver.kind == ValueKind.Null) {
+            pass raw uncaught(d, GuestError.Type, at, "cannot iterate null or undefined");
+        }
+        phase = Phase.StringSource;
+        state = IteratorCursor{ source: receiver, next: 0i64, kind: IterationKind.String };
+    } else {
+        int64:i = raw cursor_slot(h, receiver);
+        bool:text = method == Builtin.StringNext;
+        if (i < 0i64 || ((raw cursor(h, i)).kind == IterationKind.String) != text) {
+            string:why = is (text) : "incompatible String Iterator receiver" : "incompatible Array Iterator receiver";
+            pass raw uncaught(d, GuestError.Type, at, why);
+        }
+        state = raw cursor(h, i);
+    }
+    if (jobs.count >= MAX_CALLS) { pass raw diagnose(d, LIMIT_ERROR, at, "call depth limit exceeded"); }
+    drop list_truncate(@vm.operands, slot + 1i64);
+    drop list_push(@vm.operands, state.source);
+    drop list_push(jobs, IteratorCall{ depth: depth, site: site, slot: slot, setter: setter,
+        conversions: conversions, constructors: constructors, phase: phase, index: state.next, kind: state.kind });
+    pass NIL;
+};
+
+// A getter may tail-call Function, and a length conversion may itself
+// invoke next. Finish any inner requests before resuming their caller.
+pub func:resume_iteration = bool(IteratorCall:job, int64:depth, int64:conversions, int64:constructors) never fails {
+    int64:own = is (job.phase == Phase.Number || job.phase == Phase.ConvertString) : 1i64 : 0i64;
+    pass depth == job.depth && conversions == job.conversions + own && constructors == job.constructors;
+};
+
+func:publish = Access(Heap->:h, Chunk->:c, VmRoots->:vm, IteratorCall:job, ValueResult:r, Diagnostic->:d) never fails {
+    if (r.status == ValueStatus.TypeError) {
+        drop uncaught(d, GuestError.Type, c.instructions[job.site].lo, "cannot convert value to String");
+    } else if (r.status != ValueStatus.Ok) { drop property_error(h, d, c.instructions[job.site].lo, r.status); }
+    else {
+        vm.operands[job.slot] = r.value;
+        drop list_truncate(@vm.operands, job.slot + (is (job.setter) : 0i64 : 1i64));
+    }
+    pass Access.None;
+};
+
+// The generic String iterator captures ToString(receiver) once. Its
+// conversion can run a getter or another iterator at this same depth.
+func:string_source = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, List<IteratorCall>->:jobs,
+    List<Coercion>->:conversions, Diagnostic->:d) never fails {
+    int64:last = jobs.count - 1i64;
+    IteratorCall:job = (<-jobs)[last];
+    int64:slot = job.slot + 1i64;
+    if (job.phase == Phase.ConvertString) {
+        Value:ignored = MISSING;
+        Access:access = raw resume_operand(h, c, vm, conversions, b, d, @ignored);
+        if (d.code != OK || access != Access.None) { pass access; }
+    } else if (vm.operands[slot].kind == ValueKind.Object) {
+        (<-jobs)[last].phase = Phase.ConvertString;
+        drop begin_operand(h, c, vm, conversions, b, job.depth, slot, job.site, Hint.String, OperandAction.Replace, d);
+        pass Access.Conversion;
+    }
+    discard(raw list_pop(jobs));
+    ValueResult:r;
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        r = raw convert_primitive(h, views, Conversion.String, vm.operands[slot]);
+        if (r.status == ValueStatus.Ok) {
+            r = raw iterator_object(h, views, b.string_iterator_prototype, r.value, IterationKind.String);
+        }
+    }
+    pass raw publish(h, c, vm, job, r, d);
+};
+
+func:finish_next = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, List<IteratorCall>->:jobs,
+    Value:v, bool:done, Diagnostic->:d) never fails {
+    IteratorCall:job = raw list_pop(jobs);
+    ValueResult:r;
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        if (!done && job.kind == IterationKind.Entries) {
+            Value[2]:pair = [raw number_value(job.index =>! flt64), v];
+            r = raw rest_array(h, views, pair[0i64...2i64]);
+            if (r.status != ValueStatus.Ok) {
+                drop property_error(h, d, c.instructions[job.site].lo, r.status);
+                pass Access.None;
+            }
+            v = r.value;
+        }
+        r = raw iterator_result(h, views, b.object_prototype, v, done);
+    }
+    pass raw publish(h, c, vm, job, r, d);
+};
+
+// Advance by a code point but copy the original UTF-16 units. A lone
+// surrogate must survive unchanged. No slot view survives allocation.
+func:string_next = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, List<IteratorCall>->:jobs,
+    Value:source, Diagnostic->:d) never fails {
+    IteratorCall:job = (<-jobs)[jobs.count - 1i64];
+    int64:i = raw cursor_slot(h, vm.operands[job.slot]);
+    IteratorCursor:state = raw cursor(h, i);
+    int64:width = (raw point_at(h, source.handle, job.index)).width;
+    if (width == 0i64) {
+        state.source = UNDEFINED;
+        h.cells[i].fields = Fields.Cursor(state);
+        pass raw finish_next(h, c, vm, b, jobs, UNDEFINED, true, d);
+    }
+    HeapHandle?:ref;
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        ref = raw slice_string(h, views, source.handle, job.index, job.index + width);
+    }
+    if (ref == NIL) {
+        drop property_error(h, d, c.instructions[job.site].lo, (raw allocation_refusal(h)).status);
+        pass Access.None;
+    }
+    state.next += width;
+    h.cells[i].fields = Fields.Cursor(state);
+    Value:v = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
+    pass raw finish_next(h, c, vm, b, jobs, v, false, d);
+};
+
+// Both Get operations use ordinary member dispatch, including mapped
+// arguments, virtual string units, array holes and inherited accessors.
+pub func:advance_iteration = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, List<IteratorCall>->:jobs,
+    List<Coercion>->:conversions, Diagnostic->:d) never fails {
+    int64:last = jobs.count - 1i64;
+    IteratorCall:job = (<-jobs)[last];
+    int64:at = c.instructions[job.site].lo;
+    if (job.phase == Phase.StringSource || job.phase == Phase.ConvertString) {
+        pass raw string_source(h, c, vm, b, jobs, conversions, d);
+    }
+    Value:source = vm.operands[job.slot + 1i64];
+    ElementRef:ref = ElementRef{ slot: job.slot + 2i64, width: 1i64, at: at, strict: false };
+    if (job.phase == Phase.Start) {
+        if (source.kind == ValueKind.Undefined) { pass raw finish_next(h, c, vm, b, jobs, UNDEFINED, true, d); }
+        if (job.kind == IterationKind.String) { pass raw string_next(h, c, vm, b, jobs, source, d); }
+        (<-jobs)[last].phase = Phase.Length;
+        drop list_push(@vm.operands, source);
+        pass raw read_member(h, c, vm, b, ref, Op.GetElement, d);
+    }
+    if (job.phase == Phase.Element) {
+        pass raw finish_next(h, c, vm, b, jobs, vm.operands[ref.slot], false, d);
+    }
+    if (job.phase == Phase.Number) {
+        Value:ignored = MISSING;
+        Access:access = raw resume_operand(h, c, vm, conversions, b, d, @ignored);
+        if (d.code != OK || access != Access.None) { pass access; }
+    } else if (vm.operands[ref.slot].kind == ValueKind.Object) {
+        (<-jobs)[last].phase = Phase.Number;
+        drop begin_operand(h, c, vm, conversions, b, job.depth, ref.slot, job.site, Hint.Number, OperandAction.Replace, d);
+        pass Access.Conversion;
+    }
+    Value:length;
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        length = raw length_number(h, views, Conversion.Length, vm.operands[ref.slot], d, at);
+    }
+    if (d.code != OK) { pass Access.None; }
+    int64:i = raw cursor_slot(h, vm.operands[job.slot]);
+    IteratorCursor:state = raw cursor(h, i);
+    if ((job.index =>! flt64) >= length.number) {
+        state.source = UNDEFINED;
+        h.cells[i].fields = Fields.Cursor(state);
+        pass raw finish_next(h, c, vm, b, jobs, UNDEFINED, true, d);
+    }
+    // Length failure leaves the cursor alone. Element failure consumes
+    // the index, and a recursive getter sees the next position.
+    state.next = job.index + 1i64;
+    h.cells[i].fields = Fields.Cursor(state);
+    Value:key = raw number_value(job.index =>! flt64);
+    if (job.kind == IterationKind.Keys) { pass raw finish_next(h, c, vm, b, jobs, key, false, d); }
+    (<-jobs)[last].phase = Phase.Element;
+    ref.width = 2i64;
+    vm.operands[ref.slot] = source;
+    drop list_push(@vm.operands, key);
+    pass raw read_member(h, c, vm, b, ref, Op.GetElement, d);
+};

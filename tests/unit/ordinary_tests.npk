@@ -451,7 +451,7 @@ func:check_integrity = int32() never fails {
 func:check_cursor = int32() never fails {
     Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
     Value:source = (raw ordinary_object(@h, NO_ROOTS, JS_NULL)).value;
-    Value:it = (raw array_iterator(@h, NO_ROOTS, JS_NULL, source, IterationKind.Values)).value;
+    Value:it = (raw iterator_object(@h, NO_ROOTS, JS_NULL, source, IterationKind.Values)).value;
     int64:i = raw slot_index(@h, it.handle, ValueKind.Object);
     int64:j = raw cursor_slot(@h, it);
     if (i < 0i64 || j < 0i64 || !(raw verify_heap(@h)) || (raw boxed_value(@h, it)).kind != ValueKind.Missing) {
@@ -466,10 +466,27 @@ func:check_cursor = int32() never fails {
     h.cells[i].fields = Fields.EmptyObject(bad);
     if (raw verify_heap(@h)) { pass 114i32; }
     h.cells[i].fields = Fields.EmptyObject(original);
-    h.cells[j].fields = Fields.Cursor(ArrayCursor{ source: source, next: 9007199254740992i64, kind: IterationKind.Values });
+    h.cells[j].fields = Fields.Cursor(IteratorCursor{ source: source, next: 9007199254740992i64, kind: IterationKind.Values });
     if (raw verify_heap(@h) || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64 || !(raw verify_heap(@h))) {
         pass 115i32;
     }
+    Value:text = raw key(@h, "🌍");
+    if ((raw iterator_object(@h, NO_ROOTS, JS_NULL, text, IterationKind.Values)).status != ValueStatus.Invalid) {
+        pass 116i32;
+    }
+    it = (raw iterator_object(@h, NO_ROOTS, JS_NULL, text, IterationKind.String)).value;
+    j = raw cursor_slot(@h, it);
+    if (j < 0i64 || !(raw verify_heap(@h))) { pass 117i32; }
+    // Reject a cursor in the middle of a pair, beyond the end, or
+    // with a mismatched source. The brand must outlive exhaustion.
+    for (int64:k in 0i64...4i64) {
+        h.cells[j].fields = Fields.Cursor(IteratorCursor{ source: text, next: k, kind: IterationKind.String });
+        if ((raw verify_heap(@h)) != (k == 0i64 || k == 2i64)) { pass 118i32; }
+    }
+    h.cells[j].fields = Fields.Cursor(IteratorCursor{ source: it, next: 0i64, kind: IterationKind.String });
+    if (raw verify_heap(@h)) { pass 119i32; }
+    h.cells[j].fields = Fields.Cursor(IteratorCursor{ source: UNDEFINED, next: 2i64, kind: IterationKind.String });
+    if (!(raw verify_heap(@h))) { pass 120i32; }
     pass 0i32;
 };
 

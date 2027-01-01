@@ -261,10 +261,17 @@ func:check_payload = bool(Heap->:h, int64:i) never fails {
             pass true;
         },
         (Fields.Cursor(cursor)) {
-            pass h.cells[i].kind == ValueKind.Object && h.cells[i].native == Builtin.None && h.cells[i].aux_bytes == 0i64
-                && cursor.next >= 0i64 && cursor.next <= 9007199254740991i64
-                && (cursor.source.kind == ValueKind.Object || cursor.source.kind == ValueKind.Undefined)
-                && raw valid_value(h, cursor.source);
+            if (h.cells[i].kind != ValueKind.Object || h.cells[i].native != Builtin.None || h.cells[i].aux_bytes != 0i64
+                || cursor.next < 0i64 || cursor.next > 9007199254740991i64 || !(raw valid_value(h, cursor.source))) {
+                pass false;
+            }
+            if (cursor.source.kind == ValueKind.Undefined) { pass true; }
+            if (cursor.kind != IterationKind.String) { pass cursor.source.kind == ValueKind.Object; }
+            if (cursor.source.kind != ValueKind.String || cursor.next > (raw unit_count(h, cursor.source.handle))) {
+                pass false;
+            }
+            // A position between the two halves of a pair is unreachable.
+            pass cursor.next == 0i64 || (raw point_at(h, cursor.source.handle, cursor.next - 1i64)).width != 2i64;
         },
         (Fields.Captured(v)) {
             pass h.cells[i].kind == ValueKind.Captured && h.cells[i].aux_bytes == 0i64

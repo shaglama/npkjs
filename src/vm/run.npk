@@ -20,7 +20,7 @@ use "./wrappers.npk".*;
 use "./elements.npk".*;
 use "./spread.npk".*;
 use "./array_spread.npk".*;
-use "./array_iteration.npk".*;
+use "./iteration.npk".*;
 use "../heap/indexed.npk".*;
 use "../heap/array_build.npk".*;
 use "./environment.npk".*;
@@ -847,7 +847,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         // Calls made by the conversion return to the paid instruction.
         // A nested call at a greater depth continues normal dispatch.
         bool:iterating = iterators.count > 0i64
-            && raw resume_next(iterators[iterators.count - 1i64], frames.count, conversions.count, constructors.count);
+            && raw resume_iteration(iterators[iterators.count - 1i64], frames.count, conversions.count, constructors.count);
         bool:source_call = !iterating && constructors.count > 0i64 && constructors[constructors.count - 1i64].depth == frames.count;
         bool:resuming = iterating || source_call
             || (conversions.count > 0i64 && conversions[conversions.count - 1i64].depth == frames.count);
@@ -1069,7 +1069,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         Value:length = MISSING;
         bool:converted_argument = false;
         if (iterating) {
-            access = raw advance_next(h, c, @vm, builtins, @iterators, @conversions, d);
+            access = raw advance_iteration(h, c, @vm, builtins, @iterators, @conversions, d);
             if (d.code != OK || access == Access.None) { continue; }
         } else if (resuming && argument < 0i64) {
             access = raw resume_operand(h, c, @vm, @conversions, builtins, d, @length);
@@ -1527,9 +1527,10 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     Value:owner = is (frame.destination < slot) : vm.operands[frame.destination] : UNDEFINED;
                     drop publish_result(@vm, frame, owner);
                     continue;
-                } else if (native == Builtin.ArrayNext) {
-                    drop begin_next(h, @vm, @iterators, frames.count, frame.site, frame.destination, frame.setter,
-                        conversions.count, constructors.count, d, ins.lo);
+                } else if (native == Builtin.ArrayNext || native == Builtin.StringNext || native == Builtin.StringIterator) {
+                    Value:owner = is (frame.destination < slot) : vm.operands[frame.destination] : UNDEFINED;
+                    drop begin_iteration(h, @vm, @iterators, frames.count, frame.site, frame.destination, frame.setter,
+                        conversions.count, constructors.count, native, owner, d, ins.lo);
                     continue;
                 } else if (native == Builtin.ArrayIsArray) {
                     // IsArray inspects the object itself. Neither the prototype

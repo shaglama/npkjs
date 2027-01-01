@@ -594,10 +594,10 @@ Run each program separately with `--gc-stress --stats -p` at both levels. Expect
 
 | Program | Work | Peak bytes | Reservations |
 | --- | ---: | ---: | ---: |
-| Compile while computing a key | 457 | 12,718 | 73 |
-| Read a low surrogate | 421 | 8,414 | 65 |
-| Remove an ordinary index and refuse an in-range overwrite | 443 | 8,416 | 68 |
-| Compile in the fallback method of a constructor argument | 529 | 12,714 | 75 |
+| Compile while computing a key | 619 | 14,040 | 95 |
+| Read a low surrogate | 583 | 13,610 | 87 |
+| Remove an ordinary index and refuse an in-range overwrite | 605 | 13,834 | 90 |
+| Compile in the fallback method of a constructor argument | 691 | 14,228 | 98 |
 
 ```js
 let s=Object('1'+'2'),k=Object();k.toString=()=>eval('1');40+(+s[k])
@@ -621,10 +621,10 @@ Run these programs separately with `--gc-stress --stats -p` on each build. Requi
 
 | Program | Work | Peak bytes | Reservations |
 | --- | ---: | ---: | ---: |
-| First String lookup with a numeric key from eval | 410 | 8,414 | 64 |
+| First String lookup with a numeric key from eval | 572 | 13,608 | 86 |
 | Capture the receiver during parameter initialization | 472 | 8,424 | 73 |
 | Update an inherited BigInt on a primitive | 507 | 8,532 | 70 |
-| Borrow Object.prototype.valueOf on a computed string | 523 | 8,828 | 67 |
+| Borrow Object.prototype.valueOf on a computed string | 688 | 14,358 | 89 |
 
 ```js
 let s='1'+'2';40+(+s[eval('1')])
@@ -787,7 +787,7 @@ Run each script with `--gc-stress --stats -p` at O0 and O2. Expect `42`, one col
 | Program | Work | Peak bytes | Reservations |
 | --- | ---: | ---: | ---: |
 | Deleted key and direct eval | 358 | 12,080 | 68 |
-| Virtual String indices | 440 | 12,730 | 73 |
+| Virtual String indices | 602 | 13,988 | 95 |
 | Getter at a Symbol key | 1,351 | 25,330 | 145 |
 | Sparse rest array | 308 | 7,058 | 52 |
 
@@ -801,7 +801,7 @@ let s=Symbol(),a={get [s](){return 40}};({...a})[s]+2
 function f(...r){delete r[0];r[4294967294]=42;return {...r}[4294967294]}f(0)
 ```
 
-Hold one limit at its boundary. Try every smaller work allowance, then each smaller heap allowance from zero in steps of 17 plus one byte below peak. All 5,827 refusals per build must exit 6 with LimitError, no stdout and zero final live cells.
+Hold one limit at its boundary. Try every smaller work allowance, then each smaller heap allowance from zero in steps of 17 plus one byte below peak. All 6,063 refusals per build must exit 6 with LimitError, no stdout and zero final live cells.
 
 Run `python3 -B tests/cli/differential.py` for 1,792 [spread programs](../tests/cli/differential.py) including mutations, integer boundaries, Symbols, repeated spreads and abrupt exits. Run `python3 -B tests/cli/session_matrix.py` for 384 [cross-script copies](../tests/cli/session_matrix.py) with direct and evaluated definitions. After changing the source again, check both the saved target and the getter count.
 
@@ -964,7 +964,7 @@ Repeat the [work and heap checks](#array-constructor-and-prototype) for these fo
 
 To exercise a sustained run, pass `--gc-stress --stats --work-limit 100000 -p 'let i={length:Infinity,v:[].values}.v();while(!i.next().done){}'`. Both builds stopped at the work limit with exit 6, empty stdout, 11,477 collections, a peak of 14,744 bytes and zero live bytes at teardown.
 
-In a disposable copy, add a snapshot field to [ArrayCursor](../src/heap/slots.npk). Record `array_length(h, source)` before storing the new cursor in [array_iterator](../src/object/ordinary.npk). In [advance_next](../src/vm/array_iteration.npk), compare the index to that snapshot. The first source changed from `42` to `NaN` under forced collection in both builds.
+In a disposable copy, add a snapshot field to [IteratorCursor](../src/heap/slots.npk). Record `array_length(h, source)` before storing the new cursor in [iterator_object](../src/object/ordinary.npk). In [advance_iteration](../src/vm/iteration.npk), compare the index to that snapshot. The first source changed from `42` to `NaN` under forced collection in both builds.
 
 Repeat the unscored [Test262 checks](#array-constructor-and-prototype) for `test/built-ins/ArrayIteratorPrototype/` and the `entries`, `keys`, `values` and `Symbol.iterator` directories under `test/built-ins/Array/prototype/`. Both builds accepted 120 of 122 variants from 65 files. The two variants of `entries/resizable-buffer.js` stopped at a binding pattern. Leave destructuring to 05.08. When executing the selection with the original harness, both builds reported Unsupported for all 122 variants in the first helper, `assert.js`, before reaching any test body. Running that helper separately still stops on a function property write at line 64.
 
@@ -988,6 +988,25 @@ Run `[...[1,2,3]]` with `--stats --gc-stress -p`. Add 16,384 commas before the s
 For an unbounded source use `--work-limit 4096 --stats -p 'let i={next(){return this},[Symbol.iterator](){return this}};[...i]'`. Require exit 6 with a work diagnostic and empty stdout, including with `--gc-stress`. Check a large finite source with `let i={n:0,[Symbol.iterator](){return this},next(){return {done:this.n===8193,value:this.n++}}};let a=[...i];a.length===8193?a[42]:0`. With ordinary collection the 1 MiB heap refused growth and the 2 MiB heap returned `42`. Check zero live bytes after collection in each run.
 
 For a negative control in a disposable copy, change [append_array](../src/heap/array_build.npk) to call `array_gap(h, 1i64)` instead of storing a yielded `undefined`. The first source changed from `42` to `0` under forced collection at both optimization levels.
+
+### String iterators
+
+Run `scripts/test.sh`. The [realm fixture](../tests/unit/realms.npk) checks both initialization orders, method descriptors and retry after each allocation failure and work cutoff. The [heap checks](../tests/unit/ordinary_tests.npk) reject a cursor between two paired surrogates, past the end or pointing to an object. The [session fixture](../tests/unit/array_descriptors.npk) retains a concatenated string through its iterator alone, changes public properties and checks that the first completed step releases the string.
+
+The [CLI cases](../tests/cli/iterators.py) exercise borrowing, wrong receivers even after exhaustion, conversion effects, thrown values and spread. Run `python3 -B tests/cli/differential.py` for 64 pairs of UTF-16 units across four source forms and two evaluation modes (512 cases), plus 256 conversion cases. Compare the yielded values inside the guest to preserve isolated surrogates. Run `python3 -B tests/cli/session_matrix.py` for 512 additional sequences. Change the binding, prototype or iterator between steps and compare the saved cursor with a new spread.
+
+Repeat the [work and heap checks](#array-constructor-and-prototype) for these sources. The [native sweep](../tests/unit/eval_source.npk) also refuses each reservation for the third source and retries on the same heap. Keep both result keys in the constant pool so stress collection cannot change their allocation counts.
+
+| Source | Work | Peak bytes | Requests |
+| --- | ---: | ---: | ---: |
+| `let i='🌍x'[Symbol.iterator]();i.next().value==='🌍'&&i.next().value==='x'&&i.next().done?42:0` | 1,756 | 27,124 | 185 |
+| `let a=[...'A🌍\ud800x\udc00'];a.length===5&&a[2]==='\ud800'&&a[4]==='\udc00'?42:0` | 819 | 13,998 | 125 |
+| `let x={[Symbol.iterator]:''[Symbol.iterator],toString(){return eval("'🌍42'")}};let i=x[Symbol.iterator](),r=i.next(),a=[...i];r.done||r.value.length!==2?0:+(a[0]+a[1])` | 1,959 | 27,984 | 207 |
+| `let k=Symbol.iterator,o={[k]:''[k],get [Symbol.toPrimitive](){throw 42}};try{[...o]}catch(e){e}` | 1,706 | 26,954 | 174 |
+
+Each program returns `42` at the listed limits. Below them, expect 11,897 clean refusals per build. The first use of the String prototype now installs iterator methods. Repeat the [wrapper](#string-exotic-objects), [receiver](#primitive-receivers) and [object spread](#object-spread) checks for another 5,780, 4,887 and 6,063 refusals respectively.
+
+For a negative control, run `let a=[...'🌍'];a.length===1&&a[0]==='🌍'?42:0` under forced collection. In a disposable copy of [string_next](../src/vm/iteration.npk) force a width of two to one before slicing. Both builds changed from `42` to `0`. Also repeat the [partial shrink fault](#array-descriptors) to close 05.04.
 
 ## Values and heap checkpoint
 
