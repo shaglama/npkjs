@@ -707,6 +707,20 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     status = raw sweep(shard, "let o={set x(v){eval('throw 42')}},p={a:1,b:2,c:3,d:4,e:5,f:6,g:7,h:8,i:9};"
         + "try{for(o.x in p){}}catch(e){e}");
     if (status != 0i32) { pass status; }
+    // Destructuring object rest exclusions with Symbol/computed keys, array
+    // elision/rest, throw-initiated IteratorClose and member-setter targets.
+    status = raw sweep(shard, "let s=Symbol('k'),k={toString(){return eval(\"'a'\")}};"
+        + "let {[k]:x,[s]:skip,...r}={a:40,[s]:99,b:2};!('a' in r)&&!(s in r)?x+r.b:0");
+    if (status != 0i32) { pass status; }
+    // Stress collections reclaim temporary iterator keys across array steps.
+    status = raw sweep_requests(shard, "let [,a=eval('40'),...r]=[9,undefined,2];a+r[0]", 6i64);
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let log='',i={[Symbol.iterator](){return this},"
+        + "next(){return {value:undefined,done:false}},return(){log=eval(\"'r'\");throw 99}};"
+        + "try{let [x=(()=>{throw 42})()]=i}catch(e){e===42&&log==='r'?42:0}");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let o={n:0,set x(v){this.n=eval('v+2')}};({a:o.x=40}={});o.n");
+    if (status != 0i32) { pass status; }
     status = raw sweep(shard, "Function(42n)()===undefined?42:0");
     if (status != 0i32) { pass status; }
     // Discard a saved throw before compiling. The next replacement

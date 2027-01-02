@@ -1,0 +1,367 @@
+mod:destr_iter;
+
+use "../contracts.npk".*;
+use "../code/chunk.npk".*;
+use "../code/program.npk".*;
+use "../value/value.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/array_build.npk".*;
+use "./elements.npk".*;
+use "./lookup.npk".*;
+use "./realm.npk".*;
+use "./roots.npk".*;
+use "./completion.npk".*;
+use "./forward.npk".*;
+use "./iterator_record.npk".*;
+use "./loop_enum.npk".*;
+
+#[derive(Copy)]
+pub enum:DestrPhase = {
+    Active;
+    Opening;
+    Skipping;
+    Stepping;
+    Rest;
+    CloseRead;
+    CloseCall;
+    ThrowRead;
+    ThrowCall;
+    RestoreThrow;
+};
+
+// An active array destructuring iterator stores [iter, next, done] at
+// vm.operands[slot .. slot + 2]. While phase != Active, the VM resumes
+// this continuation before dispatching the next bytecode instruction.
+#[derive(Copy)]
+pub struct:DestrIter = {
+    int64:depth;
+    int64:slot;
+    int64:targets;
+    int64:site;
+    int64:rest_dest;
+    DestrPhase:phase;
+    hidden IteratorRecord:record;
+};
+
+pub func:destr_busy = bool(List<DestrIter>->:jobs, int64:depth) never fails {
+    if (jobs.count == 0i64) { pass false; }
+    DestrIter:top = (<-jobs)[jobs.count - 1i64];
+    pass top.depth == depth && top.phase != DestrPhase.Active;
+};
+
+pub func:destr_throwing = bool(List<DestrIter>->:jobs, int64:depth) never fails {
+    if (jobs.count == 0i64) { pass false; }
+    DestrIter:top = (<-jobs)[jobs.count - 1i64];
+    pass top.depth == depth && (top.phase == DestrPhase.ThrowRead
+        || top.phase == DestrPhase.ThrowCall || top.phase == DestrPhase.RestoreThrow);
+};
+
+// Open GetIterator(source) for an array destructuring pattern.
+pub func:open_destr_iter = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
+    List<DestrIter>->:jobs, int64:depth, int64:targets, int64:site, Diagnostic->:d) never fails {
+    int64:at = c.instructions[site].lo;
+    if (vm.operands.count + targets + 4i64 > MAX_STACK_SLOTS) {
+        drop diagnose(d, LIMIT_ERROR, at, "stack limit exceeded");
+        pass Access.None;
+    }
+    int64:slot = vm.operands.count - 1i64;
+    Value:source = vm.operands[slot];
+    if (source.kind == ValueKind.Null || source.kind == ValueKind.Undefined) {
+        drop uncaught(d, GuestError.Type, at, "value is not iterable");
+        pass Access.None;
+    }
+    ValueStatus:s = raw ensure_realm(h, c, vm, b);
+    if (s != ValueStatus.Ok) {
+        drop property_error(h, d, at, s);
+        pass Access.None;
+    }
+    drop list_push(jobs, DestrIter{ depth: depth, slot: slot, targets: targets, site: site,
+        rest_dest: -1i64, phase: DestrPhase.Opening, record: raw iterator_record(slot) });
+    pass raw iterator_read(h, c, vm, b, "", Op.GetPair, at, d);
+};
+
+// Step the innermost active array destructuring iterator (read_value=false for elisions).
+pub func:step_destr_iter = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
+    List<DestrIter>->:jobs, int64:targets, int64:site, bool:read_value, Diagnostic->:d) never fails {
+    int64:at = c.instructions[site].lo;
+    if (jobs.count == 0i64 || (<-jobs)[jobs.count - 1i64].phase != DestrPhase.Active) {
+        drop diagnose(d, INTERNAL, at, "invalid destructuring iterator");
+        pass Access.None;
+    }
+    int64:last = jobs.count - 1i64;
+    int64:slot = (<-jobs)[last].slot;
+    if (vm.operands[slot + 2i64].boolean) {
+        if (read_value) { drop list_push(@vm.operands, UNDEFINED); }
+        pass Access.None;
+    }
+    if (vm.operands.count + targets + 4i64 > MAX_STACK_SLOTS) {
+        drop diagnose(d, LIMIT_ERROR, at, "stack limit exceeded");
+        pass Access.None;
+    }
+    (<-jobs)[last].site = site;
+    (<-jobs)[last].phase = is (read_value) : DestrPhase.Stepping : DestrPhase.Skipping;
+    (<-jobs)[last].record = raw step_record(slot);
+    pass raw resume_destr_iter(h, c, vm, b, jobs, targets, d);
+};
+
+// Drain all remaining items into a fresh dense array for an array rest element.
+pub func:rest_destr_iter = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
+    List<DestrIter>->:jobs, int64:targets, int64:site, Diagnostic->:d) never fails {
+    int64:at = c.instructions[site].lo;
+    if (jobs.count == 0i64 || (<-jobs)[jobs.count - 1i64].phase != DestrPhase.Active) {
+        drop diagnose(d, INTERNAL, at, "invalid destructuring rest state");
+        pass Access.None;
+    }
+    if (vm.operands.count + targets + 5i64 > MAX_STACK_SLOTS) {
+        drop diagnose(d, LIMIT_ERROR, at, "stack limit exceeded");
+        pass Access.None;
+    }
+    int64:last = jobs.count - 1i64;
+    int64:slot = (<-jobs)[last].slot;
+    int64:dest = vm.operands.count;
+    ValueResult:arr;
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        arr = raw open_array(h, views, dest);
+    }
+    if (arr.status != ValueStatus.Ok) {
+        drop property_error(h, d, at, arr.status);
+        pass Access.None;
+    }
+    drop list_push(@vm.operands, arr.value);
+    if (vm.operands[slot + 2i64].boolean) {
+        ValueStatus:cs;
+        {
+            RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+            cs = raw close_array(h, views, vm.operands[dest]);
+        }
+        if (cs != ValueStatus.Ok) { drop property_error(h, d, at, cs); }
+        pass Access.None;
+    }
+    (<-jobs)[last].site = site;
+    (<-jobs)[last].rest_dest = dest;
+    (<-jobs)[last].phase = DestrPhase.Rest;
+    (<-jobs)[last].record = raw step_record(slot);
+    pass raw resume_destr_iter(h, c, vm, b, jobs, targets, d);
+};
+
+// Normal completion end of an array destructuring pattern. Closes the
+// iterator if not already exhausted.
+pub func:close_destr_iter = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
+    List<DestrIter>->:jobs, int64:targets, int64:site, Diagnostic->:d) never fails {
+    int64:at = c.instructions[site].lo;
+    if (jobs.count == 0i64 || (<-jobs)[jobs.count - 1i64].phase != DestrPhase.Active) {
+        drop diagnose(d, INTERNAL, at, "invalid destructuring close state");
+        pass Access.None;
+    }
+    int64:last = jobs.count - 1i64;
+    int64:slot = (<-jobs)[last].slot;
+    if (vm.operands[slot + 2i64].boolean) {
+        drop list_truncate(@vm.operands, slot);
+        discard(raw list_pop(jobs));
+        pass Access.None;
+    }
+    if (vm.operands.count + targets + 4i64 > MAX_STACK_SLOTS) {
+        drop diagnose(d, LIMIT_ERROR, at, "stack limit exceeded");
+        pass Access.None;
+    }
+    drop list_truncate(@vm.operands, slot + 1i64);
+    (<-jobs)[last].site = site;
+    (<-jobs)[last].phase = DestrPhase.CloseRead;
+    pass raw iterator_read(h, c, vm, b, "return", Op.GetPair, at, d);
+};
+
+// Resume Opening, Skipping, Stepping, Rest, CloseRead, or CloseCall.
+pub func:resume_destr_iter = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
+    List<DestrIter>->:jobs, int64:targets, Diagnostic->:d) never fails {
+    int64:last = jobs.count - 1i64;
+    int64:slot = (<-jobs)[last].slot;
+    int64:at = c.instructions[(<-jobs)[last].site].lo;
+    DestrPhase:phase = (<-jobs)[last].phase;
+    if (phase == DestrPhase.Opening) {
+        if (raw before_next((<-jobs)[last].record)) {
+            drop list_push(@vm.operands, raw boolean_value(false));
+            (<-jobs)[last].phase = DestrPhase.Active;
+            pass Access.None;
+        }
+        IteratorResult:outcome = IteratorResult.Pending;
+        Access:a = raw advance_iterator(h, c, vm, b, @(<-jobs)[last].record, @outcome, at, d);
+        if (d.code != OK || a != Access.None) { pass a; }
+        if (raw before_next((<-jobs)[last].record)) {
+            drop list_push(@vm.operands, raw boolean_value(false));
+            (<-jobs)[last].phase = DestrPhase.Active;
+        }
+        pass Access.None;
+    }
+    if (phase == DestrPhase.Skipping || phase == DestrPhase.Stepping) {
+        bool:read_value = phase == DestrPhase.Stepping;
+        IteratorResult:outcome = IteratorResult.Pending;
+        Access:a = raw advance_iterator_step(h, c, vm, b, @(<-jobs)[last].record, read_value, @outcome, at, d);
+        if (d.code != OK || a != Access.None) { pass a; }
+        if (outcome == IteratorResult.Done) {
+            vm.operands[slot + 2i64] = raw boolean_value(true);
+            if (read_value) { drop list_push(@vm.operands, UNDEFINED); }
+            (<-jobs)[last].phase = DestrPhase.Active;
+        } else if (outcome == IteratorResult.Item) {
+            (<-jobs)[last].phase = DestrPhase.Active;
+        }
+        pass Access.None;
+    }
+    if (phase == DestrPhase.Rest) {
+        int64:dest = (<-jobs)[last].rest_dest;
+        IteratorResult:outcome = IteratorResult.Pending;
+        Access:a = raw advance_iterator_step(h, c, vm, b, @(<-jobs)[last].record, true, @outcome, at, d);
+        if (d.code != OK || a != Access.None) { pass a; }
+        if (outcome == IteratorResult.Done) {
+            vm.operands[slot + 2i64] = raw boolean_value(true);
+            ValueStatus:cs;
+            {
+                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                cs = raw close_array(h, views, vm.operands[dest]);
+            }
+            if (cs != ValueStatus.Ok) { drop property_error(h, d, at, cs); }
+            (<-jobs)[last].rest_dest = -1i64;
+            (<-jobs)[last].phase = DestrPhase.Active;
+            pass Access.None;
+        }
+        if (outcome == IteratorResult.Item) {
+            ValueStatus:append_s;
+            {
+                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                append_s = raw append_array(h, views, vm.operands[vm.operands.count - 1i64]);
+            }
+            if (append_s == ValueStatus.RangeError) {
+                drop uncaught(d, GuestError.Range, at, "invalid array length");
+                pass Access.None;
+            }
+            if (append_s != ValueStatus.Ok) {
+                drop property_error(h, d, at, append_s);
+                pass Access.None;
+            }
+            discard(raw list_pop(@vm.operands));
+            (<-jobs)[last].record = raw step_record(slot);
+        }
+        pass Access.None;
+    }
+    if (phase == DestrPhase.CloseRead) {
+        Value:method = vm.operands[slot + 1i64];
+        if (method.kind == ValueKind.Undefined || method.kind == ValueKind.Null) {
+            drop list_truncate(@vm.operands, slot);
+            discard(raw list_pop(jobs));
+            pass Access.None;
+        }
+        if (!(raw callable(h, method))) {
+            drop list_truncate(@vm.operands, slot);
+            discard(raw list_pop(jobs));
+            drop uncaught(d, GuestError.Type, at, "iterator return is not callable");
+            pass Access.None;
+        }
+        (<-jobs)[last].phase = DestrPhase.CloseCall;
+        pass Access.Getter;
+    }
+    if (phase == DestrPhase.CloseCall) {
+        Value:res = vm.operands[slot];
+        drop list_truncate(@vm.operands, slot);
+        discard(raw list_pop(jobs));
+        if (res.kind != ValueKind.Object) {
+            drop uncaught(d, GuestError.Type, at, "iterator result is not an object");
+        }
+        pass Access.None;
+    }
+    drop diagnose(d, INTERNAL, at, "invalid destructuring phase");
+    pass Access.None;
+};
+
+// Resume ThrowRead, ThrowCall, or RestoreThrow during throw-initiated IteratorClose.
+pub func:resume_destr_throw = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
+    List<DestrIter>->:jobs, List<PendingClose>->:closing, Completion->:flow, bool->:resumed_throw,
+    Diagnostic->:d) never fails {
+    int64:last = jobs.count - 1i64;
+    int64:slot = (<-jobs)[last].slot;
+    int64:at = c.instructions[(<-jobs)[last].site].lo;
+    DestrPhase:phase = (<-jobs)[last].phase;
+    if (phase == DestrPhase.ThrowRead) {
+        (<-jobs)[last].phase = DestrPhase.ThrowCall;
+        pass raw iterator_read(h, c, vm, b, "return", Op.GetPair, at, d);
+    }
+    if (phase == DestrPhase.ThrowCall) {
+        Value:method = vm.operands[slot + 2i64];
+        if (raw callable(h, method)) {
+            (<-jobs)[last].phase = DestrPhase.RestoreThrow;
+            pass Access.Getter;
+        }
+        // Nullish or non-callable return loses to the saved throw.
+        drop list_truncate(@vm.operands, slot + 1i64);
+    } else {
+        drop list_truncate(@vm.operands, slot + 1i64);
+    }
+    discard(raw list_pop(jobs));
+    PendingClose:saved = raw list_pop(closing);
+    <-flow = saved.flow;
+    d.code = saved.diagnostic.code;
+    d.guest = saved.diagnostic.guest;
+    d.source = saved.diagnostic.source;
+    d.offset = saved.diagnostic.offset;
+    d.message = saved.diagnostic.message + "";
+    drop restore_trace(@d.trace, saved.diagnostic.trace.sites[0i64...saved.diagnostic.trace.sites.count],
+        saved.diagnostic.trace.truncated);
+    <-resumed_throw = true;
+    pass Access.None;
+};
+
+// Intercept an abrupt Throw in route_abrupt before unwinding handlers.
+// Closes each active non-exhausted destructuring iterator at this depth
+// from inside out while preserving the original throw and trace.
+pub func:interrupt_destr = bool(Heap->:h, VmRoots->:vm, List<Target>->:targets,
+    List<DestrIter>->:jobs, List<PendingClose>->:closing, int64:depth, Completion:flow,
+    Value:v, Diagnostic->:d) never fails {
+    while (jobs.count > 0i64) decreases jobs.count {
+        int64:last = jobs.count - 1i64;
+        DestrIter:job = (<-jobs)[last];
+        if (job.depth < depth) { break; }
+        if (job.phase == DestrPhase.Active) {
+            if (vm.operands[job.slot + 2i64].boolean) {
+                discard(raw list_pop(jobs));
+                continue;
+            }
+            StackTrace:trace = StackTrace{ sites: raw copy_sites(@d.trace), truncated: d.trace.truncated };
+            Diagnostic:prior = Diagnostic{ trace: move(trace), guest: d.guest, code: d.code,
+                source: d.source, offset: d.offset, message: d.message + "" };
+            drop list_push(closing, PendingClose{ flow: flow, diagnostic: move(prior) });
+            Value:iterator = vm.operands[job.slot];
+            drop list_truncate(@vm.operands, job.slot);
+            drop list_push(@vm.operands, v);
+            drop list_push(@vm.operands, iterator);
+            drop list_truncate(targets, job.targets);
+            drop discard_arrays(h, job.slot);
+            drop discard_key_sets(h, job.slot);
+            job.phase = DestrPhase.ThrowRead;
+            (<-jobs)[last] = job;
+            <-d = raw no_error();
+            pass true;
+        }
+        if (job.phase == DestrPhase.ThrowRead || job.phase == DestrPhase.ThrowCall
+            || job.phase == DestrPhase.RestoreThrow) {
+            // A throw from GetMethod("return") or return() loses to the saved throw.
+            drop list_truncate(@vm.operands, job.slot + 1i64);
+            drop list_truncate(targets, job.targets);
+            drop discard_arrays(h, job.slot);
+            drop discard_key_sets(h, job.slot);
+            job.phase = DestrPhase.RestoreThrow;
+            (<-jobs)[last] = job;
+            <-d = raw no_error();
+            pass true;
+        }
+        // Opening, Stepping, Skipping, Rest, or normal CloseRead/CloseCall failed:
+        // no IteratorClose for this iterator, continue checking enclosing ones.
+        drop discard_arrays(h, job.slot);
+        drop discard_key_sets(h, job.slot);
+        discard(raw list_pop(jobs));
+    }
+    pass false;
+};

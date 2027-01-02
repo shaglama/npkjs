@@ -8,6 +8,7 @@ use "./tree.npk".*;
 use "./early.npk".*;
 use "./operators.npk".*;
 use "./expression.npk".*;
+use "./patterns.npk".*;
 
 pub func:lexical_let = bool(SourceView->:s, Token:t) never fails {
     if (!(raw is_word(s, t, "let"))) { pass false; }
@@ -23,23 +24,7 @@ pub func:declaration_start = bool(SourceView->:s, Token:t) never fails {
 
 pub func:binding_name = bool(Script->:p, SourceView->:s, bool:lexical) never fails {
     Token:t = p.look;
-    if (t.kind == Kind.LBrace || t.kind == Kind.LBracket || t.kind == Kind.Ellipsis) {
-        drop diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported binding pattern");
-        pass false;
-    }
-    if (t.kind != Kind.Name) {
-        drop diagnose(@p.diag, SYNTAX, t.lo, "expected binding identifier");
-        pass false;
-    }
-    string:w = raw name_value(s, t);
-    if (raw always_reserved(w) || (lexical && string_equals(w, "let"))) {
-        drop diagnose(@p.diag, SYNTAX, t.lo, "invalid binding identifier");
-        pass false;
-    }
-    if (p.strict && raw restricted_binding(w)) {
-        drop diagnose(@p.diag, SYNTAX, t.lo, "invalid binding in strict mode");
-        pass false;
-    }
+    if (!(raw check_binding_token(p, s, t, lexical))) { pass false; }
     drop advance(p, s, Goal.Div);
     pass p.diag.code == OK;
 };
@@ -80,7 +65,11 @@ pub func:parameter_list = int64(Script->:p, SourceView->:s, Kind:stop_kind, bool
             }
         }
         Token:t = p.look;
-        if (!(raw binding_name(p, s, false))) { pass -1i64; }
+        int64:pat = -1i64;
+        if (t.kind == Kind.LBrace || t.kind == Kind.LBracket) {
+            pat = raw parse_binding_pattern(p, s, false, 0i64);
+            if (p.diag.code != OK) { pass -1i64; }
+        } else if (!(raw binding_name(p, s, false))) { pass -1i64; }
         int64:init = -1i64;
         if (p.look.kind == Kind.Assign) {
             if (rest) {
@@ -96,7 +85,7 @@ pub func:parameter_list = int64(Script->:p, SourceView->:s, Kind:stop_kind, bool
             if (p.diag.code != OK) { pass -1i64; }
         }
         Stmt:kind = is (rest) : Stmt.Rest : Stmt.Binding;
-        int64:id = raw statement_node(p, kind, t, init, -1i64, -1i64);
+        int64:id = raw statement_node(p, kind, t, init, pat, -1i64);
         drop append_stmt(p, @args, id);
         if (p.look.kind != Kind.Comma) { break; }
         // PropertySetParameterList is a single FormalParameter.
@@ -119,13 +108,18 @@ pub func:strict_signature = NIL(Script->:p, SourceView->:s, Token:name, int64:ar
         pass NIL;
     }
     int64:id = args;
-    while (id >= 0i64) decreases p.statements.count - id {
-        Token:t = p.statements[id].token;
-        if (raw restricted_binding(raw name_value(s, t))) {
-            drop diagnose(@p.diag, SYNTAX, t.lo, "invalid binding in strict mode");
-            pass NIL;
+    while (id >= 0i64 && p.diag.code == OK) decreases p.statements.count - id {
+        Statement:st = p.statements[id];
+        if (st.b >= 0i64) {
+            drop strict_pattern(p, s, st.b);
+        } else {
+            Token:t = st.token;
+            if (raw restricted_binding(raw name_value(s, t))) {
+                drop diagnose(@p.diag, SYNTAX, t.lo, "invalid binding in strict mode");
+                pass NIL;
+            }
         }
-        id = p.statements[id].next;
+        id = st.next;
     }
     pass NIL;
 };
@@ -143,7 +137,11 @@ pub func:declaration = int64(Script->:p, SourceView->:s, bool:header) never fail
     Chain:decls = raw new_chain();
     while (p.diag.code == OK) decreases s.len - p.look.lo {
         Token:t = p.look;
-        if (!(raw binding_name(p, s, kind != Stmt.Var))) { pass -1i64; }
+        int64:pat = -1i64;
+        if (t.kind == Kind.LBrace || t.kind == Kind.LBracket) {
+            pat = raw parse_binding_pattern(p, s, kind != Stmt.Var, 0i64);
+            if (p.diag.code != OK) { pass -1i64; }
+        } else if (!(raw binding_name(p, s, kind != Stmt.Var))) { pass -1i64; }
         int64:init = -1i64;
         if (p.look.kind == Kind.Assign) {
             drop advance(p, s, Goal.RegExp);
@@ -155,11 +153,12 @@ pub func:declaration = int64(Script->:p, SourceView->:s, bool:header) never fail
                 drop diagnose(@p.diag, SYNTAX, p.look.lo, "expected one uninitialized loop binding");
                 pass -1i64;
             }
-        } else if (kind == Stmt.Const && init < 0i64) {
-            drop diagnose(@p.diag, SYNTAX, t.lo, "missing const initializer");
+        } else if (init < 0i64 && (kind == Stmt.Const || pat >= 0i64)) {
+            string:msg = is (pat >= 0i64) : "missing initializer in destructuring declaration" : "missing const initializer";
+            drop diagnose(@p.diag, SYNTAX, t.lo, msg);
             pass -1i64;
         }
-        int64:id = raw statement_node(p, Stmt.Binding, t, init, -1i64, -1i64);
+        int64:id = raw statement_node(p, Stmt.Binding, t, init, pat, -1i64);
         drop append_stmt(p, @decls, id);
         if (p.look.kind != Kind.Comma) { break; }
         drop advance(p, s, Goal.Div);

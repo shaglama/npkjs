@@ -8,6 +8,7 @@ use "./tree.npk".*;
 use "./operators.npk".*;
 use "./expression.npk".*;
 use "./parse.npk".*;
+use "./patterns.npk".*;
 
 // Parse the common prefix once. Keep the usual left-associated comma
 // tree until the token following ')' decides between a group and a
@@ -49,8 +50,8 @@ pub func:parenthesized = int64(Script->:p, SourceView->:s, int64:depth, Goal:aft
 
 // Flatten the comma spine before emitting bindings in source order.
 // Absorbed nodes must no longer act as uses, targets or comma breaks.
-// A default's complete expression starts immediately after its name.
-func:convert_head = int64(Script->:p, int64:head) never fails {
+// Every default already carries its exact expression start from parse_expr.
+func:convert_head = int64(Script->:p, SourceView->:s, int64:head) never fails {
     if (head < 0i64) { pass -1i64; }
     List<int64>:items = raw list_init::<int64>(1i64);
     int64:id = head;
@@ -79,18 +80,21 @@ func:convert_head = int64(Script->:p, int64:head) never fails {
             item = p.nodes[item].left;
         }
         Node:n = p.nodes[item];
-        if (n.kind == Expr.Array || n.kind == Expr.Object) {
-            drop diagnose(@p.diag, UNSUPPORTED, n.token.lo, "unsupported binding pattern");
-            pass -1i64;
-        }
-        if (n.kind != Expr.Reference) {
+        int64:pat = -1i64;
+        if (n.kind == Expr.Array || n.kind == Expr.Object || n.kind == Expr.Pattern) {
+            pat = raw convert_assignment_pattern(p, s, item);
+            if (p.diag.code != OK) { pass -1i64; }
+            drop pattern_to_binding(p, s, pat, false);
+            if (p.diag.code != OK) { pass -1i64; }
+        } else if (n.kind == Expr.Reference) {
+            if (!(raw check_binding_token(p, s, n.token, false))) { pass -1i64; }
+            p.nodes[item].kind = Expr.Cover;
+        } else {
             drop diagnose(@p.diag, SYNTAX, n.token.lo, "invalid arrow parameter");
             pass -1i64;
         }
-        p.nodes[item].kind = Expr.Cover;
-        if (init >= 0i64) { p.nodes[init].start = item + 1i64; }
         Stmt:kind = is (rest) : Stmt.Rest : Stmt.Binding;
-        int64:binding = raw statement_node(p, kind, n.token, init, -1i64, -1i64);
+        int64:binding = raw statement_node(p, kind, n.token, init, pat, -1i64);
         drop append_stmt(p, @args, binding);
     }
     pass args.first;
@@ -113,11 +117,11 @@ pub func:arrow_expression = int64(Script->:p, SourceView->:s, int64:start, int64
         drop diagnose(@p.diag, SYNTAX, t.lo, "invalid arrow parameters");
         pass -1i64;
     }
-    int64:params = raw convert_head(p, is (n.kind == Expr.Cover) : n.left : left);
+    int64:params = raw convert_head(p, s, is (n.kind == Expr.Cover) : n.left : left);
     if (p.diag.code != OK) { pass -1i64; }
     int64:fn = raw arrow_body(p, s, params, depth, after, allow_in);
     if (p.diag.code != OK) { pass -1i64; }
     // A single function leaf skips the defaults and body in parent walks.
-    p.nodes[start] = Node{ kind: Expr.Function, start: -1i64, token: t, left: fn, right: p.nodes.count, chain: false };
+    p.nodes[start] = Node{ kind: Expr.Function, start: start, token: t, left: fn, right: p.nodes.count, chain: false, trailing: false };
     pass start;
 };

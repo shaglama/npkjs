@@ -306,6 +306,105 @@ func:call_spread_maps = int32() never fails {
     pass 0i32;
 };
 
+// Verify bytecode structure, stack maps, needs_compiler and malformed
+// rejection across object and array destructuring opcodes.
+func:destructuring_maps = int32() never fails {
+    Heap:h = (raw new_heap(65536i64)) ??! Unreachable;
+    // Object destructuring with default and rest exclusions.
+    string:s1 = "let {a=1,...r}=o;";
+    Chunk:c1 = raw compile(@h, s1);
+    List<StackMap>:m1 = raw list_init::<StackMap>(c1.instructions.count);
+    if ((raw verify_maps(@c1, @h, s1.len, @m1)) == 0i64) { pass 78i32; }
+    if (raw needs_compiler(@c1)) { pass 79i32; }
+    int64:pc_open = -1i64;
+    int64:pc_key = -1i64;
+    int64:pc_get = -1i64;
+    int64:pc_ifdef = -1i64;
+    int64:pc_next = -1i64;
+    int64:pc_rest = -1i64;
+    int64:pc_close = -1i64;
+    for (int64:i in 0i64...c1.instructions.count) {
+        Op:op = c1.instructions[i].op;
+        if (op == Op.ObjOpen) { pc_open = i; }
+        else if (op == Op.ObjKey) { pc_key = i; }
+        else if (op == Op.ObjGet) { pc_get = i; }
+        else if (op == Op.IfDefined) { pc_ifdef = i; }
+        else if (op == Op.ObjNext) { pc_next = i; }
+        else if (op == Op.ObjRest) { pc_rest = i; }
+        else if (op == Op.ObjClose) { pc_close = i; }
+    }
+    if (pc_open < 0i64 || pc_key < 0i64 || pc_get < 0i64 || pc_ifdef < 0i64
+        || pc_next < 0i64 || pc_rest < 0i64 || pc_close < 0i64
+        || c1.instructions[pc_open].operand != 1i64 || c1.instructions[pc_key].operand != 1i64
+        || c1.instructions[pc_rest].operand != 1i64 || m1[pc_close].target != pc_open) {
+        pass 80i32;
+    }
+    // Reject bad operands and mismatched exclusion flags on ObjOpen/ObjKey/ObjRest.
+    int64[6]:pts1 = [pc_open, pc_open, pc_key, pc_rest, pc_get, pc_close];
+    int64[6]:args1 = [2i64, 0i64, 2i64, 0i64, 1i64, 1i64];
+    for (int64:j in 0i64...pts1.len) {
+        int64:pc = pts1[j];
+        int64:saved = c1.instructions[pc].operand;
+        c1.instructions[pc].operand = args1[j];
+        if ((raw verify(@c1, @h, s1.len)) != 0i64) { pass 81i32; }
+        c1.instructions[pc].operand = saved;
+    }
+    // Reject backward IfDefined and Store consuming ObjKey directly.
+    int64:saved_if = c1.instructions[pc_ifdef].operand;
+    c1.instructions[pc_ifdef].operand = pc_ifdef;
+    if ((raw verify(@c1, @h, s1.len)) != 0i64) { pass 82i32; }
+    c1.instructions[pc_ifdef].operand = saved_if;
+    Instruction:saved_init = c1.instructions[pc_next - 1i64];
+    c1.instructions[pc_next - 1i64].op = Op.Store;
+    c1.instructions[pc_next - 1i64].operand = 0i64;
+    if ((raw verify(@c1, @h, s1.len)) != 0i64) { pass 83i32; }
+    c1.instructions[pc_next - 1i64] = saved_init;
+
+    // Array assignment pattern with Dup, elision, member target, default and rest.
+    string:s2 = "[,o[k]=1,...r]=a;";
+    Chunk:c2 = raw compile(@h, s2);
+    List<StackMap>:m2 = raw list_init::<StackMap>(c2.instructions.count);
+    if ((raw verify_maps(@c2, @h, s2.len, @m2)) == 0i64) { pass 84i32; }
+    int64:pc_dup = -1i64;
+    int64:pc_aopen = -1i64;
+    int64:pc_askip = -1i64;
+    int64:pc_anext = -1i64;
+    int64:pc_arest = -1i64;
+    int64:pc_aclose = -1i64;
+    for (int64:i in 0i64...c2.instructions.count) {
+        Op:op = c2.instructions[i].op;
+        if (op == Op.Dup) { pc_dup = i; }
+        else if (op == Op.ArrOpen) { pc_aopen = i; }
+        else if (op == Op.ArrSkip) { pc_askip = i; }
+        else if (op == Op.ArrNext) { pc_anext = i; }
+        else if (op == Op.ArrRest) { pc_arest = i; }
+        else if (op == Op.ArrClose) { pc_aclose = i; }
+    }
+    if (pc_dup < 0i64 || pc_aopen < 0i64 || pc_askip < 0i64 || pc_anext < 0i64
+        || pc_arest < 0i64 || pc_aclose < 0i64 || m2[pc_aclose].target != pc_aopen) {
+        pass 85i32;
+    }
+    // Reject non-zero operand on array/Dup opcodes and mismatched ObjClose for ArrOpen.
+    int64[6]:pts2 = [pc_dup, pc_aopen, pc_askip, pc_anext, pc_arest, pc_aclose];
+    for (int64:j in 0i64...pts2.len) {
+        int64:pc = pts2[j];
+        c2.instructions[pc].operand = 1i64;
+        if ((raw verify(@c2, @h, s2.len)) != 0i64) { pass 86i32; }
+        c2.instructions[pc].operand = 0i64;
+    }
+    c2.instructions[pc_aclose].op = Op.ObjClose;
+    if ((raw verify(@c2, @h, s2.len)) != 0i64) { pass 87i32; }
+    c2.instructions[pc_aclose].op = Op.ArrClose;
+    // Computed key or call with ObjGet triggers needs_compiler.
+    string:s3 = "let {constructor:C}={};C()";
+    Chunk:c3 = raw compile(@h, s3);
+    if (!(raw needs_compiler(@c3))) { pass 88i32; }
+    string:s4 = "let {[k]:x}={};";
+    Chunk:c4 = raw compile(@h, s4);
+    if (!(raw needs_compiler(@c4))) { pass 89i32; }
+    pass 0i32;
+};
+
 // Numeric indices sort first. Overwriting a key keeps its position.
 // Defining x must bypass the inherited setter, even in strict mode.
 func:properties = int32(bool:stress) never fails {
@@ -471,6 +570,8 @@ pub func:check_literals = int32() never fails {
     r = raw builder_maps();
     if (r != 0i32) { pass r; }
     r = raw call_spread_maps();
+    if (r != 0i32) { pass r; }
+    r = raw destructuring_maps();
     if (r != 0i32) { pass r; }
     r = raw builders();
     if (r != 0i32) { pass r; }

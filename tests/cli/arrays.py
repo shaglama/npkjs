@@ -245,8 +245,10 @@ def check_arrays(check, fail):
     fail("({__proto__:[]}).map", 17, "unsupported array prototype property", 4, "Unsupported")
     fail("Array.prototype.map", 16, "unsupported array prototype property", 4, "Unsupported")
     fail("[1 2]", 4, "expected ']'")
-    fail("([,x]=a)", 6, "unsupported assignment pattern", 4, "Unsupported")
-    fail("([,])=>0", 2, "unsupported binding pattern", 4, "Unsupported")
+    fail("([,x]=a)", 7, "name is not defined", 1, "ReferenceError")
+    check(["-p", "let x,a=[1,42];([,x]=a);x"], b"42\n")
+    check(["--check", "-"], data=b"([,])=>0")
+    fail("([,])=>0", 6, "unsupported destructuring parameter", 4, "Unsupported")
     fail("[,missing]", 3, "name is not defined", 1, "ReferenceError")
     for source in ("null", "undefined", "42", "({})", "()=>0", "{[Symbol.iterator]:0}"):
         fail("[..." + source + "]", 2, "value is not iterable", 1, "TypeError")

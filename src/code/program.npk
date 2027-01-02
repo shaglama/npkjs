@@ -154,12 +154,14 @@ pub func:needs_compiler = bool(Chunk->:c) never fails {
         Instruction:ins = c.instructions[i];
         Op:op = ins.op;
         if (op == Op.InstanceOf) { pass true; }
-        if (ins.operand == 2i64 && (op == Op.GetElement || op == Op.GetMethod || op == Op.GetPair || op == Op.ElementTarget)) {
+        if ((ins.operand == 2i64 && (op == Op.GetElement || op == Op.GetMethod || op == Op.GetPair || op == Op.ElementTarget))
+            || op == Op.ObjGet || op == Op.ObjRest) {
             member = true;
         }
         if (op == Op.Call || op == Op.CallMethod || op == Op.Construct
             || op == Op.CallSpread || op == Op.CallMethodSpread || op == Op.ConstructSpread
-            || op == Op.IterOpen) { call = true; }
+            || op == Op.IterOpen || op == Op.ArrOpen
+            || (op == Op.ObjKey && i > 0i64 && c.instructions[i - 1i64].op != Op.Const)) { call = true; }
     }
     pass member && call;
 };

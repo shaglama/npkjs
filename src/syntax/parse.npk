@@ -11,6 +11,7 @@ use "./expression.npk".*;
 use "./bindings.npk".*;
 use "./declarations.npk".*;
 use "./control.npk".*;
+use "./patterns.npk".*;
 
 func:condition = int64(Script->:p, SourceView->:s) never fails {
     if (!(raw expect(p, s, Kind.LParen, Goal.RegExp, "expected '('"))) { pass -1i64; }
@@ -52,24 +53,14 @@ pub func:function_body = int64(Script->:p, SourceView->:s, int64:depth, Goal:aft
     Token:name = is (id >= 0i64) : p.statements[id].token : p.look;
     bool:inherited = p.strict;
     Control:local = raw context(p, true);
-    // A deferred shorthand error in a surrounding assignment pattern
-    // cannot be decided by an expression inside this function.
-    Diagnostic:pending = raw no_error();
-    if (p.cover.code != OK) {
-        drop diagnose(@pending, p.cover.code, p.cover.offset, p.cover.message);
-        p.cover = raw no_error();
-    }
-    // A default may contain another function before we reach the
-    // block. Carry the nesting budget through that path as well.
     int64:saved = p.statement_depth;
     p.statement_depth = depth + 1i64;
     int64:params = raw parameters(p, s, kind);
     p.statement_depth = saved;
     if (p.diag.code != OK) { pass -1i64; }
     Formals:list = raw formals(p, params);
-    local.non_simple = list.has_default || list.rest >= 0i64;
+    local.non_simple = list.has_default || list.has_pattern || list.rest >= 0i64;
     int64:body = raw block(p, s, local, depth, true, after);
-    p.cover = move(pending);
     if (p.diag.code == OK && p.strict) { drop strict_signature(p, s, name, params); }
     int64:fn = raw statement_node(p, Stmt.Function, t, id, params, body);
     if (fn >= 0i64) { p.statements[fn].method = kind != Expr.Function; }
@@ -87,17 +78,13 @@ pub func:arrow_body = int64(Script->:p, SourceView->:s, int64:params, int64:dept
     if (p.look.kind == Kind.LBrace) {
         Control:local = raw context(p, true);
         Formals:list = raw formals(p, params);
-        local.non_simple = list.has_default || list.rest >= 0i64;
-        Diagnostic:pending = raw no_error();
-        if (p.cover.code != OK) {
-            drop diagnose(@pending, p.cover.code, p.cover.offset, p.cover.message);
-            p.cover = raw no_error();
-        }
+        local.non_simple = list.has_default || list.has_pattern || list.rest >= 0i64;
         body = raw block(p, s, local, p.statement_depth + depth, true, after);
-        p.cover = move(pending);
     } else {
+        int64:cover_base = p.covers.count;
         int64:start = p.nodes.count;
         int64:value = raw parse_expr(p, s, ASSIGNMENT, depth + 1i64, after, allow_in);
+        drop finish_cover(p, cover_base);
         if (p.diag.code != OK) { pass -1i64; }
         p.nodes[value].start = start;
         int64:id = raw statement_node(p, Stmt.Return, t, value, -1i64, -1i64);
@@ -166,6 +153,7 @@ func:for_loop = int64(Script->:p, SourceView->:s, Control:ctx, int64:depth) neve
     } else if (first.kind != Kind.Semi) {
         // Only the outer initializer is parsed with In disabled. Grouping,
         // computed keys and the middle arm of ?: allow the operator again.
+        int64:cover_base = p.covers.count;
         int64:id = raw expression_root(p, s, SEQUENCE, false);
         if (p.diag.code != OK) { pass -1i64; }
         if (raw iteration_separator(s, p.look)) {
@@ -174,9 +162,12 @@ func:for_loop = int64(Script->:p, SourceView->:s, Control:ctx, int64:depth) neve
                 drop diagnose(@p.diag, SYNTAX, first.lo, "invalid for-of target");
                 pass -1i64;
             }
-            if (!(raw target(p, s, id, p.look))) { pass -1i64; }
+            if (p.nodes[id].kind == Expr.Array || p.nodes[id].kind == Expr.Object) {
+                id = raw wrap_assignment_pattern(p, s, id);
+                if (p.diag.code != OK) { pass -1i64; }
+            } else if (!(raw target(p, s, id, p.look))) { pass -1i64; }
         }
-        drop finish_cover(p);
+        drop finish_cover(p, cover_base);
         init = raw statement_node(p, Stmt.Expression, first, id, -1i64, -1i64);
     }
     if (p.diag.code != OK) { pass -1i64; }
@@ -245,8 +236,12 @@ func:try_stmt = int64(Script->:p, SourceView->:s, Control:ctx, int64:depth) neve
         if (p.look.kind == Kind.LParen) {
             drop advance(p, s, Goal.Div);
             Token:name = p.look;
-            if (!(raw binding_name(p, s, false))) { pass -1i64; }
-            id = raw statement_node(p, Stmt.Binding, name, -1i64, -1i64, -1i64);
+            int64:pat = -1i64;
+            if (name.kind == Kind.LBrace || name.kind == Kind.LBracket) {
+                pat = raw parse_binding_pattern(p, s, false, 0i64);
+                if (p.diag.code != OK) { pass -1i64; }
+            } else if (!(raw binding_name(p, s, false))) { pass -1i64; }
+            id = raw statement_node(p, Stmt.Binding, name, -1i64, pat, -1i64);
             if (!(raw expect(p, s, Kind.RParen, Goal.Div, "expected ')'"))) { pass -1i64; }
         }
         int64:arm = raw block(p, s, ctx, depth, false, Goal.RegExp);
@@ -399,7 +394,7 @@ pub func:parse_dynamic = NIL(Script->:p, List<uint16>->:units, int64:cut) never 
     if (!(raw expect(p, @tail, Kind.LBrace, Goal.RegExp, "expected '{'"))) { pass NIL; }
     Control:local = raw context(p, true);
     Formals:list = raw formals(p, params);
-    local.non_simple = list.has_default || list.rest >= 0i64;
+    local.non_simple = list.has_default || list.has_pattern || list.rest >= 0i64;
     int64:first = raw statement_list(p, @tail, local, 1i64, true, false);
     if (p.diag.code != OK) { pass NIL; }
     if (p.look.kind != Kind.Eof) {

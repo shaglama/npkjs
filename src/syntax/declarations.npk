@@ -11,11 +11,51 @@ use "./early.npk".*;
 #[derive(Copy)]
 struct:Declared = {
     int64:id;
+    int64:pat;
     int64:origin;
     BindingKind:kind;
     int64:argument;
     int64:function;
     bool:lexical;
+};
+
+func:collect_pattern = NIL(Script->:p, List<Declared>->:names, int64:pat_id, int64:owner,
+    BindingKind:kind, bool:lexical) never fails {
+    if (pat_id < 0i64) { pass NIL; }
+    Pattern:pat = p.patterns[pat_id];
+    if (pat.kind == Pat.Bind) {
+        p.patterns[pat_id].scope = owner;
+        drop list_push(names, Declared{ id: -1i64, pat: pat_id, origin: owner, kind: kind, lexical: lexical,
+            function: -1i64, argument: -1i64 });
+        pass NIL;
+    }
+    if (pat.kind == Pat.Target) {
+        drop collect_expression(p, names, pat.a, owner);
+        pass NIL;
+    }
+    if (pat.kind == Pat.Object || pat.kind == Pat.Array) {
+        int64:child = pat.a;
+        while (child >= 0i64) decreases p.patterns.count - child {
+            drop collect_pattern(p, names, child, owner, kind, lexical);
+            child = p.patterns[child].next;
+        }
+        pass NIL;
+    }
+    if (pat.kind == Pat.Prop) {
+        if (kind != BindingKind.Tdz && pat.c >= 0i64) { drop collect_expression(p, names, pat.c, owner); }
+        drop collect_pattern(p, names, pat.a, owner, kind, lexical);
+        if (kind != BindingKind.Tdz && pat.b >= 0i64) { drop collect_expression(p, names, pat.b, owner); }
+        pass NIL;
+    }
+    if (pat.kind == Pat.Elem) {
+        drop collect_pattern(p, names, pat.a, owner, kind, lexical);
+        if (kind != BindingKind.Tdz && pat.b >= 0i64) { drop collect_expression(p, names, pat.b, owner); }
+        pass NIL;
+    }
+    if (pat.kind == Pat.ObjRest || pat.kind == Pat.ArrRest) {
+        drop collect_pattern(p, names, pat.a, owner, kind, lexical);
+    }
+    pass NIL;
 };
 
 func:record_names = NIL(Script->:p, List<Declared>->:names, int64:first, int64:owner,
@@ -26,9 +66,13 @@ func:record_names = NIL(Script->:p, List<Declared>->:names, int64:first, int64:o
     int64:position = 0i64;
     while (i >= 0i64) decreases p.statements.count - i {
         p.statements[i].scope = owner;
-        drop list_push(names, Declared{ id: i, origin: owner, kind: kind, lexical: lexical,
-            function: fn, argument: is (kind == BindingKind.Parameter) : position : -1i64 });
-        drop collect_expression(p, names, p.statements[i].a, owner);
+        if (p.statements[i].b >= 0i64) {
+            drop collect_pattern(p, names, p.statements[i].b, owner, kind, lexical);
+        } else {
+            drop list_push(names, Declared{ id: i, pat: -1i64, origin: owner, kind: kind, lexical: lexical,
+                function: fn, argument: is (kind == BindingKind.Parameter) : position : -1i64 });
+        }
+        if (kind != BindingKind.Tdz) { drop collect_expression(p, names, p.statements[i].a, owner); }
         i = p.statements[i].next;
         position += 1i64;
     }
@@ -51,9 +95,10 @@ func:collect_function = NIL(Script->:p, List<Declared>->:names, int64:id, int64:
     Formals:list = raw formals(p, n.b);
     p.plan.scopes[fn].arrow = n.token.kind == Kind.Arrow;
     p.plan.scopes[fn].method = n.method;
+    p.plan.scopes[fn].has_pattern = list.has_pattern;
     p.plan.scopes[fn].arity = list.arity;
     p.plan.scopes[fn].rest = list.rest;
-    if (list.has_default) {
+    if (list.has_expr) {
         vars = raw add_layout(@p.plan, RecordKind.Variables, fn, n.strict);
     }
     int64:body = raw add_layout(@p.plan, RecordKind.Declarative, vars, n.strict);
@@ -74,6 +119,7 @@ func:collect_expression = NIL(Script->:p, List<Declared>->:names, int64:root, in
         Node:n = p.nodes[i];
         if (n.kind == Expr.Reference || n.kind == Expr.Keyword || n.kind == Expr.NewTarget) { p.nodes[i].left = owner; }
         if (n.kind == Expr.Function) { drop collect_function(p, names, n.left, owner, true); }
+        if (n.kind == Expr.Pattern) { drop collect_pattern(p, names, n.left, owner, BindingKind.Var, false); }
         i = raw next_node(n, i);
     }
     pass NIL;
@@ -130,9 +176,16 @@ func:collect = NIL(Script->:p, List<Declared>->:names, int64:first, int64:owner)
                 drop share_binding(@p.plan, base);
             }
             if (k == Stmt.Catch) {
-                drop record_names(p, names, n.a, local, BindingKind.Catch, -1i64);
-                p.statements[n.b].scope = local;
-                drop collect(p, names, p.statements[n.b].a, local);
+                if (n.a >= 0i64 && p.statements[n.a].b >= 0i64) {
+                    int64:body_scope = raw add_layout(@p.plan, RecordKind.Block, local, n.strict);
+                    p.statements[n.b].scope = body_scope;
+                    drop record_names(p, names, n.a, local, BindingKind.Let, -1i64);
+                    drop collect(p, names, p.statements[n.b].a, body_scope);
+                } else {
+                    drop record_names(p, names, n.a, local, BindingKind.Catch, -1i64);
+                    p.statements[n.b].scope = local;
+                    drop collect(p, names, p.statements[n.b].a, local);
+                }
             } else if (k == Stmt.For) {
                 p.statements[n.a].scope = local;
                 Statement:header = p.statements[n.a];
@@ -166,12 +219,21 @@ func:collect = NIL(Script->:p, List<Declared>->:names, int64:first, int64:owner)
 // Install lexical declarations first. Then walk every var and parameter
 // from its source scope to its variable record, checking every intervening
 // lexical record, including declarations seen later in source order.
-func:declare = NIL(Script->:p, SourceView->:s, Declared:n) never fails {
-    Token:t = p.statements[n.id].token;
+func:declare = NIL(Script->:p, SourceView->:s, Declared:n, bool:catch_body) never fails {
+    Token:t = is (n.pat >= 0i64) : p.patterns[n.pat].token : p.statements[n.id].token;
     string:w = raw name_value(s, t);
     int64:h = raw name_hash(w);
     int64:owner = n.origin;
     int64:target = is (n.lexical) : owner : p.plan.scopes[owner].variable;
+    if (n.lexical && catch_body) {
+        int64:catch_scope = p.plan.scopes[owner].parent;
+        int64:ck = raw binding_bucket(@p.plan, s, catch_scope, w, h);
+        int64:conflict = p.plan.index[ck];
+        if (conflict >= 0i64) {
+            int64:at = is (t.lo > p.plan.bindings[conflict].token.lo) : t.lo : p.plan.bindings[conflict].token.lo;
+            pass raw diagnose(@p.diag, SYNTAX, at, "duplicate binding");
+        }
+    }
     bool:distinct = n.kind == BindingKind.Parameter && raw separate_vars(@p.plan, target);
     if (distinct) {
         // Parameter resolution starts outside the body. The body's own
@@ -190,7 +252,8 @@ func:declare = NIL(Script->:p, SourceView->:s, Declared:n) never fails {
             Binding:b = p.plan.bindings[id];
             bool:unique = n.kind == BindingKind.Parameter
                 && (distinct || p.plan.scopes[target].strict || p.plan.scopes[target].arrow
-                    || p.plan.scopes[target].method || p.plan.scopes[target].rest >= 0i64);
+                    || p.plan.scopes[target].method || p.plan.scopes[target].rest >= 0i64
+                    || p.plan.scopes[target].has_pattern);
             if (n.lexical || owner != target || unique) {
                 int64:at = is (t.lo > b.token.lo) : t.lo : b.token.lo;
                 pass raw diagnose(@p.diag, SYNTAX, at, "duplicate binding");
@@ -204,7 +267,8 @@ func:declare = NIL(Script->:p, SourceView->:s, Declared:n) never fails {
                 p.plan.bindings[id].copy_from = -1i64;
                 p.plan.bindings[id].token = t;
             }
-            p.statements[n.id].binding = id;
+            if (n.pat >= 0i64) { p.patterns[n.pat].binding = id; }
+            else { p.statements[n.id].binding = id; }
             pass NIL;
         }
         if (owner == target) {
@@ -218,7 +282,8 @@ func:declare = NIL(Script->:p, SourceView->:s, Declared:n) never fails {
                 slot: -1i64, next: -1i64, property_id: -1i32, eval_name: string_equals(w, "eval"), declared: true, function: n.function, argument: n.argument,
                 copy_from: source, cell: -1i64 });
             p.plan.index[k] = id;
-            p.statements[n.id].binding = id;
+            if (n.pat >= 0i64) { p.patterns[n.pat].binding = id; }
+            else { p.statements[n.id].binding = id; }
             pass NIL;
         }
         owner = p.plan.scopes[owner].parent;
@@ -387,8 +452,19 @@ func:function_names = NIL(Script->:p, SourceView->:s) never fails {
         Statement:st = p.statements[i];
         if (st.kind == Stmt.Function && st.a >= 0i64) {
             drop identifier_name(p, s, st.scope, p.statements[st.a].token);
-        } else if (st.kind == Stmt.Binding && st.a >= 0i64) {
+        } else if (st.kind == Stmt.Binding && st.a >= 0i64 && st.b < 0i64) {
             drop identifier_name(p, s, raw anonymous_scope(p, st.a), st.token);
+        }
+    }
+    for (int64:i in 0i64...p.patterns.count) {
+        Pattern:pat = p.patterns[i];
+        if ((pat.kind == Pat.Elem || pat.kind == Pat.Prop) && pat.b >= 0i64 && pat.a >= 0i64) {
+            Pattern:child = p.patterns[pat.a];
+            if (child.kind == Pat.Bind) {
+                drop identifier_name(p, s, raw anonymous_scope(p, pat.b), child.token);
+            } else if (child.kind == Pat.Target && p.nodes[child.a].kind == Expr.Reference) {
+                drop identifier_name(p, s, raw anonymous_scope(p, pat.b), p.nodes[child.a].token);
+            }
         }
     }
     for (int64:i in 0i64...p.nodes.count) {
@@ -416,10 +492,18 @@ pub func:check_declarations = NIL(Script->:p, SourceView->:s) never fails {
     int64:size = 2i64 * (names.count + p.plan.scopes.count) + 1i64;
     drop list_reserve(@p.plan.index, size);
     for (int64:i in 0i64...size) { drop list_push(@p.plan.index, -1i64); }
+    buffer:catch_bodies = buffer_new(p.plan.scopes.count);
+    for (int64:i in 0i64...catch_bodies.len) { catch_bodies[i] = 0u8; }
+    for (int64:i in 0i64...p.statements.count) {
+        Statement:st = p.statements[i];
+        if (st.kind == Stmt.Catch && st.a >= 0i64 && p.statements[st.a].b >= 0i64) {
+            catch_bodies[p.statements[st.b].scope] = 1u8;
+        }
+    }
     for (int64:phase in 0i64...2i64) {
         for (int64:i in 0i64...names.count) {
             if (names[i].lexical != (phase == 0i64)) { continue; }
-            drop declare(p, s, names[i]);
+            drop declare(p, s, names[i], catch_bodies[names[i].origin] != 0u8);
             if (p.diag.code != OK) { pass NIL; }
         }
     }

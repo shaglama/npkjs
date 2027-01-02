@@ -217,6 +217,14 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
             else { e.roles[id] = is (n.token.kind == Kind.Assign) : Role.Assign : Role.Modify; }
         }
     }
+    for (int64:i in 0i64...p.patterns.count) {
+        Pattern:pat = p.patterns[i];
+        if (pat.kind == Pat.Target) {
+            int64:id = pat.a;
+            while (p.nodes[id].kind == Expr.Group) decreases id { id = p.nodes[id].left; }
+            e.roles[id] = Role.Assign;
+        }
+    }
     for (int64:i in 0i64...p.statements.count) {
         Statement:st = p.statements[i];
         if (st.kind == Stmt.ForOf || st.kind == Stmt.ForIn) {
@@ -224,7 +232,7 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
             if (lhs.kind == Stmt.Expression) {
                 int64:id = lhs.a;
                 while (p.nodes[id].kind == Expr.Group) decreases id { id = p.nodes[id].left; }
-                e.roles[id] = Role.Assign;
+                if (p.nodes[id].kind != Expr.Pattern) { e.roles[id] = Role.Assign; }
             }
         }
     }
@@ -574,12 +582,19 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission-
             drop patch_end(c, e);
             output = false;
         } else if (n.kind == Expr.Assignment) {
-            if (t.kind != Kind.Assign) {
-                Op?:code = raw operator_code(s, n);
-                if (code == NIL) { pass raw diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token"); }
-                drop emit(c, code ??! Unreachable, 0i64, t.lo, t.hi);
+            if (t.kind == Kind.Assign && p.nodes[n.left].kind == Expr.Pattern) {
+                drop emit(c, Op.Dup, 0i64, t.lo, t.hi);
+                drop emit_pattern(p, c, h, s, e, p.nodes[n.left].left, Stmt.Expression);
+                if (p.diag.code != OK) { pass NIL; }
+                output = false;
+            } else {
+                if (t.kind != Kind.Assign) {
+                    Op?:code = raw operator_code(s, n);
+                    if (code == NIL) { pass raw diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token"); }
+                    drop emit(c, code ??! Unreachable, 0i64, t.lo, t.hi);
+                }
+                op = Op.Store;
             }
-            op = Op.Store;
         } else if (n.kind == Expr.Prefix) {
             op = is (t.kind == Kind.Increment) : Op.PreInc : Op.PreDec;
         } else if (n.kind == Expr.Postfix) {
@@ -619,7 +634,7 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission-
                     item = p.nodes[item].left;
                 }
             }
-        } else if (n.kind == Expr.Group || n.kind == Expr.Sequence) {
+        } else if (n.kind == Expr.Group || n.kind == Expr.Sequence || n.kind == Expr.Pattern) {
             output = false;
         } else { pass raw diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported token"); }
         if (output) { drop emit(c, op, arg, t.lo, t.hi); }
@@ -635,12 +650,136 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission-
     pass NIL;
 };
 
+func:emit_leaf_target = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission->:e,
+    int64:pat_id, Stmt:decl_kind) never fails {
+    Pattern:pat = p.patterns[pat_id];
+    if (pat.kind == Pat.Bind) {
+        if (decl_kind == Stmt.Var) {
+            drop emit_name(p, c, s, pat.token, pat.scope, pat.binding, Role.Assign);
+        }
+        pass NIL;
+    }
+    if (pat.kind == Pat.Target) {
+        drop expression(p, c, h, s, e, pat.a);
+    }
+    pass NIL;
+};
+
+func:emit_leaf_store = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission->:e,
+    int64:pat_id, Stmt:decl_kind) never fails {
+    Pattern:pat = p.patterns[pat_id];
+    Token:t = pat.token;
+    if (pat.kind == Pat.Bind) {
+        if (decl_kind == Stmt.Var) {
+            drop emit(c, Op.Store, 0i64, t.lo, t.hi);
+            drop emit(c, Op.Pop, 0i64, t.lo, t.hi);
+        } else {
+            drop emit(c, Op.Init, pat.binding, t.lo, t.hi);
+        }
+        pass NIL;
+    }
+    if (pat.kind == Pat.Target) {
+        drop emit(c, Op.Store, 0i64, t.lo, t.hi);
+        drop emit(c, Op.Pop, 0i64, t.lo, t.hi);
+        pass NIL;
+    }
+    pass raw emit_pattern(p, c, h, s, e, pat_id, decl_kind);
+};
+
+func:emit_pattern = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission->:e,
+    int64:pat_id, Stmt:decl_kind) never fails {
+    Pattern:pat = p.patterns[pat_id];
+    Token:ot = pat.token;
+    if (pat.kind == Pat.Object) {
+        int64:excl = pat.b;
+        drop emit(c, Op.ObjOpen, excl, ot.lo, ot.hi);
+        int64:child = pat.a;
+        while (child >= 0i64) decreases p.patterns.count - child {
+            Pattern:item = p.patterns[child];
+            Token:it = item.token;
+            child = item.next;
+            if (item.kind == Pat.Prop) {
+                if (item.c < 0i64) {
+                    drop property_name(p, c, h, e, it, raw name_value(s, it));
+                    if (p.diag.code != OK) { pass NIL; }
+                } else {
+                    drop expression(p, c, h, s, e, item.c);
+                    if (p.diag.code != OK) { pass NIL; }
+                }
+                drop emit(c, Op.ObjKey, excl, it.lo, it.hi);
+                drop emit_leaf_target(p, c, h, s, e, item.a, decl_kind);
+                if (p.diag.code != OK) { pass NIL; }
+                drop emit(c, Op.ObjGet, 0i64, it.lo, it.hi);
+                if (item.b >= 0i64) {
+                    int64:guard = c.instructions.count;
+                    drop emit(c, Op.IfDefined, -1i64, it.lo, it.hi);
+                    drop expression(p, c, h, s, e, item.b);
+                    if (p.diag.code != OK) { pass NIL; }
+                    c.instructions[guard].operand = c.instructions.count;
+                }
+                drop emit_leaf_store(p, c, h, s, e, item.a, decl_kind);
+                if (p.diag.code != OK) { pass NIL; }
+                drop emit(c, Op.ObjNext, 0i64, it.lo, it.hi);
+            } else if (item.kind == Pat.ObjRest) {
+                drop emit_leaf_target(p, c, h, s, e, item.a, decl_kind);
+                if (p.diag.code != OK) { pass NIL; }
+                drop emit(c, Op.ObjRest, excl, it.lo, it.hi);
+                drop emit_leaf_store(p, c, h, s, e, item.a, decl_kind);
+                if (p.diag.code != OK) { pass NIL; }
+            }
+        }
+        drop emit(c, Op.ObjClose, 0i64, ot.lo, ot.hi);
+        pass NIL;
+    }
+    if (pat.kind == Pat.Array) {
+        drop emit(c, Op.ArrOpen, 0i64, ot.lo, ot.hi);
+        int64:child = pat.a;
+        while (child >= 0i64) decreases p.patterns.count - child {
+            Pattern:item = p.patterns[child];
+            Token:it = item.token;
+            child = item.next;
+            if (item.kind == Pat.Hole) {
+                drop emit(c, Op.ArrSkip, 0i64, it.lo, it.hi);
+            } else if (item.kind == Pat.Elem) {
+                drop emit_leaf_target(p, c, h, s, e, item.a, decl_kind);
+                if (p.diag.code != OK) { pass NIL; }
+                drop emit(c, Op.ArrNext, 0i64, it.lo, it.hi);
+                if (item.b >= 0i64) {
+                    int64:guard = c.instructions.count;
+                    drop emit(c, Op.IfDefined, -1i64, it.lo, it.hi);
+                    drop expression(p, c, h, s, e, item.b);
+                    if (p.diag.code != OK) { pass NIL; }
+                    c.instructions[guard].operand = c.instructions.count;
+                }
+                drop emit_leaf_store(p, c, h, s, e, item.a, decl_kind);
+                if (p.diag.code != OK) { pass NIL; }
+            } else if (item.kind == Pat.ArrRest) {
+                drop emit_leaf_target(p, c, h, s, e, item.a, decl_kind);
+                if (p.diag.code != OK) { pass NIL; }
+                drop emit(c, Op.ArrRest, 0i64, it.lo, it.hi);
+                drop emit_leaf_store(p, c, h, s, e, item.a, decl_kind);
+                if (p.diag.code != OK) { pass NIL; }
+            }
+        }
+        drop emit(c, Op.ArrClose, 0i64, ot.lo, ot.hi);
+        pass NIL;
+    }
+    pass raw diagnose(@p.diag, INTERNAL, ot.lo, "invalid pattern root");
+};
+
 func:declarators = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission->:e, Statement:n) never fails {
     int64:id = n.a;
     while (id >= 0i64) decreases p.statements.count - id {
         Statement:b = p.statements[id];
         Token:t = b.token;
         id = b.next;
+        if (b.b >= 0i64) {
+            drop expression(p, c, h, s, e, b.a);
+            if (p.diag.code != OK) { pass NIL; }
+            drop emit_pattern(p, c, h, s, e, b.b, n.kind);
+            if (p.diag.code != OK) { pass NIL; }
+            continue;
+        }
         if (n.kind == Stmt.Var) {
             if (b.a < 0i64) { continue; }
             // A var initializer assigns through the environment at
@@ -735,6 +874,9 @@ func:protected_block = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emis
     drop emit(c, Op.Leave, body.scope, body.token.lo, body.token.hi);
     if (n.b >= 0i64) {
         Statement:arm = p.statements[n.b];
+        if (arm.a >= 0i64 && p.statements[arm.a].b >= 0i64) {
+            pass raw diagnose(@p.diag, UNSUPPORTED, arm.token.lo, "unsupported destructuring catch");
+        }
         int64:skip = c.instructions.count;
         drop emit(c, Op.Go, -1i64, n.token.lo, n.token.hi);
         c.handlers[id].catch_pc = c.instructions.count;
@@ -807,6 +949,9 @@ pub func:lower_with_roots = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s,
     for (int64:i in 0i64...p.statements.count) {
         Statement:fn = p.statements[i];
         if (fn.kind != Stmt.Function) { continue; }
+        if (c.plan.scopes[fn.scope].has_pattern) {
+            pass raw diagnose(@p.diag, UNSUPPORTED, fn.token.lo, "unsupported destructuring parameter");
+        }
         Statement:body = p.statements[fn.c];
         int64:parameter = fn.b;
         int64:count = 0i64;
@@ -925,6 +1070,10 @@ func:iteration = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission->
 func:for_of = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission->:e, Statement:n) never fails {
     Token:t = n.token;
     Statement:lhs = p.statements[n.a];
+    if ((lhs.kind == Stmt.Expression && p.nodes[lhs.a].kind == Expr.Pattern)
+        || (lhs.kind != Stmt.Expression && p.statements[lhs.a].b >= 0i64)) {
+        pass raw diagnose(@p.diag, UNSUPPORTED, lhs.token.lo, "unsupported destructuring loop target");
+    }
     bool:lexical = lhs.kind == Stmt.Let || lhs.kind == Stmt.Const;
     drop emit(c, Op.Clear, 0i64, t.lo, t.hi);
     drop open_destination(@e.destinations, n);
@@ -978,6 +1127,10 @@ func:for_of = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission->:e,
 func:for_in = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission->:e, Statement:n) never fails {
     Token:t = n.token;
     Statement:lhs = p.statements[n.a];
+    if ((lhs.kind == Stmt.Expression && p.nodes[lhs.a].kind == Expr.Pattern)
+        || (lhs.kind != Stmt.Expression && p.statements[lhs.a].b >= 0i64)) {
+        pass raw diagnose(@p.diag, UNSUPPORTED, lhs.token.lo, "unsupported destructuring loop target");
+    }
     bool:lexical = lhs.kind == Stmt.Let || lhs.kind == Stmt.Const;
     drop emit(c, Op.Clear, 0i64, t.lo, t.hi);
     drop open_destination(@e.destinations, n);

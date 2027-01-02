@@ -10,6 +10,7 @@ use "./tree.npk".*;
 use "./early.npk".*;
 use "./parse.npk".*;
 use "./arrows.npk".*;
+use "./patterns.npk".*;
 
 pub func:advance = NIL(Script->:p, SourceView->:s, Goal:goal) never fails {
     drop accept_token(p, raw scan_view(s, p.look.hi, goal));
@@ -106,6 +107,7 @@ func:items = int64(Script->:p, SourceView->:s, int64:depth, Goal:after, bool:is_
             if (p.diag.code != OK) { pass -1i64; }
             last = raw node(p, kind, t, last, value);
             if (p.look.kind != Kind.Comma) { break; }
+            if (kind == Expr.Spread) { p.nodes[last].trailing = true; }
         }
         drop advance(p, s, Goal.RegExp);
     }
@@ -114,7 +116,14 @@ func:items = int64(Script->:p, SourceView->:s, int64:depth, Goal:after, bool:is_
     pass last;
 };
 
-func:property_definition = int64(Script->:p, SourceView->:s, int64:depth) never fails {
+pub func:key_literal = int64(Script->:p, SourceView->:s, int64:depth) never fails {
+    int64:start = p.nodes.count;
+    int64:id = raw primary(p, s, depth, Goal.Div);
+    if (p.diag.code == OK && id >= 0i64) { p.nodes[id].start = start; }
+    pass id;
+};
+
+func:property_definition = int64(Script->:p, SourceView->:s, int64:depth, int64:owner) never fails {
     Token:start = p.look;
     Expr:kind = Expr.Pair;
     // A modifier needs a second property name. get(), get: v and
@@ -144,13 +153,16 @@ func:property_definition = int64(Script->:p, SourceView->:s, int64:depth) never 
                 pass -1i64;
             }
             int64:ref = raw node(p, Expr.Reference, t, -1i64, -1i64);
+            p.nodes[ref].start = ref;
             if (p.look.kind != Kind.Assign) { pass ref; }
             Token:eq = p.look;
-            drop diagnose(@p.cover, SYNTAX, eq.lo, "invalid shorthand initializer");
+            drop push_cover(p, owner, eq.lo, "invalid shorthand initializer");
             drop advance(p, s, Goal.RegExp);
             int64:init = raw parse_expr(p, s, ASSIGNMENT, depth + 1i64, Goal.Div, true);
             if (p.diag.code != OK) { pass -1i64; }
-            pass raw node(p, Expr.Assignment, eq, ref, init);
+            int64:assign = raw node(p, Expr.Assignment, eq, ref, init);
+            p.nodes[assign].start = ref;
+            pass assign;
         }
         key = raw node(p, Expr.Property, t, -1i64, -1i64);
     } else if (t.kind == Kind.LBracket) {
@@ -159,7 +171,7 @@ func:property_definition = int64(Script->:p, SourceView->:s, int64:depth) never 
         if (!(raw expect(p, s, Kind.RBracket, Goal.Div, "expected ']'"))) { pass -1i64; }
         key = raw node(p, Expr.Computed, t, id, -1i64);
     } else if (t.kind == Kind.Quoted || t.kind == Kind.Number || t.kind == Kind.BigInt) {
-        key = raw primary(p, s, depth, Goal.Div);
+        key = raw key_literal(p, s, depth);
     } else {
         if (t.kind == Kind.Star) { drop diagnose(@p.diag, UNSUPPORTED, t.lo, "unsupported method"); }
         else { drop diagnose(@p.diag, SYNTAX, t.lo, "expected property name"); }
@@ -197,13 +209,14 @@ func:object_literal = int64(Script->:p, SourceView->:s, int64:depth, Goal:after)
             int64:value = raw parse_expr(p, s, ASSIGNMENT, depth + 1i64, Goal.Div, true);
             if (p.diag.code != OK) { pass -1i64; }
             last = raw node(p, Expr.Spread, t, last, value);
+            if (p.look.kind == Kind.Comma) { p.nodes[last].trailing = true; }
         } else {
-            int64:id = raw property_definition(p, s, depth);
+            int64:id = raw property_definition(p, s, depth, begin);
             if (p.diag.code != OK) { pass -1i64; }
             Node:entry = p.nodes[id];
             if (entry.kind == Expr.Pair && raw prototype_key(p, s, p.nodes[entry.left])) {
                 if (proto) {
-                    drop diagnose(@p.cover, SYNTAX, t.lo, "duplicate __proto__ property");
+                    drop push_cover(p, begin, t.lo, "duplicate __proto__ property");
                 }
                 proto = true;
             }
@@ -377,12 +390,14 @@ func:operand = int64(Script->:p, SourceView->:s, int64:depth, Goal:after) never 
 pub func:parse_expr = int64(Script->:p, SourceView->:s, int64:minimum, int64:depth, Goal:after, bool:allow_in) never fails {
     int64:start = p.nodes.count;
     int64:left = raw operand(p, s, depth, after);
+    if (p.diag.code == OK && left >= 0i64 && p.nodes[left].start < 0i64) { p.nodes[left].start = start; }
     if (p.diag.code == OK && p.look.kind == Kind.Arrow) {
         if (minimum > ASSIGNMENT) {
             drop diagnose(@p.diag, SYNTAX, p.look.lo, "invalid arrow parameters");
             pass -1i64;
         }
         left = raw arrow_expression(p, s, start, left, depth, after, allow_in);
+        if (p.diag.code == OK && left >= 0i64 && p.nodes[left].start < 0i64) { p.nodes[left].start = start; }
         // An ungrouped arrow is an AssignmentExpression. Only a comma
         // can continue here, including after a closing block brace.
         if (p.look.kind != Kind.Comma) { pass left; }
@@ -392,7 +407,12 @@ pub func:parse_expr = int64(Script->:p, SourceView->:s, int64:minimum, int64:dep
         if (!allow_in && raw is_word(s, op, "in")) { break; }
         int64:prec = raw precedence(s, op);
         if (prec < minimum) { break; }
-        if (prec == ASSIGNMENT && !(raw target(p, s, left, op))) { pass -1i64; }
+        if (prec == ASSIGNMENT) {
+            if (op.kind == Kind.Assign && (p.nodes[left].kind == Expr.Array || p.nodes[left].kind == Expr.Object)) {
+                left = raw wrap_assignment_pattern(p, s, left);
+                if (p.diag.code != OK) { pass -1i64; }
+            } else if (!(raw target(p, s, left, op))) { pass -1i64; }
+        }
         if (op.kind == Kind.Power && p.nodes[left].kind == Expr.Unary) {
             drop diagnose(@p.diag, SYNTAX, op.lo, "parenthesize unary operand before '**'");
             pass -1i64;
@@ -410,6 +430,7 @@ pub func:parse_expr = int64(Script->:p, SourceView->:s, int64:minimum, int64:dep
             if (p.diag.code != OK) { pass -1i64; }
             int64:arms = raw node(p, Expr.Branches, colon, yes, no);
             left = raw node(p, Expr.Conditional, op, left, arms);
+            p.nodes[left].start = start;
             continue;
         }
         bool:right_assoc = prec == ASSIGNMENT || op.kind == Kind.Power;
@@ -425,18 +446,9 @@ pub func:parse_expr = int64(Script->:p, SourceView->:s, int64:minimum, int64:dep
         if (prec == ASSIGNMENT) { kind = Expr.Assignment; }
         if (prec == SEQUENCE) { kind = Expr.Sequence; }
         left = raw node(p, kind, op, left, right);
+        p.nodes[left].start = start;
     }
     pass left;
-};
-
-// A cover name or duplicate prototype setter can be legal in a pattern.
-// Leave that decision pending until the enclosing expression is known.
-// Pattern conversion remains explicitly unsupported at the target boundary.
-pub func:finish_cover = NIL(Script->:p) never fails {
-    if (p.diag.code == OK && p.cover.code != OK) {
-        drop diagnose(@p.diag, p.cover.code, p.cover.offset, p.cover.message);
-    }
-    pass NIL;
 };
 
 pub func:expression_root = int64(Script->:p, SourceView->:s, int64:minimum, bool:allow_in) never fails {
@@ -447,7 +459,8 @@ pub func:expression_root = int64(Script->:p, SourceView->:s, int64:minimum, bool
 };
 
 pub func:value_expr = int64(Script->:p, SourceView->:s, int64:minimum, bool:allow_in) never fails {
+    int64:cover_base = p.covers.count;
     int64:id = raw expression_root(p, s, minimum, allow_in);
-    drop finish_cover(p);
+    drop finish_cover(p, cover_base);
     pass id;
 };

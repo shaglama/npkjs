@@ -47,7 +47,7 @@ def check_functions(check, fail):
     for prefix in ("let f = function(){", "function f(){", "if(false) {function f(){"):
         source = "console.log(1); " + prefix + "debugger}" + ("}" if prefix.startswith("if") else "")
         fail(source, source.index("debugger") + 1, "unsupported statement", 4, "Unsupported")
-    fail("({x=1,y:function(){return 0}}=obj)", 30, "unsupported assignment pattern", 4, "Unsupported")
+    fail("({x=1,y:function(){return 0}}=obj)", 9, "invalid assignment target")
 
     # Returning from expression grammar to statement grammar carries the
     # active depth, even when the function is nested inside a group.
