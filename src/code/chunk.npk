@@ -17,6 +17,7 @@ pub enum:Op = {
     Body; Argument; IfDefined; StartBody; Closure; Call; Construct; CallSpread; ConstructSpread; Return; NextIteration;
     Try; Catch; Throw; Finally; Resume;
     IterOpen; IterNext; IterBody; IterValue; IterEnd; IterClose;
+    EnumOpen; EnumNext; EnumEnd;
     Jump; JumpFalse; OptionalBase; OptionalMethod; And; Or; Coalesce; AndAssign; OrAssign; CoalesceAssign;
     Begin; Clear; Complete; Mark; Clause; Go; Unless; Transfer; Case; NoMatch;
     EnterSwitch; EnterWith; Enter; Leave; Init; Load; LoadType; LoadMethod; DeleteName; Target; Read; Store;
@@ -79,6 +80,9 @@ pub func:opcode_name = string(Op:op) never fails {
         (Op.IterValue) { pass "IterValue"; },
         (Op.IterEnd) { pass "IterEnd"; },
         (Op.IterClose) { pass "IterClose"; },
+        (Op.EnumOpen) { pass "EnumOpen"; },
+        (Op.EnumNext) { pass "EnumNext"; },
+        (Op.EnumEnd) { pass "EnumEnd"; },
         (Op.Jump) { pass "Jump"; },
         (Op.JumpFalse) { pass "JumpFalse"; },
         (Op.OptionalBase) { pass "OptionalBase"; },
@@ -552,6 +556,7 @@ func:statement_op = bool(Op:op) never fails {
         || op == Op.Clause || op == Op.EnterSwitch || op == Op.EnterWith || op == Op.Try || op == Op.Catch
         || op == Op.Throw || op == Op.Finally || op == Op.Resume
         || op == Op.IterOpen || op == Op.IterNext || op == Op.IterBody || op == Op.IterEnd || op == Op.IterClose
+        || op == Op.EnumOpen || op == Op.EnumNext || op == Op.EnumEnd
         || raw statement_jump(op);
 };
 
@@ -734,6 +739,15 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             last_init = (<-maps)[entry].last_init;
             entry = (<-maps)[entry].entry;
         }
+        if (op == Op.EnumEnd) {
+            if (arg != 0i64 || entry < 0i64 || c.instructions[entry].op != Op.EnumOpen
+                || pc <= entry + 2i64 || c.instructions[pc - 1i64].op != Op.Go
+                || c.instructions[pc - 1i64].operand != entry + 1i64
+                || c.instructions[entry + 2i64].operand != pc) { pass false; }
+            handler = (<-maps)[entry].handler;
+            last_init = (<-maps)[entry].last_init;
+            entry = (<-maps)[entry].entry;
+        }
         drop list_push(maps, StackMap{ height: -1i64, target: -1i64, region: region,
             body: body, entry: entry, handler: handler, last_init: last_init, tail: false });
         if (raw statement_op(op)) {
@@ -847,7 +861,8 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             } else {
                 if (scope != arg || entry < 0i64) { pass false; }
                 Op:opening = c.instructions[entry].op;
-                if (opening == Op.IterOpen || opening == Op.IterBody || c.instructions[entry].operand != arg) { pass false; }
+                if (opening == Op.IterOpen || opening == Op.IterBody || opening == Op.EnumOpen
+                    || c.instructions[entry].operand != arg) { pass false; }
                 if ((op == Op.Resume) != (opening == Op.Finally)) { pass false; }
                 if (opening == Op.Try) {
                     if (handler < 0i64) { pass false; }
@@ -887,8 +902,11 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
         } else if (op == Op.IterValue) {
             if (arg != 0i64 || entry < 0i64) { pass false; }
             Op:enclosing = c.instructions[entry].op;
-            if (enclosing != Op.IterBody && !(enclosing == Op.Enter && (<-maps)[entry].entry >= 0i64
-                && c.instructions[(<-maps)[entry].entry].op == Op.IterBody)) { pass false; }
+            bool:direct = enclosing == Op.IterBody || enclosing == Op.EnumOpen;
+            bool:lexical = enclosing == Op.Enter && (<-maps)[entry].entry >= 0i64
+                && (c.instructions[(<-maps)[entry].entry].op == Op.IterBody
+                    || c.instructions[(<-maps)[entry].entry].op == Op.EnumOpen);
+            if (!direct && !lexical) { pass false; }
         } else if (op == Op.IterEnd) {
             if (arg != 0i64 || entry < 0i64 || c.instructions[entry].op != Op.IterBody
                 || handler < 0i64 || c.handlers[handler].start != entry
@@ -896,7 +914,14 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             handler = (<-maps)[entry].handler;
             last_init = (<-maps)[entry].last_init;
             entry = (<-maps)[entry].entry;
-        } else if (op == Op.IterClose) {
+        } else if (op == Op.IterClose || op == Op.EnumEnd) {
+        } else if (op == Op.EnumOpen) {
+            if (arg != 0i64 || pc + 2i64 >= count || c.instructions[pc + 1i64].op != Op.Mark
+                || c.instructions[pc + 2i64].op != Op.EnumNext) { pass false; }
+            entry = pc;
+        } else if (op == Op.EnumNext) {
+            if (pc < 2i64 || c.instructions[pc - 2i64].op != Op.EnumOpen || c.instructions[pc - 1i64].op != Op.Mark
+                || arg <= pc || arg >= count || c.instructions[arg].op != Op.EnumEnd) { pass false; }
         } else if (op == Op.Load || op == Op.LoadType || op == Op.LoadMethod || op == Op.DeleteName
             || op == Op.Target || op == Op.Init) {
             if (!(raw visible(@c.plan, scope, arg))) { pass false; }
@@ -953,6 +978,7 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
                 || arg <= pc || dest != Op.Init || c.instructions[arg].operand != formal)) { pass false; }
             if (dest == Op.Catch || dest == Op.Resume || (dest == Op.Finally && op != Op.Go)
                 || dest == Op.IterClose || dest == Op.IterEnd || dest == Op.IterBody || dest == Op.IterNext
+                || dest == Op.EnumNext || dest == Op.EnumEnd
                 || raw method_definition(dest) || dest == Op.IfDefined || dest == Op.Read || raw is_update(dest) || raw logical_store(dest)
                 || (dest == Op.TypeOf && arg > 0i64 && c.instructions[arg - 1i64].op == Op.LoadType)) {
                 pass false;
@@ -1113,7 +1139,8 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
             if (op == Op.Begin || op == Op.Body) { need = 0i64; }
             else if (op == Op.Case) { need = 3i64; }
             else if (op == Op.Catch || op == Op.Unless || op == Op.Complete
-                || op == Op.EnterSwitch || op == Op.EnterWith || op == Op.NoMatch || op == Op.IterOpen) {
+                || op == Op.EnterSwitch || op == Op.EnterWith || op == Op.NoMatch
+                || op == Op.IterOpen || op == Op.EnumOpen) {
                 need = 2i64;
             }
             if (height != need) { pass 0i64; }
@@ -1121,7 +1148,8 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
                 if (!(raw join_edge(maps, @queue, ins.operand, 1i64, -1i64))) { pass 0i64; }
                 if (op != Op.Unless && op != Op.Case) { continue; }
             }
-            if (op == Op.IterNext && !(raw join_edge(maps, @queue, ins.operand, 1i64, -1i64))) { pass 0i64; }
+            if ((op == Op.IterNext || op == Op.EnumNext)
+                && !(raw join_edge(maps, @queue, ins.operand, 1i64, -1i64))) { pass 0i64; }
             if (op == Op.IterClose) { continue; }
             height = is (op == Op.Case || op == Op.EnterSwitch) : 2i64 : 1i64;
         } else if (op == Op.OptionalBase || op == Op.OptionalMethod) {
@@ -1280,7 +1308,9 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
                 && c.plan.bindings[c.plan.scopes[ins.operand].first].kind == BindingKind.Tdz;
             if (tdz_leave) {
                 if (height != 2i64 || pc + 1i64 >= c.instructions.count
-                    || c.instructions[pc + 1i64].op != Op.IterOpen) { pass 0i64; }
+                    || (c.instructions[pc + 1i64].op != Op.IterOpen && c.instructions[pc + 1i64].op != Op.EnumOpen)) {
+                    pass 0i64;
+                }
             } else if (floor == 1i64 && height != floor) { pass 0i64; }
         } else if (op == Op.Pop || op == Op.Init) {
             if (height <= base || (op == Op.Init && target >= 0i64)) { pass 0i64; }

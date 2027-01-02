@@ -79,6 +79,18 @@ pub func:text_hash = int64(buffer:data) never fails {
     pass hash;
 };
 
+// Return a cached atom hash in O(1), or charge and compute the hash
+// of a non-atom string. Returns -1 for invalid handles and -2 on limit.
+pub func:string_hash = int64(Heap->:h, HeapHandle:ref) never fails {
+    int64:i = raw text_index(h, ref);
+    if (i < 0i64) { pass -1i64; }
+    Atom:info = raw atom_info(h.cells[i].fields);
+    if (info.hash >= 0i64) { pass info.hash; }
+    int64:n = h.cells[i].text.len / 2i64;
+    if (n > 0i64 && !(raw charge_work(@h.work, n))) { pass -2i64; }
+    pass raw text_hash(h.cells[i].text);
+};
+
 // The input belongs to the caller (typically Script.units), never a view
 // into the heap. Compare every unit after a hash hit, including U+0000.
 pub func:intern_string = HeapHandle?(Heap->:h, RootViews:views, fixed uint16[]:units) never fails {

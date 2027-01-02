@@ -1,0 +1,489 @@
+mod:loop_enum;
+
+use "../contracts.npk".*;
+use "../code/chunk.npk".*;
+use "../code/program.npk".*;
+use "../value/value.npk".*;
+use "../value/numeric_text.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/collect.npk".*;
+use "../heap/allocate.npk".*;
+use "../heap/indexed.npk".*;
+use "../heap/utf16.npk".*;
+use "../object/array_own.npk".*;
+use "../object/ordinary.npk".*;
+use "../work.npk".*;
+use "./elements.npk".*;
+use "./primitive.npk".*;
+use "./realm.npk".*;
+use "./roots.npk".*;
+
+// Scalar metadata for an active for...in loop. The four traced guest
+// slots live below frame.base: [object, remaining, visited_owner, current_key].
+#[derive(Copy)]
+pub struct:LoopEnum = {
+    int64:depth;
+    int64:base;
+    bool:was_visited;
+    bool:saw_array_proto;
+    bool:unseen_array_proto;
+    int64:prefix_next;
+    int64:prefix_count;
+    int64:rem_next;
+    int64:rem_count;
+    int64:visited_set;
+    KeyMask:shadowed_initial;
+};
+
+// Release visited sets belonging to unwound or completed for...in loops.
+pub func:discard_key_sets = NIL(Heap->:h, int64:top) never fails {
+    while (h.key_sets.count > 0i64 && h.key_sets[h.key_sets.count - 1i64].slot >= top)
+        decreases h.key_sets.count {
+        HeapHandle:ref = h.key_sets[h.key_sets.count - 1i64].owner;
+        discard(raw list_pop(@h.key_sets));
+        if (!(raw try_resize_aux(h, ref, 0i64))) { !!! Unreachable; }
+    }
+    pass NIL;
+};
+
+func:unmaterialized_initial = bool(Intrinsics->:b, InitialRange:order, int64:i) never fails {
+    if (order.first == GLOBAL_FIRST) { pass !(raw has_initial(b.object_methods, i)); }
+    if (order.first == 51i64) {
+        if (i == 53i64 || i == 54i64 || i == 59i64) { pass true; }
+        if (i == 56i64) { pass !b.apply_installed; }
+        if (i == 57i64) { pass !b.bind_installed; }
+        if (i == 58i64) { pass !b.call_installed; }
+        pass false;
+    }
+    pass INITIAL_NAMES[i].method != Builtin.None && !(raw has_initial(b.object_methods, i));
+};
+
+func:keep_string_key = ValueStatus(Heap->:h, RootViews:views, Value:key) never fails {
+    if (key.kind != ValueKind.String) { pass ValueStatus.Ok; }
+    Value[1]:values = [key];
+    if (!(raw root_values(h, views, values[0i64...1i64]))) { pass (raw allocation_refusal(h)).status; }
+    pass ValueStatus.Ok;
+};
+
+// Snapshot own string keys of obj without materializing lazy methods
+// or virtual String indices. Symbols are skipped per ECMA-262 14.7.5.9.1.
+func:snapshot_enum_keys = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b,
+    Value:obj, int64->:prefix_out, int64->:count_out) never fails {
+    <-prefix_out = 0i64;
+    <-count_out = 0i64;
+    bool:indexed = (raw indexed_kind(h, obj)) != IndexedKind.None;
+    int64:prefix = is (indexed) : 0i64 : raw prefix_count(h, obj);
+    if (prefix < 0i64) { pass INVALID_VALUE; }
+    <-prefix_out = prefix;
+    RootScope:scope = raw begin_roots(h);
+    defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
+    int64:start = h.roots.count;
+    if (indexed) {
+        int64:count = raw indexed_own_count(h, obj);
+        if (count < 0i64) { pass INVALID_VALUE; }
+        if (count > 0i64 && !(raw charge_work(@h.work, count))) { pass VALUE_LIMIT; }
+        for (int64:i in 0i64...count) {
+            ValueResult:r = raw indexed_own_key(h, views, obj, i);
+            if (r.status != ValueStatus.Ok) { pass r; }
+            if (r.value.kind != ValueKind.String) { continue; }
+            ValueStatus:s = raw keep_string_key(h, views, r.value);
+            if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
+        }
+    } else {
+        InitialRange:order = raw initial_range(b, obj);
+        int64:n = raw own_count(h, obj);
+        if (n < prefix) { pass INVALID_VALUE; }
+        int64:first = prefix;
+        if (order.first < order.stop) {
+            for (int64:i in 0i64...n) {
+                ValueResult:r = raw own_key(h, views, obj, i);
+                if (r.status != ValueStatus.Ok) { pass r; }
+                if ((raw array_index(h, r.value)) == NIL) { break; }
+                if (!(raw charge_work(@h.work, 1i64))) { pass VALUE_LIMIT; }
+                ValueStatus:s = raw keep_string_key(h, views, r.value);
+                if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
+                first += 1i64;
+            }
+            bool:yield_possible = first > 0i64;
+            for (int64:i in order.first...order.stop) {
+                if (raw has_initial(b.removed_initial_keys, i)) { continue; }
+                bool:unmat = raw unmaterialized_initial(b, order, i);
+                if (unmat && !yield_possible) { continue; }
+                if (!(raw charge_work(@h.work, 1i64))) { pass VALUE_LIMIT; }
+                HeapHandle?:ref = raw intern_utf8(h, views, INITIAL_NAMES[i].name);
+                if (ref == NIL) { pass raw allocation_refusal(h); }
+                Value:key = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
+                ValueStatus:s = raw keep_string_key(h, views, key);
+                if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
+                if (!unmat && !yield_possible) {
+                    OwnQuery:q = raw query_own_state(h, obj, key);
+                    if (q.status != ValueStatus.Ok) { pass ValueResult{ status: q.status, value: EMPTY_COMPLETION }; }
+                    if (q.state == OwnPropertyState.Enumerable) { yield_possible = true; }
+                }
+            }
+        }
+        if (n > first && !(raw charge_work(@h.work, n - first))) { pass VALUE_LIMIT; }
+        for (int64:i in first...n) {
+            ValueResult:r = raw own_key(h, views, obj, i);
+            if (r.status != ValueStatus.Ok) { pass r; }
+            if (r.value.kind != ValueKind.String) { continue; }
+            int64:idx = raw initial_index(h, order, r.value);
+            if (idx >= 0i64 && !(raw has_initial(b.removed_initial_keys, idx))) { continue; }
+            ValueStatus:s = raw keep_string_key(h, views, r.value);
+            if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
+        }
+    }
+    int64:found = h.roots.count - start;
+    <-count_out = found;
+    if (found == 0i64) { pass raw value_ok(UNDEFINED); }
+    if (found > MAX_LENGTH || !(raw charge_work(@h.work, found))) { pass VALUE_LIMIT; }
+    HeapHandle?:ref = raw allocate_slot(h, views, ValueKind.Object, found * #size_of<Value>());
+    if (ref == NIL) { pass raw allocation_refusal(h); }
+    List<Value>:saved = raw list_init::<Value>(found);
+    for (int64:i in 0i64...found) {
+        HeapHandle:kh = h.roots[start + i];
+        drop list_push(@saved, (raw reference_value(kh.kind, kh)) ??! Unreachable);
+    }
+    HeapHandle:handle = ref ??! Unreachable;
+    h.cells[raw slot_index(h, handle, ValueKind.Object)].fields = Fields.Strong(move(saved));
+    pass raw value_ok((raw reference_value(ValueKind.Object, handle)) ??! Unreachable);
+};
+
+// Probe the open-addressed KeySet hash table.
+func:has_visited = ValueResult(Heap->:h, int64:set_id, Value:key) never fails {
+    if (set_id < 0i64) { pass raw value_ok(raw boolean_value(false)); }
+    if (set_id >= h.key_sets.count) { pass INVALID_VALUE; }
+    int64:cap = h.key_sets[set_id].buckets.count;
+    if (cap <= 0i64) { pass INVALID_VALUE; }
+    int64:hash = raw string_hash(h, key.handle);
+    if (hash == -2i64) { pass VALUE_LIMIT; }
+    if (hash < 0i64) { pass INVALID_VALUE; }
+    int64:pos = hash % cap;
+    int64:left = cap;
+    int64:key_len = raw unit_count(h, key.handle);
+    while (left > 0i64) decreases left {
+        if (!(raw charge_work(@h.work, 1i64))) { pass VALUE_LIMIT; }
+        Value:entry = h.key_sets[set_id].buckets[pos];
+        if (entry.kind == ValueKind.Undefined) { pass raw value_ok(raw boolean_value(false)); }
+        if (entry.kind != ValueKind.String) { pass INVALID_VALUE; }
+        if (entry.handle.slot.index == key.handle.slot.index) { pass raw value_ok(raw boolean_value(true)); }
+        if ((raw unit_count(h, entry.handle)) == key_len) {
+            if (key_len > 0i64 && !(raw charge_work(@h.work, key_len))) { pass VALUE_LIMIT; }
+            if (raw equal_strings(h, entry.handle, key.handle)) { pass raw value_ok(raw boolean_value(true)); }
+        }
+        pos += 1i64;
+        if (pos == cap) { pos = 0i64; }
+        left -= 1i64;
+    }
+    pass raw value_ok(raw boolean_value(false));
+};
+
+func:place_visited = ValueStatus(Heap->:h, List<Value>->:table, Value:key) never fails {
+    int64:cap = table.count;
+    int64:hash = raw string_hash(h, key.handle);
+    if (hash == -2i64) { pass ValueStatus.Limit; }
+    if (hash < 0i64) { pass ValueStatus.Invalid; }
+    int64:pos = hash % cap;
+    int64:left = cap;
+    while (left > 0i64) decreases left {
+        if ((<-table)[pos].kind == ValueKind.Undefined) {
+            (<-table)[pos] = key;
+            pass ValueStatus.Ok;
+        }
+        pos += 1i64;
+        if (pos == cap) { pos = 0i64; }
+        left -= 1i64;
+    }
+    pass ValueStatus.Invalid;
+};
+
+// Insert a key not already present into the loop's visited KeySet.
+// Grows by doubling when load would exceed 50%, charging both tables
+// during resize just like ArrayBuild.
+func:add_visited = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, int64:vis_slot,
+    Value:key, int64->:set_id) never fails {
+    int64:id = <-set_id;
+    if (id < 0i64) {
+        int64:init_cap = 8i64;
+        if (!(raw charge_work(@h.work, init_cap))) { pass ValueStatus.Limit; }
+        Value[1]:pending = [key];
+        HeapHandle?:ref;
+        {
+            RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+            ref = raw reserve_object_slot(h, views, pending[0i64...1i64], init_cap * #size_of<Value>());
+        }
+        if (ref == NIL) { pass (raw allocation_refusal(h)).status; }
+        List<Value>:table = raw list_init::<Value>(init_cap);
+        for (int64:i in 0i64...init_cap) { drop list_push(@table, UNDEFINED); }
+        ValueStatus:ps = raw place_visited(h, @table, key);
+        if (ps != ValueStatus.Ok) {
+            discard(raw release_slot(h, ref ??! Unreachable));
+            pass ps;
+        }
+        HeapHandle:handle = ref ??! Unreachable;
+        id = h.key_sets.count;
+        drop list_push(@h.key_sets, KeySet{ owner: handle, slot: vis_slot, count: 1i64, buckets: move(table) });
+        vm.operands[vis_slot] = (raw reference_value(ValueKind.Object, handle)) ??! Unreachable;
+        <-set_id = id;
+        pass ValueStatus.Ok;
+    }
+    if (id >= h.key_sets.count) { pass ValueStatus.Invalid; }
+    int64:cap = h.key_sets[id].buckets.count;
+    if (2i64 * (h.key_sets[id].count + 1i64) > cap) {
+        int64:next_cap = cap * 2i64;
+        if (next_cap > MAX_LENGTH || !(raw charge_work(@h.work, next_cap))) { pass ValueStatus.Limit; }
+        HeapHandle:owner = h.key_sets[id].owner;
+        {
+            RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+            if (!(raw resize_aux(h, views, owner, (cap + next_cap) * #size_of<Value>()))) {
+                pass (raw allocation_refusal(h)).status;
+            }
+        }
+        List<Value>:table = raw list_init::<Value>(next_cap);
+        for (int64:i in 0i64...next_cap) { drop list_push(@table, UNDEFINED); }
+        for (int64:i in 0i64...cap) {
+            Value:e = h.key_sets[id].buckets[i];
+            if (e.kind == ValueKind.Undefined) { continue; }
+            ValueStatus:ps = raw place_visited(h, @table, e);
+            if (ps != ValueStatus.Ok) {
+                if (!(raw try_resize_aux(h, owner, cap * #size_of<Value>()))) { !!! Unreachable; }
+                pass ps;
+            }
+        }
+        ValueStatus:ps = raw place_visited(h, @table, key);
+        if (ps != ValueStatus.Ok) {
+            if (!(raw try_resize_aux(h, owner, cap * #size_of<Value>()))) { !!! Unreachable; }
+            pass ps;
+        }
+        h.key_sets[id].buckets = move(table);
+        h.key_sets[id].count += 1i64;
+        if (!(raw try_resize_aux(h, owner, next_cap * #size_of<Value>()))) { !!! Unreachable; }
+        pass ValueStatus.Ok;
+    }
+    int64:hash = raw string_hash(h, key.handle);
+    if (hash == -2i64) { pass ValueStatus.Limit; }
+    if (hash < 0i64) { pass ValueStatus.Invalid; }
+    int64:pos = hash % cap;
+    int64:left = cap;
+    while (left > 0i64) decreases left {
+        if (!(raw charge_work(@h.work, 1i64))) { pass ValueStatus.Limit; }
+        if (h.key_sets[id].buckets[pos].kind == ValueKind.Undefined) {
+            h.key_sets[id].buckets[pos] = key;
+            h.key_sets[id].count += 1i64;
+            pass ValueStatus.Ok;
+        }
+        pos += 1i64;
+        if (pos == cap) { pos = 0i64; }
+        left -= 1i64;
+    }
+    pass ValueStatus.Invalid;
+};
+
+func:shadowed_by_initial = bool(Heap->:h, KeyMask:mask, Value:key) never fails {
+    if (mask.lo == 0u64 && mask.hi == 0u64) { pass false; }
+    int64:n = raw unit_count(h, key.handle);
+    for (int64:i in 0i64...INITIAL_NAMES.len) {
+        if (raw has_initial(mask, i) && raw ascii_matches(h, key.handle, 0i64, n, INITIAL_NAMES[i].name)) {
+            pass true;
+        }
+    }
+    pass false;
+};
+
+// Evaluate ToObject on the for...in RHS, or store JS_NULL for null/undefined
+// so EnumNext exits silently with zero heap allocations.
+pub func:open_loop_enum = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
+    List<LoopEnum>->:enums, int64:depth, int64->:base, int64:targets,
+    int64:at, Diagnostic->:d) never fails {
+    if (vm.operands.count + targets + 4i64 > MAX_STACK_SLOTS) {
+        pass raw diagnose(d, LIMIT_ERROR, at, "stack limit exceeded");
+    }
+    int64:b_slot = <-base;
+    Value:source = vm.operands[b_slot + 1i64];
+    if (source.kind == ValueKind.Null || source.kind == ValueKind.Undefined) {
+        source = JS_NULL;
+    } else {
+        ValueStatus:s = raw ensure_realm(h, c, vm, b);
+        if (s != ValueStatus.Ok) { pass raw property_error(h, d, at, s); }
+        source = vm.operands[b_slot + 1i64];
+        if (source.kind != ValueKind.Object) {
+            ValueResult:r;
+            {
+                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                r = raw object_value(h, views, source, b);
+            }
+            if (r.status != ValueStatus.Ok) { pass raw property_error(h, d, at, r.status); }
+            source = r.value;
+        }
+        if (!(raw valid_prototype(h, source))) {
+            pass raw diagnose(d, UNSUPPORTED, at, "unsupported property access");
+        }
+    }
+    Value:completion = vm.operands[b_slot];
+    vm.operands[b_slot] = source;
+    vm.operands[b_slot + 1i64] = UNDEFINED;
+    drop list_push(@vm.operands, UNDEFINED);
+    drop list_push(@vm.operands, UNDEFINED);
+    drop list_push(@vm.operands, completion);
+    <-base = b_slot + 4i64;
+    drop list_push(enums, LoopEnum{
+        depth: depth, base: <-base, was_visited: false, saw_array_proto: false, unseen_array_proto: false,
+        prefix_next: 0i64, prefix_count: 0i64, rem_next: 0i64, rem_count: 0i64,
+        visited_set: -1i64, shadowed_initial: EMPTY_KEYS
+    });
+    pass NIL;
+};
+
+// Advance EnumerateObjectProperties (ECMA-262 14.7.5.9.1). On exhaustion,
+// restore the enclosing base and preserve the loop completion value.
+pub func:step_loop_enum = NIL(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
+    List<LoopEnum>->:enums, int64:depth, int64->:base, bool->:done,
+    int64:at, Diagnostic->:d) never fails {
+    <-done = false;
+    int64:slot = <-base;
+    if (slot < 4i64 || enums.count == 0i64) {
+        pass raw diagnose(d, INTERNAL, at, "invalid loop enumerator");
+    }
+    int64:last = enums.count - 1i64;
+    if ((<-enums)[last].depth != depth || (<-enums)[last].base != slot) {
+        pass raw diagnose(d, INTERNAL, at, "invalid loop enumerator");
+    }
+    int64:obj_slot = slot - 4i64;
+    int64:rem_slot = slot - 3i64;
+    int64:vis_slot = slot - 2i64;
+    int64:key_slot = slot - 1i64;
+    while (true) decreases h.work.budget - h.work.used {
+        Value:obj = vm.operands[obj_slot];
+        if (obj.kind == ValueKind.Null) {
+            discard(raw list_pop(enums));
+            Value:completion = vm.operands[slot];
+            slot -= 4i64;
+            <-base = slot;
+            drop discard_key_sets(h, slot);
+            vm.operands[slot] = completion;
+            drop list_truncate(@vm.operands, slot + 1i64);
+            <-done = true;
+            pass NIL;
+        }
+        if (!(<-enums)[last].was_visited) {
+            if (!(raw charge_work(@h.work, 1i64))) { pass raw property_error(h, d, at, ValueStatus.Limit); }
+            int64:prefix_count = 0i64;
+            int64:rem_count = 0i64;
+            ValueResult:snap;
+            {
+                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                snap = raw snapshot_enum_keys(h, views, b, obj, @prefix_count, @rem_count);
+            }
+            if (snap.status != ValueStatus.Ok) { pass raw property_error(h, d, at, snap.status); }
+            vm.operands[rem_slot] = snap.value;
+            (<-enums)[last].prefix_next = 0i64;
+            (<-enums)[last].prefix_count = prefix_count;
+            (<-enums)[last].rem_next = 0i64;
+            (<-enums)[last].rem_count = rem_count;
+            (<-enums)[last].was_visited = true;
+        }
+        bool:terminal_proto = obj.handle.slot.index == b.object_prototype.handle.slot.index;
+        // 1. Virtual String index prefix (immutable, always enumerable).
+        if ((<-enums)[last].prefix_next < (<-enums)[last].prefix_count) {
+            if (!(raw charge_work(@h.work, 1i64))) { pass raw property_error(h, d, at, ValueStatus.Limit); }
+            int64:idx = (<-enums)[last].prefix_next;
+            (<-enums)[last].prefix_next = idx + 1i64;
+            HeapHandle?:ref;
+            {
+                RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                ref = raw intern_utf8(h, views, int_to_string(idx));
+            }
+            if (ref == NIL) { pass raw property_error(h, d, at, (raw allocation_refusal(h)).status); }
+            Value:key = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
+            ValueResult:seen = raw has_visited(h, (<-enums)[last].visited_set, key);
+            if (seen.status != ValueStatus.Ok) { pass raw property_error(h, d, at, seen.status); }
+            if (seen.value.boolean) { continue; }
+            vm.operands[key_slot] = key;
+            ValueStatus:add_s = raw add_visited(h, c, vm, vis_slot, key, @(<-enums)[last].visited_set);
+            if (add_s != ValueStatus.Ok) { pass raw property_error(h, d, at, add_s); }
+            pass NIL;
+        }
+        // 2. Remaining snapshotted own string keys of obj.
+        if ((<-enums)[last].rem_next < (<-enums)[last].rem_count) {
+            if (!(raw charge_work(@h.work, 1i64))) { pass raw property_error(h, d, at, ValueStatus.Limit); }
+            int64:ri = raw slot_index(h, vm.operands[rem_slot].handle, ValueKind.Object);
+            if (ri < 0i64) { pass raw diagnose(d, INTERNAL, at, "invalid loop key list"); }
+            Value:key = raw field_at(h.cells[ri].fields, (<-enums)[last].rem_next);
+            (<-enums)[last].rem_next += 1i64;
+            ValueResult:seen = raw has_visited(h, (<-enums)[last].visited_set, key);
+            if (seen.status != ValueStatus.Ok) { pass raw property_error(h, d, at, seen.status); }
+            if (seen.value.boolean) { continue; }
+            if (raw shadowed_by_initial(h, (<-enums)[last].shadowed_initial, key)) { continue; }
+            if ((<-enums)[last].saw_array_proto
+                && (raw pending_array_member(h, key)
+                    || ((<-enums)[last].unseen_array_proto && raw array_intrinsic(h, key)))) {
+                continue;
+            }
+            OwnQuery:q = raw query_own_state(h, obj, key);
+            if (q.status != ValueStatus.Ok) { pass raw property_error(h, d, at, q.status); }
+            OwnPropertyState:state = q.state;
+            if (state == OwnPropertyState.Absent) {
+                InitialRange:order = raw initial_range(b, obj);
+                int64:init_i = raw initial_index(h, order, key);
+                if (init_i >= 0i64 && !(raw has_initial(b.removed_initial_keys, init_i))) {
+                    state = OwnPropertyState.Hidden;
+                } else if (raw pending_descriptor(h, b, obj, key)) {
+                    state = OwnPropertyState.Hidden;
+                }
+            }
+            if (state == OwnPropertyState.Absent) { continue; }
+            if (state == OwnPropertyState.Hidden) {
+                if (!terminal_proto) {
+                    ValueStatus:add_s = raw add_visited(h, c, vm, vis_slot, key, @(<-enums)[last].visited_set);
+                    if (add_s != ValueStatus.Ok) { pass raw property_error(h, d, at, add_s); }
+                }
+                continue;
+            }
+            vm.operands[key_slot] = key;
+            if (!terminal_proto) {
+                ValueStatus:add_s = raw add_visited(h, c, vm, vis_slot, key, @(<-enums)[last].visited_set);
+                if (add_s != ValueStatus.Ok) { pass raw property_error(h, d, at, add_s); }
+            }
+            pass NIL;
+        }
+        // 3. Advance to [[GetPrototypeOf]]().
+        if (!(raw charge_work(@h.work, 1i64))) { pass raw property_error(h, d, at, ValueStatus.Limit); }
+        if (!terminal_proto) {
+            InitialRange:order = raw initial_range(b, obj);
+            for (int64:i in order.first...order.stop) {
+                if (!(raw has_initial(b.removed_initial_keys, i))) {
+                    (<-enums)[last].shadowed_initial = raw set_initial((<-enums)[last].shadowed_initial, i);
+                }
+            }
+            if (b.arrays.prototype.kind == ValueKind.Object
+                && obj.handle.slot.index == b.arrays.prototype.handle.slot.index) {
+                (<-enums)[last].saw_array_proto = true;
+            } else if ((raw indexed_kind(h, obj)) == IndexedKind.Array
+                && b.arrays.prototype.kind == ValueKind.Undefined
+                && (raw indexed_parent(h, obj)).kind == ValueKind.Missing) {
+                // Skip allocating Array.prototype when untouched; record its
+                // non-enumerable members so they still shadow Object.prototype.
+                (<-enums)[last].saw_array_proto = true;
+                (<-enums)[last].unseen_array_proto = true;
+            }
+        }
+        Value:next_obj = raw parent_of(h, b, obj);
+        if (next_obj.kind != ValueKind.Object) { next_obj = JS_NULL; }
+        else if (!(raw valid_prototype(h, next_obj))) {
+            pass raw diagnose(d, UNSUPPORTED, at, "unsupported property access");
+        }
+        vm.operands[obj_slot] = next_obj;
+        vm.operands[rem_slot] = UNDEFINED;
+        (<-enums)[last].was_visited = false;
+        (<-enums)[last].prefix_next = 0i64;
+        (<-enums)[last].prefix_count = 0i64;
+        (<-enums)[last].rem_next = 0i64;
+        (<-enums)[last].rem_count = 0i64;
+    }
+    pass raw property_error(h, d, at, ValueStatus.Limit);
+};

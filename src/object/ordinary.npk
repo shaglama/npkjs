@@ -174,7 +174,7 @@ pub func:has_index_keys = bool(Heap->:h, Value:proto) never fails {
 
 // Virtual indices precede all stored keys. The stored table is already
 // ordered with out-of-range array indices before length and other names.
-func:prefix_count = int64(Heap->:h, Value:owner) never fails {
+pub func:prefix_count = int64(Heap->:h, Value:owner) never fails {
     Value:v = raw boxed_value(h, owner);
     pass is (v.kind == ValueKind.String) : raw unit_count(h, v.handle) : 0i64;
 };
@@ -446,6 +446,29 @@ pub func:indexed_entry = OwnResult(Heap->:h, Value:owner, Value:key) never fails
     pick (raw lookup_own(h, table, key)) {
         (PropertyLookup.Table(entry)) { pass entry; },
         (*) { pass BAD_LOOKUP; }
+    }
+};
+
+#[derive(Copy)]
+pub enum:OwnPropertyState = { Absent; Hidden; Enumerable; };
+
+#[derive(Copy)]
+pub struct:OwnQuery = { ValueStatus:status; OwnPropertyState:state; };
+
+pub func:query_own_state = OwnQuery(Heap->:h, Value:owner, Value:key) never fails {
+    PropertyLookup:r;
+    if ((raw indexed_kind(h, owner)) == IndexedKind.None) { r = raw lookup_own(h, owner, key); }
+    else { r = PropertyLookup.Table(raw indexed_entry(h, owner, key)); }
+    pick (r) {
+        (PropertyLookup.Prototype(_)) { pass OwnQuery{ status: ValueStatus.Ok, state: OwnPropertyState.Hidden }; },
+        (PropertyLookup.Name(_)) { pass OwnQuery{ status: ValueStatus.Ok, state: OwnPropertyState.Hidden }; },
+        (PropertyLookup.Unit(_)) { pass OwnQuery{ status: ValueStatus.Ok, state: OwnPropertyState.Enumerable }; },
+        (PropertyLookup.Table(entry)) {
+            if (entry.status != ValueStatus.Ok) { pass OwnQuery{ status: entry.status, state: OwnPropertyState.Absent }; }
+            if (entry.property == NIL) { pass OwnQuery{ status: ValueStatus.Ok, state: OwnPropertyState.Absent }; }
+            OwnPropertyState:s = is ((entry.property ??! Unreachable).enumerable) : OwnPropertyState.Enumerable : OwnPropertyState.Hidden;
+            pass OwnQuery{ status: ValueStatus.Ok, state: s };
+        }
     }
 };
 

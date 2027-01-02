@@ -182,6 +182,74 @@ func:for_of_maps = int32() never fails {
     pass 0i32;
 };
 
+func:for_in_maps = int32() never fails {
+    Heap:h = (raw new_heap(65536i64)) ??! Unreachable;
+    string:s1 = "let y=0;for(let x in {a:1}){y=x}";
+    Chunk:c1 = raw compile(@h, s1);
+    List<StackMap>:m1 = raw list_init::<StackMap>(c1.instructions.count);
+    if ((raw verify_maps(@c1, @h, s1.len, @m1)) == 0i64) { pass 105i32; }
+    int64:open_pc = raw locate(@c1, Op.EnumOpen, 0i64);
+    int64:next_pc = raw locate(@c1, Op.EnumNext, 0i64);
+    int64:val_pc = raw locate(@c1, Op.IterValue, 0i64);
+    int64:end_pc = raw locate(@c1, Op.EnumEnd, 0i64);
+    if (open_pc < 0i64 || next_pc != open_pc + 2i64 || val_pc <= next_pc || end_pc <= val_pc
+        || c1.instructions[open_pc + 1i64].op != Op.Mark
+        || c1.instructions[next_pc].operand != end_pc
+        || c1.instructions[end_pc - 1i64].op != Op.Go
+        || c1.instructions[end_pc - 1i64].operand != open_pc + 1i64
+        || m1[end_pc].entry != m1[open_pc].entry
+        || c1.handlers.count != 0i64) { pass 106i32; }
+    // Verify TDZ binding sits on the RHS scope before EnumOpen.
+    int64:tdz_bind = c1.plan.scopes[c1.instructions[open_pc - 1i64].operand].first;
+    if (c1.instructions[open_pc - 1i64].op != Op.Leave || tdz_bind < 0i64
+        || c1.plan.bindings[tdz_bind].kind != BindingKind.Tdz) { pass 107i32; }
+    // Reject nonzero operands on EnumOpen, IterValue and EnumEnd.
+    int64[3]:zero_pcs = [open_pc, val_pc, end_pc];
+    for (int64:i in 0i64...zero_pcs.len) {
+        int64:pc = zero_pcs[i];
+        int64:saved = c1.instructions[pc].operand;
+        c1.instructions[pc].operand = 1i64;
+        if ((raw verify(@c1, @h, s1.len)) != 0i64) { pass 108i32; }
+        c1.instructions[pc].operand = saved;
+    }
+    // Reject bad EnumNext exit target and Go jumping to EnumNext or EnumEnd.
+    c1.instructions[next_pc].operand = end_pc - 1i64;
+    if ((raw verify(@c1, @h, s1.len)) != 0i64) { pass 109i32; }
+    c1.instructions[next_pc].operand = end_pc;
+    int64:go_pc = end_pc - 1i64;
+    int64:orig_go = c1.instructions[go_pc].operand;
+    c1.instructions[go_pc].operand = next_pc;
+    if ((raw verify(@c1, @h, s1.len)) != 0i64) { pass 110i32; }
+    c1.instructions[go_pc].operand = end_pc;
+    if ((raw verify(@c1, @h, s1.len)) != 0i64) { pass 111i32; }
+    c1.instructions[go_pc].operand = orig_go;
+    // Reject Leave closing an outer scope inside EnumOpen.
+    string:s2 = "{for(o.x in a){}}";
+    Chunk:c2 = raw compile(@h, s2);
+    if ((raw verify(@c2, @h, s2.len)) == 0i64) { pass 112i32; }
+    int64:outer_enter = raw locate(@c2, Op.Enter, 0i64);
+    int64:c2_val = raw locate(@c2, Op.IterValue, 0i64);
+    Instruction:saved_val = c2.instructions[c2_val];
+    c2.instructions[c2_val] = Instruction{ op: Op.Leave, operand: c2.instructions[outer_enter].operand, lo: 0i64, hi: 0i64 };
+    if ((raw verify(@c2, @h, s2.len)) != 0i64) { pass 113i32; }
+    c2.instructions[c2_val] = saved_val;
+    // Strict tail calls stay enabled inside for-in (no IteratorClose),
+    // and stay disabled when an enclosing try/finally handler is active.
+    string:s3 = "'use strict';function f(a){for(let k in a)return f(a)}";
+    Chunk:c3 = raw compile(@h, s3);
+    List<StackMap>:m3 = raw list_init::<StackMap>(c3.instructions.count);
+    if ((raw verify_maps(@c3, @h, s3.len, @m3)) == 0i64) { pass 114i32; }
+    int64:call_pc = raw locate(@c3, Op.Call, 0i64);
+    if (!m3[call_pc].tail || m3[call_pc].handler >= 0i64) { pass 115i32; }
+    string:s4 = "'use strict';function f(a){try{for(let k in a)return f(a)}finally{}}";
+    Chunk:c4 = raw compile(@h, s4);
+    List<StackMap>:m4 = raw list_init::<StackMap>(c4.instructions.count);
+    if ((raw verify_maps(@c4, @h, s4.len, @m4)) == 0i64) { pass 116i32; }
+    int64:call4 = raw locate(@c4, Op.Call, 0i64);
+    if (m4[call4].tail || m4[call4].handler < 0i64) { pass 117i32; }
+    pass 0i32;
+};
+
 func:pressure = int32(bool:stress, int64:refusal, int64:budget) never fails {
     string:s = "let i=''; outer:for(let j=0;j<3;j++){let z='a'+'b'; switch(j){case 1:continue outer; default:i+=z;}} i";
     Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
@@ -220,6 +288,8 @@ pub func:check_flow = int32() never fails {
     status = raw malformed();
     if (status != 0i32) { pass status; }
     status = raw for_of_maps();
+    if (status != 0i32) { pass status; }
+    status = raw for_in_maps();
     if (status != 0i32) { pass status; }
     for (int64:i in 0i64...2i64) {
         for (int64:j in 0i64...130i64) {

@@ -25,6 +25,7 @@ use "./elements.npk".*;
 use "./spread.npk".*;
 use "./array_spread.npk".*;
 use "./loop_iter.npk".*;
+use "./loop_enum.npk".*;
 use "./iteration.npk".*;
 use "./apply.npk".*;
 use "./bound.npk".*;
@@ -478,12 +479,19 @@ struct:Request = {
 // supersedes that arm's saved completion, even if the callee throws.
 // Every such arm has advanced base by one slot since body entry.
 func:replace_frame = Frame?(Heap->:h, VmRoots->:vm, List<Frame>->:frames,
-    List<SavedCompletion>->:pending, Frame:call) never fails {
+    List<SavedCompletion>->:pending, List<LoopEnum>->:enums, Frame:call) never fails {
     if (frames.count == 0i64 || call.destination != call.base + 1i64) { pass NIL; }
+    int64:depth = frames.count;
+    int64:dropped_enums = 0i64;
+    while (enums.count > 0i64 && (<-enums)[enums.count - 1i64].depth == depth) decreases enums.count {
+        discard(raw list_pop(enums));
+        dropped_enums += 1i64;
+    }
     Frame:caller = raw list_pop(frames);
-    int64:discarded = call.base - caller.callee;
+    int64:discarded = call.base - caller.callee - dropped_enums * 4i64;
     if (call.targets != caller.targets || discarded < 0i64 || discarded > pending.count) { pass NIL; }
     for (int64:i in 0i64...discarded) { discard(raw list_pop(pending)); }
+    drop discard_key_sets(h, caller.callee);
     drop unwind(h, caller.records);
 
     // Move left in increasing order. A new method call can add a
@@ -737,6 +745,7 @@ func:capture_stack = NIL(Dispatch->:code, int64:code_index, List<Frame>->:frames
 func:route_abrupt = int64(Heap->:h, Dispatch->:code, int64->:active, VmRoots->:vm,
     List<Frame>->:frames, List<Target>->:targets, List<SavedCompletion>->:pending,
     List<ForwardCall>->:forwards, List<PendingClose>->:closing, List<LoopClose>->:loop_closes,
+    List<LoopEnum>->:loop_enums,
     bool:resumed, bool->:paused,
     int64->:base, int64:site, int64:compile_site, Completion:flow, Diagnostic->:d) never fails {
     // A caller's finally can resume a throw from a different script.
@@ -787,7 +796,7 @@ func:route_abrupt = int64(Heap->:h, Dispatch->:code, int64->:active, VmRoots->:v
             origin_owner = saved_source.plan.owner;
             d.source = origin_owner;
         }
-        int64:landing = raw exit_blocks(h, c, view.maps, pending, base, site, stop, flow.kind);
+        int64:landing = raw exit_blocks(h, c, view.maps, pending, loop_enums, frames.count, base, site, stop, flow.kind);
         if (landing == -2i64) {
             <-d = raw no_error();
             d.source = origin_owner;
@@ -800,6 +809,7 @@ func:route_abrupt = int64(Heap->:h, Dispatch->:code, int64->:active, VmRoots->:v
             drop list_truncate(targets, raw saved_targets(frames));
             drop list_truncate(@vm.operands, (<-base) + 1i64);
             drop discard_arrays(h, vm.operands.count);
+            drop discard_key_sets(h, vm.operands.count);
             vm.operands[<-base] = UNDEFINED;
             if (d.code == UNCAUGHT) {
                 RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
@@ -910,6 +920,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
     int64:depth = h.records.count;
     defer {
         drop discard_arrays(h, 0i64);
+        drop discard_key_sets(h, 0i64);
         drop unwind(h, depth);
         // Formatting a thrown value can itself hit a host limit.
         if (d.code != UNCAUGHT) {
@@ -949,6 +960,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
     List<Expansion>:expansions = raw list_init::<Expansion>(0i64);
     List<LoopIter>:loop_iters = raw list_init::<LoopIter>(0i64);
     List<LoopClose>:loop_closes = raw list_init::<LoopClose>(0i64);
+    List<LoopEnum>:loop_enums = raw list_init::<LoopEnum>(0i64);
     int64:base = 0i64;
     int64:next_gc = h.byte_limit / 2i64;
     int64:pc = 0i64;
@@ -1050,7 +1062,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             int64:from = pc - 1i64;
             bool:paused = false;
             pc = raw route_abrupt(h, code, @active, @vm, @frames, @targets, @pending, @forwards, @closing, @loop_closes,
-                resumed_throw, @paused, @base, from, compile_site, flow, d);
+                @loop_enums, resumed_throw, @paused, @base, from, compile_site, flow, d);
             bool:from_close = resumed_transfer;
             resumed_throw = false;
             resumed_transfer = false;
@@ -1236,7 +1248,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             continue;
         }
         if (op == Op.Mark || op == Op.Clause || op == Op.EndObject || op == Op.ArrayItem
-            || op == Op.IterBody || op == Op.IterEnd) { continue; }
+            || op == Op.IterBody || op == Op.IterEnd || op == Op.EnumEnd) { continue; }
         if (op == Op.IterValue) {
             if (base < 3i64) {
                 drop diagnose(d, INTERNAL, ins.lo, "invalid loop value");
@@ -1616,6 +1628,14 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             access = raw close_loop_iter(h, c, @vm, builtins, @loop_closes, frames.count, @base, targets.count, copying,
                 incoming, @flow, @resumed_throw, @resumed_transfer, ins.lo, d);
             if (d.code != OK || access == Access.None) { continue; }
+        } else if (op == Op.EnumOpen) {
+            drop open_loop_enum(h, c, @vm, builtins, @loop_enums, frames.count, @base, targets.count, ins.lo, d);
+            if (d.code != OK) { continue; }
+        } else if (op == Op.EnumNext) {
+            bool:done = false;
+            drop step_loop_enum(h, c, @vm, builtins, @loop_enums, frames.count, @base, @done, ins.lo, d);
+            if (done) { pc = ins.operand; }
+            if (d.code != OK) { continue; }
         } else if (op == Op.EndArray) {
             ValueStatus:s = raw finish_array(h, view, @vm, at);
             if (s != ValueStatus.Ok) { drop failure(h, d, ins, s); continue; }
@@ -2187,7 +2207,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     drop diagnose(d, LIMIT_ERROR, ins.lo, "work limit exceeded");
                     pass EMPTY_COMPLETION;
                 }
-                Frame?:prior = raw replace_frame(h, @vm, @frames, @pending, frame);
+                Frame?:prior = raw replace_frame(h, @vm, @frames, @pending, @loop_enums, frame);
                 if (prior == NIL) {
                     drop diagnose(d, INTERNAL, ins.lo, "invalid tail call state");
                     pass EMPTY_COMPLETION;

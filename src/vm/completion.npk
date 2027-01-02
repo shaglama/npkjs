@@ -3,6 +3,7 @@ mod:completion;
 use "../contracts.npk".*;
 use "../code/chunk.npk".*;
 use "../heap/slots.npk".*;
+use "./loop_enum.npk".*;
 
 // A finalizer's saved value stays on the rooted operand stack, just
 // below its own completion slot. Only control metadata lives here.
@@ -25,7 +26,7 @@ pub fixed Completion:NORMAL = Completion{ kind: CompletionKind.Normal, code_inde
 // crossed by a new abrupt completion loses its saved completion. An
 // inner jump or a locally caught throw never crosses that boundary.
 pub func:exit_blocks = int64(Heap->:h, Chunk->:c, List<StackMap>->:maps, List<SavedCompletion>->:pending,
-    int64->:base, int64:site, int64:stop, CompletionKind:kind) never fails {
+    List<LoopEnum>->:enums, int64:depth, int64->:base, int64:site, int64:stop, CompletionKind:kind) never fails {
     int64:entry = (<-maps)[site].entry;
     while (entry != stop) decreases entry {
         if (entry < 0i64) { pass -2i64; }
@@ -33,6 +34,13 @@ pub func:exit_blocks = int64(Heap->:h, Chunk->:c, List<StackMap>->:maps, List<Sa
         if (ins.op == Op.IterOpen) {
             if ((<-base) < 3i64) { pass -2i64; }
             <-base = (<-base) - 3i64;
+        } else if (ins.op == Op.EnumOpen) {
+            if (enums.count == 0i64 || (<-base) < 4i64) { pass -2i64; }
+            LoopEnum:top = (<-enums)[enums.count - 1i64];
+            if (top.depth != depth || top.base != (<-base)) { pass -2i64; }
+            discard(raw list_pop(enums));
+            <-base = (<-base) - 4i64;
+            drop discard_key_sets(h, <-base);
         } else if (ins.op == Op.IterBody) {
             int64:id = (<-maps)[entry + 1i64].handler;
             if (id < 0i64) { pass -2i64; }

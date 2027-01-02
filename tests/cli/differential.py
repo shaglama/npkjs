@@ -2998,3 +2998,66 @@ for extra in (
 ):
     for_of_cases.append(extra)
 compare_effects("for-of", for_of_cases)
+
+# for...in enumeration across LHS kinds, prototypes, shadowing, deletions,
+# primitives, arrays, arguments, functions, control flow and completions.
+for_in_cases = []
+for mode in ("", "'use strict';"):
+    for lhs in ("let k", "const k", "var k", "o.k", "o[p]"):
+        for src in (
+            "{a:10,b:20,c:12}", "child", "shadowed", "[10,,32]", "'A🌍'", "42", "null", "undefined",
+        ):
+            for body in (
+                "console.log(k);n++",
+                "console.log(k);if(++n===2)continue;console.log('after')",
+                "console.log(k);break",
+                "console.log(k);return k",
+                "console.log(k);throw 42",
+                "try{console.log(k);break}finally{console.log('F')}",
+            ):
+                b = body.replace("k", "o.k") if lhs in ("o.k", "o[p]") else body
+                for_in_cases.append(
+                    mode + "let n=0,p='k',o={k:''};"
+                    "let proto={a:10,b:20,c:12},child=Object.create(proto);child.x=1;"
+                    "let shadowed=Object.create(proto);Object.defineProperty(shadowed,'b',{value:99,enumerable:false});"
+                    "function run(){for(" + lhs + " in " + src + "){" + b + "}return n}run()"
+                )
+for extra in (
+    "let o={p1:1,p2:2,p3:3};o.p4=4;o[2]=2;o[0]=0;o[1]=1;delete o.p1;delete o.p3;o.p1=1;"
+    "for(let k in o)console.log(k)",
+    "let p={a:40,b:100},o=Object.create(p);for(let k in o){console.log(k+':'+o[k]);if(k==='a')delete p.b}",
+    "let o={a:40,b:100,c:2};for(let k in o){console.log(k+':'+o[k]);if(k==='a')delete o.b}",
+    "let p={x:1,y:2},o=Object.create(p);o.a=10;for(let k in o){console.log(k);if(k==='a')delete p.y}",
+    "let p={a:1,b:2},o=Object.create(p);o.a=10;for(let k in o){console.log(k);if(k==='a')delete o.a}",
+    "let p2={b:99,c:2},p1=Object.create(p2);Object.defineProperty(p1,'b',{value:0,enumerable:false});"
+    "let o=Object.create(p1);o.a=1;for(let k in o)console.log(k)",
+    "let s=Symbol('x'),p={[s]:1,b:2},o=Object.create(p);o[s]=9;o.a=1;for(let k in o)console.log(k)",
+    "let s=Object('ab');s[5]=42;s.z=1;for(let k in s)console.log(k)",
+    "let s=Object('ab'),c=Object.create(s);c[0]='x';for(let k in c)console.log(k)",
+    "let a=[10,,20];a.z=3;for(let k in a)console.log(k+':'+a[k])",
+    "let a=[10,,20];Array.prototype[1]=12;for(let k in a)console.log(k+':'+a[k]);delete Array.prototype[1]",
+    "function f(a,b){for(let k in arguments)console.log(k+':'+arguments[k])}f(19,23)",
+    "function f(a){delete arguments.length;arguments.length=2;for(let k in arguments)console.log(k+':'+arguments[k])}f(40)",
+    "function F(){}F.a=1;F.b=2;for(let k in F)console.log(k)",
+    "let x={a:1};for(let x in x){}",
+    "let x={a:1};for(let x in eval('x')){}",
+    "let x={a:1};for(let x in (eval('var x=2'),{a:1})){}",
+    "let x={a:1};for(const x in {v:typeof x}){}",
+    "let fns=[],o={a:10,b:32};for(let k in o)fns[fns.length]=()=>k;o[fns[0]()]+o[fns[1]()]",
+    "let fns=[],o={a:19,b:23};for(const k in o)fns[fns.length]=()=>k;o[fns[0]()]+o[fns[1]()]",
+    "let hits=0,o={};for((hits++,o).k in null){}for((hits++,o).k in undefined){}for((hits++,o).k in {}){}hits",
+    "let o={set x(v){console.log('S:'+v);throw 42}};for(o.x in {a:1,b:2}){}",
+    "let o={},a=[1,2];a.x=0;with(a){for(var x in {ab:1}){console.log(a.x)}}console.log(x)",
+    "outer:for(let a in {x:1,y:2}){for(let b in {m:1,n:2}){console.log(a+b);if(b==='m')continue outer}}",
+    "outer:for(let a in {x:1,y:2}){for(let b in {m:1,n:2}){console.log(a+b);if(a==='x'&&b==='n')break outer}}",
+    "eval('1;for(let k in {a:1,b:2}){42;continue}')",
+    "eval('1;for(let k in {a:1,b:2}){if(k===\"a\"){42;break}}')",
+    "eval('1;for(let k in null){99}')",
+    "eval('1;for(let k in {}){99}')",
+    "function A(){this.v=20;for(let k in {a:1})return 99}function B(){this.v=0;for(let k in {a:1})return {v:22}}"
+    "(new A()).v+(new B()).v",
+    "let c=0;Object.prototype.return=()=>{c++;return {}};for(let k in {a:1,b:2}){console.log(k);break}"
+    "delete Object.prototype.return;c",
+):
+    for_in_cases.append(extra)
+compare_effects("for-in", for_in_cases)
