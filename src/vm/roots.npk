@@ -6,32 +6,44 @@ use "../heap/slots.npk".*;
 use "../syntax/tokens.npk".*;
 use "../value/value.npk".*;
 
-// A write to a spelling absent from the entry plan promotes the
-// fallback cell, leaving the rest of the activation collectible. Each
-// name points into a retained source. The parallel realm root is at i+1.
-#[derive(Copy)]
-pub struct:AddedName = { int64:source; int64:hash; Token:token; };
+// A write or eval declaration for a spelling absent from the entry plan
+// promotes its cell or caches its property key. The parallel realm root
+// lives at realms[i+1].
+pub struct:AddedName = { string:name; int64:hash; int64:span; bool:property; bool:created; };
 
 // Until the receiver needs ordinary property operations the live
 // entry record owns each value and every captured cell below.
-pub struct:ScriptProperty = { string:name; int64:slot; Value:cell; };
+pub struct:ScriptProperty = { string:name; int64:slot; Value:cell; bool:created; };
+
+// Runtime creation order for configurable globals created before the
+// realm activates: either an entry-script implicit or an eval-added name.
+#[derive(Copy)]
+pub struct:DormantOrigin = { bool:added; int64:index; };
 
 // Realm entry zero holds the script's global receiver once needed.
-// Subsequent entries root individual cells added by eval in the
-// shell. Sessions can stage new eval keys here during declaration
-// checks. Committed session keys belong to the program root scope.
+// Subsequent entries root individual cells or property keys added by
+// eval in the shell. Temporary eval declaration keys are staged at the
+// tail during preflight and truncated before guest dispatch.
 pub struct:VmRoots = {
     List<Value>:operands;
     List<Value>:realms;
     List<AddedName>:added;
     List<ScriptProperty>:declarations;
+    List<ScriptProperty>:implicits;
+    List<int64>:implicit_by_slot;
+    List<DormantOrigin>:created;
+    bool:track_globals;
     bool:published;
 };
 
 pub func:new_vm_roots = VmRoots(int64:peak) never fails {
     pass VmRoots{ operands: raw list_init::<Value>(peak), realms: raw list_init::<Value>(1i64),
         added: raw list_init::<AddedName>(1i64),
-        declarations: raw list_init::<ScriptProperty>(0i64), published: false };
+        declarations: raw list_init::<ScriptProperty>(0i64),
+        implicits: raw list_init::<ScriptProperty>(0i64),
+        implicit_by_slot: raw list_init::<int64>(0i64),
+        created: raw list_init::<DormantOrigin>(0i64),
+        track_globals: false, published: false };
 };
 
 pub func:collect_vm = bool(Heap->:h, Chunk->:c, VmRoots->:vm) never fails {

@@ -11,26 +11,29 @@ use "../object/property.npk".*;
 use "../value/numeric_text.npk".*;
 use "../object/descriptor.npk".*;
 use "../value/value.npk".*;
+use "./environment.npk".*;
 use "./roots.npk".*;
 
 // A captured binding's cell lives in the entry context, which stays
 // rooted until the shell returns. Never save a pointer to a code unit
 // or a heap slot across a guest call.
-func:stage = NIL(Heap->:h, Plan->:q, VmRoots->:vm, Binding:b) never fails {
+func:stage = NIL(Heap->:h, Plan->:q, List<ScriptProperty>->:out, Binding:b) never fails {
     Value:cell = UNDEFINED;
     if (b.cell >= 0i64) {
         Value:ctx = h.records[0i64].slots[q.scopes[GLOBAL_OBJECT].count];
         cell = raw context_link(h, ctx, b.cell + 1i64);
     }
     string:name = q.identifiers[b.property_id => int64] + "";
-    drop list_push(@vm.declarations, ScriptProperty{ name: move(name), slot: b.slot, cell: cell });
+    drop list_push(out, ScriptProperty{ name: move(name), slot: b.slot, cell: cell, created: false });
     pass NIL;
 };
 
 // The last function declaration for a spelling wins. Walk those
 // winners in source order before any vars, even when a preceding var
-// or superseded function first reserved the binding.
+// or superseded function first reserved the binding. Implicit names
+// stay separate so resolving one never creates an own property.
 pub func:stage_script = NIL(Heap->:h, Plan->:q, VmRoots->:vm) never fails {
+    vm.track_globals = true;
     if (q.scopes.count == 0i64 || q.eval_code) { pass NIL; }
     List<int64>:functions = raw list_init::<int64>(0i64);
     int64:id = q.scopes[GLOBAL_OBJECT].first;
@@ -46,34 +49,119 @@ pub func:stage_script = NIL(Heap->:h, Plan->:q, VmRoots->:vm) never fails {
         id = b.next;
     }
     for (int64:i in 0i64...functions.count) {
-        if (functions[i] >= 0i64) { drop stage(h, q, vm, q.bindings[functions[i]]); }
+        if (functions[i] >= 0i64) { drop stage(h, q, @vm.declarations, q.bindings[functions[i]]); }
     }
     id = q.scopes[GLOBAL_OBJECT].first;
     while (id >= 0i64) decreases q.bindings.count - id {
         Binding:b = q.bindings[id];
-        if (b.property_id >= 0i32 && b.kind == BindingKind.Var) { drop stage(h, q, vm, b); }
+        if (b.property_id >= 0i32 && b.kind == BindingKind.Var) { drop stage(h, q, @vm.declarations, b); }
+        else if (b.property_id >= 0i32 && b.kind == BindingKind.Implicit) {
+            if (vm.implicit_by_slot.count == 0i64) {
+                int64:slots = q.scopes[GLOBAL_OBJECT].count;
+                drop list_reserve(@vm.implicit_by_slot, slots);
+                for (int64:j in 0i64...slots) { drop list_push(@vm.implicit_by_slot, -1i64); }
+            }
+            vm.implicit_by_slot[b.slot] = vm.implicits.count;
+            drop stage(h, q, @vm.implicits, b);
+        }
         id = b.next;
     }
     pass NIL;
 };
 
-// Each atom stays pinned while the remaining names are interned.
-// The values are still rooted by the script's live record and context.
-func:pin_keys = ValueStatus(Heap->:h, RootViews:views, VmRoots->:vm) never fails {
-    for (int64:i in 0i64...vm.declarations.count) {
-        HeapHandle?:ref = raw intern_utf8(h, views, vm.declarations[i].name);
-        if (ref == NIL) { pass (raw allocation_refusal(h)).status; }
-        Value:key = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
-        Value[1]:edge = [key];
-        if (!(raw root_values(h, views, edge[0i64...1i64]))) { pass (raw allocation_refusal(h)).status; }
-        if ((raw array_index(h, key)) != NIL) { pass ValueStatus.Invalid; }
+func:find_dormant_cell = DormantOrigin?(VmRoots->:vm, Value:cell) never fails {
+    if (cell.kind != ValueKind.Captured) { pass NIL; }
+    uint32:id = cell.handle.slot.index;
+    for (int64:i in 0i64...vm.implicits.count) {
+        if (vm.implicits[i].cell.kind == ValueKind.Captured && vm.implicits[i].cell.handle.slot.index == id) {
+            pass DormantOrigin{ added: false, index: i };
+        }
     }
+    for (int64:i in 0i64...vm.added.count) {
+        if (vm.added[i].property && vm.realms[i + 1i64].kind == ValueKind.Captured
+            && vm.realms[i + 1i64].handle.slot.index == id) {
+            pass DormantOrigin{ added: true, index: i };
+        }
+    }
+    pass NIL;
+};
+
+func:find_dormant = DormantOrigin?(Heap->:h, VmRoots->:vm, Reference:r, Binding:b) never fails {
+    if (b.property_id >= 0i32 && b.slot >= 0i64 && b.slot < vm.implicit_by_slot.count) {
+        int64:index = vm.implicit_by_slot[b.slot];
+        if (index >= 0i64) { pass DormantOrigin{ added: false, index: index }; }
+    }
+    if (b.cell >= 0i64) {
+        Value:cell = UNDEFINED;
+        if (r.context.kind == ValueKind.Captured) {
+            cell = (raw reference_value(ValueKind.Captured, r.context)) ?? UNDEFINED;
+        } else {
+            Value:ctx = (raw reference_value(ValueKind.Context, r.context)) ?? EMPTY_COMPLETION;
+            if (ctx.kind == ValueKind.Context) { cell = raw context_link(h, ctx, b.cell + 1i64); }
+        }
+        pass raw find_dormant_cell(vm, cell);
+    }
+    pass NIL;
+};
+
+func:record_origin = NIL(VmRoots->:vm, DormantOrigin:origin) never fails {
+    if (origin.added) {
+        if (vm.added[origin.index].created) { pass NIL; }
+        vm.added[origin.index].created = true;
+    } else {
+        if (vm.implicits[origin.index].created) { pass NIL; }
+        vm.implicits[origin.index].created = true;
+    }
+    drop list_push(@vm.created, origin);
+    pass NIL;
+};
+
+pub func:note_dormant_cell = NIL(VmRoots->:vm, Value:cell) never fails {
+    DormantOrigin?:hit = raw find_dormant_cell(vm, cell);
+    if (hit != NIL) { drop record_origin(vm, hit ??! Unreachable); }
+    pass NIL;
+};
+
+pub func:note_dormant_slot = NIL(Heap->:h, VmRoots->:vm, Reference:r, Binding:b) never fails {
+    DormantOrigin?:hit = raw find_dormant(h, vm, r, b);
+    if (hit != NIL) { drop record_origin(vm, hit ??! Unreachable); }
+    pass NIL;
+};
+
+pub func:remove_dormant = NIL(Heap->:h, VmRoots->:vm, Reference:r, Binding:b) never fails {
+    DormantOrigin?:hit = raw find_dormant(h, vm, r, b);
+    if (hit == NIL) { pass NIL; }
+    DormantOrigin:target = hit ??! Unreachable;
+    if (target.added) {
+        if (!vm.added[target.index].created) { pass NIL; }
+        vm.added[target.index].created = false;
+    } else {
+        if (!vm.implicits[target.index].created) { pass NIL; }
+        vm.implicits[target.index].created = false;
+    }
+    int64:at = -1i64;
+    for (int64:i in 0i64...vm.created.count) {
+        if (vm.created[i].added == target.added && vm.created[i].index == target.index) { at = i; break; }
+    }
+    if (at < 0i64) { pass NIL; }
+    for (int64:i in (at + 1i64)...vm.created.count) { vm.created[i - 1i64] = vm.created[i]; }
+    discard(raw list_pop(@vm.created));
+    pass NIL;
+};
+
+func:pin_name = ValueStatus(Heap->:h, RootViews:views, string:name) never fails {
+    HeapHandle?:ref = raw intern_utf8(h, views, name);
+    if (ref == NIL) { pass (raw allocation_refusal(h)).status; }
+    Value:key = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
+    Value[1]:edge = [key];
+    if (!(raw root_values(h, views, edge[0i64...1i64]))) { pass (raw allocation_refusal(h)).status; }
+    if ((raw array_index(h, key)) != NIL) { pass ValueStatus.Invalid; }
     pass ValueStatus.Ok;
 };
 
-// The receiver may already own intrinsic names such as Reflect.
-// Disjoint interned strings can stay in place before the new names.
-// A symbol, non-interned key or redefinition needs normal insertion.
+// Reject duplicate staged spellings and check whether existing receiver
+// keys (such as an eagerly installed Reflect) are disjoint interned
+// strings that can stay in place before the new properties.
 func:can_append = bool?(Heap->:h, int64:owner, int64:base) never fails {
     buffer:seen = buffer_new(h.cells.count);
     for (int64:i in 0i64...seen.len) { seen[i] = 0u8; }
@@ -97,71 +185,151 @@ func:can_append = bool?(Heap->:h, int64:owner, int64:base) never fails {
     pass true;
 };
 
+func:read_staged = Value(Heap->:h, int64:slot, Value:cell) never fails {
+    if (cell.kind == ValueKind.Captured) {
+        int64:index = raw slot_index(h, cell.handle, ValueKind.Captured);
+        pass raw field_at(h.cells[index].fields, 0i64);
+    }
+    pass h.records[0i64].slots[slot];
+};
+
+func:store_key = NIL(Heap->:h, int64:slot, Value:cell, Value:key) never fails {
+    if (cell.kind == ValueKind.Captured) {
+        int64:index = raw slot_index(h, cell.handle, ValueKind.Captured);
+        h.cells[index].fields = Fields.Captured(key);
+    } else { drop set_binding_slot(h, 0i64, slot, key); }
+    pass NIL;
+};
+
 // A fresh receiver needs just one table reservation. Never expose an
 // incomplete table to the collector, even when a built-in is present.
-pub func:publish_script_properties = ValueStatus(Heap->:h, RootViews:views, VmRoots->:vm, Value:receiver) never fails {
-    int64:n = vm.declarations.count;
-    if (n == 0i64) { pass ValueStatus.Ok; }
+pub func:publish_script_properties = ValueStatus(Heap->:h, Value[]?:constants, VmRoots->:vm, Value:receiver) never fails {
+    if (!vm.track_globals || vm.published) { pass ValueStatus.Ok; }
+    int64:decls = vm.declarations.count;
+    int64:implicits = vm.implicits.count;
+    int64:added_props = 0i64;
+    for (int64:i in 0i64...vm.added.count) {
+        if (vm.added[i].property) { added_props += 1i64; }
+    }
+    if (decls + implicits + added_props == 0i64) {
+        vm.published = true;
+        pass ValueStatus.Ok;
+    }
     int64:base = h.roots.count;
     RootScope:scope = raw begin_roots(h);
     defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
-    ValueStatus:s = raw pin_keys(h, views, vm);
-    if (s != ValueStatus.Ok) { pass s; }
-    ObjectHeader:header = (raw object_header(h, receiver)) ??! Unreachable;
-    int64:count = n + (raw own_count(h, receiver));
-    if (count > 4294967295i64 || !(raw charge_work(@h.work, count))) { pass ValueStatus.Limit; }
-    int64:owner = raw slot_index(h, receiver.handle, ValueKind.Object);
-    bool?:append = raw can_append(h, owner, base);
-    if (append == NIL) { pass ValueStatus.Invalid; }
-    bool:fresh = header.extensible && (append ?? false);
-    int64:bytes = count * #size_of<OwnEntry>();
-    if (fresh) {
-        Value[1]:edges = [UNDEFINED];
-        if (!(raw reserve_table_edit(h, views, receiver.handle, edges[0i64...0i64], bytes))) {
-            pass (raw allocation_refusal(h)).status;
+    List<int64>:added_slots = raw list_init::<int64>(vm.added.count);
+    {
+        RootViews:views = RootViews{ constants: constants,
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        for (int64:i in 0i64...decls) {
+            ValueStatus:s = raw pin_name(h, views, vm.declarations[i].name);
+            if (s != ValueStatus.Ok) { pass s; }
+        }
+        for (int64:i in 0i64...implicits) {
+            ValueStatus:s = raw pin_name(h, views, vm.implicits[i].name);
+            if (s != ValueStatus.Ok) { pass s; }
+        }
+        for (int64:i in 0i64...vm.added.count) {
+            if (vm.added[i].property) {
+                drop list_push(@added_slots, h.roots.count - base);
+                ValueStatus:s = raw pin_name(h, views, vm.added[i].name);
+                if (s != ValueStatus.Ok) { pass s; }
+            } else { drop list_push(@added_slots, -1i64); }
+        }
+        ObjectHeader:header = (raw object_header(h, receiver)) ??! Unreachable;
+        int64:owner = raw slot_index(h, receiver.handle, ValueKind.Object);
+        bool?:append = raw can_append(h, owner, base);
+        if (append == NIL) { pass ValueStatus.Invalid; }
+        int64:pub_count = decls + vm.created.count;
+        if (pub_count > 0i64) {
+            int64:count = pub_count + (raw own_count(h, receiver));
+            if (count > 4294967295i64 || !(raw charge_work(@h.work, count))) { pass ValueStatus.Limit; }
+            bool:fresh = header.extensible && (append ?? false);
+            int64:bytes = count * #size_of<OwnEntry>();
+            if (fresh) {
+                Value[1]:edges = [UNDEFINED];
+                if (!(raw reserve_table_edit(h, views, receiver.handle, edges[0i64...0i64], bytes))) {
+                    pass (raw allocation_refusal(h)).status;
+                }
+            }
+            List<OwnEntry>:items = raw list_init::<OwnEntry>(is (fresh) : count : 0i64);
+            if (fresh && count > pub_count) {
+                pick (h.cells[owner].fields) {
+                    (Fields.Ordinary(table)) {
+                        for (int64:i in 0i64...table.items.count) { drop list_push(@items, table.items[i]); }
+                    },
+                    (*) { !!! Unreachable; }
+                }
+            }
+            for (int64:i in 0i64...decls) {
+                Value:key = (raw reference_value(ValueKind.String, h.roots[base + i])) ??! Unreachable;
+                Value:v = raw read_staged(h, vm.declarations[i].slot, vm.declarations[i].cell);
+                if (fresh) {
+                    Property:p = Property{ enumerable: true, configurable: false,
+                        body: PropertyBody.Data(DataProperty{ value: v, writable: true }) };
+                    drop list_push(@items, OwnEntry{ key: key, property: p });
+                } else {
+                    Descriptor:d = raw literal_data(v);
+                    d.configurable = false;
+                    ValueResult:r = raw define_own(h, views, receiver, key, d);
+                    if (r.status != ValueStatus.Ok) { pass r.status; }
+                    if (!r.value.boolean) { pass ValueStatus.TypeError; }
+                }
+            }
+            for (int64:i in 0i64...vm.created.count) {
+                DormantOrigin:origin = vm.created[i];
+                Value:key;
+                Value:v;
+                if (origin.added) {
+                    key = (raw reference_value(ValueKind.String, h.roots[base + added_slots[origin.index]])) ??! Unreachable;
+                    v = raw read_staged(h, -1i64, vm.realms[origin.index + 1i64]);
+                } else {
+                    key = (raw reference_value(ValueKind.String, h.roots[base + decls + origin.index])) ??! Unreachable;
+                    v = raw read_staged(h, vm.implicits[origin.index].slot, vm.implicits[origin.index].cell);
+                }
+                if (v.kind == ValueKind.Uninitialized) { pass ValueStatus.Invalid; }
+                if (fresh) {
+                    Property:p = Property{ enumerable: true, configurable: true,
+                        body: PropertyBody.Data(DataProperty{ value: v, writable: true }) };
+                    drop list_push(@items, OwnEntry{ key: key, property: p });
+                } else {
+                    Descriptor:d = raw literal_data(v);
+                    ValueResult:r = raw define_own(h, views, receiver, key, d);
+                    if (r.status != ValueStatus.Ok) { pass r.status; }
+                    if (!r.value.boolean) { pass ValueStatus.TypeError; }
+                }
+            }
+            if (fresh) {
+                h.cells[owner].fields = Fields.Ordinary(PropertyTable{ header: header, items: move(items) });
+                if (!(raw try_table_bytes(h, receiver.handle, bytes))) { !!! Unreachable; }
+            }
         }
     }
-    List<OwnEntry>:items = raw list_init::<OwnEntry>(is (fresh) : count : 0i64);
-    if (fresh && count > n) {
-        pick (h.cells[owner].fields) {
-            (Fields.Ordinary(table)) {
-                for (int64:i in 0i64...table.items.count) { drop list_push(@items, table.items[i]); }
-            },
-            (*) { !!! Unreachable; }
-        }
-    }
-    for (int64:i in 0i64...n) {
-        int64:slot = vm.declarations[i].slot;
-        Value:cell = vm.declarations[i].cell;
+    // Every original slot, captured cell and eval-added entry now holds
+    // the interned key so saved references and closures share one property.
+    for (int64:i in 0i64...decls) {
         Value:key = (raw reference_value(ValueKind.String, h.roots[base + i])) ??! Unreachable;
-        Value:v;
-        if (cell.kind == ValueKind.Captured) {
-            int64:index = raw slot_index(h, cell.handle, ValueKind.Captured);
-            v = raw field_at(h.cells[index].fields, 0i64);
-        } else { v = h.records[0i64].slots[slot]; }
-        if (fresh) {
-            Property:p = Property{ enumerable: true, configurable: false,
-                body: PropertyBody.Data(DataProperty{ value: v, writable: true }) };
-            drop list_push(@items, OwnEntry{ key: key, property: p });
-        } else {
-            Descriptor:d = raw literal_data(v);
-            d.configurable = false;
-            ValueResult:r = raw define_own(h, views, receiver, key, d);
-            if (r.status != ValueStatus.Ok) { pass r.status; }
-            if (!r.value.boolean) { pass ValueStatus.TypeError; }
-        }
-        // The original location now holds the key. Even an assignment
-        // saved before publication follows this link at the final store.
+        drop store_key(h, vm.declarations[i].slot, vm.declarations[i].cell, key);
+    }
+    for (int64:i in 0i64...implicits) {
+        Value:key = (raw reference_value(ValueKind.String, h.roots[base + decls + i])) ??! Unreachable;
+        drop store_key(h, vm.implicits[i].slot, vm.implicits[i].cell, key);
+    }
+    for (int64:i in 0i64...vm.added.count) {
+        if (!vm.added[i].property) { continue; }
+        Value:key = (raw reference_value(ValueKind.String, h.roots[base + added_slots[i]])) ??! Unreachable;
+        Value:cell = vm.realms[i + 1i64];
         if (cell.kind == ValueKind.Captured) {
             int64:index = raw slot_index(h, cell.handle, ValueKind.Captured);
             h.cells[index].fields = Fields.Captured(key);
-        } else { drop set_binding_slot(h, 0i64, slot, key); }
-    }
-    if (fresh) {
-        h.cells[owner].fields = Fields.Ordinary(PropertyTable{ header: header, items: move(items) });
-        if (!(raw try_table_bytes(h, receiver.handle, bytes))) { !!! Unreachable; }
+        }
+        vm.realms[i + 1i64] = key;
     }
     drop list_clear(@vm.declarations);
+    drop list_clear(@vm.implicits);
+    drop list_clear(@vm.implicit_by_slot);
+    drop list_clear(@vm.created);
     vm.published = true;
     pass ValueStatus.Ok;
 };

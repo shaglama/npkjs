@@ -18,6 +18,7 @@ use "./lookup.npk".*;
 use "./roots.npk".*;
 use "./session.npk".*;
 use "./session_properties.npk".*;
+use "./script_properties.npk".*;
 use "./realm.npk".*;
 
 // Existing bindings already own a captured cell. Otherwise the new
@@ -104,7 +105,7 @@ func:destination = VarTarget?(Heap->:h, Dispatch->:code, int64:child, Value:ctx,
 // function error. Neither failure may publish even a preceding var.
 pub func:prepare_vars = NIL(Heap->:h, Dispatch->:code, int64:index, Plan->:q, Value:outer,
     int32:owner, List<VarTarget>->:pending, VmRoots->:vm, GlobalTable->?:globals, Intrinsics->:builtins,
-    Declarations->:properties, Diagnostic->:d) never fails {
+    Declarations->:properties, int64->:pending_keys, Diagnostic->:d) never fails {
     if (!q.eval_code || q.scopes[GLOBAL_OBJECT].strict) { pass NIL; }
     Registry->:table = code.program ??! Unreachable;
     int64:restricted = -1i64;
@@ -132,53 +133,40 @@ pub func:prepare_vars = NIL(Heap->:h, Dispatch->:code, int64:index, Plan->:q, Va
                     }
                     dest.cell = g.slots[prior].storage;
                 }
-                BindingKind:kind = raw global_kind(w);
-                if (kind == BindingKind.Implicit || kind == BindingKind.Reflect) {
-                    {
-                        RootViews:views = RootViews{ constants: NIL, operands: vm.operands[0i64...vm.operands.count],
-                            realms: vm.realms[0i64...vm.realms.count] };
-                        if (kind == BindingKind.Reflect) {
-                            ValueResult:initial = raw reflect_object(h, views, builtins);
-                            if (initial.status != ValueStatus.Ok) { pass raw diagnose_limit(h, d, at, "Reflect exceeds budget"); }
-                        }
-                        ValueResult:key = raw session_key(h, views, w);
-                        if (key.status != ValueStatus.Ok) { pass raw diagnose_limit(h, d, at, "global key exceeds budget"); }
-                        dest.key = key.value;
-                        ValueStatus:s = raw plan_declaration(h, properties, builtins.global_object, dest.key, q, id);
-                        if (s == ValueStatus.TypeError) { restricted = at; }
-                        else if (s != ValueStatus.Ok) { pass raw diagnose_limit(h, d, at, "eval bindings exceed budget"); }
+            } else if (dest.cell.kind == ValueKind.Undefined) {
+                int64:prior = raw added_index(h, @vm.added, w, dest.hash, at, d);
+                if (d.code != OK) { pass NIL; }
+                if (prior >= 0i64) { dest.cell = vm.realms[prior + 1i64]; }
+            }
+            BindingKind:kind = raw global_kind(w);
+            if ((globals != NIL || vm.published) && (kind == BindingKind.Implicit || kind == BindingKind.Reflect)) {
+                {
+                    RootViews:views = RootViews{ constants: NIL, operands: vm.operands[0i64...vm.operands.count],
+                        realms: vm.realms[0i64...vm.realms.count] };
+                    if (kind == BindingKind.Reflect) {
+                        ValueResult:initial = raw reflect_object(h, views, builtins);
+                        if (initial.status != ValueStatus.Ok) { pass raw diagnose_limit(h, d, at, "Reflect exceeds budget"); }
                     }
-                    drop list_push(@vm.realms, dest.key);
-                    drop list_push(pending, dest);
-                    continue;
+                    ValueResult:key = raw session_key(h, views, w);
+                    if (key.status != ValueStatus.Ok) { pass raw diagnose_limit(h, d, at, "global key exceeds budget"); }
+                    dest.key = key.value;
+                    dest.reflect = kind == BindingKind.Reflect;
+                    ValueStatus:s = raw plan_declaration(h, properties, builtins.global_object, dest.key, q, id);
+                    if (s == ValueStatus.TypeError) { restricted = at; }
+                    else if (s != ValueStatus.Ok) { pass raw diagnose_limit(h, d, at, "eval bindings exceed budget"); }
                 }
+                drop list_push(@vm.realms, dest.key);
+                <-pending_keys = (<-pending_keys) + 1i64;
+                drop list_push(pending, dest);
+                continue;
             }
             if (string_equals(w, "undefined") || string_equals(w, "Infinity") || string_equals(w, "NaN")) {
                 if (b.kind == BindingKind.Function) { restricted = at; }
                 continue;
             }
-            if (dest.cell.kind == ValueKind.Undefined && globals == NIL) {
-                int64:prior = raw added_index(h, table.sources, @vm.added, w, dest.hash, at, d);
-                if (d.code != OK) { pass NIL; }
-                if (prior >= 0i64) { dest.cell = vm.realms[prior + 1i64]; }
-            }
-            // A script declaration creates a permanent data property.
-            // A function can replace it only while it remains writable
-            // and enumerable. Validate before any declaration escapes.
-            if (dest.script && vm.published && b.kind == BindingKind.Function) {
-                int64:slot = raw slot_index(h, dest.cell.handle, ValueKind.Captured);
-                Value:key = raw field_at(h.cells[slot].fields, 0i64);
-                OwnResult:own = raw get_own(h, NO_ROOTS, vm.realms[0i64], key);
-                if (own.status == ValueStatus.Limit) { pass raw diagnose_limit(h, d, at, "eval bindings exceed budget"); }
-                if (own.status != ValueStatus.Ok || own.property == NIL) {
-                    pass raw diagnose(d, INTERNAL, at, "missing script property");
-                }
-                Descriptor:desc = raw describe_property(own.property ??! Unreachable);
-                if (!(desc.writable ?? false) || !(desc.enumerable ?? false)) { restricted = at; }
-            }
             // This declaration targets a real global property. Never
             // promote its staging cell into the fallback table.
-            dest.reflect = string_equals(w, "Reflect");
+            dest.reflect = kind == BindingKind.Reflect;
             // Skip only untouched intrinsics. A deleted one has a slot
             // which a new eval var must initialize to undefined.
             if (dest.cell.kind == ValueKind.Undefined && b.kind == BindingKind.Var
@@ -194,8 +182,9 @@ pub func:prepare_vars = NIL(Heap->:h, Dispatch->:code, int64:index, Plan->:q, Va
 // Normal script entry has created all hoisted functions with the new
 // script's lexical context. Install each winner directly into the var
 // record. Initializers later use ordinary lookup, including with.
-pub func:install_vars = ValueStatus(Heap->:h, Chunk->:script, int64:index, int64:source, List<VarTarget>->:pending,
-    VmRoots->:vm, GlobalTable->?:globals, Intrinsics->:builtins, Declarations->:properties) never fails {
+pub func:install_vars = ValueStatus(Heap->:h, Chunk->:script, List<Source>->:sources, int64:index, int64:source,
+    List<VarTarget>->:pending, VmRoots->:vm, GlobalTable->?:globals, Intrinsics->:builtins,
+    Declarations->:properties, int64->:pending_keys) never fails {
     Plan->:q = @script.plan;
     Value:ctx = raw record_context(h, q, h.records.count - 2i64);
     if (source < 0i64 || (raw context_layout(h, ctx)) != GLOBAL_OBJECT) { pass ValueStatus.Invalid; }
@@ -221,40 +210,74 @@ pub func:install_vars = ValueStatus(Heap->:h, Chunk->:script, int64:index, int64
         if (status != ValueStatus.Ok) { pass status; }
         if (!(raw commit_roots(h, scope))) { !!! Unreachable; }
         linked = true;
-    }
-    // Finish fallible property creation before overwriting existing
-    // cells. A global declaration cannot also extend a local record.
-    for (int64:i in 0i64...pending.count) {
-        VarTarget:dest = (<-pending)[i];
-        if (dest.script && vm.published && q.bindings[dest.id].kind == BindingKind.Function) {
-            // Entry may have initialized the realm after preflight.
-            // Replace the property value, preserving its key in the cell.
-            Value:from = raw context_link(h, ctx, q.bindings[dest.id].cell + 1i64);
-            int64:source_slot = raw slot_index(h, from.handle, ValueKind.Captured);
-            int64:target = raw slot_index(h, dest.cell.handle, ValueKind.Captured);
-            Value:key = raw field_at(h.cells[target].fields, 0i64);
-            Value:v = raw field_at(h.cells[source_slot].fields, 0i64);
-            RootViews:views = RootViews{ constants: script.constants[0i64...script.constants.count],
-                operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-            ValueResult:r = raw write_own_data(h, views, builtins.global_object, key, v);
-            if (r.status != ValueStatus.Ok) { pass r.status; }
-            if (!r.value.boolean) { pass ValueStatus.Invalid; }
+    } else {
+        // Reflect declarations can initialize a previously dormant realm.
+        // Finish them before committing ordinary global properties.
+        for (int64:i in 0i64...pending.count) {
+            VarTarget:dest = (<-pending)[i];
+            if (dest.reflect && dest.key.kind == ValueKind.Missing) {
+                ValueStatus:s = raw declare_reflect(h, script, vm, builtins, dest.id, false);
+                if (s != ValueStatus.Ok) { pass s; }
+            }
         }
-        if (dest.reflect) {
-            ValueStatus:s = raw declare_reflect(h, script, vm, builtins, dest.id, false);
-            if (s != ValueStatus.Ok) { pass s; }
+        if (vm.published) {
+            // Entry or declare_reflect may have activated the realm after
+            // preflight. Plan any remaining ordinary global declarations now.
+            for (int64:i in 0i64...pending.count) {
+                VarTarget:dest = (<-pending)[i];
+                if (dest.anchor.kind != ValueKind.Undefined || dest.reflect || dest.key.kind != ValueKind.Missing) { continue; }
+                SourceView:s = raw source_view(@(<-sources)[source]);
+                string:w = raw binding_name(@s, q.bindings[dest.id]);
+                if ((raw global_kind(w)) != BindingKind.Implicit) { continue; }
+                {
+                    RootViews:views = RootViews{ constants: script.constants[0i64...script.constants.count],
+                        operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                    ValueResult:key = raw session_key(h, views, w);
+                    if (key.status != ValueStatus.Ok) { pass key.status; }
+                    dest.key = key.value;
+                    ValueStatus:ps = raw plan_declaration(h, properties, builtins.global_object, dest.key, q, dest.id);
+                    if (ps != ValueStatus.Ok) { pass ps; }
+                }
+                (<-pending)[i] = dest;
+                drop list_push(@vm.realms, dest.key);
+                <-pending_keys = (<-pending_keys) + 1i64;
+            }
+            {
+                RootViews:views = RootViews{ constants: script.constants[0i64...script.constants.count],
+                    operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                ValueStatus:status = raw commit_declarations(h, views, builtins.global_object, q, ctx, properties);
+                if (status != ValueStatus.Ok) { pass status; }
+            }
+            if ((<-pending_keys) > 0i64) {
+                drop list_truncate(@vm.realms, vm.realms.count - (<-pending_keys));
+                <-pending_keys = 0i64;
+            }
         }
     }
+    List<Value>:dormant_new = raw list_init::<Value>(0i64);
+    List<int64>:dormant_ids = raw list_init::<int64>(0i64);
     for (int64:i in 0i64...pending.count) {
         VarTarget:dest = (<-pending)[i];
         if (dest.key.kind == ValueKind.String) {
             if (dest.cell.kind == ValueKind.Undefined) {
-                drop publish_eval_global(globals ??! Unreachable, index, source, dest.id,
-                    q.bindings[dest.id].token, dest.hash, dest.key);
+                if (globals != NIL) {
+                    if (!dest.reflect) {
+                        drop publish_eval_global(globals ??! Unreachable, index, source, dest.id,
+                            q.bindings[dest.id].token, dest.hash, dest.key);
+                    }
+                } else if (!dest.reflect) {
+                    if (vm.realms.count != vm.added.count + 1i64) { pass ValueStatus.Invalid; }
+                    Binding:b = q.bindings[dest.id];
+                    SourceView:s = raw source_view(@(<-sources)[source]);
+                    string:w = raw binding_name(@s, b);
+                    drop list_push(@vm.realms, dest.key);
+                    drop list_push(@vm.added, AddedName{ name: move(w), hash: dest.hash,
+                        span: b.token.hi - b.token.lo, property: true, created: false });
+                }
             }
             continue;
         }
-        if (dest.reflect || (dest.script && vm.published)) { continue; }
+        if (dest.reflect) { continue; }
         Binding:b = q.bindings[dest.id];
         Value:cell = raw context_link(h, ctx, b.cell + 1i64);
         if (cell.kind != ValueKind.Captured) { pass ValueStatus.Invalid; }
@@ -262,9 +285,15 @@ pub func:install_vars = ValueStatus(Heap->:h, Chunk->:script, int64:index, int64
             int64:target = raw slot_index(h, dest.cell.handle, ValueKind.Captured);
             int64:origin = raw slot_index(h, cell.handle, ValueKind.Captured);
             if (target < 0i64 || origin < 0i64) { pass ValueStatus.Invalid; }
-            if (b.kind == BindingKind.Function || (raw field_at(h.cells[target].fields, 0i64)).kind == ValueKind.Uninitialized) {
+            bool:was_absent = (raw field_at(h.cells[target].fields, 0i64)).kind == ValueKind.Uninitialized;
+            if (b.kind == BindingKind.Function || was_absent) {
                 Value:v = raw field_at(h.cells[origin].fields, 0i64);
                 h.cells[target].fields = Fields.Captured(v);
+            }
+            if (was_absent && globals == NIL && vm.track_globals && !vm.published
+                && dest.anchor.kind == ValueKind.Undefined) {
+                drop list_push(@dormant_new, dest.cell);
+                drop list_push(@dormant_ids, dest.id);
             }
         } else if (dest.cell.kind != ValueKind.Undefined) { pass ValueStatus.Invalid; }
         else if (dest.anchor.kind == ValueKind.Captured) {
@@ -277,8 +306,39 @@ pub func:install_vars = ValueStatus(Heap->:h, Chunk->:script, int64:index, int64
             drop publish_eval_global(globals ??! Unreachable, index, source, dest.id, b.token, dest.hash, cell);
         } else {
             if (vm.realms.count != vm.added.count + 1i64) { pass ValueStatus.Invalid; }
+            SourceView:s = raw source_view(@(<-sources)[source]);
+            string:w = raw binding_name(@s, b);
+            bool:ordinary = (raw global_kind(w)) == BindingKind.Implicit;
             drop list_push(@vm.realms, cell);
-            drop list_push(@vm.added, AddedName{ source: source, hash: dest.hash, token: b.token });
+            drop list_push(@vm.added, AddedName{ name: move(w), hash: dest.hash,
+                span: b.token.hi - b.token.lo, property: ordinary, created: false });
+            if (ordinary && vm.track_globals && !vm.published) {
+                drop list_push(@dormant_new, cell);
+                drop list_push(@dormant_ids, dest.id);
+            }
+        }
+    }
+    // Preserve ECMA-262 creation order for dormant eval declarations:
+    // winning functions in source order before new var declarations.
+    if (dormant_ids.count > 0i64) {
+        List<int64>:functions = raw list_init::<int64>(0i64);
+        for (int64:i in 0i64...dormant_ids.count) {
+            Binding:b = q.bindings[dormant_ids[i]];
+            if (b.kind == BindingKind.Function) {
+                if (functions.count == 0i64) {
+                    drop list_reserve(@functions, q.scopes.count);
+                    for (int64:j in 0i64...q.scopes.count) { drop list_push(@functions, -1i64); }
+                }
+                functions[b.function] = i;
+            }
+        }
+        for (int64:i in 0i64...functions.count) {
+            if (functions[i] >= 0i64) { drop note_dormant_cell(vm, dormant_new[functions[i]]); }
+        }
+        for (int64:i in 0i64...dormant_ids.count) {
+            if (q.bindings[dormant_ids[i]].kind != BindingKind.Function) {
+                drop note_dormant_cell(vm, dormant_new[i]);
+            }
         }
     }
     pass ValueStatus.Ok;

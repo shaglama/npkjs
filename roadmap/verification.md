@@ -2231,6 +2231,41 @@ build/O2/sessionprobe "Object.defineProperty(this,'x',{value:42});0" 'var leak;f
 
 Compare [unscored object probe](../tests/test262/README.md#optional-object-and-function-probe) records by path and variant against [#121](https://github.com/shaglama/npkjs/pull/121). Both builds agreed on all 8,210 variants with 3,004 passes. Exactly four records changed. Both variants of `Object/defineProperty/15.2.3.6-4-625gs.js` advanced from `Uncaught` to pass because top-level `var` now creates an own property on the global object. Both variants of `Object/defineProperties/15.2.3.7-2-18.js` moved from pass to `ReferenceError`: `var result=false` is now an own enumerable property on `this`, so `Object.defineProperties(obj, this)` throws `TypeError` as in Node.js v22.22.1 and enters the `catch` block, where `e instanceof TypeError` reaches the missing `TypeError` global. Recheck `15.2.3.7-2-18.js` in [05.12](steps/05-objects.md). Keep the scored baselines unchanged.
 
+### Shell implicit globals and eval declarations
+
+Run `scripts/test.sh`. The [CLI suite](../tests/cli/script_properties.py) adds 72 successful invocations and 10 diagnostics, bringing the gate to 8,888 CLI cases per build. Handoff lines 1–21 and 24 now return `42` with `-p` and `--gc-stress -p` in both builds; lines 22 and 23 remain open for built-in realm bindings. The [receiver tests](../tests/unit/receivers.npk) check verifier rejection of invalid `Implicit` `property_id` metadata, source-free execution of an escaped implicit global with closure promotion and deletion, and rejection of duplicate spellings across `var` and `Implicit` bindings. The [eval sweeps](../tests/unit/eval_source.npk) add four sources covering dormant implicit promotion into an eval-defined setter, dormant eval declarations followed by property mutation and closure reads, rollback of a blocked eval function, and deletion of a global accessor during a compound assignment.
+
+With `--gc-stress --stats -p` each newly passing handoff line below returned `42` at the exact work and byte bounds and again with both increased by one. Both builds agreed on every counter and collected on every request. Holding the peak fixed, try every smaller work limit; holding the work limit fixed, try every smaller multiple of 17 bytes and one byte below peak. Both builds cleanly rejected 5,206 work limits and 6,357 heap limits (`11,563` per build) with exit 6, `LimitError`, empty stdout and zero live cells.
+
+| Handoff line | Work | Peak bytes | Requests |
+| ---: | ---: | ---: | ---: |
+| 10 | 310 | 6,814 | 45 |
+| 11 | 527 | 8,324 | 62 |
+| 12 | 482 | 11,764 | 69 |
+| 13 | 584 | 12,710 | 74 |
+| 14 | 442 | 8,180 | 57 |
+| 16 | 336 | 7,182 | 54 |
+| 17 | 543 | 12,532 | 71 |
+| 19 | 549 | 12,870 | 71 |
+| 20 | 481 | 7,934 | 64 |
+| 21 | 486 | 7,534 | 62 |
+| 24 | 466 | 11,968 | 70 |
+
+Writing 4,000 dormant implicit globals (`a0=0;…;a3999=3999;this.a0=42;a0`) uses 62,028 work units and 4,052 requests in one table reservation. Run the four loops below with `--heap-bytes 32768 --stats -p` in both builds and both collection modes, repeating with `100` in place of `10000`. All four returned `42` with identical peaks across lengths and zero live cells. Ordinary peaks were 6,910, 12,218, 7,544 and 7,960 bytes; forced collection reduced the second peak to 7,764 bytes and left the others unchanged.
+
+```js
+for(let i=0;i<10000;i++){x=i;if(this.x!==i||!delete x)throw 0}typeof x==='undefined'?42:0
+let n=0;Object.defineProperty(this,'x',{get(){return 40},set(v){n=v}});for(let i=0;i<10000;i++){x=i+2}n===10001?42:0
+Object.setPrototypeOf(this,{x:40});for(let i=0;i<10000;i++){x+=2;if(!delete this.x)throw 0}x+2
+Object.freeze(this);for(let i=0;i<10000;i++){x=i;if(typeof x!=='undefined')throw 0}42
+```
+
+The [differential suite](../tests/cli/differential.py) adds 1,488 `Implicit globals` cases and 2,042 `Eval global declarations` cases using fresh `vm.createContext(vm.constants.DONT_CONTEXTIFY)` realms, matching all 112,773 programs across 97 groups under forced GC at `-O0` and `-O2`. Two additional independent ECMA-262 checks (`23` total) cover cases where Node.js v22.22.1 differs: strict assignment to an inherited global data property (`'use strict';Object.setPrototypeOf(globalThis,{x:40});x=42` creates own `globalThis.x` per [ObjectEnvironmentRecord.HasBinding](https://262.ecma-international.org/17.0/#sec-object-environment-records-hasbinding-n), whereas Node throws `ReferenceError`), and global `eval` replacing a configurable global accessor with a function on a non-extensible global object (ECMA-262 updates the existing configurable descriptor in place, whereas Node deletes it and throws `TypeError`).
+
+In a disposable copy under `build/`, publish dormant created properties with `configurable: false` in [script properties](../src/vm/script_properties.npk), restrict `Op.DeleteName` in [dispatch](../src/vm/run.npk) to `ValueKind.String` / `reflect_name`, and restrict the strict unresolved check in [name_target](../src/vm/lookup.npk) to `ValueKind.String` / `reflect_name`. Under forced collection at `-O0` and `-O2`, `x=40;this.x===40&&delete this.x&&typeof x==='undefined'?42:0`, handoff line 13, and `'use strict';this.y=0;try{x=(this.x=42,0)}catch{this.x}` each changed from `42` to `0`.
+
+`python3 -B tests/cli/session_matrix.py` matched all 38,188 sessions (267,316 observations per build), `python3 -B tests/cli/trace_matrix.py` matched 2,940 stack traces and `python3 -B tests/limits/replay.py` matched all six observations per build. The [optional object probe](../tests/test262/object_probe.py) was byte-identical across `-O0`, `-O2` and [#122](https://github.com/shaglama/npkjs/pull/122) on all 8,210 variants (3,004 passes).
+
 ## Values and heap checkpoint
 
 Run `python3 -B tests/limits/replay.py` immediately after `scripts/test.sh` to capture the [milestone 03 results](../research/values.md). The [CLI cases](../tests/cli/limits.py) enforce exact counters, positions, exit codes and output around both boundaries. The [Nitpick checks](../tests/limits/budgets.npk) exercise each intermediate work cutoff, verify constant and result types, force reclamation during evaluation and check that a final collection removes every cell. Refusing one charge must leave the accepted total unchanged. The [allocation checks](../tests/unit/allocation.npk) ensure that a retry never repeats a work charge.

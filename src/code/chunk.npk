@@ -344,7 +344,7 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
     int64:vars = 0i64;
     for (int64:i in 0i64...q.bindings.count) {
         Binding:b = q.bindings[i];
-        if (b.property_id >= 0i32 && b.kind == BindingKind.Var) { vars += 1i64; }
+        if (b.property_id >= 0i32 && (b.kind == BindingKind.Var || b.kind == BindingKind.Implicit)) { vars += 1i64; }
     }
     if (q.identifiers.count < vars || q.identifiers.count > q.scopes.count + vars) { pass false; }
     int64:next_property = q.identifiers.count - vars;
@@ -416,9 +416,12 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
                 || b.token.lo < 0i64 || b.token.hi <= b.token.lo || b.token.hi > source_len
                 || !(raw valid_binding(q, b, l, parameters))) { pass false; }
             if (b.property_id < -1i32 || (b.property_id => int64) >= q.identifiers.count) { pass false; }
-            if (b.property_id >= 0i32 && (i != GLOBAL_OBJECT || q.eval_code || !b.declared || b.eval_name
-                || b.reflect_name || (b.kind != BindingKind.Function && b.kind != BindingKind.Var))) { pass false; }
-            if (i == GLOBAL_OBJECT && !q.eval_code && b.kind == BindingKind.Var && !b.eval_name) {
+            if (b.property_id >= 0i32 && (i != GLOBAL_OBJECT || q.eval_code || b.eval_name || b.reflect_name
+                || (b.kind != BindingKind.Function && b.kind != BindingKind.Var && b.kind != BindingKind.Implicit)
+                || (b.kind == BindingKind.Implicit && b.declared)
+                || (b.kind != BindingKind.Implicit && !b.declared))) { pass false; }
+            if (i == GLOBAL_OBJECT && !q.eval_code && !b.eval_name
+                && (b.kind == BindingKind.Var || b.kind == BindingKind.Implicit)) {
                 if ((b.property_id => int64) != next_property) { pass false; }
                 next_property += 1i64;
             }

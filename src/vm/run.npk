@@ -909,9 +909,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         Chunk->:entry = (raw view_code(code, active)).chunk;
         drop stage_script(h, @entry.plan, @vm);
         if (builtins.object_prototype.kind == ValueKind.Object) {
-            RootViews:views = RootViews{ constants: entry.constants[0i64...entry.constants.count],
-                operands: NIL, realms: vm.realms[0i64...vm.realms.count] };
-            ValueStatus:s = raw publish_script_properties(h, views, @vm, builtins.global_object);
+            ValueStatus:s = raw publish_script_properties(h, entry.constants[0i64...entry.constants.count], @vm, builtins.global_object);
             if (s != ValueStatus.Ok) { drop property_error(h, d, 0i64, s); pass EMPTY_COMPLETION; }
         }
     }
@@ -992,11 +990,11 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 }
                 List<VarTarget>:declarations = raw list_init::<VarTarget>(1i64);
                 Declarations:properties = raw new_declarations();
-                // Eval's tentative session keys stay visible to the collector
+                // Eval's tentative property keys stay visible to the collector
                 // across entry. No guest code runs before they are released.
-                int64:roots = vm.realms.count;
+                int64:pending_keys = 0i64;
                 drop prepare_vars(h, code, index, @script.plan, child.outer, child.outer_owner,
-                    @declarations, @vm, globals, builtins, @properties, d);
+                    @declarations, @vm, globals, builtins, @properties, @pending_keys, d);
                 if (d.code == OK) {
                     drop list_push(@frames, job.caller);
                     drop list_truncate(@vm.operands, slot);
@@ -1010,8 +1008,10 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     if (declarations.count > 0i64) {
                         Registry->:table = code.program ??! Unreachable;
                         int64:source = raw source_index(table.sources, script.plan.owner);
-                        ValueStatus:status = raw install_vars(h, script, index, source, @declarations, @vm, globals, builtins, @properties);
+                        ValueStatus:status = raw install_vars(h, script, table.sources, index, source, @declarations,
+                            @vm, globals, builtins, @properties, @pending_keys);
                         if (status != ValueStatus.Ok) {
+                            if (pending_keys > 0i64) { drop list_truncate(@vm.realms, vm.realms.count - pending_keys); }
                             if (status == ValueStatus.Limit) {
                                 drop diagnose_limit(h, d, 0i64, "eval bindings exceed budget");
                             } else { drop diagnose(d, INTERNAL, 0i64, "invalid eval declarations"); }
@@ -1019,7 +1019,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                         }
                     }
                 }
-                if (globals != NIL) { drop list_truncate(@vm.realms, roots); }
+                if (pending_keys > 0i64) { drop list_truncate(@vm.realms, vm.realms.count - pending_keys); }
             }
         }
         // Host failures bypass guest cleanup. Every abrupt exit is
@@ -1288,7 +1288,8 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     Chunk->:owner = (raw view_code(code, name.code_index)).chunk;
                     Value:key = raw global_property_key(h, @owner.plan, name.ref, @vm, builtins);
                     if (key.kind != ValueKind.Missing) {
-                        OwnResult:entry = raw global_entry(h, c, @vm, builtins, key);
+                        OwnResult:entry = raw global_entry(h, c, @vm, builtins, key, d, ins.lo);
+                        if (d.code != OK) { continue; }
                         if (entry.status != ValueStatus.Ok) { drop property_error(h, d, ins.lo, entry.status); continue; }
                         if (entry.property == NIL && op != Op.LoadType) {
                             drop uncaught(d, GuestError.Reference, ins.lo, "name is not defined");
@@ -1472,12 +1473,18 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             pick (target) {
                 (Target.Name(name)) {
                     Chunk->:owner = (raw view_code(code, name.code_index)).chunk;
-                    if (name.ref.context.kind == ValueKind.String || owner.plan.bindings[name.ref.binding].reflect_name) {
-                        Value:key = raw global_property_key(h, @owner.plan, name.ref, @vm, builtins);
+                    Value:key = raw global_property_key(h, @owner.plan, name.ref, @vm, builtins);
+                    if (key.kind != ValueKind.Missing) {
                         RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                             operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
                         r = raw delete_realm_property(h, views, builtins, builtins.global_object, key);
-                    } else { r = raw delete_reference(h, @owner.plan, name.ref); }
+                    } else {
+                        r = raw delete_reference(h, @owner.plan, name.ref);
+                        if (vm.track_globals && !vm.published && r.status == ValueStatus.Ok && r.value.boolean
+                            && owner.plan.bindings[name.ref.binding].kind == BindingKind.Implicit) {
+                            drop remove_dormant(h, @vm, name.ref, owner.plan.bindings[name.ref.binding]);
+                        }
+                    }
                 },
                 (Target.WithLength(owner)) {
                     RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
@@ -1712,12 +1719,22 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     if (key.kind != ValueKind.Missing) {
                         bool:protect = op != Op.Store && v.kind == ValueKind.BigInt;
                         if (protect) { drop list_push(@vm.operands, v); }
-                        WriteStep:step = raw write_global(h, c, @vm, builtins, key, v, name.ref.strict);
+                        WriteStep:step = raw write_global(h, c, @vm, builtins, key, v, name.ref.strict, d, ins.lo);
                         if (protect) { discard(raw list_pop(@vm.operands)); }
+                        if (d.code != OK) { continue; }
                         access = raw push_write(h, @vm, step, name.ref.strict, ins.lo, d);
                         if (d.code != OK) { continue; }
                         status = ValueStatus.Ok;
-                    } else { status = raw write_reference(h, @owner.plan, name.ref, v, false); }
+                    } else {
+                        bool:track = vm.track_globals && !vm.published
+                            && owner.plan.bindings[name.ref.binding].kind == BindingKind.Implicit;
+                        bool:was_absent = track
+                            && (raw read_reference(h, @owner.plan, name.ref, false)).status == ValueStatus.ReferenceError;
+                        status = raw write_reference(h, @owner.plan, name.ref, v, false);
+                        if (was_absent && status == ValueStatus.Ok) {
+                            drop note_dormant_slot(h, @vm, name.ref, owner.plan.bindings[name.ref.binding]);
+                        }
+                    }
                     if (status != ValueStatus.Ok) {
                         drop binding_error(@owner.plan, d, ins.lo, name.ref.binding, name.ref.deletable, status);
                         continue;
