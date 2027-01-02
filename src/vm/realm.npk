@@ -1007,11 +1007,13 @@ pub func:ensure_realm = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsic
     if (builtins.object_prototype.kind == ValueKind.Object) { pass ValueStatus.Ok; }
     ValueResult:r = raw global_receiver(h, c, vm);
     if (r.status != ValueStatus.Ok) { pass r.status; }
-    RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
-        operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-    ValueStatus:s = raw build_realm(h, views, @r.value, builtins);
-    if (s != ValueStatus.Ok) { pass s; }
-    pass raw publish_script_properties(h, views, vm, r.value);
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        ValueStatus:s = raw build_realm(h, views, @r.value, builtins);
+        if (s != ValueStatus.Ok) { pass s; }
+    }
+    pass raw publish_script_properties(h, c.constants[0i64...c.constants.count], vm, r.value);
 };
 
 // Sessions and native hosts may request a fresh realm before dispatch.

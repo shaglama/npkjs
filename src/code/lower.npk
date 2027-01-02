@@ -281,9 +281,15 @@ func:global_slot = int64(Plan->:q, SourceView->:s, Token:t, string:w, int64:node
     }
     int64:k = raw binding_bucket(q, s, GLOBAL_OBJECT, w, raw name_hash(w));
     if (q.index[k] >= 0i64) { pass q.index[k]; }
-    int64:id = raw append_binding(q, Binding{ kind: raw global_kind(w), with_key: WithKey.Absent, token: t,
+    BindingKind:kind = raw global_kind(w);
+    int32:property_id = -1i32;
+    if (!q.eval_code && kind == BindingKind.Implicit) {
+        property_id = q.identifiers.count =>! int32;
+        drop list_push(@q.identifiers, string_concat("", w));
+    }
+    int64:id = raw append_binding(q, Binding{ kind: kind, with_key: WithKey.Absent, token: t,
         owner: GLOBAL_OBJECT, slot: -1i64, next: -1i64, eval_name: string_equals(w, "eval"), declared: false,
-        property_id: -1i32, reflect_name: string_equals(w, "Reflect"),
+        property_id: property_id, reflect_name: string_equals(w, "Reflect"),
         function: -1i64, argument: -1i64,
         copy_from: -1i64, cell: -1i64 });
     q.index[k] = id;

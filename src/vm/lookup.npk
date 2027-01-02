@@ -53,15 +53,13 @@ pub func:find_code = int64(Dispatch->:code, int64:active, int32:owner) never fai
     pass -1i64;
 };
 
-pub func:added_index = int64(Heap->:h, List<Source>->:sources, List<AddedName>->:added, string:w,
+pub func:added_index = int64(Heap->:h, List<AddedName>->:added, string:w,
     int64:hash, int64:at, Diagnostic->:d) never fails {
     for (int64:i in 0i64...added.count) {
-        AddedName:a = (<-added)[i];
         if (!(raw charge_work(@h.work, 1i64))) { break; }
-        if (a.hash != hash) { continue; }
-        if (!(raw charge_work(@h.work, a.token.hi - a.token.lo))) { break; }
-        SourceView:s = raw source_view(@(<-sources)[a.source]);
-        if (string_equals(w, raw name_value(@s, a.token))) { pass i; }
+        if ((<-added)[i].hash != hash) { continue; }
+        if (!(raw charge_work(@h.work, (<-added)[i].span))) { break; }
+        if (string_equals(w, (<-added)[i].name)) { pass i; }
     }
     if (h.work.denied) { drop diagnose(d, LIMIT_ERROR, at, "work limit exceeded"); }
     pass -1i64;
@@ -75,17 +73,24 @@ pub func:global_property_key = Value(Heap->:h, Plan->:q, Reference:r, VmRoots->:
     if (r.context.kind == ValueKind.String) { pass (raw reference_value(ValueKind.String, r.context)) ??! Unreachable; }
     Binding:binding = q.bindings[r.binding];
     if (binding.reflect_name) { pass b.reflect_key; }
-    if (!vm.published || binding.property_id < 0i32) { pass MISSING; }
+    if (!vm.published || (binding.property_id < 0i32 && binding.kind != BindingKind.Implicit)) { pass MISSING; }
     pass (raw read_reference(h, q, r, false)).value;
 };
 
 // The key is already rooted. A presence check must not call an
 // inherited getter before an assignment evaluates its right side.
-pub func:global_entry = OwnResult(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, Value:key) never fails {
+pub func:global_entry = OwnResult(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, Value:key,
+    Diagnostic->:d, int64:at) never fails {
     PendingMember:pending = PendingMember.None;
     RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
         operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-    pass raw read_lookup(h, views, raw realm_lookup(h, views, b, b.global_object, key, false, @pending));
+    PropertyLookup:found = raw realm_lookup(h, views, b, b.global_object, key, false, @pending);
+    if (pending != PendingMember.None) {
+        string:why = is (pending == PendingMember.Array) : "unsupported array prototype property" : "unsupported property access";
+        drop diagnose(d, UNSUPPORTED, at, why);
+        pass OwnResult{ status: ValueStatus.Invalid, at: -1i64, property: NIL };
+    }
+    pass raw read_lookup(h, views, found);
 };
 
 // A host input or hoisted function replaces the initial property.
@@ -120,8 +125,9 @@ pub func:declare_reflect = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Intrin
 };
 
 pub func:write_global = WriteStep(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, Value:key,
-    Value:v, bool:strict) never fails {
-    OwnResult:entry = raw global_entry(h, c, vm, b, key);
+    Value:v, bool:strict, Diagnostic->:d, int64:at) never fails {
+    OwnResult:entry = raw global_entry(h, c, vm, b, key, d, at);
+    if (d.code != OK) { pass WriteStep.Done(INVALID_VALUE); }
     if (entry.status == ValueStatus.Ok && strict && entry.property == NIL) { pass WriteStep.Done(REFERENCE_ERROR); }
     RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
         operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
@@ -160,9 +166,31 @@ func:global_target = Target(Heap->:h, List<Source>->:sources, VmRoots->:vm, Glob
             pass Target.Name(local);
         }
     } else {
-        int64:i = raw added_index(h, sources, @vm.added, w, hash, ins.lo, d);
+        if (vm.published && b.kind == BindingKind.Reflect) { pass Target.Name(local); }
+        int64:i = raw added_index(h, @vm.added, w, hash, ins.lo, d);
         if (i >= 0i64) {
             local.ref.context = vm.realms[i + 1i64].handle;
+            pass Target.Name(local);
+        }
+        if (d.code == OK && vm.published && b.kind == BindingKind.Implicit) {
+            ValueResult:key;
+            {
+                RootViews:views = RootViews{ constants: NIL, operands: vm.operands[0i64...vm.operands.count],
+                    realms: vm.realms[0i64...vm.realms.count] };
+                key = raw session_key(h, views, w);
+            }
+            if (key.status != ValueStatus.Ok) {
+                drop diagnose_limit(h, d, ins.lo, "global key exceeds budget");
+                pass Target.Unresolvable;
+            }
+            if (vm.realms.count != vm.added.count + 1i64) {
+                drop diagnose(d, INTERNAL, ins.lo, "invalid eval global");
+                pass Target.Unresolvable;
+            }
+            drop list_push(@vm.realms, key.value);
+            drop list_push(@vm.added, AddedName{ name: w + "", hash: hash, span: b.token.hi - b.token.lo, property: true, created: false });
+            local.ref.context = key.value.handle;
+            local.ref.deletable = true;
             pass Target.Name(local);
         }
     }
@@ -191,7 +219,9 @@ func:global_target = Target(Heap->:h, List<Source>->:sources, VmRoots->:vm, Glob
             }
         } else {
             drop list_push(@vm.realms, cell);
-            drop list_push(@vm.added, AddedName{ source: origin, hash: hash, token: b.token });
+            drop list_push(@vm.added, AddedName{ name: w + "", hash: hash, span: b.token.hi - b.token.lo,
+                property: b.kind == BindingKind.Implicit, created: false });
+            local.ref.context = cell.handle;
         }
     }
     pass Target.Name(local);
@@ -634,9 +664,10 @@ pub func:name_target = Target(Heap->:h, Dispatch->:code, int64:active, Chunk->:c
             (Target.Name(name)) {
                 Chunk->:owner = (raw view_code(code, name.code_index)).chunk;
                 if (name.ref.deletable) {
-                    if (name.ref.context.kind == ValueKind.String || owner.plan.bindings[name.ref.binding].reflect_name) {
-                        Value:key = raw global_property_key(h, @owner.plan, name.ref, vm, builtins);
-                        OwnResult:entry = raw global_entry(h, c, vm, builtins, key);
+                    Value:key = raw global_property_key(h, @owner.plan, name.ref, vm, builtins);
+                    if (key.kind != ValueKind.Missing) {
+                        OwnResult:entry = raw global_entry(h, c, vm, builtins, key, d, ins.lo);
+                        if (d.code != OK) { pass Target.Unresolvable; }
                         if (entry.status != ValueStatus.Ok) { drop property_error(h, d, ins.lo, entry.status); }
                         if (entry.property == NIL) { pass Target.Unresolvable; }
                     } else if ((raw read_reference(h, @owner.plan, name.ref, false)).status == ValueStatus.ReferenceError) {

@@ -540,7 +540,7 @@ console.log(JSON.stringify(inputs.map(source => {
     try {
         const script = new Script(source);
         const options = { displayErrors: false };
-        if (process.argv[1] === 'Script declarations') {
+        if (['Script declarations', 'Implicit globals', 'Eval global declarations'].includes(process.argv[1])) {
             // A contextified sandbox intercepts descriptor and deletion
             // operations and cannot be frozen like an ordinary global.
             const vm = require('node:vm');
@@ -1820,6 +1820,62 @@ for declaration in ("var x=40;", "function x(){}x=40;", "var x=40;let getter=()=
                                          + "console.log(err);console.log(x===this.x);typeof x==='function'?x():x")
 compare_effects("Script declarations", script_properties)
 
+# Exercise implicit global reads, writes, updates, deletions, accessors,
+# prototype inheritance and integrity levels through both routes.
+implicit_globals = []
+for strict in ("", "'use strict';"):
+    for setup in ("", "x=40;", "this.x=40;",
+                  "Object.defineProperty(this,'x',{value:40});",
+                  "Object.defineProperty(this,'x',{value:40,configurable:true});",
+                  "Object.defineProperty(this,'x',{get(){console.log(1);return 40},"
+                  "set(v){console.log(this===globalThis?v:0)},configurable:true});",
+                  "Object.setPrototypeOf(this,{x:40});",
+                  "Object.setPrototypeOf(this,{get x(){console.log(2);return 40},"
+                  "set x(v){console.log(this===globalThis?v:0)}});"):
+        for guard in ("", "Object.preventExtensions(this);", "Object.seal(this);", "Object.freeze(this);"):
+            ops = ("x=42", "x+=2", "this.x=42", "delete this.x",
+                   "Reflect.deleteProperty(this,'x')" if strict else "delete x",
+                   "x=(delete this.x,42)")
+            for op in ops:
+                # Node v22.22.1 throws ReferenceError on strict writes to
+                # an inherited global data property. Check independently below.
+                if strict and setup == "Object.setPrototypeOf(this,{x:40});" and op in ("x=42", "x+=2", "x=(delete this.x,42)"):
+                    continue
+                for read in ("typeof x==='undefined'?0:x", "Object.hasOwn(this,'x')",
+                             "eval('typeof x')", "Function('return typeof x')()"):
+                    implicit_globals.append(
+                        strict + "let err=false,get=()=>x;try{" + setup + guard + op + "}catch{err=true}"
+                        "console.log(err);try{console.log(get())}catch{console.log('ref')}" + read)
+compare_effects("Implicit globals", implicit_globals)
+
+# Exercise direct, indirect and function-local eval global declarations
+# across dormant and active realms, accessors, prototypes and locks.
+eval_globals = []
+for setup in ("", "x=40;", "this.x=40;", "var x=40;", "let x=40;",
+              "Object.defineProperty(this,'x',{value:40,configurable:true});",
+              "Object.defineProperty(this,'x',{get(){console.log(1);return 40},"
+              "set(v){console.log(v)},configurable:true});",
+              "Object.setPrototypeOf(this,{x:40});"):
+    for guard in ("", "this.y=0;", "Object.preventExtensions(this);", "Object.freeze(this);"):
+        for invoke in ("eval(src)", "(0,eval)(src)",
+                       "(function(){return eval(src)})()", "(function(){return (0,eval)(src)})()"):
+            for body in ("var x", "var x=42", "function x(){return 42}", "x=42", "delete x",
+                         "'use strict';var x=42", "var x=42;delete x", "var x;this.x=42"):
+                # Node v22.22.1 deletes a configurable global accessor and
+                # fails to recreate it on a non-extensible global. Check below.
+                if ("get(){console.log(1);return 40}" in setup and guard == "Object.preventExtensions(this);"
+                        and body == "function x(){return 42}" and invoke != "(function(){return eval(src)})()"):
+                    continue
+                for after in ("delete this.x", "x=17"):
+                    eval_globals.append(
+                        setup + guard + "let src=" + json.dumps(body) + ",err=false,get=()=>x;"
+                        "try{" + invoke + "}catch{err=true}console.log(err);"
+                        "console.log(Object.hasOwn(this,'x'));"
+                        "try{let v=get();console.log(typeof v==='function'?v():v)}catch{console.log('ref')}"
+                        "try{" + after + "}catch{console.log('after')}"
+                        "console.log(Object.hasOwn(this,'x'));typeof x")
+compare_effects("Eval global declarations", eval_globals)
+
 # Observe the original exception, cleanup receiver, number of arguments
 # and inside-out order even if the return getter or method throws.
 cleanup_effects = []
@@ -2435,7 +2491,15 @@ compare_effects("finally", finalizers)
 # and overlooks writable length on non-extensible arrays without elements.
 # Object.fromEntries also closes on abrupt next, done and value in
 # this Node version. IteratorStepValue failures propagate directly.
+# Node also rejects strict writes to inherited global data properties
+# and deletes configurable global accessors when eval replaces them on
+# a non-extensible global object.
 for source, expected, observed in (
+    ("'use strict';Object.setPrototypeOf(globalThis,{x:40});"
+     "try{x=42;Object.hasOwn(globalThis,'x')?globalThis.x:0}catch{0}", "42", "0"),
+    ("Object.defineProperty(globalThis,'x',{get(){return 40},configurable:true});"
+     "Object.preventExtensions(globalThis);"
+     "try{eval('function x(){return 42}');x()}catch{Object.hasOwn(globalThis,'x')?1:0}", "42", "0"),
     ("let i={[Symbol.iterator](){return this},next(){throw 42},get return(){n=0}},n=42;"
      "try{Object.fromEntries(i)}catch(e){e===42?n:0}", "42", "0"),
     ("let i={[Symbol.iterator](){return this},next(){return {get done(){throw 42}}},return(){n=0}},n=42;"

@@ -420,7 +420,7 @@ Methods can use defaults and rest parameters. A getter takes no parameters and a
 
 `new Object()` and `Object(null)` also create fresh objects. Passing an existing object returns it unchanged. The shell displays ordinary objects as `[Object]`.
 
-In the shell and in persistent sessions, a top-level `var` or function declaration with a new name creates a property on the global object. Updating that property changes what closures read. A top-level `let` or `const` stays separate.
+In the shell and in persistent sessions, a top-level `var` or function declaration with a new name creates a non-configurable property on the global object. Updating that property changes what closures read. A top-level `let` or `const` stays separate. Sloppy assignments and non-strict global `eval` declarations create configurable properties, and bare identifier reads and writes also follow inherited properties and accessors on `globalThis`.
 
 ```js
 var score = 40
@@ -428,9 +428,11 @@ function readScore() { return score }
 globalThis.score += 2
 console.log(readScore())                           // 42
 console.log(Reflect.deleteProperty(this, "score")) // false
+eval("var bonus = 42")
+console.log(globalThis.bonus, delete bonus)        // 42 true
 ```
 
-In a [persistent session](roadmap/runtime.md#script-declarations-on-the-global-object), a plain `var` preserves an existing own property, including a getter or setter. Sloppy assignment and non-strict global `eval` can create deletable properties. The shell still uses separate storage for these new names. Both entry points link `Reflect` to `globalThis.Reflect`. Other built-in bindings still use separate storage.
+In a [persistent session](roadmap/runtime.md#script-declarations-on-the-global-object), a plain `var` also preserves an existing own property, including a getter or setter. Both the shell and persistent sessions link `Reflect` to `globalThis.Reflect`. Other built-in bindings still use separate storage.
 
 Use [`Object.hasOwn`](tests/cli/object_queries.py) to check whether an object defines a property itself. It works even when the object has no prototype or has its own method named `hasOwnProperty`. Checking a getter this way never calls it.
 

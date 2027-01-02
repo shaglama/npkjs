@@ -135,6 +135,31 @@ func:check_global = int32() never fails {
     d = raw no_error();
     discard(raw execute(@duplicate, @g, two.len, false, @d));
     if (d.code != INTERNAL || !(raw reclaimed(@g))) { pass 26i32; }
+    // Implicit globals also retain decoded spellings for source-free
+    // execution. Verify missing, out-of-range, declared and duplicate cases.
+    string:imp = "\\u0078=40;function read(){return this.x+x}x+=read()-78;delete this.x&&typeof x==='undefined'?42:0";
+    Chunk:implicit = raw compile(@g, imp);
+    int64:imp_fn = implicit.plan.scopes[GLOBAL_OBJECT].first;
+    int64:imp_id = implicit.plan.bindings[imp_fn].next;
+    int32:imp_prop = implicit.plan.bindings[imp_id].property_id;
+    if (imp_prop < 0i32 || implicit.plan.bindings[imp_id].kind != BindingKind.Implicit) { pass 27i32; }
+    implicit.plan.bindings[imp_id].property_id = -1i32;
+    if ((raw verify(@implicit, @g, imp.len)) != 0i64) { pass 28i32; }
+    implicit.plan.bindings[imp_id].property_id = implicit.plan.identifiers.count =>! int32;
+    if ((raw verify(@implicit, @g, imp.len)) != 0i64) { pass 29i32; }
+    implicit.plan.bindings[imp_id].property_id = imp_prop;
+    implicit.plan.bindings[imp_id].declared = true;
+    if ((raw verify(@implicit, @g, imp.len)) != 0i64) { pass 30i32; }
+    implicit.plan.bindings[imp_id].declared = false;
+    d = raw no_error();
+    v = raw execute(@implicit, @g, imp.len, false, @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64 || !(raw reclaimed(@g))) { pass 31i32; }
+    string:dup_imp = "var a;b=1;this.a";
+    Chunk:dup2 = raw compile(@g, dup_imp);
+    dup2.plan.identifiers[1i64] = "a";
+    d = raw no_error();
+    discard(raw execute(@dup2, @g, dup_imp.len, false, @d));
+    if (d.code != INTERNAL || !(raw reclaimed(@g))) { pass 32i32; }
     pass 0i32;
 };
 
