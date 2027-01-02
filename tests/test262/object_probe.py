@@ -72,6 +72,19 @@ GROUPS = {
         "built-ins/Array/prototype/entries/", "built-ins/Array/prototype/keys/",
         "built-ins/Array/prototype/Symbol.iterator/", "built-ins/Array/isArray/",
     ),
+    "dstr-binding": ("language/destructuring/binding/",),
+    "dstr-let": ("language/statements/let/dstr/",),
+    "dstr-const": ("language/statements/const/dstr/",),
+    "dstr-var": ("language/statements/variable/dstr/",),
+    "dstr-try": ("language/statements/try/dstr/",),
+    "dstr-for-in": ("language/statements/for-in/dstr/",),
+    "dstr-for-of": ("language/statements/for-of/dstr/",),
+    "dstr-for": ("language/statements/for/dstr/",),
+    "dstr-fn-stmt": ("language/statements/function/dstr/",),
+    "dstr-fn-expr": ("language/expressions/function/dstr/",),
+    "dstr-arrow": ("language/expressions/arrow-function/dstr/",),
+    "dstr-assign": ("language/expressions/assignment/dstr/",),
+    "dstr-object": ("language/expressions/object/dstr/",),
 }
 FUNCTIONS = {
     "expressions/arrow-function": ("length-dflt", "name", "prototype-rules", "lexical-new.target",
@@ -143,7 +156,11 @@ def selection():
             "bulk": 18, "object-descriptor": 310, "reflect-descriptor": 13,
             "object-change": 12, "reflect-change": 14,
             "create": 320, "object-parent": 39, "reflect-parent": 10, "reflect": 3,
-            "call-spread": 41, "new-spread": 41, "for-of": 183, "for-in": 86}:
+            "call-spread": 41, "new-spread": 41, "for-of": 183, "for-in": 86,
+            "dstr-binding": 19, "dstr-let": 93, "dstr-const": 93, "dstr-var": 97,
+            "dstr-try": 93, "dstr-for-in": 33, "dstr-for-of": 569, "dstr-for": 285,
+            "dstr-fn-stmt": 186, "dstr-fn-expr": 186, "dstr-arrow": 231,
+            "dstr-assign": 368, "dstr-object": 561}:
         raise ValueError("unexpected object probe selection")
     return cases
 

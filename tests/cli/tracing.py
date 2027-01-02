@@ -300,6 +300,25 @@ def check_traces(check, binary, work):
         short = observe(binary, work, source, n, flags=("--gc-stress",))
         assert short == (code, out, error, steps[:n], dict(summary, truncated=n < len(steps)), stats), (n, short)
 
+    # CatchPattern counts as a handler with throw flow, and parameter patterns
+    # trace ArgIndex, RestArg, StartBody, and strict tail calls cleanly.
+    source = "try{throw {a:40,b:2}}catch({a,b}){a+b}"
+    code, out, error, steps, summary, stats = observe(binary, work, source, flags=("--gc-stress",))
+    assert (code, out, error) == (0, b"42\n", None)
+    assert summary["handlers"] == 1
+    assert [(s["op"], s["flow"]) for s in steps if s["op"] == "CatchPattern"] == [("CatchPattern", "throw")]
+    for n in range(len(steps) + 2):
+        short = observe(binary, work, source, n, flags=("--gc-stress",))
+        assert short == (code, out, error, steps[:n], dict(summary, truncated=n < len(steps)), stats), (n, short)
+
+    source = "'use strict';const f=([n,a],...[d])=>n?f([n-1,a+d],d):a;f([2,40],1)"
+    code, out, error, steps, summary, stats = observe(binary, work, source, flags=("--gc-stress",))
+    assert (code, out, error) == (0, b"42\n", None)
+    assert max(s["depth"] for s in steps) == 1
+    assert [(s["op"], s["offset"]) for s in steps if s.get("tail")] == [("Call", source.index("([n-1"))] * 2
+    assert [s["op"] for s in steps if s["op"] in {"ArgIndex", "RestArg", "StartBody"}] == [
+        "ArgIndex", "RestArg", "StartBody"] * 3
+
     # Observe labelled break and continue with a live closure. Compare
     # all seven counters against the same untraced run in each GC mode.
     demo = Path("examples/tickets.js").read_text(encoding="utf-8")

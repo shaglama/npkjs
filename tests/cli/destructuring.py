@@ -4,7 +4,7 @@ from diagnostics import record
 
 
 def check_destructuring(check, fail):
-    # First 12 handoff probes from roadmap/STATUS.md#next-for-0508 (declarations & assignments).
+    # All 14 handoff probes for 05.08 (declarations, assignments, parameters, loops).
     handoff = (
         "let [a, , b = 40] = [2, 99, undefined]; a + b",
         "let [a = 10, b = 32] = [null, undefined]; a === null ? b + 10 : 0",
@@ -23,6 +23,8 @@ def check_destructuring(check, fail):
         "let c = 0, i = { [Symbol.iterator]() { return this }, next() { return { value: undefined, done: false } },"
         " return() { c = 1; return {} } }; try { let [x = (() => { throw 42 })()] = i }"
         " catch (e) { e === 42 && c === 1 ? 42 : 0 }",
+        "function f([a, b = 20], { x = 22 } = {}) { return a + b + x } f([0])",
+        "let s = 0; for (const [k, v] of [['a', 40], ['b', 2]]) s += v; s",
     )
     cases = (
         *handoff,
@@ -148,6 +150,84 @@ def check_destructuring(check, fail):
         "let ran = 0; try { let { [ran++]: x } = null } catch {} try { let {} = undefined } catch {}"
         " try { let { ...r } = null } catch {} try { ({ a: ({ set x(v) { ran++ } }).x } = undefined) } catch {}"
         " ran === 0 ? 42 : 0",
+        # Slice 2: Function, arrow, method, setter, and Function() pattern parameters.
+        "(([a, b = 20], { x = 22 } = {}) => a + b + x)([0])",
+        "let f = ([a, b]) => a + b; f.length === 1 ? f([20, 22]) : 0",
+        "let f = ([a = 1], b) => a + b; f.length === 2 ? f([], 41) : 0",
+        "let f = (x, ...[a, b = 10]) => x + a + b; f.length === 1 ? f(12, 20) : 0",
+        "let f = (...[a = 20, b = 22]) => a + b; f.length === 0 ? f() : 0",
+        "let f = ({}, [], x) => x; f.length === 3 ? f({}, [], 42) : 0",
+        "let f = ({ [(() => 'k')()]: v }) => v; f.length === 1 ? f({ k: 42 }) : 0",
+        "let o = { m([a, b = 10], { c = 12 } = {}) { return a + b + c } }; o.m.length === 1 ? o.m([20]) : 0",
+        "let got = 0, o = { set p([a, b = 22]) { got = a + b } }; o.p = [20]; got",
+        "let f = Function('[a, b = 20]', '{ x = 22 } = {}', 'return a + b + x'); f.length === 1 ? f([0]) : 0",
+        "let f = Function('...[{ a = 20, b = 22 }]', 'return a + b'); f.length === 0 ? f({}) : 0",
+        "function f([a], b = a + 2) { return a + b } f([20])",
+        "function f([a = 10, b = a + 22]) { return a + b } f([])",
+        "function f([a = 1]) { var a; return a } f([42])",
+        "function f([a]) { var a; return a } f([42])",
+        "function f([a]) { function a() { return 42 } return a() } f([1])",
+        "function f(a, [b]) { function a() { return 40 } return a() + b } f(1, [2])",
+        "function f([a]) { var b = a; function a() { return 42 } return b() } f([1])",
+        "function f([a]) { return g(); function g() { return a } } f([42])",
+        "function f([a = 1], g = () => a) { function a() { return 41 } return g() + a() } f([])",
+        "function f([a = 1], g = () => a) { var a = 40; return g() + a } f([2])",
+        "function f([arguments]) { return arguments } f([42])",
+        "function f([a = arguments[1]], b) { return a + b } f([undefined], 21)",
+        "function f([a]) { var arguments; return arguments[0][0] + a } f([21])",
+        "function f([a = 1]) { var arguments; return arguments.length + a } f([41])",
+        "function f([a]) { eval('var a = 42'); return a } f([1])",
+        "function f([a = 1]) { eval('var a = 42'); return a } f([10])",
+        "function f([a = 1], b = eval('a + 41')) { return b } f([])",
+        "function f([a = 1], g = () => a) { eval('var a = 40'); return g() + a } f([2])",
+        "function f([a = 1], b = eval('var a = 2')) { return a } try { f([10]); 0 } catch { 42 }",
+        "function f([a = new.target === f]) { this.v = a ? 42 : 0 } (new f([])).v",
+        "let f = function g([a = g.length]) { return a * 42 }; f([])",
+        "'use strict'; const loop = ([n, acc]) => n === 0 ? acc : loop([n - 1, acc + 1]); loop([400, 0]) - 358",
+        "let c = 0, i = { [Symbol.iterator]() { return this }, next() { return { value: undefined, done: false } },"
+        " return() { c = 1; return {} } }; function f([a = (() => { throw 41 })()]) {}"
+        " let got = 0; try { f(i) } catch (e) { got = e } got + c",
+        "let f = ([a, b]) => a + b; Reflect.apply(f, null, [[20, 22]])",
+        "function C([a, b = 22]) { this.v = a + b } Reflect.construct(C, [[20]]).v",
+        "let s = Symbol('k'); function f({ [s]: a, ...r }) { return (s in r) ? 0 : a + r.b } f({ [s]: 20, b: 22 })",
+        "const f = ([{ a: [b, { c = 12 }] = [10, {}] } = {}, ...r]) => b + c + r[0]; f([undefined, 20])",
+        # Slice 2: catch (BindingPattern) with scope separation, defaults, rest, finally, and IteratorClose.
+        "try { throw { a: 20, b: 22 } } catch ({ a, b }) { a + b }",
+        "try { throw [10, undefined] } catch ([a, b = 32]) { a + b }",
+        "try { throw { a: 1, b: 20, c: 22 } } catch ({ a, ...r }) { 'a' in r ? 0 : r.b + r.c }",
+        "let y = 40; try { throw { a: undefined } } catch ({ a = y }) { let y = 2; a + y }",
+        "var x = 1; try { throw { a: 42 } } catch ({ a }) { var x = a } x",
+        "let n = 0; try { try { throw null } catch ({}) { n += 1 } finally { n += 40 } } catch { n += 2 } n",
+        "try { throw { a: 1 } } catch ({ a }) { try { eval('var a = 2'); 0 } catch { 42 } }",
+        "let fn; try { throw { a: 40 } } catch ({ a, b = () => a }) { function g() { return b() + 2 } fn = g } fn()",
+        "let c = 0, i = { [Symbol.iterator]() { return this }, next() { return { value: undefined, done: false } },"
+        " return() { c = 1; return {} } }; try { try { throw i } catch ([a = (() => { throw 41 })()]) {} }"
+        " catch (e) { e + c }",
+        "let r = 0; outer: for (let i = 0; i < 3; i++) { try { throw [42] } catch ([x]) { r = x; break outer } } r",
+        "eval('try { throw { a: 42 } } catch ({ a }) {}') === undefined ? 42 : 0",
+        # Slice 2: for...of and for...in pattern heads, per-iteration closures, TDZ, empty patterns, nested IteratorClose.
+        "let t = 0; for (let { v = 10 } of [{ v: 12 }, {}, { v: 20 }]) t += v; t",
+        "let t = 0; for (var [a, b] of [[10, 12], [5, 15]]) t += a + b; t === 42 && a === 5 && b === 15 ? 42 : 0",
+        "let a = 0, b = 0, t = 0; for ([a, b] of [[10, 12], [5, 15]]) t += a + b; t === 42 && a === 5 && b === 15 ? 42 : 0",
+        "let o = {}, t = 0; for ({ x: o.v } of [{ x: 20 }, { x: 22 }]) t += o.v; t",
+        "let fs = []; for (let [a, b] of [[10, 11], [10, 11]]) fs[fs.length] = () => a + b; fs[0]() + fs[1]()",
+        "let t = 0; for (let {} of [{}, {}]) t += 21; t",
+        "let t = 0; for (const [] of [[], []]) t += 21; t",
+        "let a = 1; try { for (let [a] of (a, [[1]])) {} 0 } catch { 42 }",
+        "let out = ''; for (let [a, b] in { ab: 1, cd: 2 }) out += a + b; out === 'abcd' ? 42 : 0",
+        "let out = ''; for (const { 0: a, 1: b = 'z' } in { x: 1, yq: 2 }) out += a + b; out === 'xzyq' ? 42 : 0",
+        "let a, b, out = ''; for ([a, b] in { pq: 1 }) out += a + b; out === 'pq' && a === 'p' && b === 'q' ? 42 : 0",
+        "var a, b; for (var [a, b] in { rs: 1 }) {} a === 'r' && b === 's' ? 42 : 0",
+        "let t = 0; for (let {} in { a: 1, b: 2 }) t += 21; t",
+        "let log = '', inner = { [Symbol.iterator]() { return this }, next() { return { value: undefined, done: false } },"
+        " return() { log += 'I'; return {} } }, outer = { [Symbol.iterator]() { return this },"
+        " next() { return { value: inner, done: false } }, return() { log += 'O'; return {} } }, got = 0;"
+        " try { for (let [a = (() => { throw 42 })()] of outer) {} } catch (e) { got = e } log === 'IO' ? got : 0",
+        "let c = 0, outer = { [Symbol.iterator]() { return this }, next() { return { value: null, done: false } },"
+        " return() { c = 1; return {} } }; try { for (let {} of outer) {} } catch {} c === 1 ? 42 : 0",
+        "let t = 0; for (let [a, b] of [[10, 1], [99, 2], [20, 11]]) { if (a === 99) continue; t += a + b } t",
+        "let a = [1, 2]; with (a) { for (var [length] of [[42]]) {} } a.length",
+        "let a = [1, 2]; with (a) { for ([length] of [[42]]) {} } a.length",
     )
     for source in cases:
         for flags in ([], ["--gc-stress"]):
@@ -225,19 +305,35 @@ def check_destructuring(check, fail):
     ):
         fail(source, col, reason)
 
-    # Runtime TypeErrors & JSON diagnostic stack traces.
-    for source, col, reason in (
-        ("let {} = null", 5, "cannot destructure null or undefined"),
-        ("let {a} = undefined", 5, "cannot destructure null or undefined"),
-        ("let [] = null", 5, "value is not iterable"),
-        ("let [a] = 42", 5, "value is not iterable"),
-        ("let [a] = {[Symbol.iterator](){return 1}}", 5, "iterator is not an object"),
-        ("let [a] = {[Symbol.iterator](){return {next:0}}}", 6, "iterator next is not callable"),
-        ("let [a] = {[Symbol.iterator](){return {next(){return 0}}}}", 6, "iterator result is not an object"),
-        ("let [a] = {[Symbol.iterator](){return {next(){return {done:false}},return:1}}}", 5, "iterator return is not callable"),
-        ("let [a] = {[Symbol.iterator](){return {next(){return {done:false}},return(){return 1}}}}", 5, "iterator result is not an object"),
+    # Runtime TypeErrors, ReferenceErrors, SyntaxErrors & JSON diagnostic stack traces.
+    for source, col, reason, kind in (
+        ("let {} = null", 5, "cannot destructure null or undefined", "TypeError"),
+        ("let {a} = undefined", 5, "cannot destructure null or undefined", "TypeError"),
+        ("let [] = null", 5, "value is not iterable", "TypeError"),
+        ("let [a] = 42", 5, "value is not iterable", "TypeError"),
+        ("let [a] = {[Symbol.iterator](){return 1}}", 5, "iterator is not an object", "TypeError"),
+        ("let [a] = {[Symbol.iterator](){return {next:0}}}", 6, "iterator next is not callable", "TypeError"),
+        ("let [a] = {[Symbol.iterator](){return {next(){return 0}}}}", 6, "iterator result is not an object", "TypeError"),
+        ("let [a] = {[Symbol.iterator](){return {next(){return {done:false}},return:1}}}", 5, "iterator return is not callable", "TypeError"),
+        ("let [a] = {[Symbol.iterator](){return {next(){return {done:false}},return(){return 1}}}}", 5, "iterator result is not an object", "TypeError"),
+        ("function f([a]) { return a } f(undefined)", 12, "value is not iterable", "TypeError"),
+        ("function f({a}) { return a } f(null)", 12, "cannot destructure null or undefined", "TypeError"),
+        ("function f([a = b, b]) { return a } f([undefined, 1])", 17, "cannot access binding before initialization", "ReferenceError"),
+        ("try { throw undefined } catch ([a]) {}", 32, "value is not iterable", "TypeError"),
+        ("try { throw null } catch ({a}) {}", 27, "cannot destructure null or undefined", "TypeError"),
+        ("for (let [a] of [undefined]) {}", 10, "value is not iterable", "TypeError"),
+        ("for (let {a} of [null]) {}", 10, "cannot destructure null or undefined", "TypeError"),
+        ("for (const [a] of [[1]]) { a = 2 }", 30, "assignment to constant binding", "TypeError"),
+        ("let a = 1; for (let [a] of (a, [[1]])) {}", 29, "cannot access binding before initialization", "ReferenceError"),
     ):
-        fail(source, col, reason, 1, "TypeError")
+        fail(source, col, reason, 1, kind)
+
+    for source in (
+        "function f([a = 1], b = eval('var a = 2')) { return a } f([])",
+        "try { throw [1] } catch ([a]) { eval('var a = 2') }",
+    ):
+        check(["-p", source], code=1,
+              error=b"<eval:1>:1:5: SyntaxError: eval declaration conflicts with lexical binding\n")
 
     # Structured stack trace preserved across IteratorClose even when return() throws.
     src = ("function bad(){throw 42}"
@@ -250,6 +346,15 @@ def check_destructuring(check, fail):
               ("<script>", src.rindex("run()") + 3, src.rindex("run()") + 4, 1, src.rindex("run()") + 4),
           ]))
 
+    # Structured stack trace across parameter default throw and catch pattern throw.
+    psrc = "function boom(){throw 7}function target([x=boom()]){}target([undefined])"
+    check(["--diagnostic-json", "--gc-stress", "-p", psrc], code=1,
+          error=record("Uncaught", "7", [
+              ("boom", psrc.index("throw 7"), psrc.index("throw 7") + 5, 1, psrc.index("throw 7") + 1),
+              ("target", psrc.rindex("boom()") + 4, psrc.rindex("boom()") + 5, 1, psrc.rindex("boom()") + 5),
+              ("<script>", psrc.rindex("target(") + 6, psrc.rindex("target(") + 7, 1, psrc.rindex("target(") + 7),
+          ]))
+
     # Endless iterator in array rest stops cleanly at work limit.
     endless = "let i={[Symbol.iterator](){return this},next(){return {value:1,done:false}}};let [...r]=i"
     for flags in ([], ["--gc-stress"]):
@@ -259,14 +364,3 @@ def check_destructuring(check, fail):
     # Pattern nesting limit enforced cleanly.
     check(["--check", "-"], data=("let " + "[" * 128 + "x" + "]" * 128 + "=0;").encode())
     fail("let " + "[" * 129 + "x" + "]" * 129 + "=0;", 133, "expression nesting exceeds 128", 6, "LimitError")
-
-    # Deferred Slice-2 forms parse cleanly and report Unsupported at lowering.
-    for source, col, msg in (
-        ("function f([a]) { return a }", 1, "unsupported destructuring parameter"),
-        ("({ m({a}) { return a } })", 4, "unsupported destructuring parameter"),
-        ("try { throw 1 } catch ([a]) {}", 17, "unsupported destructuring catch"),
-        ("for (const [k, v] of [[1, 2]]) {}", 6, "unsupported destructuring loop target"),
-        ("for (let [a] in {ab: 1}) {}", 6, "unsupported destructuring loop target"),
-    ):
-        check(["--check", "-"], data=source.encode())
-        fail(source, col, msg, 4, "Unsupported")

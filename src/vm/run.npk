@@ -828,7 +828,8 @@ func:route_abrupt = int64(Heap->:h, Dispatch->:code, int64->:active, VmRoots->:v
                 }
                 v = materialized.value;
             }
-            if (landing >= 0i64 && c.instructions[landing].op == Op.Catch) {
+            if (landing >= 0i64 && (c.instructions[landing].op == Op.Catch
+                || c.instructions[landing].op == Op.CatchPattern)) {
                 // A later throw of a caught primitive starts a new trace.
                 drop list_clear(@d.trace.sites);
                 d.trace.truncated = false;
@@ -1627,13 +1628,17 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 continue;
             }
             drop list_push(@vm.operands, r.value);
-        } else if (op == Op.Argument) {
+        } else if (op == Op.Argument || op == Op.ArgIndex || op == Op.RestArg) {
             int64:first = frames[frames.count - 1i64].callee + 1i64;
             ValueResult:r;
             {
                 RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                     operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-                r = raw parameter_value(h, views, @c.plan, c.plan.bindings[ins.operand], first, base);
+                if (op == Op.Argument) {
+                    r = raw parameter_value(h, views, @c.plan, c.plan.bindings[ins.operand], first, base);
+                } else {
+                    r = raw positional_value(h, views, ins.operand, op == Op.RestArg, first, base);
+                }
             }
             if (r.status != ValueStatus.Ok) {
                 drop failure(h, d, ins, r.status);
@@ -1864,7 +1869,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             }
             discard(raw list_pop(@vm.operands));
         } else if (op == Op.Enter || op == Op.EnterSwitch || op == Op.Try || op == Op.Catch
-            || op == Op.Finally || op == Op.NextIteration || op == Op.StartBody) {
+            || op == Op.CatchPattern || op == Op.Finally || op == Op.NextIteration || op == Op.StartBody) {
             if (op == Op.Try) { vm.operands[base] = UNDEFINED; }
             if (op == Op.Finally) {
                 // Protect the saved value below a fresh completion slot.
@@ -1889,9 +1894,17 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 ValueStatus:status;
                 if (op == Op.NextIteration) { status = raw next_iteration(h, views, @c.plan, ins.operand); }
                 else if (op == Op.StartBody) {
-                    status = raw enter_body(h, views, @c.plan, ins.operand);
-                    if (status == ValueStatus.Ok) {
-                        status = raw instantiate(h, views, @c.plan, c.plan.scopes[ins.operand].variable, 0i64);
+                    int64:vars = c.plan.scopes[ins.operand].variable;
+                    if (c.plan.scopes[vars].kind == RecordKind.Variables) {
+                        status = raw enter_body(h, views, @c.plan, ins.operand);
+                        if (status == ValueStatus.Ok) {
+                            status = raw instantiate(h, views, @c.plan, vars, 0i64);
+                        }
+                    } else {
+                        status = raw enter_record(h, views, @c.plan, ins.operand);
+                        if (status == ValueStatus.Ok) {
+                            status = raw instantiate_functions(h, views, @c.plan, vars);
+                        }
                     }
                 } else {
                     status = raw enter_record(h, views, @c.plan, ins.operand);
@@ -2403,7 +2416,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 }
                 receiver = r.value;
             }
-            bool:split = false;
+            bool:init_params = false;
             ValueStatus:status;
             {
                 RootViews:views = RootViews{ constants: dest.constants[0i64...dest.constants.count],
@@ -2424,8 +2437,9 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 }
                 if (status == ValueStatus.Ok) {
                     int64:vars = dest.plan.scopes[body].variable;
-                    split = dest.plan.scopes[vars].kind == RecordKind.Variables;
-                    if (!split) { status = raw instantiate(h, views, @dest.plan, vars, ins.operand); }
+                    bool:split = dest.plan.scopes[vars].kind == RecordKind.Variables;
+                    init_params = split || dest.plan.scopes[entry].has_pattern;
+                    if (!init_params) { status = raw instantiate(h, views, @dest.plan, vars, ins.operand); }
                     if (status == ValueStatus.Ok) {
                         int64:layout = h.records[records].layout;
                         Value:member = callee;
@@ -2449,7 +2463,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 continue;
             }
             drop list_push(@frames, frame);
-            if (!split) { drop list_truncate(@vm.operands, slot); }
+            if (!init_params) { drop list_truncate(@vm.operands, slot); }
             base = vm.operands.count;
             active = code_index;
             pc = dest.bodies[body].pc;

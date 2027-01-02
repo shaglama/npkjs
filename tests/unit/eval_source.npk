@@ -721,6 +721,20 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     if (status != 0i32) { pass status; }
     status = raw sweep(shard, "let o={n:0,set x(v){this.n=eval('v+2')}};({a:o.x=40}={});o.n");
     if (status != 0i32) { pass status; }
+    // Slice 2: destructuring parameters (split & non-split body hoisting),
+    // catch patterns with finally, and for-of pattern nested IteratorClose.
+    status = raw sweep_requests(shard, "function f([a=eval('20')],...[b]){return a+b}f([undefined],22)", 3i64);
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "function f([a]){function a(){return eval('42')}return a()}f([1])");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let x=0;try{throw {a:undefined}}catch({a=eval('40')}){x=a}finally{x+=2}x");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let log='',in_i={[Symbol.iterator](){return this},"
+        + "next(){return {value:undefined,done:false}},return(){log+=eval(\"'I'\");return {}}},"
+        + "out_i={[Symbol.iterator](){return this},next(){return {value:in_i,done:false}},"
+        + "return(){log+='O';return {}}};"
+        + "try{for(let [a=(()=>{throw 42})()] of out_i){}}catch(e){e===42&&log==='IO'?42:0}");
+    if (status != 0i32) { pass status; }
     status = raw sweep(shard, "Function(42n)()===undefined?42:0");
     if (status != 0i32) { pass status; }
     // Discard a saved throw before compiling. The next replacement

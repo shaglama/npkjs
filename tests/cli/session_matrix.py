@@ -1049,6 +1049,48 @@ def destructuring_programs():
             "n*10+c",
         ]
 
+    # Slice 2: pattern parameters (functions, arrows, methods, rest), catch
+    # patterns and for-of/for-in pattern heads across scripts and forced GC.
+    s2_sources = (
+        "[{v:10,w:11},{w:11}]",
+        "[[10,11],[10,undefined]]",
+        "[[10,11],null]",
+        "{[Symbol.iterator](){return this},next(){return n++<2?{value:[10,n===1?11:undefined],done:false}:{done:true}},return(){c++;return {}}}",
+        "{a:10,b:32}",
+        "null",
+        "'ab'",
+        "undefined",
+    )
+    s2_ops = (
+        ("let f=([a=5,b=11],...[{w=20}={}])=>(typeof a==='number'?a:1)+(typeof b==='number'?b:2)+(typeof w==='number'?w:3);saved=f;out=f(src[0]??[],src[1]??{})",
+         "saved?saved([20,2],{w:20}):-1"),
+        ("function h([a=10,b=11]){function a(){return 31}return a()+(typeof b==='number'?b:2)}saved=h;out=h(src?.[0]??src)",
+         "saved?saved([1,11]):-1"),
+        ("try{throw src}catch({a=5,b=7}){let y=30;out=(typeof a==='number'?a:1)+(typeof b==='number'?b:2)+y}",
+         "out"),
+        ("for(let [a=10,b=11] of src){saved=()=>(typeof a==='number'?a:1)+(typeof b==='number'?b:2);out+=saved()}",
+         "saved?saved():-1"),
+        ("for(let {v=10,w=11} of src){saved=()=>(typeof v==='number'?v:1)+(typeof w==='number'?w:2);out+=saved()}",
+         "saved?saved():-1"),
+        ("for(let [a,b='z'] in src){out+=a.length+b.length}",
+         "out"),
+        ("let o={m([a=10,b=11],{w=21}={}){return (typeof a==='number'?a:1)+(typeof b==='number'?b:2)+(typeof w==='number'?w:3)}};saved=o.m;out=o.m(src?.[0]??[10],src?.[1]??{})",
+         "saved?saved([20,1],{w:21}):-1"),
+        ("try{for(let [a=(()=>{throw 42})()] of src){}}catch(e){out=typeof e==='number'?e:-2}",
+         "out*10+c"),
+    )
+    for src, (op, read), strict, dynamic in product(s2_sources, s2_ops, ("", "'use strict';"), (False, True)):
+        run = "eval(" + json.dumps(strict + op) + ");out*10+c" if dynamic else strict + op + ";out*10+c"
+        yield [
+            "let n=0,c=0,out=0,saved=null;0",
+            "let src=" + src + ";0",
+            run,
+            "src=null;out*10+c",
+            read,
+            "(([x,y=22])=>x+y)([20])",
+            "n*10+c",
+        ]
+
 
 def for_in_programs():
     # Retain objects, prototypes, closures and globals across scripts and
@@ -1561,8 +1603,8 @@ def main():
              *reflect_access_programs(), *enumeration_programs(), *object_prototype_programs(), *integrity_programs(),
              *reflect_call_programs(), *iterable_programs(), *call_spread_programs(), *for_of_programs(), *for_in_programs(),
              *destructuring_programs()]
-    if len(cases) != 40076 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 40,076 distinct sessions")
+    if len(cases) != 40332 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 40,332 distinct sessions")
     # Bound the number of VM contexts in a single reference process as
     # the matrix grows. Each sequence still runs in one shared realm.
     expected = []

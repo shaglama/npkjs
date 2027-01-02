@@ -402,6 +402,52 @@ func:destructuring_maps = int32() never fails {
     string:s4 = "let {[k]:x}={};";
     Chunk:c4 = raw compile(@h, s4);
     if (!(raw needs_compiler(@c4))) { pass 89i32; }
+
+    // CatchPattern, ArgIndex, RestArg, StartBody and empty-pattern loop TDZ.
+    string:s5 = "try{throw 1}catch({a}){a}";
+    Chunk:c5 = raw compile(@h, s5);
+    List<StackMap>:m5 = raw list_init::<StackMap>(c5.instructions.count);
+    if ((raw verify_maps(@c5, @h, s5.len, @m5)) == 0i64) { pass 90i32; }
+    int64:pc_cp = -1i64;
+    for (int64:i in 0i64...c5.instructions.count) {
+        if (c5.instructions[i].op == Op.CatchPattern) { pc_cp = i; }
+    }
+    if (pc_cp < 0i64 || m5[pc_cp].height != 2i64) { pass 91i32; }
+    // Replacing CatchPattern with Catch leaves the stack short for ObjOpen.
+    c5.instructions[pc_cp].op = Op.Catch;
+    if ((raw verify(@c5, @h, s5.len)) != 0i64) { pass 92i32; }
+    c5.instructions[pc_cp].op = Op.CatchPattern;
+    // Direct jump into CatchPattern must be rejected.
+    int64:saved_go = c5.instructions[pc_cp - 1i64].operand;
+    c5.instructions[pc_cp - 1i64].operand = pc_cp;
+    if ((raw verify(@c5, @h, s5.len)) != 0i64) { pass 93i32; }
+    c5.instructions[pc_cp - 1i64].operand = saved_go;
+
+    string:s6 = "function f([a=1],...[b]){return a+b}";
+    Chunk:c6 = raw compile(@h, s6);
+    List<StackMap>:m6 = raw list_init::<StackMap>(c6.instructions.count);
+    if ((raw verify_maps(@c6, @h, s6.len, @m6)) == 0i64) { pass 94i32; }
+    int64:pc_ai = -1i64;
+    int64:pc_ra = -1i64;
+    int64:pc_sb = -1i64;
+    for (int64:i in 0i64...c6.instructions.count) {
+        Op:op = c6.instructions[i].op;
+        if (op == Op.ArgIndex) { pc_ai = i; }
+        else if (op == Op.RestArg) { pc_ra = i; }
+        else if (op == Op.StartBody) { pc_sb = i; }
+    }
+    if (pc_ai < 0i64 || pc_ra < 0i64 || pc_sb < 0i64) { pass 95i32; }
+    // Reject out-of-range ArgIndex and mismatched RestArg operand.
+    c6.instructions[pc_ai].operand = 1i64;
+    if ((raw verify(@c6, @h, s6.len)) != 0i64) { pass 96i32; }
+    c6.instructions[pc_ai].operand = 0i64;
+    c6.instructions[pc_ra].operand = 0i64;
+    if ((raw verify(@c6, @h, s6.len)) != 0i64) { pass 97i32; }
+    c6.instructions[pc_ra].operand = 1i64;
+    // Empty destructuring loop header with empty TDZ scope verifies cleanly.
+    string:s7 = "for(let {} of [{}]){}";
+    Chunk:c7 = raw compile(@h, s7);
+    if ((raw verify(@c7, @h, s7.len)) == 0i64) { pass 98i32; }
     pass 0i32;
 };
 

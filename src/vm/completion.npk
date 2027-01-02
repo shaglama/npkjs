@@ -53,7 +53,7 @@ pub func:exit_blocks = int64(Heap->:h, Chunk->:c, List<StackMap>->:maps, List<Sa
                 if (pending.count == 0i64 || (<-base) == 0i64) { pass -2i64; }
                 discard(raw list_pop(pending));
                 <-base = (<-base) - 1i64;
-            } else if (ins.op == Op.Try || ins.op == Op.Catch) {
+            } else if (ins.op == Op.Try || ins.op == Op.Catch || ins.op == Op.CatchPattern) {
                 // An entry map describes the enclosing scope. The next map
                 // belongs to the arm itself, even when that arm is empty.
                 int64:id = (<-maps)[entry + 1i64].handler;
