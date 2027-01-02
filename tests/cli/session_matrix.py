@@ -982,6 +982,74 @@ def for_of_programs():
         ]
 
 
+def destructuring_programs():
+    # Retain rest objects, rest arrays, Symbol keys, iterators and var globals
+    # across scripts and forced collection, including throwing defaults/returns.
+    obj_sources = (
+        "{a:10,b:32,[s]:99}",
+        "{a:null,b:undefined,[s]:7,c:40}",
+        "{get a(){g++;return 10},get b(){g++;return 32},get [s](){g+=100;return 1}}",
+        "Object.create({a:10,b:32})",
+        "[10,32,5]",
+        "'12'",
+        "null",
+        "undefined",
+    )
+    obj_ops = (
+        ("let {a=1,b=2,[s]:skip,...r}=src;out=(a===null?0:+(a??0))+(+(b??0))+(+(r.c??0))+('a' in r?1000:0)+(s in r?2000:0);saved=r",
+         "saved?+(saved.b??saved[1]??saved.c??0):-1"),
+        ("({a=1,b=2,...saved}=src);out=(a===null?0:+(a??0))+(+(b??0))",
+         "saved?('a' in saved?100:Object.keys(saved).length):-1"),
+        ("var {a:ga=5,b:gb=7}=src;out=(ga===null?0:+(ga??0))+(+(gb??0))",
+         "globalThis.ga===undefined?-1:(globalThis.ga===null?0:1)"),
+        ("let {[k]:v,...r}=src;out=(+(v??0))+(+(r.b??0));saved=r",
+         "saved?Object.keys(saved).length:-1"),
+    )
+    for src, (op, read), strict, dynamic in product(obj_sources, obj_ops, ("", "'use strict';"), (False, True)):
+        run = "eval(" + json.dumps(strict + op) + ");out" if dynamic else strict + op + ";out"
+        yield [
+            "let g=0,out=0,a=0,b=0,saved=null,s=Symbol('s'),k={toString(){g+=10;return 'a'}};0",
+            "let src=" + src + ";0",
+            run,
+            "src=null;out",
+            read,
+            "let [x,,y=40]=[2,9,undefined];x+y",
+            "g",
+        ]
+
+    arr_sources = (
+        "[10,20,12]",
+        "[null,undefined,42]",
+        "[10]",
+        "'1🌍2'",
+        "{[Symbol.iterator](){return this},next(){return n++<3?{value:n===1?undefined:n*10,done:false}:{done:true}},return(){c++;return {}}}",
+        "{[Symbol.iterator](){return this},next(){return n++<3?{value:undefined,done:false}:{done:true}},return(){c++;throw 77}}",
+        "{[Symbol.iterator](){return this},next(){return n++<3?{value:10,done:false}:{done:true}},return:123}",
+        "null",
+    )
+    arr_ops = (
+        ("let [x=1,,...r]=src;out=(x===null?0:+(x??0))+r.length;saved=r",
+         "saved?saved.length:-1"),
+        ("let [x=5,y=7]=src;out=(x===null?0:(typeof x==='string'?x.length:+(x??0)))+(typeof y==='string'?y.length:+(y??0))",
+         "out"),
+        ("try{let [x=(()=>{throw 42})()]=src;out=typeof x==='string'?x.length:(x===null?0:+(x??0))}catch(e){out=typeof e==='number'?e:-2}",
+         "out"),
+        ("([a=3,...saved]=src);out=(a===null?0:(typeof a==='string'?a.length:+(a??0)))+(saved?saved.length:0)",
+         "saved?saved.length:-1"),
+    )
+    for src, (op, read), strict, dynamic in product(arr_sources, arr_ops, ("", "'use strict';"), (False, True)):
+        run = "eval(" + json.dumps(strict + op) + ");out*10+c" if dynamic else strict + op + ";out*10+c"
+        yield [
+            "let n=0,c=0,out=0,a=0,saved=null;0",
+            "let src=" + src + ";0",
+            run,
+            "src=null;out*10+c",
+            read,
+            "let {p:q=40,r:t=2}={};q+t",
+            "n*10+c",
+        ]
+
+
 def for_in_programs():
     # Retain objects, prototypes, closures and globals across scripts and
     # forced collection while exercising shadowing, deletion and abrupt exits.
@@ -1491,9 +1559,10 @@ def main():
              *prototype_read_programs(), *prototype_change_programs(), *own_descriptor_programs(),
              *bulk_descriptor_programs(mapped_checks), *definition_programs(), *bulk_definition_programs(),
              *reflect_access_programs(), *enumeration_programs(), *object_prototype_programs(), *integrity_programs(),
-             *reflect_call_programs(), *iterable_programs(), *call_spread_programs(), *for_of_programs(), *for_in_programs()]
-    if len(cases) != 39820 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 39,820 distinct sessions")
+             *reflect_call_programs(), *iterable_programs(), *call_spread_programs(), *for_of_programs(), *for_in_programs(),
+             *destructuring_programs()]
+    if len(cases) != 40076 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 40,076 distinct sessions")
     # Bound the number of VM contexts in a single reference process as
     # the matrix grows. Each sequence still runs in one shared realm.
     expected = []

@@ -149,27 +149,38 @@ func:snapshot_enum_keys = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b,
     pass raw value_ok((raw reference_value(ValueKind.Object, handle)) ??! Unreachable);
 };
 
-// Probe the open-addressed KeySet hash table.
-func:has_visited = ValueResult(Heap->:h, int64:set_id, Value:key) never fails {
+func:key_hash = int64(Heap->:h, Value:key) never fails {
+    if (key.kind == ValueKind.String) { pass raw string_hash(h, key.handle); }
+    if (key.kind == ValueKind.Symbol) {
+        int64:idx = raw slot_index(h, key.handle, ValueKind.Symbol);
+        if (idx < 0i64) { pass -1i64; }
+        pass ((idx + 1i64) * 2654435761i64) % 2147483647i64;
+    }
+    pass -1i64;
+};
+
+// Probe an open-addressed KeySet hash table (Strings or Symbols).
+pub func:has_key_in_set = ValueResult(Heap->:h, int64:set_id, Value:key) never fails {
     if (set_id < 0i64) { pass raw value_ok(raw boolean_value(false)); }
     if (set_id >= h.key_sets.count) { pass INVALID_VALUE; }
     int64:cap = h.key_sets[set_id].buckets.count;
     if (cap <= 0i64) { pass INVALID_VALUE; }
-    int64:hash = raw string_hash(h, key.handle);
+    int64:hash = raw key_hash(h, key);
     if (hash == -2i64) { pass VALUE_LIMIT; }
     if (hash < 0i64) { pass INVALID_VALUE; }
     int64:pos = hash % cap;
     int64:left = cap;
-    int64:key_len = raw unit_count(h, key.handle);
+    int64:key_len = is (key.kind == ValueKind.String) : raw unit_count(h, key.handle) : -1i64;
     while (left > 0i64) decreases left {
         if (!(raw charge_work(@h.work, 1i64))) { pass VALUE_LIMIT; }
         Value:entry = h.key_sets[set_id].buckets[pos];
         if (entry.kind == ValueKind.Undefined) { pass raw value_ok(raw boolean_value(false)); }
-        if (entry.kind != ValueKind.String) { pass INVALID_VALUE; }
-        if (entry.handle.slot.index == key.handle.slot.index) { pass raw value_ok(raw boolean_value(true)); }
-        if ((raw unit_count(h, entry.handle)) == key_len) {
-            if (key_len > 0i64 && !(raw charge_work(@h.work, key_len))) { pass VALUE_LIMIT; }
-            if (raw equal_strings(h, entry.handle, key.handle)) { pass raw value_ok(raw boolean_value(true)); }
+        if (entry.kind == key.kind) {
+            if (entry.handle.slot.index == key.handle.slot.index) { pass raw value_ok(raw boolean_value(true)); }
+            if (key.kind == ValueKind.String && (raw unit_count(h, entry.handle)) == key_len) {
+                if (key_len > 0i64 && !(raw charge_work(@h.work, key_len))) { pass VALUE_LIMIT; }
+                if (raw equal_strings(h, entry.handle, key.handle)) { pass raw value_ok(raw boolean_value(true)); }
+            }
         }
         pos += 1i64;
         if (pos == cap) { pos = 0i64; }
@@ -178,9 +189,13 @@ func:has_visited = ValueResult(Heap->:h, int64:set_id, Value:key) never fails {
     pass raw value_ok(raw boolean_value(false));
 };
 
+func:has_visited = ValueResult(Heap->:h, int64:set_id, Value:key) never fails {
+    pass raw has_key_in_set(h, set_id, key);
+};
+
 func:place_visited = ValueStatus(Heap->:h, List<Value>->:table, Value:key) never fails {
     int64:cap = table.count;
-    int64:hash = raw string_hash(h, key.handle);
+    int64:hash = raw key_hash(h, key);
     if (hash == -2i64) { pass ValueStatus.Limit; }
     if (hash < 0i64) { pass ValueStatus.Invalid; }
     int64:pos = hash % cap;
@@ -195,6 +210,78 @@ func:place_visited = ValueStatus(Heap->:h, List<Value>->:table, Value:key) never
         left -= 1i64;
     }
     pass ValueStatus.Invalid;
+};
+
+pub func:find_key_set = int64(Heap->:h, int64:slot) never fails {
+    int64:i = h.key_sets.count;
+    while (i > 0i64) decreases i {
+        i -= 1i64;
+        if (h.key_sets[i].slot == slot) { pass i; }
+        if (h.key_sets[i].slot < slot) { break; }
+    }
+    pass -1i64;
+};
+
+// Allocate an empty excluded-key set owned by an object destructuring pattern
+// with a rest property at operand stack index `slot`.
+pub func:open_exclude_set = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, int64:slot) never fails {
+    int64:init_cap = 8i64;
+    if (!(raw charge_work(@h.work, init_cap))) { pass ValueStatus.Limit; }
+    HeapHandle?:ref;
+    {
+        RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+            operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+        ref = raw allocate_slot(h, views, ValueKind.Object, init_cap * #size_of<Value>());
+    }
+    if (ref == NIL) { pass (raw allocation_refusal(h)).status; }
+    List<Value>:table = raw list_init::<Value>(init_cap);
+    for (int64:i in 0i64...init_cap) { drop list_push(@table, UNDEFINED); }
+    drop list_push(@h.key_sets, KeySet{ owner: ref ??! Unreachable, slot: slot, count: 0i64, buckets: move(table) });
+    pass ValueStatus.Ok;
+};
+
+pub func:add_excluded_key = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, int64:slot, Value:key) never fails {
+    int64:id = raw find_key_set(h, slot);
+    if (id < 0i64) { pass ValueStatus.Invalid; }
+    ValueResult:seen = raw has_key_in_set(h, id, key);
+    if (seen.status != ValueStatus.Ok) { pass seen.status; }
+    if (seen.value.boolean) { pass ValueStatus.Ok; }
+    int64:cap = h.key_sets[id].buckets.count;
+    if (2i64 * (h.key_sets[id].count + 1i64) > cap) {
+        int64:next_cap = cap * 2i64;
+        if (next_cap > MAX_LENGTH || !(raw charge_work(@h.work, next_cap))) { pass ValueStatus.Limit; }
+        HeapHandle:owner = h.key_sets[id].owner;
+        {
+            RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+            if (!(raw resize_aux(h, views, owner, (cap + next_cap) * #size_of<Value>()))) {
+                pass (raw allocation_refusal(h)).status;
+            }
+        }
+        List<Value>:table = raw list_init::<Value>(next_cap);
+        for (int64:i in 0i64...next_cap) { drop list_push(@table, UNDEFINED); }
+        for (int64:i in 0i64...cap) {
+            Value:e = h.key_sets[id].buckets[i];
+            if (e.kind == ValueKind.Undefined) { continue; }
+            ValueStatus:ps = raw place_visited(h, @table, e);
+            if (ps != ValueStatus.Ok) {
+                if (!(raw try_resize_aux(h, owner, cap * #size_of<Value>()))) { !!! Unreachable; }
+                pass ps;
+            }
+        }
+        h.key_sets[id].buckets = move(table);
+        if (!(raw try_resize_aux(h, owner, next_cap * #size_of<Value>()))) { !!! Unreachable; }
+    }
+    ValueStatus:ins = raw place_visited(h, @h.key_sets[id].buckets, key);
+    if (ins != ValueStatus.Ok) { pass ins; }
+    h.key_sets[id].count += 1i64;
+    pass ValueStatus.Ok;
+};
+
+pub func:has_excluded_key = ValueResult(Heap->:h, int64:slot, Value:key) never fails {
+    int64:id = raw find_key_set(h, slot);
+    if (id < 0i64) { pass raw value_ok(raw boolean_value(false)); }
+    pass raw has_key_in_set(h, id, key);
 };
 
 // Insert a key not already present into the loop's visited KeySet.

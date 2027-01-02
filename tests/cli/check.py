@@ -46,6 +46,7 @@ from global_builtins import check_global_builtins
 from call_spread import check_call_spread
 from for_of import check_for_of
 from for_in import check_for_in
+from destructuring import check_destructuring
 from optional import check_optional
 from parameters import check_parameters
 from receivers import check_receivers
@@ -133,6 +134,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check_call_spread(check, fail)
     check_for_of(check, fail)
     check_for_in(check, fail)
+    check_destructuring(check, fail)
     check_object_iterables(check, fail)
     check_console(check, fail)
     check_conversion(check, fail)
@@ -236,9 +238,12 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
                         ("for(let x of xs){var x}", 22), ("switch(x){case 1:let y;default:let y}", 36)):
         fail(source, col, "duplicate binding")
     fail("({x=1})", 4, "invalid shorthand initializer")
-    fail("({x=1}=obj)", 7, "unsupported assignment pattern", 4, "Unsupported")
-    fail("for ({a} of xs);", 10, "unsupported assignment pattern", 4, "Unsupported")
-    fail("for (let [a,b] of xs){}", 10, "unsupported binding pattern", 4, "Unsupported")
+    check(["--check", "-"], data=b"({x=1}=obj)")
+    fail("({x=1}=obj)", 8, "name is not defined", 1, "ReferenceError")
+    check(["--check", "-"], data=b"for ({a} of xs);")
+    fail("for ({a} of xs);", 6, "unsupported destructuring loop target", 4, "Unsupported")
+    check(["--check", "-"], data=b"for (let [a,b] of xs){}")
+    fail("for (let [a,b] of xs){}", 6, "unsupported destructuring loop target", 4, "Unsupported")
     fail("function f(x=){}", 14, "expected expression")
     fail("async function f(){}", 1, "unsupported async function", 4, "Unsupported")
     fail("function* f(){}", 1, "unsupported generator", 4, "Unsupported")
@@ -409,8 +414,10 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     fail("x + in", 5, "expected expression")
     fail("new typeof x", 5, "expected expression")
     check(["--check", "-"], data=b"({get x(){},set x(v){},f(){return 1}})")
-    fail("({x} = obj)", 6, "unsupported assignment pattern", 4, "Unsupported")
-    fail("[x] = xs", 5, "unsupported assignment pattern", 4, "Unsupported")
+    check(["--check", "-"], data=b"({x} = obj)")
+    fail("({x} = obj)", 8, "name is not defined", 1, "ReferenceError")
+    check(["--check", "-"], data=b"[x] = xs")
+    fail("[x] = xs", 7, "name is not defined", 1, "ReferenceError")
     fail(r"({__proto__:null, '__pr\x6fto__':1})", 19, "duplicate __proto__ property")
     fail("'use strict'; (eval)++", 16, "restricted target in strict mode")
     fail(r"'use strict'; \u0061rguments = 1", 15, "restricted target in strict mode")

@@ -85,10 +85,16 @@ pub func:iterator_read = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:
     pass raw read_member(h, c, vm, b, ref, op, d);
 };
 
-// Only signal Item after the value getter has returned successfully.
+// Only signal Item after the value getter has returned successfully
+// (or immediately after done==false when read_value is false, e.g. elisions).
 // On exhaustion remove the step result and leave the record to its owner.
 pub func:advance_iterator = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
     IteratorRecord->:job, IteratorResult->:outcome, int64:at, Diagnostic->:d) never fails {
+    pass raw advance_iterator_step(h, c, vm, b, job, true, outcome, at, d);
+};
+
+pub func:advance_iterator_step = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
+    IteratorRecord->:job, bool:read_value, IteratorResult->:outcome, int64:at, Diagnostic->:d) never fails {
     int64:slot = job.slot;
     <-outcome = IteratorResult.Pending;
     if (job.phase == Phase.Method) {
@@ -138,6 +144,12 @@ pub func:advance_iterator = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics
         if (r.value.boolean) {
             drop list_truncate(@vm.operands, vm.operands.count - 2i64);
             <-outcome = IteratorResult.Done;
+            pass Access.None;
+        }
+        if (!read_value) {
+            drop list_truncate(@vm.operands, vm.operands.count - 2i64);
+            job.phase = Phase.Next;
+            <-outcome = IteratorResult.Item;
             pass Access.None;
         }
         discard(raw list_pop(@vm.operands));

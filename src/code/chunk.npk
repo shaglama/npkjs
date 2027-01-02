@@ -10,10 +10,12 @@ use "../heap/utf16.npk".*;
 
 #[derive(Copy)]
 pub enum:Op = {
-    Const; Undefined; This; Pop; End;
+    Const; Undefined; This; Pop; Dup; End;
     NewArray; ArrayItem; EndArray;
     ArrayBuilder; AppendArray; SpreadArray; FinishArray;
     NewObject; LiteralKey; DefineData; DefineMethod; DefineGetter; DefineSetter; SetPrototype; SpreadObject; EndObject;
+    ObjOpen; ObjKey; ObjGet; ObjNext; ObjRest; ObjClose;
+    ArrOpen; ArrSkip; ArrNext; ArrRest; ArrClose;
     Body; Argument; IfDefined; StartBody; Closure; Call; Construct; CallSpread; ConstructSpread; Return; NextIteration;
     Try; Catch; Throw; Finally; Resume;
     IterOpen; IterNext; IterBody; IterValue; IterEnd; IterClose;
@@ -41,6 +43,7 @@ pub func:opcode_name = string(Op:op) never fails {
         (Op.Undefined) { pass "Undefined"; },
         (Op.This) { pass "This"; },
         (Op.Pop) { pass "Pop"; },
+        (Op.Dup) { pass "Dup"; },
         (Op.End) { pass "End"; },
         (Op.NewArray) { pass "NewArray"; },
         (Op.ArrayItem) { pass "ArrayItem"; },
@@ -58,6 +61,17 @@ pub func:opcode_name = string(Op:op) never fails {
         (Op.SetPrototype) { pass "SetPrototype"; },
         (Op.SpreadObject) { pass "SpreadObject"; },
         (Op.EndObject) { pass "EndObject"; },
+        (Op.ObjOpen) { pass "ObjOpen"; },
+        (Op.ObjKey) { pass "ObjKey"; },
+        (Op.ObjGet) { pass "ObjGet"; },
+        (Op.ObjNext) { pass "ObjNext"; },
+        (Op.ObjRest) { pass "ObjRest"; },
+        (Op.ObjClose) { pass "ObjClose"; },
+        (Op.ArrOpen) { pass "ArrOpen"; },
+        (Op.ArrSkip) { pass "ArrSkip"; },
+        (Op.ArrNext) { pass "ArrNext"; },
+        (Op.ArrRest) { pass "ArrRest"; },
+        (Op.ArrClose) { pass "ArrClose"; },
         (Op.Body) { pass "Body"; },
         (Op.Argument) { pass "Argument"; },
         (Op.IfDefined) { pass "IfDefined"; },
@@ -251,6 +265,7 @@ func:valid_layout = bool(Plan->:q, int64:i) never fails {
     if (l.identifier >= 0i64 && (l.kind != RecordKind.Function || l.key_name)) { pass false; }
     if (l.key_name && l.kind != RecordKind.Function) { pass false; }
     if (l.method && (!l.key_name || l.arrow)) { pass false; }
+    if (l.has_pattern && l.kind != RecordKind.Function) { pass false; }
     if (l.arrow && (l.kind != RecordKind.Function || l.arguments != -1i64)) { pass false; }
     if (!(raw valid_hidden(q, i, l.receiver, l.new_target, BindingKind.Receiver))
         || !(raw valid_hidden(q, i, l.new_target, l.receiver, BindingKind.NewTarget))) { pass false; }
@@ -342,7 +357,7 @@ func:valid_binding = bool(Plan->:q, Binding:b, Layout:l, int64:parameters) never
         pass b.owner == GLOBAL_OBJECT && !q.eval_code;
     }
     if (b.kind == BindingKind.Catch) { pass l.kind == RecordKind.Block && b.slot == 0i64; }
-    if (b.kind == BindingKind.Tdz) { pass l.kind == RecordKind.Block && b.slot == 0i64 && l.count == 1i64; }
+    if (b.kind == BindingKind.Tdz) { pass l.kind == RecordKind.Block; }
     if (b.kind == BindingKind.Let || b.kind == BindingKind.Const) {
         pass l.kind == RecordKind.Block || l.kind == RecordKind.Declarative;
     }
@@ -974,8 +989,12 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             if ((dest == Op.BindMethod && pc != arg - 3i64)
                 || (arg > 0i64 && c.instructions[arg - 1i64].op == Op.GetPair)
                 || (arg + 1i64 < count && c.instructions[arg + 1i64].op == Op.BindMethod)) { pass false; }
-            if (op == Op.IfDefined && (!params || pc == 0i64 || c.instructions[pc - 1i64].op != Op.Argument
-                || arg <= pc || dest != Op.Init || c.instructions[arg].operand != formal)) { pass false; }
+            if (op == Op.IfDefined) {
+                if (arg <= pc) { pass false; }
+                if (pc > 0i64 && c.instructions[pc - 1i64].op == Op.Argument) {
+                    if (!params || dest != Op.Init || c.instructions[arg].operand != formal) { pass false; }
+                }
+            }
             if (dest == Op.Catch || dest == Op.Resume || (dest == Op.Finally && op != Op.Go)
                 || dest == Op.IterClose || dest == Op.IterEnd || dest == Op.IterBody || dest == Op.IterNext
                 || dest == Op.EnumNext || dest == Op.EnumEnd
@@ -989,6 +1008,8 @@ func:structure = bool(Chunk->:c, int64:source_len, List<StackMap>->:maps) never 
             }
         } else if (op == Op.NewArray || op == Op.ArrayItem || op == Op.EndArray) {
             if (arg < 0i64 || arg > source_len || (op == Op.NewArray && arg > count - pc - 1i64)) { pass false; }
+        } else if (op == Op.ObjOpen || op == Op.ObjKey || op == Op.ObjRest) {
+            if (arg != 0i64 && arg != 1i64) { pass false; }
         } else if (arg != 0i64) { pass false; }
         if (op == Op.Read && (pc == 0i64 || (c.instructions[pc - 1i64].op != Op.Target
             && c.instructions[pc - 1i64].op != Op.ElementTarget))) { pass false; }
@@ -1063,6 +1084,7 @@ func:protected_base = int64(Chunk->:c, List<StackMap>->:maps, int64:floor, int64
     }
     if (op == Op.NewObject || op == Op.ArrayBuilder || op == Op.NewArray) { pass base + 1i64; }
     if (op == Op.AppendArray || op == Op.SpreadArray) { pass base - 1i64; }
+    if (op == Op.ArrOpen) { pass base + 2i64; }
     pass base;
 };
 
@@ -1120,6 +1142,12 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
         bool:building = target >= 0i64 && c.instructions[target].op == Op.ArrayBuilder;
         bool:appended = target >= 0i64 && (c.instructions[target].op == Op.AppendArray
             || c.instructions[target].op == Op.SpreadArray);
+        bool:obj_open = target >= 0i64 && c.instructions[target].op == Op.ObjOpen;
+        bool:obj_key = target >= 0i64 && c.instructions[target].op == Op.ObjKey;
+        bool:arr_open = target >= 0i64 && c.instructions[target].op == Op.ArrOpen;
+        bool:pat_marker = obj_open || obj_key || arr_open;
+        int64:pat_parent = is (target >= 0i64 && (c.instructions[target].op == Op.Target
+            || c.instructions[target].op == Op.ElementTarget)) : (<-maps)[target].target : target;
         bool:read = target >= 0i64 && c.instructions[target].op == Op.Read;
         // The Read map points at its corresponding Target.
         int64:origin = is (read) : (<-maps)[target].target : target;
@@ -1166,6 +1194,16 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
         } else if (raw is_jump(op)) {
             int64:taken = target;
             if (op != Op.Jump && height <= base) { pass 0i64; }
+            if (op == Op.IfDefined) {
+                if (target < 0i64) {
+                    if (pc == 0i64 || c.instructions[pc - 1i64].op != Op.Argument) { pass 0i64; }
+                } else {
+                    if (height != base + 1i64 || pat_parent < 0i64
+                        || (c.instructions[pat_parent].op != Op.ObjKey && c.instructions[pat_parent].op != Op.ArrOpen)) {
+                        pass 0i64;
+                    }
+                }
+            }
             if (raw logical_store(op)) {
                 if (!read || height != base + 1i64) { pass 0i64; }
                 taken = (<-maps)[origin].target;
@@ -1274,6 +1312,44 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
         } else if (op == Op.EndObject) {
             if (!literal || height != base) { pass 0i64; }
             target = (<-maps)[target].target;
+        } else if (op == Op.Dup) {
+            if (height <= base) { pass 0i64; }
+            height += 1i64;
+        } else if (op == Op.ObjOpen) {
+            if (height <= base) { pass 0i64; }
+            target = pc;
+        } else if (op == Op.ObjKey) {
+            if (!obj_open || height != base + 1i64
+                || (ins.operand == 1i64 && c.instructions[target].operand != 1i64)) { pass 0i64; }
+            target = pc;
+        } else if (op == Op.ObjGet) {
+            if (height != base || pat_parent < 0i64 || c.instructions[pat_parent].op != Op.ObjKey) { pass 0i64; }
+            height += 1i64;
+        } else if (op == Op.ObjNext) {
+            if (!obj_key || height != base) { pass 0i64; }
+            height -= 1i64;
+            target = (<-maps)[target].target;
+        } else if (op == Op.ObjRest) {
+            if (height != base || pat_parent < 0i64 || c.instructions[pat_parent].op != Op.ObjOpen
+                || ins.operand != c.instructions[pat_parent].operand) { pass 0i64; }
+            height += 1i64;
+        } else if (op == Op.ObjClose) {
+            if (!obj_open || height != base) { pass 0i64; }
+            height -= 1i64;
+            target = (<-maps)[target].target;
+        } else if (op == Op.ArrOpen) {
+            if (height <= base) { pass 0i64; }
+            target = pc;
+            height += 2i64;
+        } else if (op == Op.ArrSkip) {
+            if (!arr_open || height != base) { pass 0i64; }
+        } else if (op == Op.ArrNext || op == Op.ArrRest) {
+            if (height != base || pat_parent < 0i64 || c.instructions[pat_parent].op != Op.ArrOpen) { pass 0i64; }
+            height += 1i64;
+        } else if (op == Op.ArrClose) {
+            if (!arr_open || height != base) { pass 0i64; }
+            height -= 3i64;
+            target = (<-maps)[target].target;
         } else if (op == Op.InstanceOf) {
             if (height - base < 2i64) { pass 0i64; }
             height += 1i64;
@@ -1298,7 +1374,7 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
             target = pc;
             height += 1i64;
         } else if (op == Op.Store || raw is_update(op)) {
-            if (target < 0i64 || method || literal || key || array_marker || building || appended
+            if (target < 0i64 || method || literal || key || array_marker || building || appended || pat_marker
                 || height != base + 1i64 || (op != Op.Store && !read)) { pass 0i64; }
             height -= width;
             target = (<-maps)[origin].target;
@@ -1313,7 +1389,7 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
                 }
             } else if (floor == 1i64 && height != floor) { pass 0i64; }
         } else if (op == Op.Pop || op == Op.Init) {
-            if (height <= base || (op == Op.Init && target >= 0i64)) { pass 0i64; }
+            if (height <= base || (op == Op.Init && target >= 0i64 && !pat_marker)) { pass 0i64; }
             height -= 1i64;
         } else {
             int64:arity = raw operator_arity(op);

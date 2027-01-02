@@ -1,0 +1,478 @@
+mod:patterns;
+
+use "../source/view.npk".*;
+use "../contracts.npk".*;
+use "./tokens.npk".*;
+use "./scan.npk".*;
+use "./operators.npk".*;
+use "./tree.npk".*;
+use "./early.npk".*;
+use "./expression.npk".*;
+use "./bindings.npk".*;
+
+pub func:push_cover = NIL(Script->:p, int64:owner, int64:offset, string:message) never fails {
+    Diagnostic:d = raw no_error();
+    drop diagnose(@d, SYNTAX, offset, message);
+    drop list_push(@p.covers, CoverError{ owner: owner, diag: move(d) });
+    pass NIL;
+};
+
+pub func:clear_cover = NIL(Script->:p, int64:owner) never fails {
+    for (int64:i in 0i64...p.covers.count) {
+        if (p.covers[i].owner == owner) { p.covers[i].owner = -1i64; }
+    }
+    pass NIL;
+};
+
+// Report the earliest unconverted cover error from this expression scope.
+pub func:finish_cover = NIL(Script->:p, int64:base) never fails {
+    if (p.diag.code == OK) {
+        for (int64:i in base...p.covers.count) {
+            if (p.covers[i].owner >= 0i64) {
+                drop diagnose(@p.diag, p.covers[i].diag.code, p.covers[i].diag.offset, p.covers[i].diag.message + "");
+                break;
+            }
+        }
+    }
+    drop list_truncate(@p.covers, base);
+    pass NIL;
+};
+
+pub func:check_binding_token = bool(Script->:p, SourceView->:s, Token:t, bool:lexical) never fails {
+    if (t.kind != Kind.Name) {
+        drop diagnose(@p.diag, SYNTAX, t.lo, "expected binding identifier");
+        pass false;
+    }
+    string:w = raw name_value(s, t);
+    if (raw always_reserved(w) || (lexical && string_equals(w, "let"))) {
+        drop diagnose(@p.diag, SYNTAX, t.lo, "invalid binding identifier");
+        pass false;
+    }
+    if (p.strict && (raw strict_reserved(w) || string_equals(w, "eval") || string_equals(w, "arguments"))) {
+        drop diagnose(@p.diag, SYNTAX, t.lo, "invalid binding in strict mode");
+        pass false;
+    }
+    pass true;
+};
+
+func:parse_binding_target = int64(Script->:p, SourceView->:s, bool:lexical, int64:depth) never fails {
+    if (p.look.kind == Kind.LBrace || p.look.kind == Kind.LBracket) {
+        pass raw parse_binding_pattern(p, s, lexical, depth);
+    }
+    Token:t = p.look;
+    if (!(raw binding_name(p, s, lexical))) { pass -1i64; }
+    pass raw pattern_node(p, Pat.Bind, t, -1i64, -1i64, -1i64, false, false, false);
+};
+
+func:parse_binding_init = int64(Script->:p, SourceView->:s, int64:depth) never fails {
+    if (p.look.kind != Kind.Assign) { pass -1i64; }
+    if (depth > MAX_DEPTH) {
+        drop diagnose(@p.diag, LIMIT_ERROR, p.look.lo, "expression nesting exceeds 128");
+        pass -1i64;
+    }
+    drop advance(p, s, Goal.RegExp);
+    pass raw value_expr(p, s, ASSIGNMENT, true);
+};
+
+func:parse_object_binding = int64(Script->:p, SourceView->:s, bool:lexical, int64:depth) never fails {
+    Token:open = p.look;
+    drop advance(p, s, Goal.Div);
+    Chain:items = raw new_chain();
+    bool:has_rest = false;
+    int64:prop_count = 0i64;
+    while (p.diag.code == OK && p.look.kind != Kind.RBrace) decreases s.len - p.look.lo {
+        Token:t = p.look;
+        if (t.kind == Kind.Ellipsis) {
+            drop advance(p, s, Goal.Div);
+            Token:name = p.look;
+            if (!(raw binding_name(p, s, lexical))) { pass -1i64; }
+            if (p.look.kind == Kind.Assign) {
+                drop diagnose(@p.diag, SYNTAX, p.look.lo, "rest property cannot have a default");
+                pass -1i64;
+            }
+            if (p.look.kind == Kind.Comma) {
+                drop diagnose(@p.diag, SYNTAX, p.look.lo, "rest property must be last");
+                pass -1i64;
+            }
+            int64:bind = raw pattern_node(p, Pat.Bind, name, -1i64, -1i64, -1i64, false, false, false);
+            int64:rest = raw pattern_node(p, Pat.ObjRest, t, bind, -1i64, -1i64, false, false, false);
+            drop append_pat(p, @items, rest);
+            has_rest = true;
+            break;
+        }
+        int64:key_expr = -1i64;
+        bool:computed = false;
+        bool:shorthand = false;
+        int64:child = -1i64;
+        int64:init = -1i64;
+        if (t.kind == Kind.Name) {
+            drop advance(p, s, Goal.Div);
+            if (p.look.kind != Kind.Colon) {
+                if (!(raw check_binding_token(p, s, t, lexical))) { pass -1i64; }
+                shorthand = true;
+                child = raw pattern_node(p, Pat.Bind, t, -1i64, -1i64, -1i64, false, false, false);
+                init = raw parse_binding_init(p, s, depth + 1i64);
+                if (p.diag.code != OK) { pass -1i64; }
+            } else {
+                drop advance(p, s, Goal.Div);
+                child = raw parse_binding_target(p, s, lexical, depth + 1i64);
+                if (p.diag.code != OK) { pass -1i64; }
+                init = raw parse_binding_init(p, s, depth + 1i64);
+                if (p.diag.code != OK) { pass -1i64; }
+            }
+        } else {
+            if (t.kind == Kind.LBracket) {
+                computed = true;
+                drop advance(p, s, Goal.RegExp);
+                key_expr = raw value_expr(p, s, ASSIGNMENT, true);
+                if (!(raw expect(p, s, Kind.RBracket, Goal.Div, "expected ']'"))) { pass -1i64; }
+            } else if (t.kind == Kind.Quoted || t.kind == Kind.Number || t.kind == Kind.BigInt) {
+                key_expr = raw key_literal(p, s, depth + 1i64);
+                if (p.diag.code != OK) { pass -1i64; }
+            } else {
+                drop diagnose(@p.diag, SYNTAX, t.lo, "expected property name");
+                pass -1i64;
+            }
+            if (!(raw expect(p, s, Kind.Colon, Goal.Div, "expected ':'"))) { pass -1i64; }
+            child = raw parse_binding_target(p, s, lexical, depth + 1i64);
+            if (p.diag.code != OK) { pass -1i64; }
+            init = raw parse_binding_init(p, s, depth + 1i64);
+            if (p.diag.code != OK) { pass -1i64; }
+        }
+        int64:prop = raw pattern_node(p, Pat.Prop, t, child, init, key_expr, computed, shorthand, false);
+        drop append_pat(p, @items, prop);
+        prop_count += 1i64;
+        if (p.look.kind != Kind.Comma) { break; }
+        drop advance(p, s, Goal.Div);
+    }
+    if (!(raw expect(p, s, Kind.RBrace, Goal.Div, "expected '}'"))) { pass -1i64; }
+    int64:excl = is (has_rest && prop_count > 0i64) : 1i64 : 0i64;
+    pass raw pattern_node(p, Pat.Object, open, items.first, excl, -1i64, false, false, false);
+};
+
+func:parse_array_binding = int64(Script->:p, SourceView->:s, bool:lexical, int64:depth) never fails {
+    Token:open = p.look;
+    drop advance(p, s, Goal.Div);
+    Chain:items = raw new_chain();
+    while (p.diag.code == OK && p.look.kind != Kind.RBracket) decreases s.len - p.look.lo {
+        Token:t = p.look;
+        if (t.kind == Kind.Comma) {
+            drop advance(p, s, Goal.Div);
+            int64:hole = raw pattern_node(p, Pat.Hole, t, -1i64, -1i64, -1i64, false, false, false);
+            drop append_pat(p, @items, hole);
+            continue;
+        }
+        if (t.kind == Kind.Ellipsis) {
+            drop advance(p, s, Goal.Div);
+            int64:child = raw parse_binding_target(p, s, lexical, depth + 1i64);
+            if (p.diag.code != OK) { pass -1i64; }
+            if (p.look.kind == Kind.Assign) {
+                drop diagnose(@p.diag, SYNTAX, p.look.lo, "rest element cannot have a default");
+                pass -1i64;
+            }
+            if (p.look.kind == Kind.Comma) {
+                drop diagnose(@p.diag, SYNTAX, p.look.lo, "rest element must be last");
+                pass -1i64;
+            }
+            int64:rest = raw pattern_node(p, Pat.ArrRest, t, child, -1i64, -1i64, false, false, false);
+            drop append_pat(p, @items, rest);
+            break;
+        }
+        int64:child = raw parse_binding_target(p, s, lexical, depth + 1i64);
+        if (p.diag.code != OK) { pass -1i64; }
+        int64:init = raw parse_binding_init(p, s, depth + 1i64);
+        if (p.diag.code != OK) { pass -1i64; }
+        int64:elem = raw pattern_node(p, Pat.Elem, t, child, init, -1i64, false, false, false);
+        drop append_pat(p, @items, elem);
+        if (p.look.kind != Kind.Comma) { break; }
+        drop advance(p, s, Goal.Div);
+    }
+    if (!(raw expect(p, s, Kind.RBracket, Goal.Div, "expected ']'"))) { pass -1i64; }
+    pass raw pattern_node(p, Pat.Array, open, items.first, 0i64, -1i64, false, false, false);
+};
+
+pub func:parse_binding_pattern = int64(Script->:p, SourceView->:s, bool:lexical, int64:depth) never fails {
+    if (p.diag.code != OK) { pass -1i64; }
+    if (depth >= MAX_DEPTH) {
+        drop diagnose(@p.diag, LIMIT_ERROR, p.look.lo, "expression nesting exceeds 128");
+        pass -1i64;
+    }
+    if (p.look.kind == Kind.LBrace) { pass raw parse_object_binding(p, s, lexical, depth); }
+    if (p.look.kind == Kind.LBracket) { pass raw parse_array_binding(p, s, lexical, depth); }
+    drop diagnose(@p.diag, SYNTAX, p.look.lo, "expected binding pattern");
+    pass -1i64;
+};
+
+func:simple_assign_target = bool(Script->:p, SourceView->:s, int64:id, Token:op) never fails {
+    Node:n = raw ungroup(p, id);
+    if (n.kind == Expr.Reference) {
+        if (p.strict) {
+            string:w = raw name_value(s, n.token);
+            if (string_equals(w, "eval") || string_equals(w, "arguments")) {
+                drop diagnose(@p.diag, SYNTAX, n.token.lo, "restricted target in strict mode");
+                pass false;
+            }
+        }
+        pass true;
+    }
+    if ((n.kind == Expr.Member || n.kind == Expr.Index) && !n.chain) { pass true; }
+    drop diagnose(@p.diag, SYNTAX, op.lo, "invalid assignment target");
+    pass false;
+};
+
+func:convert_assign_element = int64(Script->:p, SourceView->:s, int64:val, int64->:init_out) never fails {
+    <-init_out = -1i64;
+    int64:lhs = val;
+    if (p.nodes[val].kind == Expr.Assignment && p.nodes[val].token.kind == Kind.Assign) {
+        lhs = p.nodes[val].left;
+        <-init_out = p.nodes[val].right;
+        p.nodes[val].kind = Expr.Cover;
+    }
+    Node:ln = p.nodes[lhs];
+    if (ln.kind == Expr.Object || ln.kind == Expr.Array) {
+        pass raw convert_assignment_pattern(p, s, lhs);
+    }
+    if (ln.kind == Expr.Pattern) {
+        int64:pat_id = ln.left;
+        p.nodes[lhs].kind = Expr.Cover;
+        pass pat_id;
+    }
+    if (!(raw simple_assign_target(p, s, lhs, ln.token))) { pass -1i64; }
+    pass raw pattern_node(p, Pat.Target, ln.token, lhs, -1i64, -1i64, false, false, true);
+};
+
+// Reverse the backwards Item/Spread/Hole list into source order.
+func:reverse_entries = List<int64>(Script->:p, int64:last) never fails {
+    List<int64>:out = raw list_init::<int64>(4i64);
+    int64:cur = last;
+    while (cur >= 0i64) decreases cur {
+        drop list_push(@out, cur);
+        cur = p.nodes[cur].left;
+    }
+    int64:lo = 0i64;
+    int64:hi = out.count - 1i64;
+    while (lo < hi) decreases hi - lo {
+        int64:tmp = out[lo];
+        out[lo] = out[hi];
+        out[hi] = tmp;
+        lo += 1i64;
+        hi -= 1i64;
+    }
+    pass move(out);
+};
+
+pub func:convert_assignment_pattern = int64(Script->:p, SourceView->:s, int64:id) never fails {
+    if (p.diag.code != OK) { pass -1i64; }
+    Node:n = p.nodes[id];
+    if (n.kind == Expr.Pattern) {
+        int64:pat_id = n.left;
+        p.nodes[id].kind = Expr.Cover;
+        pass pat_id;
+    }
+    if (n.kind == Expr.Object) {
+        int64:begin = n.left;
+        drop clear_cover(p, begin);
+        List<int64>:entries = raw reverse_entries(p, n.right);
+        p.nodes[begin].kind = Expr.Cover;
+        p.nodes[id].kind = Expr.Cover;
+        Chain:items = raw new_chain();
+        bool:has_rest = false;
+        int64:prop_count = 0i64;
+        for (int64:i in 0i64...entries.count) {
+            int64:eid = entries[i];
+            Node:entry = p.nodes[eid];
+            p.nodes[eid].kind = Expr.Cover;
+            if (entry.kind == Expr.Spread) {
+                if (i + 1i64 < entries.count || entry.trailing) {
+                    drop diagnose(@p.diag, SYNTAX, entry.token.lo, "rest property must be last");
+                    pass -1i64;
+                }
+                int64:rhs = entry.right;
+                if (p.nodes[rhs].kind == Expr.Assignment && p.nodes[rhs].token.kind == Kind.Assign) {
+                    drop diagnose(@p.diag, SYNTAX, p.nodes[rhs].token.lo, "rest property cannot have a default");
+                    pass -1i64;
+                }
+                if (!(raw simple_assign_target(p, s, rhs, p.nodes[rhs].token))) { pass -1i64; }
+                int64:tpat = raw pattern_node(p, Pat.Target, p.nodes[rhs].token, rhs, -1i64, -1i64, false, false, true);
+                int64:rest = raw pattern_node(p, Pat.ObjRest, entry.token, tpat, -1i64, -1i64, false, false, true);
+                drop append_pat(p, @items, rest);
+                has_rest = true;
+                continue;
+            }
+            int64:val = entry.right;
+            Node:vn = p.nodes[val];
+            if (vn.kind == Expr.Reference) {
+                if (!(raw simple_assign_target(p, s, val, vn.token))) { pass -1i64; }
+                p.nodes[val].start = val;
+                int64:tpat = raw pattern_node(p, Pat.Target, vn.token, val, -1i64, -1i64, false, false, true);
+                int64:prop = raw pattern_node(p, Pat.Prop, vn.token, tpat, -1i64, -1i64, false, true, true);
+                drop append_pat(p, @items, prop);
+            } else if (vn.kind == Expr.Assignment && vn.token.kind == Kind.Assign
+                && p.nodes[vn.left].kind == Expr.Reference) {
+                int64:ref = vn.left;
+                int64:init = vn.right;
+                p.nodes[val].kind = Expr.Cover;
+                if (!(raw simple_assign_target(p, s, ref, p.nodes[ref].token))) { pass -1i64; }
+                p.nodes[ref].start = ref;
+                int64:tpat = raw pattern_node(p, Pat.Target, p.nodes[ref].token, ref, -1i64, -1i64, false, false, true);
+                int64:prop = raw pattern_node(p, Pat.Prop, p.nodes[ref].token, tpat, init, -1i64, false, true, true);
+                drop append_pat(p, @items, prop);
+            } else if (vn.kind == Expr.Pair) {
+                p.nodes[val].kind = Expr.Cover;
+                int64:kid = vn.left;
+                Node:kn = p.nodes[kid];
+                Token:ktok = kn.token;
+                int64:key_expr = -1i64;
+                bool:computed = false;
+                if (kn.kind == Expr.Property) {
+                    p.nodes[kid].kind = Expr.Cover;
+                } else if (kn.kind == Expr.Computed) {
+                    p.nodes[kid].kind = Expr.Cover;
+                    key_expr = kn.left;
+                    computed = true;
+                } else {
+                    key_expr = kid;
+                }
+                int64:init = -1i64;
+                int64:child = raw convert_assign_element(p, s, vn.right, @init);
+                if (p.diag.code != OK) { pass -1i64; }
+                int64:prop = raw pattern_node(p, Pat.Prop, ktok, child, init, key_expr, computed, false, true);
+                drop append_pat(p, @items, prop);
+            } else {
+                drop diagnose(@p.diag, SYNTAX, vn.token.lo, "invalid assignment pattern");
+                pass -1i64;
+            }
+            prop_count += 1i64;
+        }
+        int64:excl = is (has_rest && prop_count > 0i64) : 1i64 : 0i64;
+        pass raw pattern_node(p, Pat.Object, n.token, items.first, excl, -1i64, false, false, true);
+    }
+    if (n.kind == Expr.Array) {
+        int64:begin = n.left;
+        List<int64>:entries = raw reverse_entries(p, n.right);
+        p.nodes[begin].kind = Expr.Cover;
+        p.nodes[id].kind = Expr.Cover;
+        Chain:items = raw new_chain();
+        for (int64:i in 0i64...entries.count) {
+            int64:eid = entries[i];
+            Node:entry = p.nodes[eid];
+            p.nodes[eid].kind = Expr.Cover;
+            if (entry.kind == Expr.Hole) {
+                int64:hole = raw pattern_node(p, Pat.Hole, entry.token, -1i64, -1i64, -1i64, false, false, true);
+                drop append_pat(p, @items, hole);
+                continue;
+            }
+            if (entry.kind == Expr.Spread) {
+                if (i + 1i64 < entries.count || entry.trailing) {
+                    drop diagnose(@p.diag, SYNTAX, entry.token.lo, "rest element must be last");
+                    pass -1i64;
+                }
+                int64:rhs = entry.right;
+                if (p.nodes[rhs].kind == Expr.Assignment && p.nodes[rhs].token.kind == Kind.Assign) {
+                    drop diagnose(@p.diag, SYNTAX, p.nodes[rhs].token.lo, "rest element cannot have a default");
+                    pass -1i64;
+                }
+                int64:child = -1i64;
+                Node:rn = p.nodes[rhs];
+                if (rn.kind == Expr.Object || rn.kind == Expr.Array || rn.kind == Expr.Pattern) {
+                    child = raw convert_assignment_pattern(p, s, rhs);
+                } else {
+                    if (!(raw simple_assign_target(p, s, rhs, rn.token))) { pass -1i64; }
+                    child = raw pattern_node(p, Pat.Target, rn.token, rhs, -1i64, -1i64, false, false, true);
+                }
+                if (p.diag.code != OK) { pass -1i64; }
+                int64:rest = raw pattern_node(p, Pat.ArrRest, entry.token, child, -1i64, -1i64, false, false, true);
+                drop append_pat(p, @items, rest);
+                continue;
+            }
+            int64:init = -1i64;
+            int64:child = raw convert_assign_element(p, s, entry.right, @init);
+            if (p.diag.code != OK) { pass -1i64; }
+            int64:elem = raw pattern_node(p, Pat.Elem, entry.token, child, init, -1i64, false, false, true);
+            drop append_pat(p, @items, elem);
+        }
+        pass raw pattern_node(p, Pat.Array, n.token, items.first, 0i64, -1i64, false, false, true);
+    }
+    drop diagnose(@p.diag, SYNTAX, n.token.lo, "invalid assignment pattern");
+    pass -1i64;
+};
+
+// Convert an Object or Array literal in-place into an Expr.Pattern leaf
+// covering [begin .. id], skipping all absorbed nodes in outer walks.
+pub func:wrap_assignment_pattern = int64(Script->:p, SourceView->:s, int64:id) never fails {
+    int64:begin = p.nodes[id].left;
+    Token:open = p.nodes[id].token;
+    int64:pat_id = raw convert_assignment_pattern(p, s, id);
+    if (p.diag.code != OK) { pass -1i64; }
+    p.nodes[begin] = Node{ kind: Expr.Pattern, start: begin, token: open, left: pat_id, right: id + 1i64,
+        chain: false, trailing: false };
+    pass begin;
+};
+
+// Convert a parsed AssignmentPattern (from arrow parameter head cover syntax)
+// into a BindingPattern, rejecting member targets and parenthesized names.
+pub func:pattern_to_binding = NIL(Script->:p, SourceView->:s, int64:pat_id, bool:lexical) never fails {
+    if (p.diag.code != OK || pat_id < 0i64) { pass NIL; }
+    Pattern:pat = p.patterns[pat_id];
+    p.patterns[pat_id].assign = false;
+    if (pat.kind == Pat.Target) {
+        Node:tn = p.nodes[pat.a];
+        if (tn.kind != Expr.Reference) {
+            drop diagnose(@p.diag, SYNTAX, tn.token.lo, "invalid binding pattern");
+            pass NIL;
+        }
+        if (!(raw check_binding_token(p, s, tn.token, lexical))) { pass NIL; }
+        p.nodes[pat.a].kind = Expr.Cover;
+        p.patterns[pat_id].kind = Pat.Bind;
+        p.patterns[pat_id].token = tn.token;
+        p.patterns[pat_id].a = -1i64;
+        pass NIL;
+    }
+    if (pat.kind == Pat.Object || pat.kind == Pat.Array) {
+        int64:child = pat.a;
+        while (child >= 0i64 && p.diag.code == OK) decreases p.patterns.count - child {
+            drop pattern_to_binding(p, s, child, lexical);
+            child = p.patterns[child].next;
+        }
+        pass NIL;
+    }
+    if (pat.kind == Pat.Prop || pat.kind == Pat.Elem || pat.kind == Pat.ObjRest || pat.kind == Pat.ArrRest) {
+        drop pattern_to_binding(p, s, pat.a, lexical);
+        pass NIL;
+    }
+    pass NIL;
+};
+
+pub func:strict_pattern = NIL(Script->:p, SourceView->:s, int64:pat_id) never fails {
+    if (p.diag.code != OK || pat_id < 0i64) { pass NIL; }
+    Pattern:pat = p.patterns[pat_id];
+    if (pat.kind == Pat.Bind) {
+        string:w = raw name_value(s, pat.token);
+        if (raw strict_reserved(w) || string_equals(w, "eval") || string_equals(w, "arguments")) {
+            drop diagnose(@p.diag, SYNTAX, pat.token.lo, "invalid binding in strict mode");
+        }
+        pass NIL;
+    }
+    if (pat.kind == Pat.Target) {
+        Node:n = raw ungroup(p, pat.a);
+        if (n.kind == Expr.Reference) {
+            string:w = raw name_value(s, n.token);
+            if (string_equals(w, "eval") || string_equals(w, "arguments")) {
+                drop diagnose(@p.diag, SYNTAX, n.token.lo, "restricted target in strict mode");
+            }
+        }
+        pass NIL;
+    }
+    if (pat.kind == Pat.Object || pat.kind == Pat.Array) {
+        int64:child = pat.a;
+        while (child >= 0i64 && p.diag.code == OK) decreases p.patterns.count - child {
+            drop strict_pattern(p, s, child);
+            child = p.patterns[child].next;
+        }
+        pass NIL;
+    }
+    if (pat.kind == Pat.Prop || pat.kind == Pat.Elem || pat.kind == Pat.ObjRest || pat.kind == Pat.ArrRest) {
+        drop strict_pattern(p, s, pat.a);
+    }
+    pass NIL;
+};

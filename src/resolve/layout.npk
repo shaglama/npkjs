@@ -59,6 +59,8 @@ pub struct:Layout = {
     // Identifier names belong to the plan. Property names come from
     // the already converted key on the operand stack at creation.
     bool:key_name;
+    // Set on Function layouts with any destructuring parameter pattern.
+    bool:has_pattern;
     int64:identifier;
     // The source limit bounds both hidden binding IDs. Keep them in
     // one word so scripts that use neither pay no extra code bytes.
@@ -193,7 +195,7 @@ pub func:add_layout = int64(Plan->:q, RecordKind:kind, int64:parent, bool:strict
     if (kind == RecordKind.With) { nearest = id; }
     drop list_push(@q.scopes, Layout{ kind: kind, arity: 0i32, parent: parent, variable: variable, strict: strict,
         with_scope: nearest, eval_visible: false, extensible: false, under_eval: false,
-        arrow: false, method: false, key_name: false, identifier: -1i64, receiver: -1i32, new_target: -1i32, rest: -1i64, arguments: -1i64,
+        arrow: false, method: false, key_name: false, has_pattern: false, identifier: -1i64, receiver: -1i32, new_target: -1i32, rest: -1i64, arguments: -1i64,
         outer: -1i64, cells: 0i64, first: -1i64, last: -1i64, count: 0i64 });
     pass id;
 };
@@ -207,7 +209,7 @@ pub func:separate_vars = bool(Plan->:q, int64:fn) never fails {
 
 pub func:mapped_arguments = bool(Plan->:q, int64:fn) never fails {
     Layout:l = q.scopes[fn];
-    pass l.arguments >= 0i64 && !l.arrow && !l.strict && l.rest < 0i64 && !(raw separate_vars(q, fn));
+    pass l.arguments >= 0i64 && !l.arrow && !l.strict && l.rest < 0i64 && !l.has_pattern && !(raw separate_vars(q, fn));
 };
 
 pub func:activation = int64(Plan->:q, int64:scope) never fails {

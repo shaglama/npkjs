@@ -4,6 +4,7 @@ use "./roots.npk".*;
 use "./elements.npk".*;
 use "./own_keys.npk".*;
 use "./realm.npk".*;
+use "./loop_enum.npk".*;
 use "../contracts.npk".*;
 use "../code/chunk.npk".*;
 use "../code/program.npk".*;
@@ -24,7 +25,7 @@ use "../object/descriptor.npk".*;
 // Save only indices in the continuation, never a view of the source.
 #[derive(Copy)]
 pub struct:Spread = {
-    int64:depth; int64:slot; int64:prefix; int64:count; int64:next;
+    int64:depth; int64:slot; int64:prefix; int64:count; int64:next; int64:exclude_slot;
 };
 
 func:copy_data = ValueStatus(Heap->:h, RootViews:views, Value:target, Value:key, Value:v) never fails {
@@ -36,7 +37,7 @@ func:copy_data = ValueStatus(Heap->:h, RootViews:views, Value:target, Value:key,
 // Plain arrays and arguments have only data entries. Visit only the
 // stored indices, even for a near-uint32 length. Read mapped arguments
 // through their live cells. No guest code can run during this walk.
-func:copy_indexed = ValueStatus(Heap->:h, RootViews:views, Value:target, Value:source) never fails {
+func:copy_indexed = ValueStatus(Heap->:h, RootViews:views, Value:target, Value:source, int64:exclude_slot) never fails {
     int64:i = raw slot_index(h, source.handle, ValueKind.Object);
     int64:count = raw element_count(h, source);
     if (!(raw charge_work(@h.work, count))) { pass ValueStatus.Limit; }
@@ -48,6 +49,11 @@ func:copy_indexed = ValueStatus(Heap->:h, RootViews:views, Value:target, Value:s
         HeapHandle?:ref = raw intern_utf8(h, views, name);
         if (ref == NIL) { pass (raw allocation_refusal(h)).status; }
         Value:key = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
+        if (exclude_slot >= 0i64) {
+            ValueResult:skip = raw has_excluded_key(h, exclude_slot, key);
+            if (skip.status != ValueStatus.Ok) { pass skip.status; }
+            if (skip.value.boolean) { continue; }
+        }
         ValueStatus:status = raw copy_data(h, views, target, key, raw indexed_get(h, source, index));
         if (status != ValueStatus.Ok) { pass status; }
     }
@@ -90,7 +96,7 @@ func:snapshot_indexed = ValueResult(Heap->:h, RootViews:views, Value:source, Spr
 func:begin_spread = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b, Value:target, Value:source, Spread->:job) never fails {
     if ((raw indexed_kind(h, source)) != IndexedKind.None) {
         if ((raw indexed_state(h, source)).custom) { pass raw snapshot_indexed(h, views, source, job); }
-        ValueStatus:status = raw copy_indexed(h, views, target, source);
+        ValueStatus:status = raw copy_indexed(h, views, target, source, job.exclude_slot);
         if (status != ValueStatus.Ok) { pass ValueResult{ status: status, value: UNDEFINED }; }
         // Numeric entries are data-only, so nothing can mutate the key
         // list until this point. Snapshot named keys before any getter.
@@ -141,8 +147,9 @@ func:publish_copy = bool(Heap->:h, Chunk->:c, VmRoots->:vm, int64:slot, int64:at
 };
 
 pub func:spread_object = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
-    List<Spread>->:jobs, int64:depth, bool:resume, int64:at, Diagnostic->:d) never fails {
-    Spread:job = Spread{ depth: depth, slot: vm.operands.count - 2i64, prefix: 0i64, count: 0i64, next: 0i64 };
+    List<Spread>->:jobs, int64:depth, bool:resume, int64:exclude_slot, int64:at, Diagnostic->:d) never fails {
+    Spread:job = Spread{ depth: depth, slot: vm.operands.count - 2i64, prefix: 0i64, count: 0i64, next: 0i64,
+        exclude_slot: exclude_slot };
     if (resume) {
         job = raw list_pop(jobs);
         if (!(raw publish_copy(h, c, vm, job.slot, at, d))) { pass Access.None; }
@@ -190,6 +197,11 @@ pub func:spread_object = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:
             }
         }
         job.next += 1i64;
+        if (job.exclude_slot >= 0i64) {
+            ValueResult:skip = raw has_excluded_key(h, job.exclude_slot, key);
+            if (skip.status != ValueStatus.Ok) { drop property_error(h, d, at, skip.status); pass Access.None; }
+            if (skip.value.boolean) { continue; }
+        }
         drop list_push(@vm.operands, key);
         ReadStep?:step;
         {

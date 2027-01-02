@@ -4,7 +4,7 @@ The [CI bootstrap](https://github.com/shaglama/npkjs/pull/1) and [plan](https://
 
 ## In progress
 
-**05.08** in [Object model and classes](steps/05-objects.md) is next. **05.07** is complete on `feat/for-in` (pending CI and merge): [spread arguments](https://github.com/shaglama/npkjs/pull/125) and [`for…of` loops](https://github.com/shaglama/npkjs/pull/126) are merged on `main`, and [`for…in` loops (`EnumerateObjectProperties`)](verification.md#for-in-loops-and-enumerateobjectproperties) close 05.07 with all 24 `05.07` probes returning `42` (`9,589` CLI cases, `39,820` sessions / `278,740` observations, `115,528` effects differential programs across `101` groups + `27` independent ECMA-262 checks, and `3,735/8,880` optional Test262 object-probe passes). Next after CI and merge: cover-grammar conversion and destructuring patterns in [05.08](#next-for-0508).
+**05.08** in [Object model and classes](steps/05-objects.md) is in progress (Slice 1 of 2 on `feat/destructuring-patterns`). **05.07** is complete on `main` ([PR #125](https://github.com/shaglama/npkjs/pull/125), [PR #126](https://github.com/shaglama/npkjs/pull/126), [PR #127](https://github.com/shaglama/npkjs/pull/127)). Slice 1 implements full binding/assignment pattern parsing, per-object cover-grammar conversion, declaration resolution (including `--check` for declarations, assignments, parameters, arrows, `catch`, and `for…of`/`for…in`), 12 verified opcodes (`Dup`, `ObjOpen`..`ObjClose`, `ArrOpen`..`ArrClose`), generalized `Op.IfDefined`, String+Symbol `KeySet` rest exclusions, and reentrant array destructuring + `IteratorClose` for declarations and assignment expressions — passing all 12 Slice-1 `05.08` probes (`9,807` CLI cases, `40,076` sessions / `280,532` observations, `115,704` effects differential programs + `111` destructuring syntax checks, `5,343` clean budget refusals per build, four constant-peak 10,000-iteration loops, three disposable faults including the required `05.08` `null`-default fault, and `3,753/8,880` optional Test262 object-probe passes). Next (Slice 2, closes 05.08): wire the same pattern emitter into function/arrow/method/setter/`Function(...)` parameter initialization, `catch (BindingPattern)`, and `for…of`/`for…in` pattern heads (probes 13–14).
 
 05.05 is complete on main. [Bound functions](https://github.com/shaglama/npkjs/pull/107) merged. [Guest function properties](https://github.com/shaglama/npkjs/pull/94) merged. [Function length](https://github.com/shaglama/npkjs/pull/95) merged. [Function names](https://github.com/shaglama/npkjs/pull/96) merged. [Constructor prototypes](https://github.com/shaglama/npkjs/pull/97) merged. [Guest construction](https://github.com/shaglama/npkjs/pull/98) merged. [New target](https://github.com/shaglama/npkjs/pull/99) merged. [Instance checks](https://github.com/shaglama/npkjs/pull/100) merged. [Arguments properties](https://github.com/shaglama/npkjs/pull/101) merged. [Arguments descriptors](https://github.com/shaglama/npkjs/pull/102) merged. [Arguments callee](https://github.com/shaglama/npkjs/pull/103) merged. [Arguments iterator](https://github.com/shaglama/npkjs/pull/104) merged. [Function.prototype.call](https://github.com/shaglama/npkjs/pull/105) merged. [Function.prototype.apply](https://github.com/shaglama/npkjs/pull/106) merged.
 
@@ -176,33 +176,20 @@ The [unscored probe](../tests/test262/object_probe.py) retains all 2,929 earlier
 
 [`for…in` loops (`EnumerateObjectProperties`)](engine.md#for-in-loops-and-enumerateobjectproperties) close 05.07. Three verified opcodes (`EnumOpen`, `EnumNext`, `EnumEnd`) reuse the sibling `tdz`/`iter` scope layout and `Op.IterValue`, keep strict tail calls eligible inside `for…in` bodies via `replace_frame` cleanup in [run.npk](../src/vm/run.npk), and step through [loop_enum.npk](../src/vm/loop_enum.npk) with open-addressed `Heap.key_sets` tables ([slots.npk](../src/heap/slots.npk), [collect.npk](../src/heap/collect.npk), [verify.npk](../src/heap/verify.npk)) and non-allocating `query_own_state` checks ([ordinary.npk](../src/object/ordinary.npk)). [Verification](verification.md#for-in-loops-and-enumerateobjectproperties) records all four remaining `for…in` handoff probes (all 24 `05.07` probes) returning `42`, `9,589` CLI cases per build, `6,502` clean budget refusals per build, four constant-peak `100=1,000=10,000`-iteration loops under 32 KiB, `256` new sessions (`39,820` total / `278,740` observations), `511` new differential comparisons (`115,528` total across `101` groups + `27` independent ECMA-262 checks), three disposable fault checks caught at both optimization levels (reconfirming the required 05.07 `IteratorClose`-on-`break` fault plus mid-loop deletion and non-enumerable shadowing faults), and `3,735/8,880` optional Test262 object-probe passes (**+370** earlier passes as `for…in` unblocked `propertyHelper.js`, plus `92/157` on `language/statements/for-in/*.js` with zero regressions).
 
-### Next for 05.08
+### Next for 05.08 (Slice 2 — closes 05.08)
 
-Implement [05.08](steps/05-objects.md): convert cover syntax to binding and assignment patterns, with nested defaults, elisions, object rest exclusions, iterator closing, and parameter / `for…of` / `for…in` pattern initialization. All 14 probes below return `42` in Node.js v22.22.1 and currently exit 4 (`Unsupported`) in both npkjs builds.
+Slice 1 ([destructuring patterns](engine.md#destructuring-patterns), [verification](verification.md#destructuring-patterns-slice-1)) completed pattern parsing, cover-grammar conversion, declaration resolution, and VM execution for all 12 declaration and assignment probes (1–12). Slice 2 wires the existing `emit_pattern` bytecode emitter into parameter initialization, `catch (BindingPattern)`, and `for…of`/`for…in` pattern heads (currently returning `Unsupported` at lowering), closing **05.08**:
 
 ```js
-let [a, , b = 40] = [2, 99, undefined]; a + b
-let [a = 10, b = 32] = [null, undefined]; a === null ? b + 10 : 0
-let [head, ...tail] = [10, 12, 20]; head + tail[0] + tail[1]
-let { a, b: c = 40 } = { a: 2 }; a + c
-let { a: { x = 40 }, b: [y] } = { a: {}, b: [2] }; x + y
-let k = 'v', { [k]: n } = { v: 42 }; n
-let s = Symbol('s'), { a, [s]: skip, ...rest } = { a: 1, [s]: 99, b: 40, c: 2 }; !(s in rest) && !('a' in rest) ? rest.b + rest.c : 0
-let n = 0, o = { get a() { n++; return 40 }, get b() { n++; return 2 } }; let { a, ...rest } = o; n === 2 ? a + rest.b : 0
-let a = 1, b = 2; ({ a, b } = { a: 40, b: 2 }); a + b
-let a = 40, b = 2; [a, b] = [b, a]; a === 2 && b === 40 ? a + b : 0
-let c = 0, i = { [Symbol.iterator]() { return this }, next() { return { value: 1, done: false } }, return() { c = 1; return {} } }; let [x] = i; c === 1 && x === 1 ? 42 : 0
-let c = 0, i = { [Symbol.iterator]() { return this }, next() { return { value: undefined, done: false } }, return() { c = 1; return {} } }; try { let [x = (() => { throw 42 })()] = i } catch (e) { e === 42 && c === 1 ? 42 : 0 }
 function f([a, b = 20], { x = 22 } = {}) { return a + b + x } f([0])
 let s = 0; for (const [k, v] of [['a', 40], ['b', 2]]) s += v; s
 ```
 
-Suggested vertical slices for **05.08**:
-1. **Binding & assignment pattern grammar + cover conversion** (`src/syntax/`): parse array/object binding patterns in `var`/`let`/`const`, `catch`, `for…in`/`for…of`, ordinary/arrow/method parameters; refine `CoverParenthesizedExpressionAndArrowParameterList` and `ObjectLiteral`/`ArrayLiteral` cover syntax into `AssignmentPattern` (scoping `Script.cover` errors per literal/pattern, rejecting illegal rest/default/trailing-comma/short-hand forms with exact spans).
-2. **Object destructuring + rest exclusions** (`CopyDataProperties` with excluded string/Symbol keys): `RequireObjectCoercible`, computed property keys in evaluation order, single getter reads, nested defaults (`=== undefined` only, NOT `null`!), function name inference on shorthand defaults (`let { a = () => {} } = {}`), binding & assignment forms.
-3. **Array destructuring + iterator closing**: reuse `iterator_record` / `IteratorClose` for elisions, nested defaults, rest elements (`[head, ...tail]`), early completion closing on pattern finish or throwing target/initializer, and keeping incoming throws above `return()` errors.
-4. **Parameters, `catch`, and `for…of`/`for…in` pattern heads**: integrate binding patterns into parameter scopes (non-simple parameter list rules, TDZ, `eval`, `arguments`), `catch ({ a, b })`, `for (const [k, v] of ...)` and `for (const [a, b] in ...)`.
-5. **Required 05.08 fault**: running a default initializer when the source value is `null` drops probe 2 from `42` to `0` at `-O0` and `-O2`.
+Additional Slice-2 checks to cover:
+- Function, arrow, method, setter and `Function(...)` pattern parameters (including rest patterns `(...[a, b])`, nested defaults, `ExpectedArgumentCount` `.length`, `arguments` unmapped, TDZ across params, separate `Variables` record on `has_expr`, `eval` inside parameter defaults/body, and `Op.ArgIndex`/`Op.RestArg` or parameter-slot loading).
+- `catch ({ a, b = y })` with separate `catchEnv` as parent of `blockEnv` (so default `y` sees outer `y`, while `let`/`var` in `blockEnv` still collide with `a` as early `SyntaxError`), plus array `catch ([a, b])` with `IteratorClose`.
+- `for…of` and `for…in` pattern heads (`var`/`let`/`const`/assignment `[k, v]` and `{ a, b }`), multi-binding `tdz`/`iter` per-iteration closures, and nested `IteratorClose` when a pattern throws inside `for…of` (closing inner pattern iterator then outer `for…of` iterator inside-out).
+- Re-confirm the required 05.08 `null`-default fault (`42 → 0` on probe 2 at `-O0` and `-O2`), expand the optional Test262 probe with destructuring directories, and mark **05.08** complete in [05-objects.md](steps/05-objects.md).
 
 ### Dynamic code and follow-up work
 

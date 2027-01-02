@@ -7,7 +7,7 @@ use "./text.npk".*;
 
 #[derive(Copy)]
 pub enum:Expr = {
-    Numeric; Text; Reference; Keyword; Group; Cover; Function;
+    Numeric; Text; Reference; Keyword; Group; Cover; Pattern; Function;
     Unary; Prefix; Postfix; Binary; Assignment; Conditional; Branches; Sequence;
     Property; Member; Index; Call; New; Construct; NewTarget;
     ArrayStart; Array; ObjectStart; Object; Computed; Pair; Method; Getter; Setter; Item; Spread; Hole;
@@ -35,7 +35,40 @@ pub struct:Node = {
     // A plain suffix still belongs to an earlier ?. until a group ends it.
     // The token distinguishes optional steps from ordinary continuations.
     bool:chain;
+    // Set on Spread nodes followed by a comma; valid in literals, invalid in patterns.
+    bool:trailing;
 };
+
+#[derive(Copy)]
+pub enum:Pat = {
+    Bind; Target; Object; Array; Prop; ObjRest; Elem; Hole; ArrRest;
+};
+
+// Patterns live in their own arena so cover conversion never disturbs
+// outer linear expression walks.
+// - Object/Array: a = first child (-1 if empty); Object.b = 1 if rest needs exclusions.
+// - Prop: token = key token, a = child pattern, b = default expr (-1 if none),
+//   c = key expr node (-1 for static identifier), computed/shorthand flags.
+// - Elem: a = child pattern, b = default expr (-1 if none).
+// - ObjRest/ArrRest: a = child pattern.
+// - Target: a = assignment target expression root in Script.nodes.
+// - Bind: token = binding name, scope/binding filled during declaration resolution.
+#[derive(Copy)]
+pub struct:Pattern = {
+    Pat:kind;
+    Token:token;
+    int64:a;
+    int64:b;
+    int64:c;
+    int64:next;
+    int64:scope;
+    int64:binding;
+    bool:computed;
+    bool:shorthand;
+    bool:assign;
+};
+
+pub struct:CoverError = { int64:owner; Diagnostic:diag; };
 
 // A Text node has an optional tag expression in left and the last part
 // in right. Index links keep nested substitutions independent of one another.
@@ -92,7 +125,8 @@ pub struct:Script = {
     Plan:plan;
     int64:body;
     List<Label>:labels;
-    Diagnostic:cover;
+    List<CoverError>:covers;
+    List<Pattern>:patterns;
     List<TextPart>:parts;
     List<uint16>:units;
     Diagnostic:diag;
@@ -101,7 +135,8 @@ pub struct:Script = {
 pub func:new_script = Script() never fails {
     pass Script{
         statement_depth: 0i64, look: raw token(Kind.Eof, 0i64, 0i64),
-        plan: raw new_plan(), strict: false, body: -1i64, cover: raw no_error(),
+        plan: raw new_plan(), strict: false, body: -1i64,
+        covers: raw list_init::<CoverError>(1i64), patterns: raw list_init::<Pattern>(4i64),
         labels: raw list_init::<Label>(4i64), statements: raw list_init::<Statement>(16i64),
         nodes: raw list_init::<Node>(32i64), roots: raw list_init::<int64>(8i64),
         parts: raw list_init::<TextPart>(4i64), units: raw list_init::<uint16>(16i64),
@@ -116,14 +151,14 @@ pub func:node = int64(Script->:p, Expr:kind, Token:t, int64:left, int64:right) n
     if (kind == Expr.Member || kind == Expr.Index || kind == Expr.Call) {
         chain = t.kind == Kind.OptionalChain || p.nodes[left].chain;
     }
-    drop list_push(@p.nodes, Node{ kind: kind, start: -1i64, token: t, left: left, right: right, chain: chain });
+    drop list_push(@p.nodes, Node{ kind: kind, start: -1i64, token: t, left: left, right: right, chain: chain, trailing: false });
     pass id;
 };
 
-// Only the function expression itself belongs to the enclosing evaluation.
-// Its body has separate roots, including when the function is itself a root.
+// Only the function or pattern leaf itself belongs to the enclosing walk.
+// Its body or pattern subexpressions have separate roots.
 pub func:next_node = int64(Node:n, int64:i) never fails {
-    pass is (n.kind == Expr.Function) : n.right : i + 1i64;
+    pass is (n.kind == Expr.Function || n.kind == Expr.Pattern) : n.right : i + 1i64;
 };
 
 // Parentheses preserve a Reference, but end an optional chain for any
@@ -145,21 +180,69 @@ pub func:statement_node = int64(Script->:p, Stmt:kind, Token:t, int64:a, int64:b
 
 pub struct:Chain = { int64:first; int64:last; };
 
-// Rest alone makes the signature non-simple. Only expressions need
-// a separate variable environment for the body.
+pub func:pattern_node = int64(Script->:p, Pat:kind, Token:t, int64:a, int64:b, int64:c,
+    bool:computed, bool:shorthand, bool:assign) never fails {
+    if (p.diag.code != OK) { pass -1i64; }
+    int64:id = p.patterns.count;
+    drop list_push(@p.patterns, Pattern{
+        kind: kind, token: t, a: a, b: b, c: c, next: -1i64, scope: -1i64, binding: -1i64,
+        computed: computed, shorthand: shorthand, assign: assign
+    });
+    pass id;
+};
+
+pub func:append_pat = NIL(Script->:p, Chain->:chain, int64:id) never fails {
+    if (id < 0i64) { pass NIL; }
+    if (chain.last < 0i64) { chain.first = id; }
+    else { p.patterns[chain.last].next = id; }
+    chain.last = id;
+    pass NIL;
+};
+
+pub func:pattern_has_expr = bool(Script->:p, int64:pat_id) never fails {
+    if (pat_id < 0i64) { pass false; }
+    Pattern:pat = p.patterns[pat_id];
+    if (pat.kind == Pat.Prop) {
+        if (pat.computed || pat.b >= 0i64) { pass true; }
+        pass raw pattern_has_expr(p, pat.a);
+    }
+    if (pat.kind == Pat.Elem) {
+        if (pat.b >= 0i64) { pass true; }
+        pass raw pattern_has_expr(p, pat.a);
+    }
+    if (pat.kind == Pat.ObjRest || pat.kind == Pat.ArrRest) {
+        pass raw pattern_has_expr(p, pat.a);
+    }
+    if (pat.kind == Pat.Object || pat.kind == Pat.Array) {
+        int64:child = pat.a;
+        while (child >= 0i64) decreases p.patterns.count - child {
+            if (raw pattern_has_expr(p, child)) { pass true; }
+            child = p.patterns[child].next;
+        }
+    }
+    pass false;
+};
+
+// Rest or binding pattern makes the signature non-simple. Only expressions
+// (defaults or computed property keys) require a separate variable record.
 #[derive(Copy)]
-pub struct:Formals = { int32:arity; bool:has_default; int64:rest; };
+pub struct:Formals = { int32:arity; bool:has_default; bool:has_pattern; bool:has_expr; int64:rest; };
 
 pub func:formals = Formals(Script->:p, int64:id) never fails {
-    Formals:f = Formals{ arity: 0i32, has_default: false, rest: -1i64 };
+    Formals:f = Formals{ arity: 0i32, has_default: false, has_pattern: false, has_expr: false, rest: -1i64 };
     int64:index = 0i64;
     while (id >= 0i64) decreases p.statements.count - id {
-        if (p.statements[id].a >= 0i64) { f.has_default = true; }
-        if (p.statements[id].kind == Stmt.Rest) { f.rest = index; }
-        // ExpectedArgumentCount counts positions, including repeated
-        // simple names, up to the first initializer or rest parameter.
+        Statement:st = p.statements[id];
+        if (st.a >= 0i64) { f.has_default = true; f.has_expr = true; }
+        if (st.b >= 0i64) {
+            f.has_pattern = true;
+            if (raw pattern_has_expr(p, st.b)) { f.has_expr = true; }
+        }
+        if (st.kind == Stmt.Rest) { f.rest = index; }
+        // ExpectedArgumentCount counts positions, including patterns without
+        // top-level defaults, up to the first top-level initializer or rest.
         if (!f.has_default && f.rest < 0i64) { f.arity += 1i32; }
-        id = p.statements[id].next;
+        id = st.next;
         index += 1i64;
     }
     pass f;

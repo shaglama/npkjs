@@ -275,6 +275,31 @@ def check_traces(check, binary, work):
         short = observe(binary, work, source, n, flags=("--gc-stress",))
         assert short == (code, out, error, steps[:n], dict(summary, truncated=n < len(steps)), stats), (n, short)
 
+    # Destructuring traces object and array pattern opcodes once per visit
+    # across getters, defaults, rest exclusions, and IteratorClose, with
+    # invariant truncation prefixes.
+    source = ("let n=0,o={get a(){n++;return undefined},b:2};"
+              "let {a=40,...r}=o;n===1?a+r.b:0")
+    code, out, error, steps, summary, stats = observe(binary, work, source, flags=("--gc-stress",))
+    assert (code, out, error) == (0, b"42\n", None)
+    assert [(s["op"], s["operand"]) for s in steps if s["op"] in {
+        "ObjOpen", "ObjKey", "ObjGet", "ObjNext", "ObjRest", "ObjClose"}] == [
+        ("ObjOpen", 1), ("ObjKey", 1), ("ObjGet", 0), ("ObjNext", 0), ("ObjRest", 1), ("ObjClose", 0)]
+    for n in range(len(steps) + 2):
+        short = observe(binary, work, source, n, flags=("--gc-stress",))
+        assert short == (code, out, error, steps[:n], dict(summary, truncated=n < len(steps)), stats), (n, short)
+
+    source = ("let a,b,c=0,i={[Symbol.iterator](){return this},next(){return {value:undefined,done:false}},"
+              "return(){c=1;return {}}};[,a=40,...b]=[1,undefined,2];let [x]=i;c===1?a+b[0]:0")
+    code, out, error, steps, summary, stats = observe(binary, work, source, flags=("--gc-stress",))
+    assert (code, out, error) == (0, b"42\n", None)
+    assert [s["op"] for s in steps if s["op"] in {
+        "Dup", "ArrOpen", "ArrSkip", "ArrNext", "ArrRest", "ArrClose"}] == [
+        "Dup", "ArrOpen", "ArrSkip", "ArrNext", "ArrRest", "ArrClose", "ArrOpen", "ArrNext", "ArrClose"]
+    for n in range(len(steps) + 2):
+        short = observe(binary, work, source, n, flags=("--gc-stress",))
+        assert short == (code, out, error, steps[:n], dict(summary, truncated=n < len(steps)), stats), (n, short)
+
     # Observe labelled break and continue with a live closure. Compare
     # all seven counters against the same untraced run in each GC mode.
     demo = Path("examples/tickets.js").read_text(encoding="utf-8")

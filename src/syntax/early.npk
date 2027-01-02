@@ -53,11 +53,6 @@ pub func:target = bool(Script->:p, SourceView->:s, int64:id, Token:op) never fai
         pass true;
     }
     if ((n.kind == Expr.Member || n.kind == Expr.Index) && !n.chain) { pass true; }
-    if ((op.kind == Kind.Assign || raw is_word(s, op, "in") || raw is_word(s, op, "of"))
-        && (p.nodes[id].kind == Expr.Array || p.nodes[id].kind == Expr.Object)) {
-        drop diagnose(@p.diag, UNSUPPORTED, op.lo, "unsupported assignment pattern");
-        pass false;
-    }
     drop diagnose(@p.diag, SYNTAX, op.lo, "invalid assignment target");
     pass false;
 };

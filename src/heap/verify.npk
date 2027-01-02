@@ -441,7 +441,7 @@ pub func:verify_heap = bool(Heap->:h) never fails {
         for (int64:j in 0i64...cap) {
             Value:v = h.key_sets[i].buckets[j];
             if (v.kind == ValueKind.Undefined) { continue; }
-            if (v.kind != ValueKind.String || !(raw valid_value(h, v))) { pass false; }
+            if ((v.kind != ValueKind.String && v.kind != ValueKind.Symbol) || !(raw valid_value(h, v))) { pass false; }
             used += 1i64;
         }
         if (used != h.key_sets[i].count) { pass false; }

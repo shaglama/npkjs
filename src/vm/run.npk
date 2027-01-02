@@ -25,6 +25,7 @@ use "./elements.npk".*;
 use "./spread.npk".*;
 use "./array_spread.npk".*;
 use "./loop_iter.npk".*;
+use "./destr_iter.npk".*;
 use "./loop_enum.npk".*;
 use "./iteration.npk".*;
 use "./apply.npk".*;
@@ -745,7 +746,7 @@ func:capture_stack = NIL(Dispatch->:code, int64:code_index, List<Frame>->:frames
 func:route_abrupt = int64(Heap->:h, Dispatch->:code, int64->:active, VmRoots->:vm,
     List<Frame>->:frames, List<Target>->:targets, List<SavedCompletion>->:pending,
     List<ForwardCall>->:forwards, List<PendingClose>->:closing, List<LoopClose>->:loop_closes,
-    List<LoopEnum>->:loop_enums,
+    List<LoopEnum>->:loop_enums, List<DestrIter>->:destrs, List<PendingClose>->:destr_closes,
     bool:resumed, bool->:paused,
     int64->:base, int64:site, int64:compile_site, Completion:flow, Diagnostic->:d) never fails {
     // A caller's finally can resume a throw from a different script.
@@ -787,6 +788,10 @@ func:route_abrupt = int64(Heap->:h, Dispatch->:code, int64->:active, VmRoots->:v
         // iterator is closed. Do not cross the caller's try block yet.
         if (flow.kind == CompletionKind.Throw && raw interrupt_consumer(h, vm, forwards, closing, frames.count, flow, v, d)) {
             <-paused = true;
+            pass site + 1i64;
+        }
+        if (flow.kind == CompletionKind.Throw
+            && raw interrupt_destr(h, vm, targets, destrs, destr_closes, frames.count, flow, v, d)) {
             pass site + 1i64;
         }
         if (flow.kind == CompletionKind.Throw
@@ -961,6 +966,8 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
     List<LoopIter>:loop_iters = raw list_init::<LoopIter>(0i64);
     List<LoopClose>:loop_closes = raw list_init::<LoopClose>(0i64);
     List<LoopEnum>:loop_enums = raw list_init::<LoopEnum>(0i64);
+    List<DestrIter>:destrs = raw list_init::<DestrIter>(0i64);
+    List<PendingClose>:destr_closes = raw list_init::<PendingClose>(0i64);
     int64:base = 0i64;
     int64:next_gc = h.byte_limit / 2i64;
     int64:pc = 0i64;
@@ -1062,7 +1069,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             int64:from = pc - 1i64;
             bool:paused = false;
             pc = raw route_abrupt(h, code, @active, @vm, @frames, @targets, @pending, @forwards, @closing, @loop_closes,
-                @loop_enums, resumed_throw, @paused, @base, from, compile_site, flow, d);
+                @loop_enums, @destrs, @destr_closes, resumed_throw, @paused, @base, from, compile_site, flow, d);
             bool:from_close = resumed_transfer;
             resumed_throw = false;
             resumed_transfer = false;
@@ -1121,9 +1128,12 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         bool:source_call = !forwarding && !iterating && constructors.count > 0i64 && constructors[constructors.count - 1i64].depth == frames.count;
         bool:resuming = forwarding || iterating || source_call
             || (conversions.count > 0i64 && conversions[conversions.count - 1i64].depth == frames.count);
+        bool:destr_throw = !resuming && raw destr_throwing(@destrs, frames.count);
+        bool:destr_step = !resuming && !destr_throw && raw destr_busy(@destrs, frames.count);
         // A getter may tail-call Function. Finish its argument
         // conversions before giving the result to the suspended copy.
-        bool:copying = !resuming && ((spreads.count > 0i64 && spreads[spreads.count - 1i64].depth == frames.count)
+        bool:copying = !resuming && (destr_throw || destr_step
+            || (spreads.count > 0i64 && spreads[spreads.count - 1i64].depth == frames.count)
             || (expansions.count > 0i64 && expansions[expansions.count - 1i64].depth == frames.count)
             || (loop_iters.count > 0i64 && loop_iters[loop_iters.count - 1i64].depth == frames.count)
             || (loop_closes.count > 0i64 && loop_closes[loop_closes.count - 1i64].depth == frames.count));
@@ -1148,6 +1158,10 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             // and performed any tail replacement. Only borrow the
             // surviving instruction's location for this implicit call.
             call_site = constructors[constructors.count - 1i64].caller.site;
+            ins = c.instructions[call_site];
+            ins.op = Op.Call;
+        } else if (destr_throw || destr_step) {
+            call_site = destrs[destrs.count - 1i64].site;
             ins = c.instructions[call_site];
             ins.op = Op.Call;
         }
@@ -1281,7 +1295,13 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             vm.operands[base] = completion;
             continue;
         }
-        if (op == Op.Pop) { discard(raw list_pop(@vm.operands)); continue; }
+        if (op == Op.Pop || op == Op.ObjNext) { discard(raw list_pop(@vm.operands)); continue; }
+        if (op == Op.Dup) { drop list_push(@vm.operands, vm.operands[vm.operands.count - 1i64]); continue; }
+        if (op == Op.ObjClose) {
+            drop discard_key_sets(h, vm.operands.count - 1i64);
+            discard(raw list_pop(@vm.operands));
+            continue;
+        }
         if (op == Op.Leave) {
             if (!(raw leave_record(h, ins.operand))) {
                 drop diagnose(d, INTERNAL, ins.lo, "invalid block exit");
@@ -1402,7 +1422,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             }
             continue;
         }
-        bool:spread_call = !forwarding && !iterating && !source_call
+        bool:spread_call = !forwarding && !iterating && !source_call && !destr_throw && !destr_step
             && (op == Op.CallSpread || op == Op.CallMethodSpread || op == Op.ConstructSpread);
         if (spread_call) {
             if (!resuming) {
@@ -1422,7 +1442,8 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             else { op = Op.Construct; }
             ins.op = op;
         }
-        bool:invoke = !forwarding && !iterating && !source_call && (op == Op.Call || op == Op.CallMethod || op == Op.Construct);
+        bool:invoke = !forwarding && !iterating && !source_call && !destr_throw && !destr_step
+            && (op == Op.Call || op == Op.CallMethod || op == Op.Construct);
         int64:before = h.gc.cycles;
         int64:requests = h.alloc.requests;
         Value:length = MISSING;
@@ -1460,6 +1481,12 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             }
         } else if (iterating) {
             access = raw advance_iteration(h, c, @vm, builtins, @iterators, @conversions, d);
+            if (d.code != OK || access == Access.None) { continue; }
+        } else if (destr_throw) {
+            access = raw resume_destr_throw(h, c, @vm, builtins, @destrs, @destr_closes, @flow, @resumed_throw, d);
+            if (d.code != OK || access == Access.None) { continue; }
+        } else if (destr_step) {
+            access = raw resume_destr_iter(h, c, @vm, builtins, @destrs, targets.count, d);
             if (d.code != OK || access == Access.None) { continue; }
         } else if (resuming && argument < 0i64) {
             access = raw resume_operand(h, c, @vm, @conversions, builtins, d, @length);
@@ -1640,8 +1667,95 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             ValueStatus:s = raw finish_array(h, view, @vm, at);
             if (s != ValueStatus.Ok) { drop failure(h, d, ins, s); continue; }
         } else if (op == Op.SpreadObject) {
-            access = raw spread_object(h, c, @vm, builtins, @spreads, frames.count, copying, ins.lo, d);
+            access = raw spread_object(h, c, @vm, builtins, @spreads, frames.count, copying, -1i64, ins.lo, d);
             if (d.code != OK) { continue; }
+        } else if (op == Op.ObjOpen) {
+            int64:slot = vm.operands.count - 1i64;
+            Value:src = vm.operands[slot];
+            if (src.kind == ValueKind.Null || src.kind == ValueKind.Undefined) {
+                drop uncaught(d, GuestError.Type, ins.lo, "cannot destructure null or undefined");
+                continue;
+            }
+            if (ins.operand == 1i64) {
+                ValueStatus:ks = raw open_exclude_set(h, c, @vm, slot);
+                if (ks != ValueStatus.Ok) { drop property_error(h, d, ins.lo, ks); continue; }
+            }
+        } else if (op == Op.ObjKey) {
+            int64:top = vm.operands.count;
+            Value:raw_key = vm.operands[top - 1i64];
+            if (raw_key.kind != ValueKind.String && raw_key.kind != ValueKind.Symbol) {
+                ValueResult:r;
+                {
+                    RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                        operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                    r = raw convert_primitive(h, views, Conversion.PropertyKey, raw_key);
+                }
+                if (r.status != ValueStatus.Ok) { drop property_error(h, d, ins.lo, r.status); continue; }
+                vm.operands[top - 1i64] = r.value;
+                raw_key = r.value;
+            }
+            if (ins.operand == 1i64) {
+                ValueStatus:ks = raw add_excluded_key(h, c, @vm, top - 2i64, raw_key);
+                if (ks != ValueStatus.Ok) { drop property_error(h, d, ins.lo, ks); continue; }
+            }
+        } else if (op == Op.ObjGet) {
+            int64:tpc = (<-view.maps)[at].target;
+            if (c.instructions[tpc].op != Op.ObjKey) { tpc = (<-view.maps)[tpc].target; }
+            int64:src_slot = base + (<-view.maps)[tpc].height - 2i64;
+            if (builtins.object_prototype.kind == ValueKind.Undefined
+                && ((raw object_header(h, vm.operands[src_slot])) != NIL
+                    || raw indexed_needs_realm(h, @vm, src_slot, 2i64)
+                    || raw boxable(vm.operands[src_slot]))) {
+                ValueStatus:s = raw ensure_realm(h, c, @vm, builtins);
+                if (s != ValueStatus.Ok) { drop failure(h, d, ins, s); continue; }
+            }
+            int64:body = (<-view.maps)[at].body;
+            ElementRef:ref = ElementRef{ slot: src_slot, width: 2i64, at: ins.lo,
+                strict: body < c.plan.scopes.count && c.plan.scopes[body].strict };
+            ReadStep:step = raw read_element(h, c, @vm, builtins, ref, vm.operands[src_slot], d);
+            if (d.code != OK) { continue; }
+            access = raw push_read(h, @vm, step, ins.lo, d);
+            if (d.code != OK) { continue; }
+        } else if (op == Op.ObjRest) {
+            int64:excl_slot = -1i64;
+            if (!copying) {
+                if (vm.operands.count + targets.count + 5i64 > MAX_STACK_SLOTS) {
+                    drop diagnose(d, LIMIT_ERROR, ins.lo, "stack limit exceeded");
+                    pass EMPTY_COMPLETION;
+                }
+                ValueStatus:s = raw ensure_realm(h, c, @vm, builtins);
+                if (s != ValueStatus.Ok) { drop failure(h, d, ins, s); continue; }
+                int64:tpc = (<-view.maps)[at].target;
+                if (c.instructions[tpc].op != Op.ObjOpen) { tpc = (<-view.maps)[tpc].target; }
+                int64:src_slot = base + (<-view.maps)[tpc].height - 1i64;
+                if (ins.operand == 1i64) { excl_slot = src_slot; }
+                ValueResult:obj;
+                {
+                    RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
+                        operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                    obj = raw ordinary_object(h, views, builtins.object_prototype);
+                }
+                if (obj.status != ValueStatus.Ok) { drop property_error(h, d, ins.lo, obj.status); continue; }
+                drop list_push(@vm.operands, obj.value);
+                drop list_push(@vm.operands, vm.operands[src_slot]);
+            }
+            access = raw spread_object(h, c, @vm, builtins, @spreads, frames.count, copying, excl_slot, ins.lo, d);
+            if (d.code != OK) { continue; }
+        } else if (op == Op.ArrOpen) {
+            access = raw open_destr_iter(h, c, @vm, builtins, @destrs, frames.count, targets.count, at, d);
+            if (d.code != OK || access == Access.None) { continue; }
+        } else if (op == Op.ArrSkip) {
+            access = raw step_destr_iter(h, c, @vm, builtins, @destrs, targets.count, at, false, d);
+            if (d.code != OK || access == Access.None) { continue; }
+        } else if (op == Op.ArrNext) {
+            access = raw step_destr_iter(h, c, @vm, builtins, @destrs, targets.count, at, true, d);
+            if (d.code != OK || access == Access.None) { continue; }
+        } else if (op == Op.ArrRest) {
+            access = raw rest_destr_iter(h, c, @vm, builtins, @destrs, targets.count, at, d);
+            if (d.code != OK || access == Access.None) { continue; }
+        } else if (op == Op.ArrClose) {
+            access = raw close_destr_iter(h, c, @vm, builtins, @destrs, targets.count, at, d);
+            if (d.code != OK || access == Access.None) { continue; }
         } else if (op == Op.NewArray || op == Op.NewObject || op == Op.LiteralKey || op == Op.DefineData
             || raw method_definition(op) || op == Op.SetPrototype) {
             if (op == Op.NewObject) {

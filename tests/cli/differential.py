@@ -162,7 +162,7 @@ for cp in (36, 95, 0xB7, 0x301, 0x3B1, 0x200C, 0x200D, 0x2118, 0x10400, 0x1F310,
     for char in (chr(cp), rf"\u{{{cp:x}}}"):
         names.extend([char, "x" + char])
 names.extend([r"\u0030", r"x\u0030", r"\u{}", r"\uD801\uDC00", r"\u{110000}"])
-reference = """
+SCRIPT_SYNTAX_REFERENCE = """
 const { Script } = require('node:vm');
 const cases = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
 console.log(JSON.stringify(cases.map(s => {
@@ -174,7 +174,7 @@ console.log(JSON.stringify(cases.map(s => {
 
 def script_syntax(sources):
     answers = subprocess.check_output(
-        ["node", "-e", reference], input=json.dumps(sources).encode(), timeout=10)
+        ["node", "-e", SCRIPT_SYNTAX_REFERENCE], input=json.dumps(sources).encode(), timeout=10)
     return json.loads(answers)
 
 
@@ -3061,3 +3061,130 @@ for extra in (
 ):
     for_in_cases.append(extra)
 compare_effects("for-in", for_in_cases)
+
+# Destructuring syntax (cover grammar, binding/assignment/arrow/catch/loop patterns).
+destructuring_syntax = {
+    "let {} = o;", "let [] = a;", "let {a} = o;", "let {a = 1} = o;", "let {a: b = 1} = o;",
+    "let {a: {b = 1} = {}, c: [d = 2] = []} = o;", "let {'a': b, 0: c, 1n: d, [e]: f = 2, ...r} = o;",
+    "let [, , a = 1, , ...[b, {c}]] = xs;", "var {a, a} = o;", "const {a: x, b: y} = o;",
+    "({a} = o);", "({a = 1} = o);", "({a: o.x = 1} = o);", "({a: (x) = 1} = o);",
+    "({__proto__: a, __proto__: b} = o);", "([a, , o[0] = 1, ...o.r] = xs);",
+    "([...[a, o.b]] = xs);", "([a] = [b] = xs);", "({a: {b = 1} = {}} = o);",
+    "({a = ({b = 1} = o)} = o);", "({a: ({b} = o)});", "({[{a = 1} = {}]: b} = {});",
+    "({a = 1}, [b, ...[c]]) => a + b;", "({a: {b = 1} = {}} = {}) => b;",
+    "function f({a = 1}, [b, , c = 2], ...[d]) { return a; }",
+    "({ m({a}, [b]) { return a + b; }, set s({x}) {} });",
+    "try {} catch ({a, b: [c = 1]}) {}", "for (let [k, v] of xs) {}",
+    "for (const {a, ...r} of xs) {}", "for (var [a] in o) {}", "for ([a, b] of xs) {}",
+    "for ({a = 1} of xs) {}", "for ([o.x] in o) {}", "for (let [a] = [1]; a < 2; a++) {}",
+    "let { if: a, default: b, let: c } = o;", "({ if: a, default: b } = o);", "var { let } = o;",
+    "let {a};", "let [a];", "var {a};", "const [a];", "let {a, a} = o;", "let [a, a] = xs;",
+    "const {a, b: [a]} = o;", "let {a} = o; var a;", "let {let} = o;", "let [let] = xs;",
+    "let {...a,} = o;", "let {...a = 1} = o;", "let {...a, b} = o;", "let {...{a}} = o;",
+    "let [...a,] = xs;", "let [...a = 1] = xs;", "let [...a, b] = xs;", "let {a: o.x} = o;",
+    "let [(a)] = xs;", "let {a: (b)} = o;", "({a = 1});", "({a: {b = 1}});",
+    "({a = {b = 1}} = o);", "({[{a = 1}]: b} = {});", "({__proto__: 1, __proto__: 2});",
+    "({...a,} = o);", "({...a = 1} = o);", "({...a, b} = o);", "({...{a}} = o);",
+    "({...[a]} = o);", "({...1} = o);", "([...a,] = xs);", "([...a = 1] = xs);",
+    "([...a, b] = xs);", "([1] = xs);", "({a: 1} = o);", "({m(){}} = o);",
+    "({get x(){}} = o);", "({set x(v){}} = o);", "([a]) = xs;", "({a}) = o;",
+    "({a} += o);", "([a] &&= xs);", "([a] ??= xs);", "({a: ({b}) = {}} = o);",
+    "'use strict'; let {eval} = o;", "'use strict'; ({arguments} = o);",
+    "function f([a]) { 'use strict'; }", "([a]) => { 'use strict'; };",
+    "function f([a, a]) {}", "function f([a], a) {}", "function f([a]) { let a; }",
+    "([o.x]) => 0;", "({a: o.x}) => 0;", "([(a)]) => 0;", "({...a,}) => 0;",
+    "({...a = 1}) => 0;", "([...a,]) => 0;", "([...a = 1]) => 0;", "({m(){}}) => 0;",
+    "try {} catch ([a, a]) {}", "try {} catch ({a}) { let a; }", "try {} catch ({a}) { var a; }",
+    "for (let [a, a] of xs) {}", "for (let [a] of xs) { var a; }",
+    "for (let [a] = [1] of xs) {}", "for (({a}) of xs) {}", "for ({m(){}} of xs) {}",
+    "({a: b} = o) = 1;", "++([a] = xs);", "([a] = xs)++;", "({a: b?.c} = o);",
+    "let { get, set, async } = o;", "({ get = 1, set = 2, async = 3 } = o);",
+}
+compare_syntax("destructuring", destructuring_syntax)
+
+# Destructuring runtime effects across object/array binding and assignment
+# patterns, defaults (undefined vs null), elisions, rest exclusions and IteratorClose.
+destructuring_cases = []
+for mode in ("", "'use strict';"):
+    for form in ("let", "const", "var", "assign"):
+        for src in (
+            "{a:10,b:32,[s]:99,c:1}",
+            "{a:null,b:undefined,[s]:7,c:40}",
+            "{get a(){console.log('ga');return 10},get b(){console.log('gb');return undefined},get [s](){console.log('gs');return 5},c:2}",
+            "Object.create({a:10,b:32})",
+            "[10,32,5]",
+            "'ab'",
+            "42",
+            "null",
+            "undefined",
+        ):
+            if form == "assign":
+                stmt = "let a,b,sk,r;({a=1,b=2,[s]:sk=3,...r}=src);console.log(a);console.log(b);console.log(sk);console.log('a' in r);console.log(s in r);Object.keys(r).length"
+            else:
+                stmt = form + " {a=1,b=2,[s]:sk=3,...r}=src;console.log(a);console.log(b);console.log(sk);console.log('a' in r);console.log(s in r);Object.keys(r).length"
+            destructuring_cases.append(mode + "let s=Symbol('s'),src=" + src + ";" + stmt)
+for mode in ("", "'use strict';"):
+    for form in ("let", "const", "var", "assign"):
+        for src in (
+            "[10,99,32,5]",
+            "[null,99,undefined,42]",
+            "[10]",
+            "'A🌍B'",
+            "{[Symbol.iterator](){console.log('I');return this},next(){console.log('N');return {get done(){console.log('D');return false},get value(){console.log('V');return undefined}}},return(){console.log('R');return {}}}",
+            "{[Symbol.iterator](){return this},next(){return {value:undefined,done:false}},return(){console.log('R');throw 99}}",
+            "{[Symbol.iterator](){return this},next(){return {value:1,done:false}},return:123}",
+            "{[Symbol.iterator](){return this},next(){return {value:1,done:false}},return(){return 5}}",
+            "null",
+        ):
+            if form == "assign":
+                stmt = "let a,b;([a=10,,b=32]=src);console.log(a);b"
+            else:
+                stmt = form + " [a=10,,b=32]=src;console.log(a);b"
+            destructuring_cases.append(mode + "let src=" + src + ";" + stmt)
+for extra in (
+    "let log='';let iter={[Symbol.iterator](){log+='I';return this},next(){log+='N';return {get done(){log+='D';return false},get value(){log+='V';return undefined}}},return(){log+='R';return {}}};"
+    "let o={set p(v){log+='S'+v}},t=()=>(log+='T','p'),d=()=>(log+='F',42);let r=([o[t()]=d()]=iter);console.log(r===iter);log",
+    "let log='',k=()=>(log+='K','a'),t=()=>(log+='T','p'),d=()=>(log+='F',42),o={set p(v){log+='S'+v}},src={get a(){log+='G';return undefined}};"
+    "let r=({[k()]:o[t()]=d()}=src);console.log(r===src);log",
+    "let reads=0,step=0,i={[Symbol.iterator](){return this},next(){step++;return {done:step>2,get value(){reads++;return step*21}}}};let [,x]=i;console.log(reads);x",
+    "let k={[Symbol.toPrimitive](h){console.log(h);return 'a'}};let {[k]:x,...r}={a:40,b:2};console.log('a' in r);x+r.b",
+    "let {0:a,1n:b,'2':c,...r}=['x','y','z','w'];console.log(a+b+c);r[3]",
+    "let [...[a,b=40]]=[2];a+b",
+    "let [a,b,...r]=[1];console.log(Array.isArray(r));r.length",
+    "let mk=(t,vs)=>{let k=0;return {[Symbol.iterator](){return this},next(){return k<vs.length?{value:vs[k++],done:false}:{done:true}},return(){console.log(t);return {}}}};"
+    "let [[x=(()=>{throw 42})()]]=mk('O',[mk('I',[undefined,2]),9]);x",
+    "let i={[Symbol.iterator](){return this},next(){return {value:undefined,done:false}},get return(){console.log('gr');throw 99}};"
+    "let [x=(()=>{throw 42})()]=i;x",
+    "let inner={[Symbol.iterator](){return this},next(){return {value:1,done:false}},return(){console.log('I');throw 77}};"
+    "let outer={[Symbol.iterator](){return this},next(){return {value:inner,done:false}},return(){console.log('O');return {}}};"
+    "let [[x]]=outer;x",
+    "let c=0;for(let m of [0,1,2]){let i={[Symbol.iterator](){return this},next(){if(m===0)throw 1;return {get done(){if(m===1)throw 2;return false},get value(){if(m===2)throw 3;return 1}}},return(){c++;return {}}};try{let [x]=i}catch{}}c",
+    "let {a=()=>1,b:c=function(){}}={};let [d=()=>2]=[];let e,f;({e=()=>3}={});([(f)=()=>4]=[]);console.log(a.name+','+c.name+','+d.name+','+e.name+','+f.name)",
+    "let a,b,y,r;({__proto__:a,__proto__:b,x:{y=10}={},...r}={__proto__:null,x:undefined,z:32});console.log(a);console.log(b);console.log(Object.hasOwn(r,'__proto__'));y+r.z",
+    "var {a:x,b:x}={a:1,b:42};console.log(globalThis.x);x",
+    "let [a=b,b=1]=[];a",
+    "let [c=c]=[];c",
+    "const a=1;[a]=[2];a",
+    "let fns=[];for(let [a,b]=[1,10];a<=3;a++,b+=10)fns[fns.length]=()=>a+b;fns[0]()+fns[1]()+fns[2]()",
+    "let {a=40,b=eval('a+2')}={};b",
+    "let x=0;function f(a=([x=40]=[])){return x+2}f()",
+    "let a=[42,1,2];[a.length]=[{valueOf(){return 1}}];console.log(a.length);a[0]",
+    "let o={get a(){delete this.b;this.d=40;return 2},b:99,c:0};let {a,...r}=o;console.log('b' in r);a+r.d",
+    "function f(a,b){let [x,...y]=arguments;let {0:z,...r}=arguments;console.log(x===z);console.log('0' in r);return y[0]+r[1]}f(1,21)",
+    "let inner={[Symbol.iterator](){return this},next(){return {value:9,done:false}},return(){console.log('I');return {}}};"
+    "let outer={[Symbol.iterator](){return this},next(){return {value:undefined,done:false}},return(){console.log('O');return {}}};"
+    "let [x=Object.fromEntries(inner)]=outer;x",
+    "let inner={[Symbol.iterator](){return this},next(){return {value:undefined,done:false}},return(){console.log('I');return {}}};"
+    "let outer={[Symbol.iterator](){return this},next(){return {value:inner,done:false}},return(){console.log('O');return {}}};"
+    "for(let item of outer){let [x=(()=>{throw 42})()]=item}",
+    "let src={a:1,get b(){throw 42}},i={[Symbol.iterator](){return this},next(){return {value:src,done:false}},return(){console.log('R');return {}}};"
+    "let [{a,...r}]=i;a",
+    "let a,b;let r1=({a}=40);let r2=([b]='2');console.log(r1);console.log(r2);b",
+    "let s=0,i={[Symbol.iterator](){return this},next(){s++;return {value:s,done:false}}};let [a,]=i;console.log(s);a",
+    "let s=0,i={[Symbol.iterator](){return this},next(){s++;return {value:s,done:false}}};let [a,,]=i;console.log(s);a",
+    "let a,s=0,i={[Symbol.iterator](){return this},next(){s++;return {value:s,done:false}}};[a,]=i;console.log(s);a",
+    "let a,s=0,i={[Symbol.iterator](){return this},next(){s++;return {value:s,done:false}}};[a,,]=i;console.log(s);a",
+    "let {constructor:C}={};let {constructor:F}=C;F('return 42')()",
+):
+    destructuring_cases.append(extra)
+compare_effects("destructuring", destructuring_cases)
