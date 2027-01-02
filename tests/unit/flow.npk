@@ -4,6 +4,8 @@ use "./compile.npk".*;
 use "../../src/contracts.npk".*;
 use "../../src/work.npk".*;
 use "../../src/code/chunk.npk".*;
+use "../../src/code/program.npk".*;
+use "../../src/resolve/layout.npk".*;
 use "../../src/value/value.npk".*;
 use "../../src/heap/slots.npk".*;
 use "../../src/heap/verify.npk".*;
@@ -100,6 +102,86 @@ func:malformed = int32() never fails {
     pass 0i32;
 };
 
+func:for_of_maps = int32() never fails {
+    Heap:h = (raw new_heap(16384i64)) ??! Unreachable;
+    // Lexical for-of separates the RHS TDZ block from the per-iteration block.
+    string:s1 = "let s=0;for(let x of a){s+=x}s";
+    Chunk:c1 = raw compile(@h, s1);
+    List<StackMap>:m1 = raw list_init::<StackMap>(c1.instructions.count);
+    if ((raw verify_maps(@c1, @h, s1.len, @m1)) == 0i64 || c1.handlers.count != 1i64) { pass 92i32; }
+    int64:open_pc = raw locate(@c1, Op.IterOpen, 0i64);
+    int64:next_pc = raw locate(@c1, Op.IterNext, 0i64);
+    int64:body_pc = raw locate(@c1, Op.IterBody, 0i64);
+    int64:val_pc = raw locate(@c1, Op.IterValue, 0i64);
+    int64:end_pc = raw locate(@c1, Op.IterEnd, 0i64);
+    int64:close_pc = raw locate(@c1, Op.IterClose, 0i64);
+    if (next_pc != open_pc + 2i64 || body_pc != open_pc + 3i64 || close_pc != end_pc + 2i64
+        || c1.instructions[open_pc - 1i64].op != Op.Leave
+        || c1.instructions[body_pc + 1i64].op != Op.Enter || val_pc != body_pc + 2i64
+        || c1.instructions[val_pc + 1i64].op != Op.Init
+        || c1.handlers[0i64].start != body_pc || c1.handlers[0i64].finally_pc != close_pc
+        || c1.handlers[0i64].after != close_pc + 1i64 || c1.instructions[next_pc].operand != close_pc + 1i64
+        || m1[open_pc - 1i64].height != 2i64 || m1[open_pc].height != 2i64 || m1[next_pc].height != 1i64
+        || m1[body_pc].entry != open_pc || m1[val_pc].entry != body_pc + 1i64
+        || m1[end_pc].entry != body_pc || m1[close_pc].entry != -1i64) { pass 93i32; }
+    int64:tdz_scope = c1.instructions[open_pc - 1i64].operand;
+    int64:iter_scope = c1.instructions[body_pc + 1i64].operand;
+    int64:tdz_bind = c1.plan.scopes[tdz_scope].first;
+    if (tdz_bind < 0i64 || c1.plan.bindings[tdz_bind].kind != BindingKind.Tdz
+        || c1.plan.scopes[tdz_scope].parent != SCRIPT_SCOPE
+        || c1.plan.scopes[iter_scope].parent != SCRIPT_SCOPE) { pass 94i32; }
+    // Reject non-zero operands, wrong targets, TDZ init and leaving outside IterOpen.
+    int64[6]:pts = [open_pc, next_pc, body_pc, val_pc, end_pc, close_pc];
+    int64[6]:bad_args = [1i64, open_pc + 1i64, 1i64, 1i64, 1i64, 1i64];
+    for (int64:j in 0i64...pts.len) {
+        int64:pc = pts[j];
+        int64:saved = c1.instructions[pc].operand;
+        c1.instructions[pc].operand = bad_args[j];
+        if ((raw verify(@c1, @h, s1.len)) != 0i64) { pass 95i32; }
+        c1.instructions[pc].operand = saved;
+    }
+    // Reject Op.Init on a BindingKind.Tdz slot and Op.Try opening a TDZ scope.
+    int64:enter_tdz = raw locate(@c1, Op.Enter, 0i64);
+    c1.instructions[enter_tdz].op = Op.Try;
+    if ((raw verify(@c1, @h, s1.len)) != 0i64) { pass 96i32; }
+    c1.instructions[enter_tdz].op = Op.Enter;
+    int64:init_pc = val_pc + 1i64;
+    int64:orig_bind = c1.instructions[init_pc].operand;
+    c1.instructions[init_pc].operand = tdz_bind;
+    if ((raw verify(@c1, @h, s1.len)) != 0i64) { pass 97i32; }
+    c1.instructions[init_pc].operand = orig_bind;
+    // Reject Op.Go jumping directly into IterClose or IterBody.
+    int64:go_pc = end_pc + 1i64;
+    int64:orig_go = c1.instructions[go_pc].operand;
+    c1.instructions[go_pc].operand = close_pc;
+    if ((raw verify(@c1, @h, s1.len)) != 0i64) { pass 98i32; }
+    c1.instructions[go_pc].operand = body_pc;
+    if ((raw verify(@c1, @h, s1.len)) != 0i64) { pass 99i32; }
+    c1.instructions[go_pc].operand = orig_go;
+    // Reject Op.IterValue outside IterBody and Op.Leave of an outer scope inside IterBody.
+    string:s2 = "{for(o.x of a){}}";
+    Chunk:c2 = raw compile(@h, s2);
+    if ((raw verify(@c2, @h, s2.len)) == 0i64) { pass 100i32; }
+    int64:outer_enter = raw locate(@c2, Op.Enter, 0i64);
+    int64:c2_val = raw locate(@c2, Op.IterValue, 0i64);
+    Instruction:saved_val = c2.instructions[c2_val];
+    c2.instructions[c2_val] = Instruction{ op: Op.Leave, operand: c2.instructions[outer_enter].operand, lo: 0i64, hi: 0i64 };
+    if ((raw verify(@c2, @h, s2.len)) != 0i64) { pass 101i32; }
+    c2.instructions[c2_val] = saved_val;
+    // Strict tail calls are disabled inside for-of bodies.
+    string:s3 = "'use strict';function f(a){for(let x of a)return f(a)}";
+    Chunk:c3 = raw compile(@h, s3);
+    List<StackMap>:m3 = raw list_init::<StackMap>(c3.instructions.count);
+    if ((raw verify_maps(@c3, @h, s3.len, @m3)) == 0i64) { pass 102i32; }
+    int64:call_pc = raw locate(@c3, Op.Call, 0i64);
+    if (m3[call_pc].tail || m3[call_pc].handler < 0i64) { pass 103i32; }
+    // Member read + IterOpen enables compiler support; plain array for-of does not.
+    Chunk:c4 = raw compile(@h, "for(let x of ({})['constructor']){}");
+    Chunk:c5 = raw compile(@h, "for(let x of [1,2]){}");
+    if (!(raw needs_compiler(@c4)) || raw needs_compiler(@c5)) { pass 104i32; }
+    pass 0i32;
+};
+
 func:pressure = int32(bool:stress, int64:refusal, int64:budget) never fails {
     string:s = "let i=''; outer:for(let j=0;j<3;j++){let z='a'+'b'; switch(j){case 1:continue outer; default:i+=z;}} i";
     Heap:h = (raw new_heap(8192i64)) ??! Unreachable;
@@ -136,6 +218,8 @@ pub func:check_flow = int32() never fails {
     status = raw bounded();
     if (status != 0i32) { pass status; }
     status = raw malformed();
+    if (status != 0i32) { pass status; }
+    status = raw for_of_maps();
     if (status != 0i32) { pass status; }
     for (int64:i in 0i64...2i64) {
         for (int64:j in 0i64...130i64) {

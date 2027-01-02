@@ -24,6 +24,7 @@ use "./wrappers.npk".*;
 use "./elements.npk".*;
 use "./spread.npk".*;
 use "./array_spread.npk".*;
+use "./loop_iter.npk".*;
 use "./iteration.npk".*;
 use "./apply.npk".*;
 use "./bound.npk".*;
@@ -735,16 +736,22 @@ func:capture_stack = NIL(Dispatch->:code, int64:code_index, List<Frame>->:frames
 // until the first handler needs to retain it as a guest object.
 func:route_abrupt = int64(Heap->:h, Dispatch->:code, int64->:active, VmRoots->:vm,
     List<Frame>->:frames, List<Target>->:targets, List<SavedCompletion>->:pending,
-    List<ForwardCall>->:forwards, List<PendingClose>->:closing, bool:resumed, bool->:paused,
+    List<ForwardCall>->:forwards, List<PendingClose>->:closing, List<LoopClose>->:loop_closes,
+    bool:resumed, bool->:paused,
     int64->:base, int64:site, int64:compile_site, Completion:flow, Diagnostic->:d) never fails {
     // A caller's finally can resume a throw from a different script.
-    Chunk->:source = (raw view_code(code, flow.code_index)).chunk;
-    Instruction:origin = source.instructions[flow.origin];
+    Instruction:origin;
+    int32:origin_owner;
+    {
+        Chunk->:source = (raw view_code(code, flow.code_index)).chunk;
+        origin = source.instructions[flow.origin];
+        origin_owner = source.plan.owner;
+    }
     int32:generated = 0i32;
     // A diagnostic from parsing or lowering belongs to its own source.
     // Both SyntaxError and TypeError can precede the first instruction.
-    if (d.code == UNCAUGHT && d.source != source.plan.owner) { generated = d.source; }
-    else { d.source = source.plan.owner; }
+    if (d.code == UNCAUGHT && d.source != origin_owner) { generated = d.source; }
+    else { d.source = origin_owner; }
     CodeView:first = raw view_code(code, <-active);
     Chunk->:start = first.chunk;
     List<StackMap>->:initial = first.maps;
@@ -773,10 +780,17 @@ func:route_abrupt = int64(Heap->:h, Dispatch->:code, int64->:active, VmRoots->:v
             <-paused = true;
             pass site + 1i64;
         }
+        if (flow.kind == CompletionKind.Throw
+            && raw interrupt_loop_close(h, vm, loop_closes, frames.count, @flow, @v, d)) {
+            Chunk->:saved_source = (raw view_code(code, flow.code_index)).chunk;
+            origin = saved_source.instructions[flow.origin];
+            origin_owner = saved_source.plan.owner;
+            d.source = origin_owner;
+        }
         int64:landing = raw exit_blocks(h, c, view.maps, pending, base, site, stop, flow.kind);
         if (landing == -2i64) {
             <-d = raw no_error();
-            d.source = source.plan.owner;
+            d.source = origin_owner;
             drop diagnose(d, INTERNAL, origin.lo, "invalid handler environment");
             pass -1i64;
         }
@@ -793,7 +807,7 @@ func:route_abrupt = int64(Heap->:h, Dispatch->:code, int64->:active, VmRoots->:v
                 ValueResult:materialized = raw allocate_exception(h, views, d);
                 <-d = raw no_error();
                 if (materialized.status != ValueStatus.Ok) {
-                    d.source = source.plan.owner;
+                    d.source = origin_owner;
                     drop failure(h, d, origin, materialized.status);
                     pass -1i64;
                 }
@@ -928,10 +942,13 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
     List<ForwardCall>:forwards = raw list_init::<ForwardCall>(0i64);
     List<PendingClose>:closing = raw list_init::<PendingClose>(0i64);
     bool:resumed_throw = false;
+    bool:resumed_transfer = false;
     List<IteratorCall>:iterators = raw list_init::<IteratorCall>(0i64);
     List<BuiltinRead>:reads = raw list_init::<BuiltinRead>(0i64);
     List<Spread>:spreads = raw list_init::<Spread>(0i64);
     List<Expansion>:expansions = raw list_init::<Expansion>(0i64);
+    List<LoopIter>:loop_iters = raw list_init::<LoopIter>(0i64);
+    List<LoopClose>:loop_closes = raw list_init::<LoopClose>(0i64);
     int64:base = 0i64;
     int64:next_gc = h.byte_limit / 2i64;
     int64:pc = 0i64;
@@ -1032,9 +1049,11 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         if (flow.kind != CompletionKind.Normal) {
             int64:from = pc - 1i64;
             bool:paused = false;
-            pc = raw route_abrupt(h, code, @active, @vm, @frames, @targets, @pending, @forwards, @closing,
+            pc = raw route_abrupt(h, code, @active, @vm, @frames, @targets, @pending, @forwards, @closing, @loop_closes,
                 resumed_throw, @paused, @base, from, compile_site, flow, d);
+            bool:from_close = resumed_transfer;
             resumed_throw = false;
+            resumed_transfer = false;
             if (pc < 0i64) { pass EMPTY_COMPLETION; }
             if (flow.kind == CompletionKind.Throw) {
                 drop discard_conversions(@conversions, frames.count);
@@ -1045,6 +1064,10 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 while (expansions.count > 0i64 && expansions[expansions.count - 1i64].depth >= frames.count)
                     decreases expansions.count {
                     discard(raw list_pop(@expansions));
+                }
+                while (loop_iters.count > 0i64 && loop_iters[loop_iters.count - 1i64].depth >= frames.count)
+                    decreases loop_iters.count {
+                    discard(raw list_pop(@loop_iters));
                 }
                 while (spreads.count > 0i64 && spreads[spreads.count - 1i64].depth >= frames.count) decreases spreads.count {
                     discard(raw list_pop(@spreads));
@@ -1063,8 +1086,10 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             }
             if (flow.kind == CompletionKind.Transfer) {
                 if (pc <= from) { drop note_backedge(@h.work); }
-                drop trace_jump(trace, pc, vm.operands.count - base,
-                    targets.count - (raw saved_targets(@frames)), true);
+                if (!from_close) {
+                    drop trace_jump(trace, pc, vm.operands.count - base,
+                        targets.count - (raw saved_targets(@frames)), true);
+                }
             }
         }
         CodeView:view = raw view_code(code, active);
@@ -1087,7 +1112,9 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
         // A getter may tail-call Function. Finish its argument
         // conversions before giving the result to the suspended copy.
         bool:copying = !resuming && ((spreads.count > 0i64 && spreads[spreads.count - 1i64].depth == frames.count)
-            || (expansions.count > 0i64 && expansions[expansions.count - 1i64].depth == frames.count));
+            || (expansions.count > 0i64 && expansions[expansions.count - 1i64].depth == frames.count)
+            || (loop_iters.count > 0i64 && loop_iters[loop_iters.count - 1i64].depth == frames.count)
+            || (loop_closes.count > 0i64 && loop_closes[loop_closes.count - 1i64].depth == frames.count));
         if (resuming || copying) { pc -= 1i64; }
         if (pc >= c.instructions.count) { break; }
         Completion:incoming = flow;
@@ -1208,7 +1235,18 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             drop list_push(@vm.operands, c.constants[ins.operand]);
             continue;
         }
-        if (op == Op.Mark || op == Op.Clause || op == Op.EndObject || op == Op.ArrayItem) { continue; }
+        if (op == Op.Mark || op == Op.Clause || op == Op.EndObject || op == Op.ArrayItem
+            || op == Op.IterBody || op == Op.IterEnd) { continue; }
+        if (op == Op.IterValue) {
+            if (base < 3i64) {
+                drop diagnose(d, INTERNAL, ins.lo, "invalid loop value");
+                pass EMPTY_COMPLETION;
+            }
+            Value:item = vm.operands[base - 1i64];
+            vm.operands[base - 1i64] = UNDEFINED;
+            drop list_push(@vm.operands, item);
+            continue;
+        }
         if (op == Op.Resume) {
             if (!(raw leave_record(h, ins.operand)) || pending.count == 0i64 || base == 0i64
                 || vm.operands.count != base + 1i64) {
@@ -1565,6 +1603,18 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             drop list_push(@vm.operands, r.value);
         } else if (op == Op.ArrayBuilder || op == Op.AppendArray || op == Op.FinishArray || op == Op.SpreadArray) {
             access = raw dynamic_array(h, c, @vm, builtins, @expansions, frames.count, copying, ins, d);
+            if (d.code != OK || access == Access.None) { continue; }
+        } else if (op == Op.IterOpen) {
+            access = raw open_loop_iter(h, c, @vm, builtins, @loop_iters, frames.count, @base, targets.count, copying, ins.lo, d);
+            if (d.code != OK || access == Access.None) { continue; }
+        } else if (op == Op.IterNext) {
+            bool:done = false;
+            access = raw step_loop_iter(h, c, @vm, builtins, @loop_iters, frames.count, @base, targets.count, copying, @done, ins.lo, d);
+            if (done) { pc = ins.operand; }
+            if (d.code != OK || access == Access.None) { continue; }
+        } else if (op == Op.IterClose) {
+            access = raw close_loop_iter(h, c, @vm, builtins, @loop_closes, frames.count, @base, targets.count, copying,
+                incoming, @flow, @resumed_throw, @resumed_transfer, ins.lo, d);
             if (d.code != OK || access == Access.None) { continue; }
         } else if (op == Op.EndArray) {
             ValueStatus:s = raw finish_array(h, view, @vm, at);

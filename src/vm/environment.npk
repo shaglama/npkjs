@@ -243,7 +243,7 @@ pub func:write_reference = ValueStatus(Heap->:h, Plan->:q, Reference:r, Value:v,
     Binding:b = q.bindings[r.binding];
     bool:pending = (raw slot_value(h, r.record, b.slot, cell)).kind == ValueKind.Uninitialized;
     if (initialize) {
-        if (!pending || b.kind == BindingKind.Implicit
+        if (!pending || b.kind == BindingKind.Implicit || b.kind == BindingKind.Tdz
             || ((b.kind == BindingKind.Function || b.kind == BindingKind.FunctionName)
                 && v.kind != ValueKind.Object)) { pass ValueStatus.Invalid; }
     } else {

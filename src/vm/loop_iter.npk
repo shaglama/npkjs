@@ -1,0 +1,206 @@
+mod:loop_iter;
+
+use "../contracts.npk".*;
+use "../code/chunk.npk".*;
+use "../code/program.npk".*;
+use "../value/value.npk".*;
+use "../heap/slots.npk".*;
+use "../heap/array_build.npk".*;
+use "./elements.npk".*;
+use "./realm.npk".*;
+use "./roots.npk".*;
+use "./completion.npk".*;
+use "./iterator_record.npk".*;
+
+#[derive(Copy)]
+pub struct:LoopIter = { int64:depth; bool:opening; hidden IteratorRecord:record; };
+
+#[derive(Copy)]
+enum:ClosePhase = { Invoke; Done; };
+
+// Save the incoming completion and trace across IteratorClose. The
+// completion value stays rooted at vm.operands[base] while return runs.
+pub struct:LoopClose = {
+    int64:depth;
+    int64:base;
+    hidden ClosePhase:phase;
+    Completion:flow;
+    StackTrace:trace;
+};
+
+func:finish_open = NIL(VmRoots->:vm, List<LoopIter>->:jobs, int64->:base) never fails {
+    int64:b = <-base;
+    Value:completion = vm.operands[b];
+    Value:iter = vm.operands[b + 1i64];
+    Value:next_fn = vm.operands[b + 2i64];
+    vm.operands[b] = iter;
+    vm.operands[b + 1i64] = next_fn;
+    vm.operands[b + 2i64] = UNDEFINED;
+    drop list_push(@vm.operands, completion);
+    <-base = b + 3i64;
+    discard(raw list_pop(jobs));
+    pass NIL;
+};
+
+// Move [iterator, next, undefined] below base only after GetIterator
+// succeeds so any setup failure leaves the enclosing base untouched.
+pub func:open_loop_iter = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
+    List<LoopIter>->:jobs, int64:depth, int64->:base, int64:targets, bool:resume,
+    int64:at, Diagnostic->:d) never fails {
+    if (resume) {
+        int64:last = jobs.count - 1i64;
+        if (raw before_next((<-jobs)[last].record)) {
+            drop finish_open(vm, jobs, base);
+            pass Access.None;
+        }
+        IteratorResult:outcome = IteratorResult.Pending;
+        Access:a = raw advance_iterator(h, c, vm, b, @(<-jobs)[last].record, @outcome, at, d);
+        if (d.code != OK || a != Access.None) { pass a; }
+        if (raw before_next((<-jobs)[last].record)) { drop finish_open(vm, jobs, base); }
+        pass Access.None;
+    }
+    if (vm.operands.count + targets + 4i64 > MAX_STACK_SLOTS) {
+        drop diagnose(d, LIMIT_ERROR, at, "stack limit exceeded");
+        pass Access.None;
+    }
+    int64:slot = vm.operands.count - 1i64;
+    Value:source = vm.operands[slot];
+    if (source.kind == ValueKind.Null || source.kind == ValueKind.Undefined) {
+        drop uncaught(d, GuestError.Type, at, "value is not iterable");
+        pass Access.None;
+    }
+    ValueStatus:s = raw ensure_realm(h, c, vm, b);
+    if (s != ValueStatus.Ok) {
+        drop property_error(h, d, at, s);
+        pass Access.None;
+    }
+    drop list_push(jobs, LoopIter{ depth: depth, opening: true, record: raw iterator_record(slot) });
+    pass raw iterator_read(h, c, vm, b, "", Op.GetPair, at, d);
+};
+
+// Advance [base - 3, base - 2] without entering IterBody. On normal
+// exhaustion restore the outer base and preserve the loop completion.
+pub func:step_loop_iter = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
+    List<LoopIter>->:jobs, int64:depth, int64->:base, int64:targets, bool:resume,
+    bool->:done, int64:at, Diagnostic->:d) never fails {
+    <-done = false;
+    if (!resume) {
+        if ((<-base) < 3i64) {
+            drop diagnose(d, INTERNAL, at, "invalid loop iterator");
+            pass Access.None;
+        }
+        if (vm.operands.count + targets + 4i64 > MAX_STACK_SLOTS) {
+            drop diagnose(d, LIMIT_ERROR, at, "stack limit exceeded");
+            pass Access.None;
+        }
+        drop list_push(jobs, LoopIter{ depth: depth, opening: false, record: raw step_record((<-base) - 3i64) });
+    }
+    int64:last = jobs.count - 1i64;
+    IteratorResult:outcome = IteratorResult.Pending;
+    Access:a = raw advance_iterator(h, c, vm, b, @(<-jobs)[last].record, @outcome, at, d);
+    if (d.code != OK || a != Access.None) { pass a; }
+    if (outcome == IteratorResult.Done) {
+        discard(raw list_pop(jobs));
+        int64:slot = <-base;
+        Value:completion = vm.operands[slot];
+        slot -= 3i64;
+        <-base = slot;
+        vm.operands[slot] = completion;
+        drop list_truncate(@vm.operands, slot + 1i64);
+        <-done = true;
+    } else if (outcome == IteratorResult.Item) {
+        discard(raw list_pop(jobs));
+        Value:item = raw list_pop(@vm.operands);
+        vm.operands[(<-base) - 1i64] = item;
+    }
+    pass Access.None;
+};
+
+func:finish_close = Access(VmRoots->:vm, List<LoopClose>->:jobs, int64:slot, Completion->:flow,
+    bool->:resumed_throw, bool->:resumed_transfer, Diagnostic->:d) never fails {
+    drop list_truncate(@vm.operands, slot + 1i64);
+    LoopClose:saved = raw list_pop(jobs);
+    <-flow = saved.flow;
+    drop restore_trace(@d.trace, saved.trace.sites[0i64...saved.trace.sites.count], saved.trace.truncated);
+    <-resumed_throw = saved.flow.kind == CompletionKind.Throw;
+    <-resumed_transfer = saved.flow.kind == CompletionKind.Transfer;
+    pass Access.None;
+};
+
+// General IteratorClose for break, continue, return and throw.
+// An incoming throw supersedes errors and non-object results from return.
+pub func:close_loop_iter = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
+    List<LoopClose>->:jobs, int64:depth, int64->:base, int64:targets, bool:resume,
+    Completion:incoming, Completion->:flow, bool->:resumed_throw, bool->:resumed_transfer,
+    int64:at, Diagnostic->:d) never fails {
+    if (!resume) {
+        if ((<-base) < 3i64 || vm.operands.count != (<-base) + 1i64) {
+            drop diagnose(d, INTERNAL, at, "invalid loop close state");
+            pass Access.None;
+        }
+        if (vm.operands.count + targets + 4i64 > MAX_STACK_SLOTS) {
+            drop diagnose(d, LIMIT_ERROR, at, "stack limit exceeded");
+            pass Access.None;
+        }
+        int64:slot = <-base;
+        Value:iterator = vm.operands[slot - 3i64];
+        Value:saved_val = vm.operands[slot];
+        slot -= 3i64;
+        <-base = slot;
+        vm.operands[slot] = saved_val;
+        vm.operands[slot + 1i64] = iterator;
+        drop list_truncate(@vm.operands, slot + 2i64);
+        StackTrace:prior = StackTrace{ sites: raw copy_sites(@d.trace), truncated: d.trace.truncated };
+        drop list_clear(@d.trace.sites);
+        d.trace.truncated = false;
+        drop list_push(jobs, LoopClose{ depth: depth, base: slot, phase: ClosePhase.Invoke,
+            flow: incoming, trace: move(prior) });
+        Access:a = raw iterator_read(h, c, vm, b, "return", Op.GetPair, at, d);
+        if (d.code != OK || a != Access.None) { pass a; }
+    }
+    int64:last = jobs.count - 1i64;
+    int64:slot = (<-jobs)[last].base;
+    if ((<-jobs)[last].phase == ClosePhase.Invoke) {
+        Value:method = vm.operands[slot + 2i64];
+        if (method.kind == ValueKind.Undefined || method.kind == ValueKind.Null) {
+            pass raw finish_close(vm, jobs, slot, flow, resumed_throw, resumed_transfer, d);
+        }
+        if (!(raw callable(h, method))) {
+            if ((<-jobs)[last].flow.kind == CompletionKind.Throw) {
+                pass raw finish_close(vm, jobs, slot, flow, resumed_throw, resumed_transfer, d);
+            }
+            drop list_truncate(@vm.operands, slot + 1i64);
+            discard(raw list_pop(jobs));
+            drop uncaught(d, GuestError.Type, at, "iterator return is not callable");
+            pass Access.None;
+        }
+        (<-jobs)[last].phase = ClosePhase.Done;
+        pass Access.Getter;
+    }
+    Value:res = vm.operands[slot + 1i64];
+    if ((<-jobs)[last].flow.kind != CompletionKind.Throw && res.kind != ValueKind.Object) {
+        drop list_truncate(@vm.operands, slot + 1i64);
+        discard(raw list_pop(jobs));
+        drop uncaught(d, GuestError.Type, at, "iterator result is not an object");
+        pass Access.None;
+    }
+    pass raw finish_close(vm, jobs, slot, flow, resumed_throw, resumed_transfer, d);
+};
+
+// Intercept a throw raised during GetMethod("return") or return().
+// An incoming throw wins; a throw overrides break, continue and return.
+pub func:interrupt_loop_close = bool(Heap->:h, VmRoots->:vm, List<LoopClose>->:jobs,
+    int64:depth, Completion->:flow, Value->:v, Diagnostic->:d) never fails {
+    if (jobs.count == 0i64 || (<-jobs)[jobs.count - 1i64].depth < depth) { pass false; }
+    LoopClose:saved = raw list_pop(jobs);
+    if (saved.flow.kind == CompletionKind.Throw) {
+        <-v = vm.operands[saved.base];
+        drop list_truncate(@vm.operands, saved.base + 1i64);
+        drop discard_arrays(h, vm.operands.count);
+        <-d = raw no_error();
+        drop restore_trace(@d.trace, saved.trace.sites[0i64...saved.trace.sites.count], saved.trace.truncated);
+        <-flow = saved.flow;
+        pass true;
+    }
+    pass false;
+};

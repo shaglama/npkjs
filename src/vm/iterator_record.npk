@@ -33,6 +33,10 @@ pub func:iterator_record = IteratorRecord(int64:slot) never fails {
     pass IteratorRecord{ slot: slot, phase: Phase.Method };
 };
 
+pub func:step_record = IteratorRecord(int64:slot) never fails {
+    pass IteratorRecord{ slot: slot, phase: Phase.Next };
+};
+
 pub func:before_next = bool(IteratorRecord:job) never fails {
     pass job.phase == Phase.Next;
 };

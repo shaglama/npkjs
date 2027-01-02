@@ -72,7 +72,7 @@ def check_finalizers(check, fail):
     fail("try{throw 1}catch(e){throw 2}finally{missing}", 38, "name is not defined", 1, "ReferenceError")
     fail("try{throw 1}catch(e){throw 2}finally{throw 3}", 38, "3", 1, "Uncaught")
     fail("function g(){throw 8}function f(){try{return 2}finally{g()}}f()", 14, "8", 1, "Uncaught")
-    fail("console.log(1);try{throw 2}finally{if(0)for(let x of y){}}", 41, "unsupported statement", 4, "Unsupported")
+    fail("console.log(1);try{throw 2}finally{if(0)debugger;}", 41, "unsupported statement", 4, "Unsupported")
     fail("function f(){return f()}try{f()}finally{console.log(3)}", 22, "call depth limit exceeded", 6, "LimitError")
     check(["--work-limit", "310", "-p", "try{for(;;){}}finally{console.log(3)}"], code=6,
           error=b"<eval>:1:12: LimitError: work limit exceeded\n")

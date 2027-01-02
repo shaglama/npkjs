@@ -2907,3 +2907,94 @@ for source, expected in (
         if p.returncode or p.stderr or p.stdout != expected:
             raise AssertionError((binary, source, expected, p))
 print("4 independent ECMA-262 direct eval with spread checks agree in both builds")
+
+# for...of loops and general IteratorClose across LHS kinds, iterables,
+# completion kinds, return hooks, try/finally interactions and TDZ.
+for_of_cases = []
+for mode in ("", "'use strict';"):
+    for lhs in ("let x", "const x", "var x", "o.x", "o[k]"):
+        for src in (
+            "[10,20,12]", "[,42]", "'A🌍'", "i", "bad_next", "null",
+        ):
+            for body in (
+                "console.log(x);s+=+(x??0)",
+                "console.log(x);if(++c===2)continue;s+=+(x??0)",
+                "console.log(x);break",
+                "console.log(x);return x",
+                "console.log(x);throw 42",
+                "try{console.log(x);break}finally{console.log('F')}",
+            ):
+                if lhs in ("o.x", "o[k]") and "x" in body:
+                    b = body.replace("x", "o.x")
+                else:
+                    b = body
+                for_of_cases.append(
+                    mode + "let s=0,c=0,n=0,k='x',o={x:0};"
+                    "let i={[Symbol.iterator](){console.log('I');return {"
+                    "next(){console.log('N');return n<3?{value:[10,20,12][n++],done:false}:{done:true}},"
+                    "return(){console.log('R');return {}}}}};"
+                    "let bad_next={[Symbol.iterator](){return {next(){console.log('B');throw 7},"
+                    "return(){console.log('BR');return {}}}}};"
+                    "function run(){for(" + lhs + " of " + src + "){" + b + "}return s}run()"
+                )
+for ret_hook in (
+    "",
+    ",return:null",
+    ",return:undefined",
+    ",return:123",
+    ",return(){console.log('R');return {}}",
+    ",return(){console.log('R');return 1}",
+    ",return(){console.log('R');throw 99}",
+    ",get return(){console.log('G');throw 88}",
+    ",get return(){console.log('G');return 5}",
+):
+    for exit_kind in (
+        "break",
+        "return x",
+        "throw 42",
+        "try{break}finally{console.log('F')}",
+        "try{break}finally{console.log('F');throw 7}",
+        "try{throw 7}finally{console.log('F');break}",
+        "try{break}finally{console.log('F');if(c++===0)continue}",
+    ):
+        for_of_cases.append(
+            "let c=0,n=0,i={[Symbol.iterator](){return this},"
+            "next(){console.log('N');return n++<2?{value:21,done:false}:{done:true}}" + ret_hook + "};"
+            "function run(){for(let x of i){" + exit_kind + "}return 100}run()"
+        )
+for extra in (
+    "let x=1;for(let x of [x]){}",
+    "let x=1,f;for(let x of [()=>x])f=x;f()",
+    "let x=1;for(let x of (eval('x'),[1])){}",
+    "let x=1;for(let x of (eval('var x=2'),[1])){}",
+    "let x=1;for(const x of (x=2,[1])){}",
+    "let x=1;for(let x of [typeof x]){}",
+    "let fns=[];for(let x of [10,32])fns[fns.length]=()=>x;fns[0]()+fns[1]()",
+    "let fns=[];for(const x of [19,23])fns[fns.length]=()=>x;fns[0]()+fns[1]()",
+    "let o={set x(v){console.log('S');throw 42}},i={[Symbol.iterator](){return this},"
+    "next(){console.log('N');return {value:1,done:false}},return(){console.log('R');return {}}};"
+    "for(o.x of i){}",
+    "let a=[1,2],i={[Symbol.iterator](){return this},next(){return {value:-1,done:false}},"
+    "return(){console.log('R');return {}}};for(a.length of i){}",
+    "let o={},k={toString(){console.log('K');throw 55}},i={[Symbol.iterator](){return this},"
+    "next(){console.log('N');return {value:1,done:false}},return(){console.log('R');return {}}};"
+    "for((console.log('O'),o)[k] of i){}",
+    "let k=0,mk=(t,e)=>({[Symbol.iterator](){return this},next(){console.log(t+'n');return {value:1,done:false}},"
+    "return(){console.log(t+'r');if(e)throw e;return {}}});"
+    "outer:for(let a of mk('a',0)){for(let b of mk('b',0)){if(++k===1)continue outer;break outer}}",
+    "let mk=(t,e)=>({[Symbol.iterator](){return this},next(){console.log(t+'n');return {value:1,done:false}},"
+    "return(){console.log(t+'r');if(e)throw e;return {}}});"
+    "for(let a of mk('a',99)){for(let b of mk('b',77)){throw 42}}",
+    "let mk=(t,e)=>({[Symbol.iterator](){return this},next(){console.log(t+'n');return {value:1,done:false}},"
+    "return(){console.log(t+'r');if(e)throw e;return {}}});"
+    "for(let a of mk('a',99)){for(let b of mk('b',77)){break}}",
+    "eval('1;for(let x of [2,3]){4;continue}')",
+    "eval('1;for(let x of [2,3]){if(x===2){4;break}}')",
+    "eval('1;for(let x of []){}')",
+    "let a=[10,20];a.x=1;with(a){for(var x of [42]){}}console.log(a.x);x",
+    "function f(a,b){let s=0;for(let x of arguments)s+=x;return s}f(19,23)",
+    "function A(){this.v=20;for(let x of [1,2])return 99}function B(){this.v=0;for(let x of [1,2])return {v:22}}"
+    "(new A()).v+(new B()).v",
+):
+    for_of_cases.append(extra)
+compare_effects("for-of", for_of_cases)

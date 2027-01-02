@@ -30,23 +30,34 @@ pub func:exit_blocks = int64(Heap->:h, Chunk->:c, List<StackMap>->:maps, List<Sa
     while (entry != stop) decreases entry {
         if (entry < 0i64) { pass -2i64; }
         Instruction:ins = c.instructions[entry];
-        if (!(raw leave_record(h, ins.operand))) { pass -2i64; }
-        if (ins.op == Op.Finally) {
-            if (pending.count == 0i64 || (<-base) == 0i64) { pass -2i64; }
-            discard(raw list_pop(pending));
-            <-base = (<-base) - 1i64;
-        } else if (ins.op == Op.Try || ins.op == Op.Catch) {
-            // An entry map describes the enclosing scope. The next map
-            // belongs to the arm itself, even when that arm is empty.
+        if (ins.op == Op.IterOpen) {
+            if ((<-base) < 3i64) { pass -2i64; }
+            <-base = (<-base) - 3i64;
+        } else if (ins.op == Op.IterBody) {
             int64:id = (<-maps)[entry + 1i64].handler;
-            if (id >= 0i64) {
-                Handler:r = c.handlers[id];
-                if (entry == r.start && kind == CompletionKind.Throw && r.catch_pc >= 0i64) {
-                    pass r.catch_pc;
+            if (id < 0i64) { pass -2i64; }
+            Handler:r = c.handlers[id];
+            if (r.start != entry || r.finally_pc < 0i64) { pass -2i64; }
+            pass r.finally_pc;
+        } else {
+            if (!(raw leave_record(h, ins.operand))) { pass -2i64; }
+            if (ins.op == Op.Finally) {
+                if (pending.count == 0i64 || (<-base) == 0i64) { pass -2i64; }
+                discard(raw list_pop(pending));
+                <-base = (<-base) - 1i64;
+            } else if (ins.op == Op.Try || ins.op == Op.Catch) {
+                // An entry map describes the enclosing scope. The next map
+                // belongs to the arm itself, even when that arm is empty.
+                int64:id = (<-maps)[entry + 1i64].handler;
+                if (id >= 0i64) {
+                    Handler:r = c.handlers[id];
+                    if (entry == r.start && kind == CompletionKind.Throw && r.catch_pc >= 0i64) {
+                        pass r.catch_pc;
+                    }
+                    // A catch without a finalizer sees the enclosing range.
+                    // Its remaining lexical records must still be unwound.
+                    if (r.finally_pc >= 0i64 && (entry == r.start || entry == r.catch_pc)) { pass r.finally_pc; }
                 }
-                // A catch without a finalizer sees the enclosing range.
-                // Its remaining lexical records must still be unwound.
-                if (r.finally_pc >= 0i64 && (entry == r.start || entry == r.catch_pc)) { pass r.finally_pc; }
             }
         }
         entry = (<-maps)[entry].entry;

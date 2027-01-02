@@ -256,7 +256,7 @@ def check_diagnostics(check, fail, work):
           error=record("SyntaxError", "expected expression", [], phase="parse", label="<stdin>", point=(2, 1, 3)))
     check([option, "-p", "function undefined(){}"], code=1,
           error=record("TypeError", "restricted global function", [], phase="compile", point=(9, 1, 10)))
-    check([option, "-p", "for(let x of xs){}"], code=4,
+    check([option, "-p", "debugger;"], code=4,
           error=record("Unsupported", "unsupported statement", [], phase="compile", code=4, point=(0, 1, 1)))
     check([option, "--work-limit", "4", "-p", "throw 7"], code=6,
           error=record("LimitError", "work limit exceeded", [], code=6, point=(0, 1, 1)))

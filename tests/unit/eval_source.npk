@@ -675,6 +675,23 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     if (status != 0i32) { pass status; }
     status = raw sweep_requests(shard, "(1).constructor(...[{valueOf(){return eval('42')}}])", 2i64);
     if (status != 0i32) { pass status; }
+    // for-of loops compiling code in return() on break/throw, throwing LHS
+    // setters, and per-iteration lexical closures under refusals.
+    status = raw sweep(shard, "let log='',i={[Symbol.iterator](){return this},"
+        + "next(){log+='n';return {done:false,get value(){return 42}}},"
+        + "return(){log+=eval(\"'r'\");return {}}};let v=0;for(let x of i){v=x;break}log==='nr'?v:0");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let log='',i={[Symbol.iterator](){return this},"
+        + "next(){log+='n';return {value:1,done:false}},return(){log+='r';eval('throw 99')}};"
+        + "try{for(const x of i)throw 42}catch(e){e===42&&log==='nr'?42:0}");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let o={set x(v){eval('throw 42')}},c=0,"
+        + "i={[Symbol.iterator](){return this},next(){return {value:1,done:false}},return(){c=1;return {}}};"
+        + "try{for(o.x of i){}}catch(e){e===42&&c===1?42:0}");
+    if (status != 0i32) { pass status; }
+    status = raw sweep_requests(shard, "let x=1,fns=[],ok=0;try{for(let x of [x]){}}catch{ok=1}"
+        + "for(let x of [10,31]){fns[fns.length]=k=>k?eval('x'):x}ok+fns[0](0)+fns[1](1)", 4i64);
+    if (status != 0i32) { pass status; }
     status = raw sweep(shard, "Function(42n)()===undefined?42:0");
     if (status != 0i32) { pass status; }
     // Discard a saved throw before compiling. The next replacement

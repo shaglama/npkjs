@@ -17,7 +17,7 @@ pub enum:RecordKind = { GlobalObject; Function; Variables; FunctionName; Declara
 
 #[derive(Copy)]
 pub enum:BindingKind = {
-    Var; Let; Const; Parameter; Arguments; Receiver; NewTarget; Function; FunctionName; Catch;
+    Var; Let; Const; Tdz; Parameter; Arguments; Receiver; NewTarget; Function; FunctionName; Catch;
     Implicit; GlobalThis; Eval; Constructor; ConstructorVar; ObjectConstructor; ObjectVar;
     SymbolConstructor; SymbolVar; ArrayConstructor; ArrayVar; Reflect; ReflectVar; Console; ConsoleVar; Undefined; NaN; Infinity; WithBase;
 };

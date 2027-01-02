@@ -244,6 +244,19 @@ def check_traces(check, binary, work):
         "ArrayBuilder", "SpreadArray", "ConstructSpread"]
     assert [s["depth"] for s in steps if s["op"] == "Return"] == [1]
 
+    # for-of traces loop setup, iteration and IteratorClose once per visit,
+    # counts IterClose as a handler, and keeps truncation prefixes invariant.
+    source = ("let i={[Symbol.iterator](){return this},next(){return {value:42,done:false}},"
+              "return(){let a=1;if(a)return {}}};outer:for(let x of i){for(let y of i)break outer}42")
+    code, out, error, steps, summary, stats = observe(binary, work, source, flags=("--gc-stress",))
+    assert (code, out, error) == (0, b"42\n", None)
+    assert summary["handlers"] == 2
+    assert [(s["op"], s["flow"]) for s in steps if s["op"] == "IterClose"] == [
+        ("IterClose", "transfer"), ("IterClose", "transfer")]
+    for n in range(len(steps) + 2):
+        short = observe(binary, work, source, n, flags=("--gc-stress",))
+        assert short == (code, out, error, steps[:n], dict(summary, truncated=n < len(steps)), stats), (n, short)
+
     # Observe labelled break and continue with a live closure. Compare
     # all seven counters against the same untraced run in each GC mode.
     demo = Path("examples/tickets.js").read_text(encoding="utf-8")

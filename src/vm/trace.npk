@@ -55,7 +55,7 @@ pub func:trace_instruction = NIL(ExecutionTrace->:t, Dispatch->:code, int32:sour
     int64:pc, Instruction:ins, int64:depth, Completion:incoming, List<SavedCompletion>->:pending) never fails {
     t.instructions += 1i64;
     Completion:flow = NORMAL;
-    if (ins.op == Op.Catch || ins.op == Op.Finally) {
+    if (ins.op == Op.Catch || ins.op == Op.Finally || ins.op == Op.IterClose) {
         t.handlers += 1i64;
         flow = incoming;
     } else if (ins.op == Op.Resume && pending.count > 0i64) {
