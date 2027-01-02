@@ -4,6 +4,7 @@ use "./slots.npk".*;
 use "./collect.npk".*;
 use "./allocate.npk".*;
 use "./indexed.npk".*;
+use "../contracts.npk".*;
 use "../value/value.npk".*;
 use "../work.npk".*;
 
@@ -87,5 +88,23 @@ pub func:close_array = ValueStatus(Heap->:h, RootViews:views, Value:owner) never
     if (s != ValueStatus.Ok) { pass s; }
     ArrayBuild:b = raw list_pop(@h.builders);
     drop publish_array(h, owner, b.length, move(b.items));
+    pass ValueStatus.Ok;
+};
+
+// Unpack a call or construct argument builder onto the operand stack.
+// Check the stack and work limits before releasing its auxiliary storage.
+pub func:take_arguments = ValueStatus(Heap->:h, Value:owner, List<Value>->:operands, int64:targets) never fails {
+    int64:last = h.builders.count - 1i64;
+    if (last < 0i64 || owner.kind != ValueKind.Object
+        || h.builders[last].owner.slot.index != owner.handle.slot.index
+        || h.builders[last].owner.generation.serial != owner.handle.generation.serial
+        || h.builders[last].items.count != h.builders[last].length) { pass ValueStatus.Invalid; }
+    int64:count = h.builders[last].items.count;
+    if (operands.count - 1i64 + targets + count > MAX_STACK_SLOTS) { pass ValueStatus.RangeError; }
+    if (count > 0i64 && !(raw charge_work(@h.work, count))) { pass ValueStatus.Limit; }
+    ArrayBuild:b = raw list_pop(@h.builders);
+    if (!(raw try_resize_aux(h, owner.handle, 0i64))) { !!! Unreachable; }
+    discard(raw list_pop(operands));
+    for (int64:i in 0i64...count) { drop list_push(operands, b.items[i].value); }
     pass ValueStatus.Ok;
 };

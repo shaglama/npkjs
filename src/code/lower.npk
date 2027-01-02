@@ -83,7 +83,7 @@ func:logical_code = Op?(Kind:k) never fails {
 };
 
 #[derive(Copy)]
-enum:Role = { Value; Assign; Modify; Query; Delete; Method; Pair; Branch; LiteralKey; Shorthand; Prototype; ObjectSpread; ArrayItem; ArraySpread; ArrayBuilder; };
+enum:Role = { Value; Assign; Modify; Query; Delete; Method; Pair; Branch; LiteralKey; Shorthand; Prototype; ObjectSpread; ArrayItem; ArraySpread; ArrayBuilder; CallSpread; MethodSpread; };
 
 // Both openings count non-hole items. For a fixed array length is the
 // absolute index. For a builder it counts elisions since the last item.
@@ -160,29 +160,47 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
                 }
                 item = entry.left;
             }
-        } else if (n.kind == Expr.Call) {
-            int64:id = n.left;
-            while (p.nodes[id].kind == Expr.Group) decreases id { id = p.nodes[id].left; }
-            Node:base = p.nodes[id];
-            // Grouping preserves a property reference. Sequence,
-            // conditional and assignment expressions yield just a value.
-            if (raw member_access(base)) {
-                // (a?.m)() ends the chain before the argument list.
-                // Join the two receiver/callee pairs before saving one.
-                e.roles[id] = is (base.chain && id != n.left) : Role.Pair : Role.Method;
-                e.roles[i] = Role.Method;
-            } else if (base.kind == Expr.Reference) {
-                // A with reference needs its receiver. An eval reference
-                // needs its name, even if the binding is a parameter.
-                bool:pair = raw crosses_with(@p.plan, base.left, base.right);
-                if (base.right == UNRESOLVED) {
-                    string:w = raw name_value(s, base.token);
-                    if (p.plan.eval_code || string_equals(w, "eval")) { pair = true; }
-                } else if (p.plan.bindings[base.right].eval_name
-                    || raw eval_declaration(@p.plan, p.plan.bindings[base.right])) { pair = true; }
-                if (pair && e.roles[id] == Role.Value) {
-                    e.roles[id] = Role.Method;
+        } else if (n.kind == Expr.Call || n.kind == Expr.Construct) {
+            if (n.kind == Expr.Call) {
+                int64:id = n.left;
+                while (p.nodes[id].kind == Expr.Group) decreases id { id = p.nodes[id].left; }
+                Node:base = p.nodes[id];
+                // Grouping preserves a property reference. Sequence,
+                // conditional and assignment expressions yield just a value.
+                if (raw member_access(base)) {
+                    // (a?.m)() ends the chain before the argument list.
+                    // Join the two receiver/callee pairs before saving one.
+                    e.roles[id] = is (base.chain && id != n.left) : Role.Pair : Role.Method;
                     e.roles[i] = Role.Method;
+                } else if (base.kind == Expr.Reference) {
+                    // A with reference needs its receiver. An eval reference
+                    // needs its name, even if the binding is a parameter.
+                    bool:pair = raw crosses_with(@p.plan, base.left, base.right);
+                    if (base.right == UNRESOLVED) {
+                        string:w = raw name_value(s, base.token);
+                        if (p.plan.eval_code || string_equals(w, "eval")) { pair = true; }
+                    } else if (p.plan.bindings[base.right].eval_name
+                        || raw eval_declaration(@p.plan, p.plan.bindings[base.right])) { pair = true; }
+                    if (pair && e.roles[id] == Role.Value) {
+                        e.roles[id] = Role.Method;
+                        e.roles[i] = Role.Method;
+                    }
+                }
+            }
+            bool:spread = false;
+            int64:item = n.right;
+            while (item >= 0i64) decreases item {
+                if (p.nodes[item].kind == Expr.Spread) { spread = true; break; }
+                item = p.nodes[item].left;
+            }
+            if (spread) {
+                e.roles[i] = is (e.roles[i] == Role.Method) : Role.MethodSpread : Role.CallSpread;
+                e.after[n.left] = i;
+                item = n.right;
+                while (item >= 0i64) decreases item {
+                    if (p.nodes[item].kind == Expr.Item) { e.roles[item] = Role.ArrayItem; }
+                    else if (p.nodes[item].kind == Expr.Spread) { e.roles[item] = Role.ArraySpread; }
+                    item = p.nodes[item].left;
                 }
             }
         } else if (n.kind == Expr.Assignment || n.kind == Expr.Prefix || n.kind == Expr.Postfix
@@ -329,10 +347,25 @@ func:between = NIL(Chunk->:c, Emission->:e, Node:parent, Role:role, Token:left) 
     Token:t = parent.token;
     int64:pc = c.instructions.count;
     Op:op;
+    bool:spread = role == Role.CallSpread || role == Role.MethodSpread;
     if (parent.chain) {
-        if (t.kind != Kind.OptionalChain) { pass NIL; }
-        op = is (parent.kind == Expr.Call && role == Role.Method) : Op.OptionalMethod : Op.OptionalBase;
-    } else if (parent.kind == Expr.Conditional) { op = Op.JumpFalse; }
+        if (t.kind == Kind.OptionalChain) {
+            op = is (parent.kind == Expr.Call && (role == Role.Method || role == Role.MethodSpread))
+                : Op.OptionalMethod : Op.OptionalBase;
+            drop emit(c, op, -1i64, t.lo, t.hi);
+            drop list_push(@e.pending, pc);
+        }
+        if (spread) {
+            drop list_push(@e.arrays, ArrayLiteral{ opening: c.instructions.count, length: 0i64 });
+            drop emit(c, Op.ArrayBuilder, 0i64, t.lo, t.hi);
+        }
+        pass NIL;
+    }
+    if (spread) {
+        drop list_push(@e.arrays, ArrayLiteral{ opening: c.instructions.count, length: 0i64 });
+        pass raw emit(c, Op.ArrayBuilder, 0i64, t.lo, t.hi);
+    }
+    if (parent.kind == Expr.Conditional) { op = Op.JumpFalse; }
     else if (parent.kind == Expr.Branches) { op = Op.Jump; }
     else { op = (raw logical_code(t.kind)) ??! Unreachable; }
     drop emit(c, op, -1i64, t.lo, t.hi);
@@ -562,12 +595,18 @@ func:expression = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission-
             op = Op.Closure;
             arg = p.statements[p.statements[n.left].c].scope;
         } else if (n.kind == Expr.Call || n.kind == Expr.Construct || n.kind == Expr.New) {
-            op = is (role == Role.Method) : Op.CallMethod : Op.Call;
-            if (n.kind != Expr.Call) { op = Op.Construct; }
-            int64:item = n.right;
-            while (item >= 0i64) decreases item {
-                arg += 1i64;
-                item = p.nodes[item].left;
+            if (role == Role.CallSpread || role == Role.MethodSpread) {
+                discard(raw list_pop(@e.arrays));
+                op = is (n.kind != Expr.Call) : Op.ConstructSpread
+                    : (is (role == Role.MethodSpread) : Op.CallMethodSpread : Op.CallSpread);
+            } else {
+                op = is (role == Role.Method) : Op.CallMethod : Op.Call;
+                if (n.kind != Expr.Call) { op = Op.Construct; }
+                int64:item = n.right;
+                while (item >= 0i64) decreases item {
+                    arg += 1i64;
+                    item = p.nodes[item].left;
+                }
             }
         } else if (n.kind == Expr.Group || n.kind == Expr.Sequence) {
             output = false;

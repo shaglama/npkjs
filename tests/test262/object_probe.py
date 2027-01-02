@@ -103,8 +103,10 @@ def group(path):
         return "reflect"
     if path in EXTRA or folder == "built-ins/Array":
         return "objects"
-    if folder == "language/expressions/new" and not file.startswith("spread-"):
-        return "objects"
+    if folder == "language/expressions/new":
+        return "new-spread" if file.startswith("spread-") else "objects"
+    if folder == "language/expressions/call" and file.startswith("spread-"):
+        return "call-spread"
     if folder == "language/expressions/new.target" and not file.startswith(("escaped-", "value-via-super-")):
         return "objects"
     return None
@@ -136,7 +138,8 @@ def selection():
             "define-properties": 632, "object-define": 1131, "reflect-define": 12,
             "bulk": 18, "object-descriptor": 310, "reflect-descriptor": 13,
             "object-change": 12, "reflect-change": 14,
-            "create": 320, "object-parent": 39, "reflect-parent": 10, "reflect": 3}:
+            "create": 320, "object-parent": 39, "reflect-parent": 10, "reflect": 3,
+            "call-spread": 41, "new-spread": 41}:
         raise ValueError("unexpected object probe selection")
     return cases
 

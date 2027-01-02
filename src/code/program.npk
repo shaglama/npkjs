@@ -157,7 +157,8 @@ pub func:needs_compiler = bool(Chunk->:c) never fails {
         if (ins.operand == 2i64 && (op == Op.GetElement || op == Op.GetMethod || op == Op.GetPair || op == Op.ElementTarget)) {
             member = true;
         }
-        if (op == Op.Call || op == Op.CallMethod || op == Op.Construct) { call = true; }
+        if (op == Op.Call || op == Op.CallMethod || op == Op.Construct
+            || op == Op.CallSpread || op == Op.CallMethodSpread || op == Op.ConstructSpread) { call = true; }
     }
     pass member && call;
 };

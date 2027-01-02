@@ -2848,3 +2848,62 @@ for frame in (
                     "'use strict';function pack(...a){return a}function f(n,get=()=>n+2){if(!n){"
                     + end + "}" + frame.replace("@", call) + "}f(" + str(n) + ")")
 compare_effects("strict call", tail_cases)
+
+# Spread arguments across calls, optional calls, methods and construction.
+# Exercise evaluation order, sparse holes, custom iterators, wrapper
+# conversions, bound targets and strict tail calls under forced GC.
+call_spread_cases = []
+for mode in ("", "'use strict';"):
+    for callee in ("f", "o.m", "o?.m", "o.m?.", "(o?.m)", "b", "f.call", "new F", "new B"):
+        for args in (
+            "...[10,20,12]", "10,...[12,20]", "...[10],12,...[20]", "...[,40]",
+            "...'12'", "...i", "...[]", "...bad",
+        ):
+            for receiver in ("{base:2,m(a,b,c){console.log(this===o);return this.base+(+(a??0))+(+(b??0))+(+(c??0))}}",
+                             "null", "{m:null}", "{m:0}"):
+                call_spread_cases.append(
+                    mode + "let k=0,o=" + receiver
+                    + ",f=function(a,b,c){console.log(arguments.length);return (+(a??0))+(+(b??0))+(+(c??0))};"
+                    "let b=f.bind(null,10);function F(a,b,c){this.v=(+(a??0))+(+(b??0))+(+(c??0))}"
+                    "let B=F.bind(null,10);"
+                    "let i={[Symbol.iterator](){console.log('I');return {next(){console.log('N');"
+                    "return k<2?{value:[20,22][k++],done:false}:{done:true}}}}};"
+                    "let bad={[Symbol.iterator](){console.log('E');return {next(){throw 7}}}};"
+                    "let r=" + callee + "(" + args + ");typeof r==='object'&&r?r.v:r"
+                )
+for form in (
+    "('').constructor(...[{toString(){console.log(1);return '42'}},'x'])",
+    "(1).constructor(...[{valueOf(){console.log(1);return 42}},'x'])",
+    "new ('').constructor(...[{toString(){console.log(1);return '42'}}]).valueOf()",
+    "(42).toString(...[{valueOf(){console.log(1);return 16}}])",
+    "Function(...['a','b','return a+b'])(...[19,23])",
+    "new Array(...[3]).length",
+    "new Array(...[19,23])[1]",
+    "Reflect.apply(...[(a,b)=>a+b,null,[19,23]])",
+    "let n=0;try{(0)(...(n=42,[1]))}catch{n}",
+    "let n=42;try{missing(...(n=0,[1]))}catch{n}",
+    "let n=0;try{new (0)(...(n=42,[1]))}catch{n}",
+    "let o=null,n=42;o?.m(...(n=0,[1]))===undefined?n:0",
+    "let o={m:null},n=42;o.m?.(...(n=0,[1]))===undefined?n:0",
+    "'use strict';function f(n,a){return n?f(...[n-1,a+1]):a}f(20,22)",
+    "'use strict';let o={f(n,a){return n?this.f(...[n-1,a+1]):a}};o.f(20,22)",
+    "let x=42;function f(){let x=1;return eval?.(...['x'])}f()",
+    "let x=42;function f(){let x=1;return (0,eval)(...['x'])}f()",
+):
+    call_spread_cases.append(form)
+compare_effects("call and construct spread", call_spread_cases)
+
+# Independent ECMA-262 13.3.6.1 checks for direct eval with spread arguments:
+# ArgumentListEvaluation handles spread, so eval(...['x']) is direct eval.
+# Node.js v22.22.1 treats eval(...['x']) as indirect eval.
+for source, expected in (
+    ("let x=1;function f(){let x=42;return eval(...['x'])}f()", b"42\n"),
+    ("let x=1;function f(){let x=42;return (eval)(...['x'])}f()", b"42\n"),
+    ("let x=1;function f(){'use strict';let x=42;return eval(...['x','ignored'])}f()", b"42\n"),
+    ("let x=1;function f(){eval(...['var y=42']);return y}f()", b"42\n"),
+):
+    for binary in BINARIES:
+        p = subprocess.run([binary, "--gc-stress", "-p", source], capture_output=True, timeout=5)
+        if p.returncode or p.stderr or p.stdout != expected:
+            raise AssertionError((binary, source, expected, p))
+print("4 independent ECMA-262 direct eval with spread checks agree in both builds")
