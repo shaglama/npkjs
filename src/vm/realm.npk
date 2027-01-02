@@ -422,7 +422,7 @@ pub func:array_constructor = ValueResult(Heap->:h, RootViews:views, Intrinsics->
 
 // A literal may reach the shared prototype before the Array global
 // is used. A later miss after deletion must not rebuild the graph.
-func:array_intrinsic = bool(Heap->:h, Value:key) never fails {
+pub func:array_intrinsic = bool(Heap->:h, Value:key) never fails {
     if (key.kind == ValueKind.Symbol) { pass raw iterator_name(h, key); }
     int64:n = raw unit_count(h, key.handle);
     pass raw ascii_matches(h, key.handle, 0i64, n, "constructor")

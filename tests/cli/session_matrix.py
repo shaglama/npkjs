@@ -982,6 +982,47 @@ def for_of_programs():
         ]
 
 
+def for_in_programs():
+    # Retain objects, prototypes, closures and globals across scripts and
+    # forced collection while exercising shadowing, deletion and abrupt exits.
+    sources = (
+        "{a:18,b:24}",
+        "Object.create({a:18,b:24})",
+        "(()=>{let o=Object.create({a:18,b:24});Object.defineProperty(o,'b',{value:99,enumerable:false});return o})()",
+        "[18,,24]",
+        "'12'",
+        "Object('12')",
+        "null",
+        "undefined",
+    )
+    loops = (
+        ("for(let k in s){fns[fns.length]=()=>k;out+=(typeof s==='object'?+s[k]:+k+1)}",
+         "fns.length?(fns[0]()==='0'?10:(fns[0]()==='a'?20:30)):-1"),
+        ("for(const k in s){out+=(typeof s==='object'?+s[k]:+k+1);break}", "out"),
+        ("for(var v in s){out+=(typeof s==='object'?+s[k=v]:+v+1);if(out>10)break}",
+         "v===undefined?undefined:(v==='0'?1:(v==='a'?2:3))"),
+        ("for(o.x in s){out+=(typeof s==='object'?+s[o.x]:+o.x+1);break}",
+         "o.x===0?0:(o.x==='0'?1:(o.x==='a'?2:3))"),
+        ("function go(){for(let k in s){return typeof s==='object'?+s[k]:+k+1}}out=go()??-5", "out"),
+        ("try{for(let k in s){throw 42}}catch(e){out=typeof e==='number'?e:-2}", "out"),
+        ("outer:for(let a in {p:1,q:2}){for(let b in s){out+=(a==='p'?1:2)+(typeof s==='object'?+s[b]:+b+1);"
+         "if(a==='p')continue outer;break outer}}", "out"),
+        ("for(let k in s){try{out+=(typeof s==='object'?+s[k]:+k+1);break}finally{r+=10}}", "out"),
+    )
+    for src, (loop, read), strict, dynamic in product(sources, loops, ("", "'use strict';"), (False, True)):
+        run = ("eval(" + json.dumps(strict + loop) + ");out*10+r"
+               if dynamic else strict + loop + ";out*10+r")
+        yield [
+            "let r=0,out=0,fns=[],o={x:0},k='';var v;0",
+            "let s=" + src + ";0",
+            run,
+            "s=null;out*10+r",
+            read,
+            "let p={a:40,b:100},c=Object.create(p),t=0;for(let j in c){t+=c[j];if(j==='a')delete p.b}t+2",
+            "r",
+        ]
+
+
 def reflect_call_programs():
     # The first script defines the callee. Later entries detach the
     # intrinsic, run the list getters and recover after a thrown call.
@@ -1450,9 +1491,9 @@ def main():
              *prototype_read_programs(), *prototype_change_programs(), *own_descriptor_programs(),
              *bulk_descriptor_programs(mapped_checks), *definition_programs(), *bulk_definition_programs(),
              *reflect_access_programs(), *enumeration_programs(), *object_prototype_programs(), *integrity_programs(),
-             *reflect_call_programs(), *iterable_programs(), *call_spread_programs(), *for_of_programs()]
-    if len(cases) != 39564 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 39,564 distinct sessions")
+             *reflect_call_programs(), *iterable_programs(), *call_spread_programs(), *for_of_programs(), *for_in_programs()]
+    if len(cases) != 39820 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 39,820 distinct sessions")
     # Bound the number of VM contexts in a single reference process as
     # the matrix grows. Each sequence still runs in one shared realm.
     expected = []

@@ -45,6 +45,7 @@ from script_properties import check_script_properties
 from global_builtins import check_global_builtins
 from call_spread import check_call_spread
 from for_of import check_for_of
+from for_in import check_for_in
 from optional import check_optional
 from parameters import check_parameters
 from receivers import check_receivers
@@ -131,6 +132,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check_global_builtins(check, fail)
     check_call_spread(check, fail)
     check_for_of(check, fail)
+    check_for_in(check, fail)
     check_object_iterables(check, fail)
     check_console(check, fail)
     check_conversion(check, fail)
@@ -249,7 +251,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check(["-p", "console.log(7); let x=3"], b"7\nundefined\n")
     check(["-p", "console.log(7); if(false) console.log(9)"], b"7\nundefined\n")
     check(["-p", "console.log(7); a:;"], b"7\nundefined\n")
-    for stmt in ("debugger", "for (x in y);"):
+    for stmt in ("debugger",):
         fail("console.log(7); " + stmt, 17, "unsupported statement", 4, "Unsupported")
     for start, stop in (("{", "}"), ("if(x)", ""), ("function f(){", "}"), ("while(1)", "")):
         check(["--check", "-"], data=(start * 128 + ";" + stop * 128).encode())

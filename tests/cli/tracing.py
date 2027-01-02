@@ -257,6 +257,24 @@ def check_traces(check, binary, work):
         short = observe(binary, work, source, n, flags=("--gc-stress",))
         assert short == (code, out, error, steps[:n], dict(summary, truncated=n < len(steps)), stats), (n, short)
 
+    # for-in traces EnumOpen, EnumNext, IterValue and EnumEnd, permits strict
+    # tail calls with no extra frame, and keeps truncation prefixes invariant.
+    source = "'use strict';function f(n,a){if(n===0)return a;for(let k in {x:1})return f(n-1,a+1)}f(2,40)"
+    code, out, error, steps, summary, stats = observe(binary, work, source, flags=("--gc-stress",))
+    assert (code, out, error) == (0, b"42\n", None)
+    assert max(s["depth"] for s in steps) == 1
+    assert [(s["op"], s["offset"]) for s in steps if s.get("tail")] == [("Call", source.index("(n-1"))] * 2
+    assert [s["op"] for s in steps if s["op"] in {"EnumOpen", "EnumNext", "IterValue", "EnumEnd"}] == [
+        "EnumOpen", "EnumNext", "IterValue", "EnumOpen", "EnumNext", "IterValue"]
+    source = "let s=0,p={a:40,b:2},o=Object.create(p);for(let k in o)s+=o[k];s"
+    code, out, error, steps, summary, stats = observe(binary, work, source, flags=("--gc-stress",))
+    assert (code, out, error) == (0, b"42\n", None)
+    assert [s["op"] for s in steps if s["op"] in {"EnumOpen", "EnumNext", "IterValue", "EnumEnd"}] == [
+        "EnumOpen", "EnumNext", "IterValue", "EnumNext", "IterValue", "EnumNext", "EnumEnd"]
+    for n in range(len(steps) + 2):
+        short = observe(binary, work, source, n, flags=("--gc-stress",))
+        assert short == (code, out, error, steps[:n], dict(summary, truncated=n < len(steps)), stats), (n, short)
+
     # Observe labelled break and continue with a live closure. Compare
     # all seven counters against the same untraced run in each GC mode.
     demo = Path("examples/tickets.js").read_text(encoding="utf-8")

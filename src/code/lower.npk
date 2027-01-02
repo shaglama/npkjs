@@ -117,7 +117,7 @@ func:classify = Emission(Script->:p, SourceView->:s, RootViews:live) never fails
     for (int64:i in 0i64...p.statements.count) {
         Stmt:k = p.statements[i].kind;
         if (k == Stmt.With || k == Stmt.If || k == Stmt.While || k == Stmt.DoWhile || k == Stmt.For
-            || k == Stmt.ForOf || k == Stmt.Label || k == Stmt.Switch || k == Stmt.Try || k == Stmt.Throw) { e.control = true; break; }
+            || k == Stmt.ForOf || k == Stmt.ForIn || k == Stmt.Label || k == Stmt.Switch || k == Stmt.Try || k == Stmt.Throw) { e.control = true; break; }
     }
     for (int64:i in 0i64...p.nodes.count) {
         Node:n = p.nodes[i];
@@ -703,6 +703,8 @@ func:statements = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission-
             drop iteration(p, c, h, s, e, n);
         } else if (n.kind == Stmt.ForOf) {
             drop for_of(p, c, h, s, e, n);
+        } else if (n.kind == Stmt.ForIn) {
+            drop for_in(p, c, h, s, e, n);
         } else if (n.kind == Stmt.Switch) {
             drop selection(p, c, h, s, e, n);
         } else if (n.kind == Stmt.Label) {
@@ -969,6 +971,52 @@ func:for_of = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission->:e,
     int64:done = raw mark(c, t);
     c.instructions[next_pc].operand = done;
     c.handlers[id].after = done;
+    drop close_destination(c, @e.destinations, t, again);
+    pass NIL;
+};
+
+func:for_in = NIL(Script->:p, Chunk->:c, Heap->:h, SourceView->:s, Emission->:e, Statement:n) never fails {
+    Token:t = n.token;
+    Statement:lhs = p.statements[n.a];
+    bool:lexical = lhs.kind == Stmt.Let || lhs.kind == Stmt.Const;
+    drop emit(c, Op.Clear, 0i64, t.lo, t.hi);
+    drop open_destination(@e.destinations, n);
+    if (lexical) { drop emit(c, Op.Enter, lhs.scope, t.lo, t.hi); }
+    drop expression(p, c, h, s, e, n.b);
+    if (p.diag.code != OK) { pass NIL; }
+    if (lexical) { drop emit(c, Op.Leave, lhs.scope, t.lo, t.hi); }
+    drop emit(c, Op.EnumOpen, 0i64, t.lo, t.hi);
+    int64:head = raw mark(c, t);
+    int64:next_pc = c.instructions.count;
+    drop emit(c, Op.EnumNext, -1i64, t.lo, t.hi);
+    if (lexical) {
+        drop emit(c, Op.Enter, n.scope, t.lo, t.hi);
+        Statement:b = p.statements[lhs.a];
+        drop emit(c, Op.IterValue, 0i64, b.token.lo, b.token.hi);
+        drop emit(c, Op.Init, b.binding, b.token.lo, b.token.hi);
+    } else if (lhs.kind == Stmt.Var) {
+        Statement:b = p.statements[lhs.a];
+        drop emit_name(p, c, s, b.token, b.scope, b.binding, Role.Assign);
+        if (p.diag.code != OK) { pass NIL; }
+        drop emit(c, Op.IterValue, 0i64, b.token.lo, b.token.hi);
+        drop emit(c, Op.Store, 0i64, b.token.lo, b.token.hi);
+        drop emit(c, Op.Pop, 0i64, b.token.lo, b.token.hi);
+    } else {
+        drop expression(p, c, h, s, e, lhs.a);
+        if (p.diag.code != OK) { pass NIL; }
+        Token:lt = lhs.token;
+        drop emit(c, Op.IterValue, 0i64, lt.lo, lt.hi);
+        drop emit(c, Op.Store, 0i64, lt.lo, lt.hi);
+        drop emit(c, Op.Pop, 0i64, lt.lo, lt.hi);
+    }
+    drop statements(p, c, h, s, e, n.c);
+    if (p.diag.code != OK) { pass NIL; }
+    if (lexical) { drop emit(c, Op.Leave, n.scope, t.lo, t.hi); }
+    int64:again = raw mark(c, t);
+    drop emit(c, Op.Go, head, t.lo, t.hi);
+    int64:done = c.instructions.count;
+    drop emit(c, Op.EnumEnd, 0i64, t.lo, t.hi);
+    c.instructions[next_pc].operand = done;
     drop close_destination(c, @e.destinations, t, again);
     pass NIL;
 };

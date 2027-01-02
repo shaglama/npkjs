@@ -129,7 +129,7 @@ func:retry = int32(string:s, bool:stress, Cost->:cost, int64:budget, int64:refus
     p.heap.work = raw new_work(budget);
     if (refusal > 0i64) { p.heap.alloc.fail_at = start + refusal; }
     Value:v = raw execute_shell(@p, false, @d);
-    if (p.heap.builders.count != 0i64) { pass 15i32; }
+    if (p.heap.builders.count != 0i64 || p.heap.key_sets.count != 0i64) { pass 15i32; }
     if (cost.work == 0i64) {
         cost.work = p.heap.work.used;
         cost.requests = p.heap.alloc.requests - start;
@@ -691,6 +691,21 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     if (status != 0i32) { pass status; }
     status = raw sweep_requests(shard, "let x=1,fns=[],ok=0;try{for(let x of [x]){}}catch{ok=1}"
         + "for(let x of [10,31]){fns[fns.length]=k=>k?eval('x'):x}ok+fns[0](0)+fns[1](1)", 4i64);
+    if (status != 0i32) { pass status; }
+    // for-in loops compiling code across prototype deletion, String boxing,
+    // non-enumerable shadows with closures, and throwing LHS setters.
+    status = raw sweep(shard, "let p={a:40,b:100},o=Object.create(p),s=0;"
+        + "for(let k in o){s+=o[k];if(k==='a')eval('delete p.b')}s+2");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let s=0;for(let k in 'A🌍B')s+=k==='2'?eval('29'):(+k+3);s");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let p={a:20,b:99,c:21},o=Object.create(p),fns=[],ok=0;"
+        + "Object.defineProperty(o,'b',{value:0,enumerable:false});"
+        + "try{for(let x in {v:x}){}}catch{ok=1}"
+        + "for(let k in o){fns[fns.length]=m=>m?eval('o[k]'):o[k]}ok+fns[0](0)+fns[1](1)");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "let o={set x(v){eval('throw 42')}},p={a:1,b:2,c:3,d:4,e:5,f:6,g:7,h:8,i:9};"
+        + "try{for(o.x in p){}}catch(e){e}");
     if (status != 0i32) { pass status; }
     status = raw sweep(shard, "Function(42n)()===undefined?42:0");
     if (status != 0i32) { pass status; }

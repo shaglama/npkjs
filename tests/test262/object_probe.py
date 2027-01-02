@@ -109,6 +109,8 @@ def group(path):
         return "call-spread"
     if folder == "language/statements/for-of":
         return "for-of"
+    if folder == "language/statements/for-in":
+        return "for-in"
     if folder == "language/expressions/new.target" and not file.startswith(("escaped-", "value-via-super-")):
         return "objects"
     return None
@@ -141,7 +143,7 @@ def selection():
             "bulk": 18, "object-descriptor": 310, "reflect-descriptor": 13,
             "object-change": 12, "reflect-change": 14,
             "create": 320, "object-parent": 39, "reflect-parent": 10, "reflect": 3,
-            "call-spread": 41, "new-spread": 41, "for-of": 183}:
+            "call-spread": 41, "new-spread": 41, "for-of": 183, "for-in": 86}:
         raise ValueError("unexpected object probe selection")
     return cases
 

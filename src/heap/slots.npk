@@ -210,9 +210,17 @@ pub struct:Environment = {
     List<Value>:slots;
 };
 
+pub struct:KeySet = {
+    HeapHandle:owner;
+    int64:slot;
+    int64:count;
+    List<Value>:buckets;
+};
+
 pub struct:Heap = {
     sealed List<Environment>:records;
     List<ArrayBuild>:builders;
+    List<KeySet>:key_sets;
     Work:work;
     AllocationState:alloc;
     List<Cell>:cells;
@@ -251,6 +259,7 @@ pub func:new_heap = Heap?(int64:budget) never fails {
     for (int64:i in 0i64...known.len) { known[i] = NO_HANDLE; }
     pass Heap{
         records: raw list_init::<Environment>(1i64), builders: raw list_init::<ArrayBuild>(0i64),
+        key_sets: raw list_init::<KeySet>(0i64),
         work: raw new_work(DEFAULT_WORK_LIMIT),
         registry: move(registry), registered: 0i64, known: known,
         alloc: AllocationState{ requests: 0i64, retries: 0i64, stress: false, fail_at: 0i64, invalid: false, denied: false },

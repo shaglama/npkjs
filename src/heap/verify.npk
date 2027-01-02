@@ -430,6 +430,22 @@ pub func:verify_heap = bool(Heap->:h) never fails {
             previous = index;
         }
     }
+    for (int64:i in 0i64...h.key_sets.count) {
+        int64:k = raw slot_index(h, h.key_sets[i].owner, ValueKind.Object);
+        int64:cap = h.key_sets[i].buckets.count;
+        if (!(raw bare_slot(h, k)) || cap == 0i64 || cap != h.key_sets[i].buckets.cap
+            || h.cells[k].aux_bytes != cap * #size_of<Value>()
+            || h.key_sets[i].count < 0i64 || h.key_sets[i].count >= cap
+            || (i > 0i64 && h.key_sets[i].slot <= h.key_sets[i - 1i64].slot)) { pass false; }
+        int64:used = 0i64;
+        for (int64:j in 0i64...cap) {
+            Value:v = h.key_sets[i].buckets[j];
+            if (v.kind == ValueKind.Undefined) { continue; }
+            if (v.kind != ValueKind.String || !(raw valid_value(h, v))) { pass false; }
+            used += 1i64;
+        }
+        if (used != h.key_sets[i].count) { pass false; }
+    }
     for (int64:i in 0i64...h.records.count) {
         int64:n = h.records[i].slots.count;
         if (h.records[i].layout < 0i64 || h.records[i].slots.cap != (is (n == 0i64) : 1i64 : n)) { pass false; }
