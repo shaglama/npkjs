@@ -14,6 +14,7 @@ use "../syntax/scan.npk".*;
 use "../syntax/tokens.npk".*;
 use "../value/value.npk".*;
 use "./environment.npk".*;
+use "./realm.npk".*;
 use "./session_properties.npk".*;
 use "../object/ordinary.npk".*;
 use "../object/descriptor.npk".*;
@@ -118,14 +119,32 @@ struct:Change = { GlobalSlot:entry; int64:prior; };
 // this script. Check both global records against the same old table.
 // Neither conflicting declarations nor a refused group of roots may
 // install an earlier function or leave a partially published script.
-pub func:link_script = NIL(Heap->:h, Dispatch->:code, int64:code_index, GlobalTable->:g, Value:receiver, Diagnostic->:d) never fails {
+pub func:link_script = NIL(Heap->:h, Dispatch->:code, int64:code_index, GlobalTable->:g, Intrinsics->:builtins, Diagnostic->:d) never fails {
     Registry->:registry = code.program ??! Unreachable;
     List<Source>->:sources = registry.sources;
     Chunk->:c = (raw view_code(code, code_index)).chunk;
     Plan->:q = @c.plan;
+    Value:receiver = builtins.global_object;
     int64:source = raw source_index(sources, q.owner);
     if (!q.session || source < 0i64 || code_index < g.bases.count) {
         pass raw diagnose(d, INTERNAL, 0i64, "invalid session script");
+    }
+    // Materialize any declared realm built-ins before opening the
+    // tentative root scope so persistent intrinsic roots stay pinned.
+    int64:prep = q.scopes[GLOBAL_OBJECT].first;
+    while (prep >= 0i64) decreases q.bindings.count - prep {
+        Binding:b = q.bindings[prep];
+        prep = b.next;
+        if (!b.declared || raw fixed_global(b.kind)) { continue; }
+        string:built = raw builtin_global_name(q, b);
+        if (built.len == 0i64) { continue; }
+        int64:gi = raw global_initial_index(built);
+        if (gi >= 0i64 && !(raw has_initial(builtins.object_methods, gi))) {
+            ValueResult:r = raw materialize_global(h, NO_ROOTS, builtins, gi);
+            if (r.status != ValueStatus.Ok) {
+                pass raw diagnose_limit(h, d, b.token.lo, "global intrinsic exceeds budget");
+            }
+        }
     }
     List<Change>:changes = raw list_init::<Change>(1i64);
     RootScope:scope = raw begin_roots(h);
@@ -164,7 +183,7 @@ pub func:link_script = NIL(Heap->:h, Dispatch->:code, int64:code_index, GlobalTa
                     pass raw uncaught(d, GuestError.Syntax, b.token.lo, "restricted global binding");
                 }
             }
-            bool:property = !lexical && (b.property_id >= 0i32 || b.kind == BindingKind.Implicit || b.reflect_name);
+            bool:property = !lexical;
             Value:storage = raw context_link(h, ctx, b.cell + 1i64);
             if (storage.kind != ValueKind.Captured) { pass raw diagnose(d, INTERNAL, b.token.lo, "invalid global cell"); }
             bool:pin = prior < 0i64 || lexical;
@@ -187,8 +206,7 @@ pub func:link_script = NIL(Heap->:h, Dispatch->:code, int64:code_index, GlobalTa
                 Value[1]:pins = [storage];
                 if (!(raw pin_values(h, NO_ROOTS, pins[0i64...1i64], d))) { pass NIL; }
             }
-            bool:restricted = !lexical && !property && !(raw configurable_global(b));
-            GlobalSlot:entry = GlobalSlot{ code_index: code_index, binding: binding, storage: storage, restricted: restricted,
+            GlobalSlot:entry = GlobalSlot{ code_index: code_index, binding: binding, storage: storage, restricted: false,
                 lexical: lexical, source: source, token: b.token, hash: hash, next: -1i64 };
             drop list_push(@changes, Change{ entry: entry, prior: prior });
         }
@@ -213,28 +231,6 @@ pub func:link_script = NIL(Heap->:h, Dispatch->:code, int64:code_index, GlobalTa
             drop insert(g, entry);
         } else if (b.declared) {
             GlobalSlot:prior = g.slots[index];
-            // A lexical has a fresh cell for Init and shadows the
-            // existing property without writing to that property.
-            if (!entry.lexical && entry.storage.kind == ValueKind.Captured) {
-                int64:dest = raw slot_index(h, prior.storage.handle, ValueKind.Captured);
-                // Plain var preserves an existing value. A hoisted
-                // function replaces it before any initializer runs.
-                if (b.kind == BindingKind.Function) {
-                    int64:from = raw slot_index(h, entry.storage.handle, ValueKind.Captured);
-                    Value:v = raw field_at(h.cells[from].fields, 0i64);
-                    h.cells[dest].fields = Fields.Captured(v);
-                } else if ((raw field_at(h.cells[dest].fields, 0i64)).kind == ValueKind.Uninitialized) {
-                    // A var after deletion creates a new property. Even
-                    // a former intrinsic starts as undefined in this case.
-                    entry.restricted = true;
-                    h.cells[dest].fields = Fields.Captured(UNDEFINED);
-                } else {
-                    // Redeclaring an existing property with var keeps
-                    // its attributes, including configurability.
-                    entry.restricted = prior.restricted;
-                }
-                entry.storage = prior.storage;
-            }
             entry.next = prior.next;
             g.slots[index] = entry;
         }

@@ -204,7 +204,7 @@ def check_object_iterables(check, fail):
     # Host limits abort execution without calling guest cleanup.
     cycle = ("let i={[Symbol.iterator](){return this},next(){return {value:1}},return(){console.log(1)}};"
              "Object.groupBy(i,()=>1)")
-    check(["--gc-stress", "--stats", "--work-limit", "5000", "-p", cycle], code=6,
+    check(["--gc-stress", "--stats", "--work-limit", "5001", "-p", cycle], code=6,
           error=b"<eval>:1:106: LimitError: work limit exceeded\n", stats={})
     fail("let i=256;function f(){if(i--===0)throw 42;Object.groupBy([1],f)}"
          "try{Object.groupBy([1],f)}catch(e){e}", 58, "call depth limit exceeded", 6, "LimitError")

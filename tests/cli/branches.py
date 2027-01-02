@@ -98,4 +98,4 @@ def check_branches(check, fail):
     demo = str(Path("examples/branches.js").resolve())
     output = b"North 0 C, freeze warning\nSouth 12 C, clear\nBackup reads = 1, alarms = 1\n"
     check([demo], output)
-    check(["--gc-stress", "--stats", demo], output, stats={"instructions": 84, "requests": 73, "collections": 73})
+    check(["--gc-stress", "--stats", demo], output, stats={"instructions": 84, "requests": 75, "collections": 75})

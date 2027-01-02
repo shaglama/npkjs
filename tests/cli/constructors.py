@@ -180,7 +180,7 @@ def check_constructors(check, fail):
     source = ("let n=0,p=Object();p.toString=()=>{n++;return 'x'};Function("
               + "p," * 512 + "'return 42')()+n")
     check(["--gc-stress", "--stats", "-p", source], b"554\n",
-          stats={"work": 12616, "instructions": 4119, "requests": 1081, "collections": 1081})
+          stats={"work": 12637, "instructions": 4119, "requests": 1082, "collections": 1082})
 
     for primitive in ("42n", "1.5", "true", "null", "undefined"):
         check(["--stats", "--gc-stress", "-p", f"Function({primitive})()"], b"undefined\n", stats={})

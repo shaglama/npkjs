@@ -26,14 +26,14 @@ use "./realm.npk".*;
 // realm globals if the anchor is undefined. These handles are rooted
 // by the caller's lexical context and the realm throughout entry.
 #[derive(Copy)]
-pub struct:VarTarget = { int64:id; int64:hash; Value:cell; Value:anchor; Value:key; bool:reflect; bool:script; };
+pub struct:VarTarget = { int64:id; int64:hash; Value:cell; Value:anchor; Value:key; bool:builtin; bool:script; };
 
 func:destination = VarTarget?(Heap->:h, Dispatch->:code, int64:child, Value:ctx, int32:owner,
     int64:id, string:w, int64:at, bool:session, Diagnostic->:d) never fails {
     Registry->:table = code.program ??! Unreachable;
     List<Source>->:sources = table.sources;
     int64:hash = raw name_hash(w);
-    VarTarget:dest = VarTarget{ id: id, hash: hash, cell: UNDEFINED, anchor: UNDEFINED, key: MISSING, reflect: false, script: false };
+    VarTarget:dest = VarTarget{ id: id, hash: hash, cell: UNDEFINED, anchor: UNDEFINED, key: MISSING, builtin: false, script: false };
     // Non-strict eval's own global layout is only a staging record.
     // Nested calls pass through it to the same variable environment.
     while (child > 0i64) decreases child {
@@ -139,18 +139,18 @@ pub func:prepare_vars = NIL(Heap->:h, Dispatch->:code, int64:index, Plan->:q, Va
                 if (prior >= 0i64) { dest.cell = vm.realms[prior + 1i64]; }
             }
             BindingKind:kind = raw global_kind(w);
-            if ((globals != NIL || vm.published) && (kind == BindingKind.Implicit || kind == BindingKind.Reflect)) {
+            if ((globals != NIL || vm.published) && !(raw fixed_global(kind))) {
                 {
                     RootViews:views = RootViews{ constants: NIL, operands: vm.operands[0i64...vm.operands.count],
                         realms: vm.realms[0i64...vm.realms.count] };
-                    if (kind == BindingKind.Reflect) {
-                        ValueResult:initial = raw reflect_object(h, views, builtins);
-                        if (initial.status != ValueStatus.Ok) { pass raw diagnose_limit(h, d, at, "Reflect exceeds budget"); }
+                    int64:gi = raw global_initial_index(w);
+                    if (gi >= 0i64 && !(raw has_initial(builtins.object_methods, gi))) {
+                        ValueResult:mr = raw materialize_global(h, views, builtins, gi);
+                        if (mr.status != ValueStatus.Ok) { pass raw diagnose_limit(h, d, at, "global intrinsic exceeds budget"); }
                     }
                     ValueResult:key = raw session_key(h, views, w);
                     if (key.status != ValueStatus.Ok) { pass raw diagnose_limit(h, d, at, "global key exceeds budget"); }
                     dest.key = key.value;
-                    dest.reflect = kind == BindingKind.Reflect;
                     ValueStatus:s = raw plan_declaration(h, properties, builtins.global_object, dest.key, q, id);
                     if (s == ValueStatus.TypeError) { restricted = at; }
                     else if (s != ValueStatus.Ok) { pass raw diagnose_limit(h, d, at, "eval bindings exceed budget"); }
@@ -160,18 +160,15 @@ pub func:prepare_vars = NIL(Heap->:h, Dispatch->:code, int64:index, Plan->:q, Va
                 drop list_push(pending, dest);
                 continue;
             }
-            if (string_equals(w, "undefined") || string_equals(w, "Infinity") || string_equals(w, "NaN")) {
+            if (raw fixed_global(kind)) {
                 if (b.kind == BindingKind.Function) { restricted = at; }
                 continue;
             }
-            // This declaration targets a real global property. Never
-            // promote its staging cell into the fallback table.
-            dest.reflect = kind == BindingKind.Reflect;
-            // Skip only untouched intrinsics. A deleted one has a slot
-            // which a new eval var must initialize to undefined.
-            if (dest.cell.kind == ValueKind.Undefined && b.kind == BindingKind.Var
-                && (string_equals(w, "globalThis") || string_equals(w, "eval")
-                    || string_equals(w, "Function") || string_equals(w, "Object") || string_equals(w, "console"))) { continue; }
+            // In a dormant shell, eager-realm built-ins activate the realm
+            // during install_vars before planning global declarations.
+            dest.builtin = kind == BindingKind.ObjectConstructor || kind == BindingKind.ArrayConstructor
+                || kind == BindingKind.SymbolConstructor || kind == BindingKind.Reflect
+                || kind == BindingKind.Console;
         }
         drop list_push(pending, dest);
     }
@@ -194,7 +191,7 @@ pub func:install_vars = ValueStatus(Heap->:h, Chunk->:script, List<Source>->:sou
         List<Value>:pins = raw list_init::<Value>(1i64);
         for (int64:i in 0i64...pending.count) {
             VarTarget:dest = (<-pending)[i];
-            if (dest.reflect || dest.cell.kind != ValueKind.Undefined || dest.anchor.kind != ValueKind.Undefined) { continue; }
+            if (dest.cell.kind != ValueKind.Undefined || dest.anchor.kind != ValueKind.Undefined) { continue; }
             if (dest.key.kind == ValueKind.String) { drop list_push(@pins, dest.key); continue; }
             Value:cell = raw context_link(h, ctx, q.bindings[dest.id].cell + 1i64);
             if (cell.kind != ValueKind.Captured) { pass ValueStatus.Invalid; }
@@ -211,27 +208,35 @@ pub func:install_vars = ValueStatus(Heap->:h, Chunk->:script, List<Source>->:sou
         if (!(raw commit_roots(h, scope))) { !!! Unreachable; }
         linked = true;
     } else {
-        // Reflect declarations can initialize a previously dormant realm.
-        // Finish them before committing ordinary global properties.
-        for (int64:i in 0i64...pending.count) {
-            VarTarget:dest = (<-pending)[i];
-            if (dest.reflect && dest.key.kind == ValueKind.Missing) {
-                ValueStatus:s = raw declare_reflect(h, script, vm, builtins, dest.id, false);
-                if (s != ValueStatus.Ok) { pass s; }
+        // Eager-realm built-in declarations activate a dormant realm
+        // before planning and committing global properties.
+        if (!vm.published) {
+            for (int64:i in 0i64...pending.count) {
+                VarTarget:dest = (<-pending)[i];
+                if (dest.builtin && dest.key.kind == ValueKind.Missing) {
+                    ValueStatus:s = raw ensure_realm(h, script, vm, builtins);
+                    if (s != ValueStatus.Ok) { pass s; }
+                    break;
+                }
             }
         }
         if (vm.published) {
-            // Entry or declare_reflect may have activated the realm after
-            // preflight. Plan any remaining ordinary global declarations now.
+            // Entry or an eager built-in may have activated the realm after
+            // preflight. Plan any remaining global declarations now.
             for (int64:i in 0i64...pending.count) {
                 VarTarget:dest = (<-pending)[i];
-                if (dest.anchor.kind != ValueKind.Undefined || dest.reflect || dest.key.kind != ValueKind.Missing) { continue; }
+                if (dest.anchor.kind != ValueKind.Undefined || dest.key.kind != ValueKind.Missing) { continue; }
                 SourceView:s = raw source_view(@(<-sources)[source]);
                 string:w = raw binding_name(@s, q.bindings[dest.id]);
-                if ((raw global_kind(w)) != BindingKind.Implicit) { continue; }
+                if (raw fixed_global(raw global_kind(w))) { continue; }
                 {
                     RootViews:views = RootViews{ constants: script.constants[0i64...script.constants.count],
                         operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
+                    int64:gi = raw global_initial_index(w);
+                    if (gi >= 0i64 && !(raw has_initial(builtins.object_methods, gi))) {
+                        ValueResult:mr = raw materialize_global(h, views, builtins, gi);
+                        if (mr.status != ValueStatus.Ok) { pass mr.status; }
+                    }
                     ValueResult:key = raw session_key(h, views, w);
                     if (key.status != ValueStatus.Ok) { pass key.status; }
                     dest.key = key.value;
@@ -261,23 +266,22 @@ pub func:install_vars = ValueStatus(Heap->:h, Chunk->:script, List<Source>->:sou
         if (dest.key.kind == ValueKind.String) {
             if (dest.cell.kind == ValueKind.Undefined) {
                 if (globals != NIL) {
-                    if (!dest.reflect) {
-                        drop publish_eval_global(globals ??! Unreachable, index, source, dest.id,
-                            q.bindings[dest.id].token, dest.hash, dest.key);
-                    }
-                } else if (!dest.reflect) {
+                    drop publish_eval_global(globals ??! Unreachable, index, source, dest.id,
+                        q.bindings[dest.id].token, dest.hash, dest.key);
+                } else {
                     if (vm.realms.count != vm.added.count + 1i64) { pass ValueStatus.Invalid; }
                     Binding:b = q.bindings[dest.id];
                     SourceView:s = raw source_view(@(<-sources)[source]);
                     string:w = raw binding_name(@s, b);
+                    int64:gi = raw global_initial_index(w);
                     drop list_push(@vm.realms, dest.key);
                     drop list_push(@vm.added, AddedName{ name: move(w), hash: dest.hash,
-                        span: b.token.hi - b.token.lo, property: true, created: false });
+                        span: b.token.hi - b.token.lo, property: true, created: false,
+                        builtin: gi, state: BuiltinState.Pristine });
                 }
             }
             continue;
         }
-        if (dest.reflect) { continue; }
         Binding:b = q.bindings[dest.id];
         Value:cell = raw context_link(h, ctx, b.cell + 1i64);
         if (cell.kind != ValueKind.Captured) { pass ValueStatus.Invalid; }
@@ -290,10 +294,13 @@ pub func:install_vars = ValueStatus(Heap->:h, Chunk->:script, List<Source>->:sou
                 Value:v = raw field_at(h.cells[origin].fields, 0i64);
                 h.cells[target].fields = Fields.Captured(v);
             }
-            if (was_absent && globals == NIL && vm.track_globals && !vm.published
-                && dest.anchor.kind == ValueKind.Undefined) {
-                drop list_push(@dormant_new, dest.cell);
-                drop list_push(@dormant_ids, dest.id);
+            if (globals == NIL && vm.track_globals && !vm.published && dest.anchor.kind == ValueKind.Undefined) {
+                if (was_absent) {
+                    drop list_push(@dormant_new, dest.cell);
+                    drop list_push(@dormant_ids, dest.id);
+                } else if (b.kind == BindingKind.Function) {
+                    drop note_dormant_eval_func(vm, dest.cell);
+                }
             }
         } else if (dest.cell.kind != ValueKind.Undefined) { pass ValueStatus.Invalid; }
         else if (dest.anchor.kind == ValueKind.Captured) {
@@ -308,11 +315,15 @@ pub func:install_vars = ValueStatus(Heap->:h, Chunk->:script, List<Source>->:sou
             if (vm.realms.count != vm.added.count + 1i64) { pass ValueStatus.Invalid; }
             SourceView:s = raw source_view(@(<-sources)[source]);
             string:w = raw binding_name(@s, b);
-            bool:ordinary = (raw global_kind(w)) == BindingKind.Implicit;
+            int64:gi = raw global_initial_index(w);
+            // Skip a pristine var redeclaration of an untouched dormant built-in.
+            if (gi >= 0i64 && b.kind == BindingKind.Var) { continue; }
+            BuiltinState:state = is (gi >= 0i64) : BuiltinState.EvalFunc : BuiltinState.Pristine;
             drop list_push(@vm.realms, cell);
             drop list_push(@vm.added, AddedName{ name: move(w), hash: dest.hash,
-                span: b.token.hi - b.token.lo, property: ordinary, created: false });
-            if (ordinary && vm.track_globals && !vm.published) {
+                span: b.token.hi - b.token.lo, property: true, created: false,
+                builtin: gi, state: state });
+            if (gi < 0i64 && vm.track_globals && !vm.published) {
                 drop list_push(@dormant_new, cell);
                 drop list_push(@dormant_ids, dest.id);
             }

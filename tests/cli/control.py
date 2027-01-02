@@ -115,4 +115,4 @@ def check_control(check, fail):
     demo = str(Path("examples/mandelbrot.js").resolve())
     image = Path("tests/cli/mandelbrot.txt").read_bytes()
     check([demo], image)
-    check([*flags, demo], image, stats={"requests": 29167, "collections": 29167})
+    check([*flags, demo], image, stats={"requests": 29169, "collections": 29169})

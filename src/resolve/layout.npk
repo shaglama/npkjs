@@ -87,8 +87,6 @@ pub struct:Binding = {
     // Retain the decoded name test even for a shadowing declaration.
     // The caller's source and syntax tree may be gone at call time.
     bool:eval_name;
-    // A global property binding, including a hoisted replacement.
-    bool:reflect_name;
     // Preserve the distinction between a var and a fallback such as globalThis.
     bool:declared;
     // Decoded property name for an ordinary Script var or function.
@@ -129,6 +127,41 @@ pub func:console_binding = bool(Binding:b) never fails {
 pub func:intrinsic_var = bool(BindingKind:k) never fails {
     pass k == BindingKind.ConstructorVar || k == BindingKind.ObjectVar
         || k == BindingKind.SymbolVar || k == BindingKind.ArrayVar || k == BindingKind.ReflectVar || k == BindingKind.ConsoleVar;
+};
+
+pub func:builtin_global_name = string(Plan->:q, Binding:b) never fails {
+    if (b.owner != GLOBAL_OBJECT) { pass ""; }
+    pick (b.kind) {
+        (BindingKind.ObjectConstructor) { pass "Object"; },
+        (BindingKind.ObjectVar) { pass "Object"; },
+        (BindingKind.Constructor) { pass "Function"; },
+        (BindingKind.ConstructorVar) { pass "Function"; },
+        (BindingKind.ArrayConstructor) { pass "Array"; },
+        (BindingKind.ArrayVar) { pass "Array"; },
+        (BindingKind.SymbolConstructor) { pass "Symbol"; },
+        (BindingKind.SymbolVar) { pass "Symbol"; },
+        (BindingKind.GlobalThis) { pass "globalThis"; },
+        (BindingKind.Reflect) { pass "Reflect"; },
+        (BindingKind.ReflectVar) { pass "Reflect"; },
+        (BindingKind.Eval) { pass "eval"; },
+        (BindingKind.Console) { pass "console"; },
+        (BindingKind.ConsoleVar) { pass "console"; },
+        (BindingKind.Var) { pass is (b.eval_name) : "eval" : ""; },
+        (BindingKind.Function) {
+            if (b.property_id >= 0i32) {
+                string:w = q.identifiers[b.property_id => int64] + "";
+                if ((raw global_kind(w)) != BindingKind.Implicit) { pass move(w); }
+            }
+            pass "";
+        },
+        (*) { pass ""; }
+    }
+};
+
+pub func:global_property_binding = bool(Plan->:q, Binding:b) never fails {
+    if (b.owner != GLOBAL_OBJECT) { pass false; }
+    if (q.eval_code) { pass raw free_eval_name(q, b) && raw writable_global(b.kind); }
+    pass b.property_id >= 0i32 || b.kind == BindingKind.Implicit || (raw builtin_global_name(q, b)).len > 0i64;
 };
 
 pub struct:Plan = {

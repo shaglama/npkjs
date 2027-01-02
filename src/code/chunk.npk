@@ -416,8 +416,9 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
                 || b.token.lo < 0i64 || b.token.hi <= b.token.lo || b.token.hi > source_len
                 || !(raw valid_binding(q, b, l, parameters))) { pass false; }
             if (b.property_id < -1i32 || (b.property_id => int64) >= q.identifiers.count) { pass false; }
-            if (b.property_id >= 0i32 && (i != GLOBAL_OBJECT || q.eval_code || b.eval_name || b.reflect_name
+            if (b.property_id >= 0i32 && (i != GLOBAL_OBJECT || q.eval_code
                 || (b.kind != BindingKind.Function && b.kind != BindingKind.Var && b.kind != BindingKind.Implicit)
+                || (b.kind == BindingKind.Var && b.eval_name)
                 || (b.kind == BindingKind.Implicit && b.declared)
                 || (b.kind != BindingKind.Implicit && !b.declared))) { pass false; }
             if (i == GLOBAL_OBJECT && !q.eval_code && !b.eval_name
@@ -445,11 +446,10 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
                 if (console || b.eval_name) { pass false; }
                 console = true;
             }
-            if (b.reflect_name) {
-                if (reflect || i != GLOBAL_OBJECT || b.eval_name || (b.kind != BindingKind.Reflect && b.kind != BindingKind.ReflectVar
-                    && (b.kind != BindingKind.Function || q.eval_code))) { pass false; }
+            if (b.kind == BindingKind.Reflect || b.kind == BindingKind.ReflectVar) {
+                if (reflect || i != GLOBAL_OBJECT || b.eval_name) { pass false; }
                 reflect = true;
-            } else if (b.kind == BindingKind.Reflect || b.kind == BindingKind.ReflectVar) { pass false; }
+            }
             if (raw array_binding(b)) {
                 if (array_ctor || b.eval_name) { pass false; }
                 array_ctor = true;
@@ -478,6 +478,22 @@ func:valid_plan = bool(Chunk->:c, int64:source_len) never fails {
             if (b.kind == BindingKind.GlobalThis) {
                 if (global_this) { pass false; }
                 global_this = true;
+            }
+            if (i == GLOBAL_OBJECT && b.property_id >= 0i32
+                && (b.kind == BindingKind.Var || b.kind == BindingKind.Implicit)) {
+                if ((raw global_kind(q.identifiers[b.property_id => int64])) != BindingKind.Implicit) { pass false; }
+            }
+            if (i == GLOBAL_OBJECT && b.kind == BindingKind.Function && b.property_id >= 0i32) {
+                BindingKind:gk = raw global_kind(q.identifiers[b.property_id => int64]);
+                if (raw fixed_global(gk)) { pass false; }
+                if (gk == BindingKind.Console) { if (console) { pass false; } console = true; }
+                else if (gk == BindingKind.Reflect) { if (reflect) { pass false; } reflect = true; }
+                else if (gk == BindingKind.ArrayConstructor) { if (array_ctor) { pass false; } array_ctor = true; }
+                else if (gk == BindingKind.SymbolConstructor) { if (symbol_ctor) { pass false; } symbol_ctor = true; }
+                else if (gk == BindingKind.ObjectConstructor) { if (object_ctor) { pass false; } object_ctor = true; }
+                else if (gk == BindingKind.Constructor) { if (constructor) { pass false; } constructor = true; }
+                else if (gk == BindingKind.GlobalThis) { if (global_this) { pass false; } global_this = true; }
+                else if (gk == BindingKind.Eval && !b.eval_name) { pass false; }
             }
             if (b.argument >= 0i64) {
                 if (positions[b.argument] != 0u8) { pass false; }

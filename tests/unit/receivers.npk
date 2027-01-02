@@ -160,6 +160,24 @@ func:check_global = int32() never fails {
     d = raw no_error();
     discard(raw execute(@dup2, @g, dup_imp.len, false, @d));
     if (d.code != INTERNAL || !(raw reclaimed(@g))) { pass 32i32; }
+    // Built-in function declarations retain decoded spellings for source-free
+    // execution, and duplicate built-in names are rejected by the verifier.
+    string:built_fn = "function \\u004fbj\\u0065ct(){return 40}var console=2;this.Object()+this.console";
+    Chunk:bf = raw compile(@g, built_fn);
+    if ((raw verify(@bf, @g, built_fn.len)) == 0i64) { pass 33i32; }
+    d = raw no_error();
+    v = raw execute(@bf, @g, built_fn.len, false, @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64 || !(raw reclaimed(@g))) { pass 34i32; }
+    string:dup_built = "function Object(){}Array";
+    Chunk:db = raw compile(@g, dup_built);
+    if ((raw verify(@db, @g, dup_built.len)) == 0i64) { pass 35i32; }
+    db.plan.identifiers[0i64] = "Array";
+    if ((raw verify(@db, @g, dup_built.len)) != 0i64) { pass 36i32; }
+    string:dup_var = "var x;Object";
+    Chunk:dv = raw compile(@g, dup_var);
+    if ((raw verify(@dv, @g, dup_var.len)) == 0i64) { pass 37i32; }
+    dv.plan.identifiers[0i64] = "Object";
+    if ((raw verify(@dv, @g, dup_var.len)) != 0i64) { pass 38i32; }
     pass 0i32;
 };
 

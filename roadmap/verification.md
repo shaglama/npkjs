@@ -2266,6 +2266,43 @@ In a disposable copy under `build/`, publish dormant created properties with `co
 
 `python3 -B tests/cli/session_matrix.py` matched all 38,188 sessions (267,316 observations per build), `python3 -B tests/cli/trace_matrix.py` matched 2,940 stack traces and `python3 -B tests/limits/replay.py` matched all six observations per build. The [optional object probe](../tests/test262/object_probe.py) was byte-identical across `-O0`, `-O2` and [#122](https://github.com/shaglama/npkjs/pull/122) on all 8,210 variants (3,004 passes).
 
+### Built-in realm global bindings
+
+Run `scripts/test.sh`. The [built-in globals CLI suite](../tests/cli/global_builtins.py) adds 172 checks (bringing the gate to 9,062 CLI cases and 1,200 execution traces per build), starting with handoff lines 22 and 23 and all nine end-of-step 05.06 controls. All 24 global-binding handoff lines and all nine end-of-step controls now return `42` in both `-O0` and `-O2` (normal, `--gc-stress` and `sessionprobe`). The [realm tests](../tests/unit/realms.npk) check the initial 11-key order (`Object`, `Function`, `Array`, `Infinity`, `NaN`, `undefined`, `Symbol`, `globalThis`, `Reflect`, `eval`, `console`), descriptors, lazy deletion before first read and clean teardown. The [session tests](../tests/unit/sessions.npk) exercise all eleven built-ins across persistent scripts with garbage collection between entries, rollback on blocked `function` declarations (including `undefined`, `NaN`, `Infinity` and locked built-ins), direct `eval` identity restoration and custom `console.log`. The [receiver tests](../tests/unit/receivers.npk) check source-free execution of escaped built-in function declarations and verifier rejection of duplicate or colliding built-in global bindings. The [eval sweeps](../tests/unit/eval_source.npk) add four single-eval fixtures covering dormant `globalThis` replacement, dormant `globalThis` deletion and eval recreation, hoisted `function Array()` with eval `var`, and rollback of a blocked eval `function Symbol()`.
+
+Backing `console` with a real own property on `globalThis` adds its interned string and property entry (`+126` peak bytes on [circle.js](../examples/circle.js), raising its peak from 12,170 to 12,296 bytes under an updated `--heap-bytes 16384` cap, and `+2` requests on demos that call `console.log`). Placing ready built-ins at the front of the single table reservation keeps `var v0,…,v3999;console;Array;Object;this.v0=42;v0` under 34,000 work units (`4000-vars-Reflect` uses 31,232 work units).
+
+With `--gc-stress --stats -p`, each row below returned `42` at the exact work and heap bounds and again with both raised by one. Both builds agreed on every counter, collected on every request and left zero live cells. Holding peak bytes fixed, sweep every smaller work limit; holding work fixed, sweep every smaller multiple of 17 bytes and one byte below peak. Each build cleanly rejected 8,456 work limits and 7,570 heap limits (`16,026` per build) with exit 6, `LimitError`, empty stdout and zero live cells.
+
+| Program | Work | Peak bytes | Requests |
+| --- | ---: | ---: | ---: |
+| Handoff line 22 (`var Object;…`) | 460 | 8,080 | 58 |
+| Handoff line 23 (`let o=Object;delete this.Object;…`) | 371 | 7,524 | 54 |
+| `Reflect.ownKeys(this)` 11-key order check | 2,240 | 31,350 | 226 |
+| `Object.getOwnPropertyDescriptor(this,'undefined')` flags check | 516 | 8,370 | 62 |
+| `delete globalThis;eval('var Object=1;var globalThis');…` | 780 | 13,720 | 85 |
+| `delete this.Array&&typeof Array==='undefined'&&!Object.hasOwn(this,'Array')?42:0` | 715 | 14,882 | 101 |
+| `let E=eval;Object.defineProperty(this,'eval',{get(){return E}});…` | 528 | 12,772 | 85 |
+| `Object.freeze(this);Object.isFrozen(this)&&…` | 2,846 | 31,782 | 241 |
+
+Run the four loops below at 100 and 10,000 iterations with `--heap-bytes 32768 --stats -p` in both builds and both collection modes. All four returned `42` with identical peaks across lengths and zero live cells after teardown. Ordinary peaks were 6,890, 13,956, 8,770 and 32,326 bytes; forced collection held the first three peaks identically and reduced the fourth to 31,414 bytes.
+
+```js
+for(let i=0;i<10000;i++){let o=Object;Object=i;if(this.Object!==i)throw 0;Object=o}42
+for(let i=0;i<10000;i++){if(!delete Array)throw 0;Array=i;if(this.Array!==i)throw 0}42
+for(let i=0;i<10000;i++){if(Reflect.set(this,'undefined',i)||Reflect.deleteProperty(this,'NaN'))throw 0}42
+for(let i=0;i<10000;i++){if(Reflect.ownKeys(this).length!==11)throw 0}42
+```
+
+The [session matrix](../tests/cli/session_matrix.py) adds 864 seven-script sequences across all eleven built-in globals (39,052 sessions and 273,364 observations per build), including 28 additional blocked global function checks where ECMA-262 requires `TypeError` and Node.js v22.22.1 reports `SyntaxError` (`60` total blocked checks alongside `32` strict tag receivers and `44` hidden arguments observations). The [differential suite](../tests/cli/differential.py) adds 1,208 `Built-in global properties` cases using fresh `vm.createContext(vm.constants.DONT_CONTEXTIFY)` realms (98 groups, 113,981 programs under forced collection, batched in groups of 48 under local CPU load without changing any timeouts). `python3 -B tests/cli/trace_matrix.py` matched 2,940 stack traces and `python3 -B tests/limits/replay.py` matched all six observations per build.
+
+In disposable copies under `build/`, run two independent fault checks at both `-O0` and `-O2` under `--gc-stress`:
+
+1. Required 05.06 end-of-step fault: in [advance_set](../src/vm/reflect_access.npk), force a successful `WriteStep.Done` result to `boolean_value(true)`. End-of-step control 3 (`let a=Object.freeze({x:42});!Reflect.set(a,'x',42)&&!Reflect.defineProperty(a,'x',{value:0})&&!Reflect.deleteProperty(a,'x')?a.x:0`) dropped from `42` to `0` at both `-O0` and `-O2`.
+2. Built-in global faults: in [realm.npk](../src/vm/realm.npk), reset `b.object_methods` on deletion in `delete_realm_property` and make `GLOBAL_UNDEFINED` writable in `materialize_global`. Both `delete this.Symbol&&typeof this.Symbol==='undefined'&&!Object.hasOwn(this,'Symbol')?42:0` and `this.undefined=1;this.undefined===undefined&&!Object.getOwnPropertyDescriptor(this,'undefined').writable?42:0` dropped from `42` to `0` at both `-O0` and `-O2`.
+
+Compare the [optional object probe](../tests/test262/object_probe.py) by path and variant against [#123](https://github.com/shaglama/npkjs/pull/123). Both builds produced byte-identical output on all 8,210 variants with zero regressions and 14 new passes (`3,004 → 3,018` passes, `2,299` runtime mismatches, `2,891` unsupported, `2` infrastructure): both sloppy and strict variants of `Object/entries/tamper-with-global-object.js`, `Object/getOwnPropertyDescriptors/tamper-with-global-object.js`, and `Object/values/tamper-with-global-object.js` moved from `unsupported` to `pass`, and both variants of `Object/getOwnPropertyDescriptor/15.2.3.3-4-{4,178,179,180}.js` moved from `TypeError` to `pass`. The scored Test262 baselines stay unchanged.
+
 ## Values and heap checkpoint
 
 Run `python3 -B tests/limits/replay.py` immediately after `scripts/test.sh` to capture the [milestone 03 results](../research/values.md). The [CLI cases](../tests/cli/limits.py) enforce exact counters, positions, exit codes and output around both boundaries. The [Nitpick checks](../tests/limits/budgets.npk) exercise each intermediate work cutoff, verify constant and result types, force reclamation during evaluation and check that a final collection removes every cell. Refusing one charge must leave the accepted total unchanged. The [allocation checks](../tests/unit/allocation.npk) ensure that a retry never repeats a work charge.
