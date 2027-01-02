@@ -248,7 +248,8 @@ def check_arrays(check, fail):
     fail("([,x]=a)", 7, "name is not defined", 1, "ReferenceError")
     check(["-p", "let x,a=[1,42];([,x]=a);x"], b"42\n")
     check(["--check", "-"], data=b"([,])=>0")
-    fail("([,])=>0", 6, "unsupported destructuring parameter", 4, "Unsupported")
+    check(["-p", "(([,])=>42)([1,2])"], b"42\n")
+    fail("(([,])=>42)(null)", 3, "value is not iterable", 1, "TypeError")
     fail("[,missing]", 3, "name is not defined", 1, "ReferenceError")
     for source in ("null", "undefined", "42", "({})", "()=>0", "{[Symbol.iterator]:0}"):
         fail("[..." + source + "]", 2, "value is not iterable", 1, "TypeError")

@@ -243,8 +243,9 @@ pub func:write_reference = ValueStatus(Heap->:h, Plan->:q, Reference:r, Value:v,
     Binding:b = q.bindings[r.binding];
     bool:pending = (raw slot_value(h, r.record, b.slot, cell)).kind == ValueKind.Uninitialized;
     if (initialize) {
+        bool:param_fn = b.kind == BindingKind.Function && q.scopes[b.owner].has_pattern;
         if (!pending || b.kind == BindingKind.Implicit || b.kind == BindingKind.Tdz
-            || ((b.kind == BindingKind.Function || b.kind == BindingKind.FunctionName)
+            || (((b.kind == BindingKind.Function && !param_fn) || b.kind == BindingKind.FunctionName)
                 && v.kind != ValueKind.Object)) { pass ValueStatus.Invalid; }
     } else {
         // Sloppy writes create absent globals or recreate a deleted
@@ -372,9 +373,9 @@ pub func:enter_closure = ValueStatus(Heap->:h, RootViews:views, Plan->:q, Value:
     Value[1]:args = [callee];
     if (!(raw root_values(h, views, args[0i64...1i64]))) { pass (raw allocation_refusal(h)).status; }
     ValueStatus:r = raw open_record(h, views, q, fn, f.outer, 0i32);
-    // When initializers run, only the parameters exist. StartBody
-    // enters the body records after the last parameter is bound.
-    if (r != ValueStatus.Ok || raw separate_vars(q, fn)) { pass r; }
+    // When initializers or pattern parameters run, only the function
+    // record exists. StartBody enters the body records afterwards.
+    if (r != ValueStatus.Ok || raw separate_vars(q, fn) || q.scopes[fn].has_pattern) { pass r; }
     r = raw enter_record(h, views, q, f.body => int64);
     if (r != ValueStatus.Ok && !(raw leave_record(h, fn))) { !!! Unreachable; }
     pass r;
@@ -423,15 +424,40 @@ pub func:install_arguments = ValueStatus(Heap->:h, RootViews:views, Plan->:q,
 
 // Both paths read from the same rooted slice. In a default initializer
 // the saved actuals end below the operands of the new invocation.
-pub func:parameter_value = ValueResult(Heap->:h, RootViews:views, Plan->:q, Binding:b,
+pub func:positional_value = ValueResult(Heap->:h, RootViews:views, int64:index, bool:rest,
     int64:first, int64:stop) never fails {
     fixed Value[]:values = views.operands ??! Unreachable;
-    int64:slot = first + b.argument;
-    if (q.scopes[b.owner].rest == b.argument) {
+    int64:slot = first + index;
+    if (rest) {
         if (slot > stop) { slot = stop; }
         pass raw rest_array(h, views, values[slot...stop]);
     }
     pass raw value_ok(is (slot < stop) : values[slot] : UNDEFINED);
+};
+
+pub func:parameter_value = ValueResult(Heap->:h, RootViews:views, Plan->:q, Binding:b,
+    int64:first, int64:stop) never fails {
+    pass raw positional_value(h, views, b.argument, q.scopes[b.owner].rest == b.argument, first, stop);
+};
+
+// Pattern functions without separate variable environments bind their
+// formals first, then hoist body function declarations at StartBody,
+// overwriting any parameter with the same name.
+pub func:instantiate_functions = ValueStatus(Heap->:h, RootViews:views, Plan->:q, int64:id) never fails {
+    int64:slot = q.scopes[id].first;
+    while (slot >= 0i64) decreases q.bindings.count - slot {
+        Binding:b = q.bindings[slot];
+        if (b.kind == BindingKind.Function) {
+            ValueResult:r = raw make_closure(h, views, q, b.function);
+            if (r.status != ValueStatus.Ok) { pass r.status; }
+            Reference:ref = raw resolve_binding(h, q, slot);
+            int64:cell = raw storage(h, q, ref);
+            if (cell < -1i64) { pass ValueStatus.Invalid; }
+            drop store_slot(h, ref.record, b.slot, cell, r.value);
+        }
+        slot = b.next;
+    }
+    pass ValueStatus.Ok;
 };
 
 // The variable and body records are both active. Read actual arguments

@@ -79,9 +79,10 @@ def check_arrows(check, fail):
     fail("let f=()=>{continue}", 12, "continue outside loop")
     fail("let f=x=>{return x}()", 20, "expected ';' between statements")
     fail("async(x)=>x", 1, "unsupported async function", 4, "Unsupported")
-    for pattern in ("({x})=>x", "([x])=>x"):
+    for pattern, arg in (("({x})=>x", "{x:42}"), ("([x])=>x", "[42]")):
         check(["--check", "-"], data=pattern.encode())
-        fail(pattern, 6, "unsupported destructuring parameter", 4, "Unsupported")
+        check(["-p", f"({pattern})({arg})"], b"42\n")
+    fail("(({x})=>x)(null)", 3, "cannot destructure null or undefined", 1, "TypeError")
     fail("(()=>arguments)()", 6, "name is not defined", 1, "ReferenceError")
     fail("((a=(()=>b)(),b=3)=>a)()", 10, "cannot access binding before initialization", 1, "ReferenceError")
     fail("let f=()=>x;f();let x=2", 11, "cannot access binding before initialization", 1, "ReferenceError")

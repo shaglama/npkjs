@@ -13,7 +13,7 @@ The shell accepts a leading hashbang, comments, Unicode whitespace and escaped i
 
 The scanner also recognizes [punctuators and regular expression boundaries](tests/unit/lexical.npk). The syntax checker handles [quoted strings and templates](tests/unit/strings.npk), including nested substitutions. It also checks [expression precedence](tests/unit/expressions.npk), assignment targets, calls, `new`, optional chains and spread in calls, arrays and object literals.
 
-`--check` parses [statements](tests/unit/statements.npk) including blocks, `var`/`let`/`const` declarations (both simple names and destructuring patterns), conditionals, loops, switches and exception handling. It accepts ordinary function declarations and [named and anonymous function expressions](tests/cli/functions.py) with [default values](tests/cli/parameters.py), destructuring patterns and a final [rest parameter](tests/cli/rest.py). It checks labels, strict directives, cover-grammar rules and conflicting bindings. Destructuring declarations and assignment expressions execute in the shell; destructuring parameters, `catch` patterns, `for…of`/`for…in` pattern heads, async arrows, classes, regular expression validation, modules and async I/O are ahead. See [progress](roadmap/STATUS.md) and the [implementation plan](roadmap/README.md). Both npkjs and its compiler are experimental. Use trusted inputs.
+`--check` parses [statements](tests/unit/statements.npk) including blocks, `var`/`let`/`const` declarations (both simple names and destructuring patterns), conditionals, loops, switches and exception handling. It accepts ordinary function declarations and [named and anonymous function expressions](tests/cli/functions.py) with [default values](tests/cli/parameters.py), destructuring patterns and a final [rest parameter](tests/cli/rest.py). It checks labels, strict directives, cover-grammar rules and conflicting bindings. Destructuring declarations, assignment expressions, parameters, `catch` patterns and `for…of`/`for…in` pattern heads all execute in the shell; classes, async arrows, regular expression validation, modules and async I/O are ahead. See [progress](roadmap/STATUS.md) and the [implementation plan](roadmap/README.md). Both npkjs and its compiler are experimental. Use trusted inputs.
 
 ## Build and run
 
@@ -337,14 +337,16 @@ for (const key in ticket) {
 console.log(total) // 42
 ```
 
-[Destructuring declarations and assignments](roadmap/engine.md#destructuring-patterns) unpack arrays, iterables and objects with nested defaults (triggered only by `undefined`, not `null`), elisions, computed keys, object rest exclusions (including Symbol keys) and `IteratorClose` on early exit or throw.
+[Destructuring patterns](roadmap/engine.md#destructuring-patterns) unpack arrays, iterables and objects in declarations, assignments, function/arrow/method/setter/`Function(...)` parameters, `catch` clauses and `for…of`/`for…in` loops with nested defaults (triggered only by `undefined`, not `null`), elisions, computed keys, object rest exclusions (including Symbol keys) and `IteratorClose` on early exit or throw.
 
 ```js
 const tag = Symbol("tag")
-const route = { from: "Pier", fare: 40, fee: 2, [tag]: "express" }
+const route = { from: "Pier", fare: 30, fee: 2, [tag]: "express" }
 const { from, [tag]: kind, ...costs } = route
-const [first, , third = costs.fee] = [costs.fare, 99, undefined]
-console.log(from, kind, first + third, tag in costs) // Pier express 42 false
+function price([base, , extra = costs.fee], { tip = 10 } = {}) { return base + extra + tip }
+let total = 0
+for (const [, v] of [["a", price([costs.fare, 99, undefined])]]) total += v
+console.log(from, kind, total, tag in costs) // Pier express 42 false
 ```
 
 Ordinary functions can read the values supplied by the caller through the [`arguments` object](tests/cli/arguments.py). In `function f(x) { arguments[0] = 7; return x } f(1)` the result is 7. The same call returns 1 if the body starts with `"use strict"` or the parameter has a default. Indexed writes leave `arguments.length` alone. Deleting a mapped index breaks its link to the parameter, even if you write to that index again. The shell displays the object as `[Arguments]`.
