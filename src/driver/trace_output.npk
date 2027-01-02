@@ -33,7 +33,7 @@ func:step_line = string(TraceStep:s) never fails {
         + ",\"pc\":" + int_to_string(s.pc) + ",\"op\":\"" + (raw opcode_name(ins.op))
         + "\",\"operand\":" + int_to_string(ins.operand) + ",\"depth\":" + int_to_string(s.depth)
         + ",\"offset\":" + int_to_string(ins.lo) + ",\"end\":" + int_to_string(ins.hi);
-    if (ins.op == Op.Catch || ins.op == Op.Finally || ins.op == Op.Resume) {
+    if (ins.op == Op.Catch || ins.op == Op.Finally || ins.op == Op.Resume || ins.op == Op.IterClose) {
         line = line + ",\"flow\":\"" + (raw flow_name(s.flow)) + "\"";
         if (s.flow != CompletionKind.Normal) {
             line = line + ",\"originSource\":" + int_to_string(s.origin_source => int64)

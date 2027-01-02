@@ -158,7 +158,8 @@ pub func:needs_compiler = bool(Chunk->:c) never fails {
             member = true;
         }
         if (op == Op.Call || op == Op.CallMethod || op == Op.Construct
-            || op == Op.CallSpread || op == Op.CallMethodSpread || op == Op.ConstructSpread) { call = true; }
+            || op == Op.CallSpread || op == Op.CallMethodSpread || op == Op.ConstructSpread
+            || op == Op.IterOpen) { call = true; }
     }
     pass member && call;
 };

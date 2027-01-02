@@ -96,8 +96,28 @@ func:collect = NIL(Script->:p, List<Declared>->:names, int64:first, int64:owner)
             drop collect_expression(p, names, n.a, owner);
         } else if (k == Stmt.Function) {
             drop collect_function(p, names, id, owner, false);
-        } else if (k == Stmt.Block || k == Stmt.Catch || k == Stmt.For || k == Stmt.ForIn
-            || k == Stmt.ForOf || k == Stmt.Switch || k == Stmt.With) {
+        } else if (k == Stmt.ForIn || k == Stmt.ForOf) {
+            Statement:lhs = p.statements[n.a];
+            if (lhs.kind == Stmt.Let || lhs.kind == Stmt.Const) {
+                // Evaluate the iterable or base object in a temporary TDZ
+                // record so the loop binding shadows outer names without
+                // becoming a parent of per-iteration closures.
+                int64:tdz = raw add_layout(@p.plan, RecordKind.Block, owner, n.strict);
+                int64:local = raw add_layout(@p.plan, RecordKind.Block, owner, n.strict);
+                p.statements[n.a].scope = tdz;
+                p.statements[id].scope = local;
+                drop record_names(p, names, lhs.a, tdz, BindingKind.Tdz, -1i64);
+                drop collect_expression(p, names, n.b, tdz);
+                BindingKind:kind = is (lhs.kind == Stmt.Let) : BindingKind.Let : BindingKind.Const;
+                drop record_names(p, names, lhs.a, local, kind, -1i64);
+                drop collect(p, names, n.c, local);
+            } else {
+                drop collect(p, names, n.a, owner);
+                drop collect_expression(p, names, n.b, owner);
+                drop collect(p, names, n.c, owner);
+            }
+        } else if (k == Stmt.Block || k == Stmt.Catch || k == Stmt.For
+            || k == Stmt.Switch || k == Stmt.With) {
             RecordKind:kind = is (k == Stmt.With) : RecordKind.With : RecordKind.Block;
             int64:local = raw add_layout(@p.plan, kind, owner, n.strict);
             p.statements[id].scope = local;
@@ -120,10 +140,6 @@ func:collect = NIL(Script->:p, List<Declared>->:names, int64:first, int64:owner)
                 drop collect_expression(p, names, header.b, local);
                 drop collect_expression(p, names, header.c, local);
                 drop collect(p, names, n.b, local);
-            } else if (k == Stmt.ForIn || k == Stmt.ForOf) {
-                drop collect(p, names, n.a, local);
-                drop collect_expression(p, names, n.b, local);
-                drop collect(p, names, n.c, local);
             } else if (k == Stmt.Block) { drop collect(p, names, n.a, local); }
             else {
                 // Evaluate a switch discriminant or with object outside

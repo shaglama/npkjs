@@ -866,6 +866,25 @@ The [verifier](../src/code/chunk.npk) walks each spread call's builder chain bac
 
 At runtime, [take_arguments](../src/heap/array_build.npk) checks `MAX_STACK_SLOTS` and charges work for the collected count, releases the builder's auxiliary bytes and unpacks its values onto `vm.operands` before entering the standard call, construct, `apply`/`call`/`bind`, wrapper conversion or direct `eval` path in [dispatch](../src/vm/run.npk). When a wrapper conversion suspends a spread call, resumption skips `take_arguments` and recovers the callee slot and unpacked argument count from the verified entry stack height `base + maps[at].height - 2` once `resume_operand` completes. Direct `eval(...args)` walks the verified builder chain to its `LoadMethod` target so `eval(...['x'])` and `(eval)(...['x'])` remain direct while `eval?.(...['x'])` and `(0,eval)(...['x'])` stay indirect per [ECMA-262 13.3.6.1](https://262.ecma-international.org/17.0/#sec-function-calls-runtime-semantics-evaluation).
 
+### For-of loops and IteratorClose
+
+Lexical `for (let x of rhs)` and `for (const x of rhs)` statements create two sibling `RecordKind.Block` scopes under the enclosing owner in [declarations](../src/syntax/declarations.npk): a `tdz` scope (`p.statements[decl].scope`) holding `BindingKind.Tdz` bindings (unreadable and unwritable even by `initialize` in [environment.npk](../src/vm/environment.npk)) around `rhs`, and an `iter` scope (`p.statements[stmt].scope`) holding the per-iteration `BindingKind.Let` or `BindingKind.Const` binding around the loop body. Non-lexical `for (var x of rhs)` and `for (lhs of rhs)` resolve directly in the enclosing scope and classify expression targets (walking through `Expr.Group`) as `Role.Assign`.
+
+[Lowering](../src/code/lower.npk) emits six loop-iteration opcodes verified by [chunk.npk](../src/code/chunk.npk):
+
+| Instruction | Operand | Effect |
+| --- | --- | --- |
+| `IterOpen` | `1` if `rhs` had a `tdz` scope else `0` | Runs `GetIterator` on the evaluated RHS; once complete, shifts `[iter, next, undefined]` below `frame.base` so `base` advances by 3. |
+| `IterNext` | Exit `Mark` PC | Steps `[base - 3, base - 2]` via [iterator_record](../src/vm/iterator_record.npk). On exhaustion, leaves completion `V` intact and jumps to the exit `Mark`. Otherwise stores the yielded item at `base - 1`. |
+| `IterBody` | Handler index | Opens an active `IteratorClose` handler (`catch_pc == -1`, `finally_pc == close_pc`, `after == exit_mark`) covering LHS evaluation, binding/assignment, and body execution. |
+| `IterValue` | `0` | Pushes the current iteration item from `base - 1` onto the operand stack (valid inside `IterBody` or a single-level `Enter` inside `IterBody`). |
+| `IterEnd` | Handler index | Closes the active `IterBody` handler on normal iteration completion or loop `continue`, immediately followed by `Go(head)`. |
+| `IterClose` | Handler index | Closes the open iterator on any abrupt exit (`break`, labelled `break`/`continue`, `return`, `throw`, or failed LHS write) via [loop_iter](../src/vm/loop_iter.npk), drops the 3 hidden slots, and re-routes the saved or resulting completion. |
+
+[Chunk verification](../src/code/chunk.npk) checks that `Op.Leave(tdz)` at `height == 2` occurs only immediately before `Op.IterOpen`, rejects `Op.Leave` on `IterOpen`/`IterBody`, forbids falling through `Op.IterClose`, verifies every `IterBody` handler layout (`IterEnd` + `Go(head)` + `IterClose` + `Mark`), suppresses tail calls inside `IterBody`, and marks `Op.IterOpen` in `needs_compiler`. [Completion unwinding](../src/vm/completion.npk) pops `Op.IterOpen` by decrementing `base` by 3 without leaving a heap record and routes any abrupt `CompletionKind` leaving `Op.IterBody` to `close_pc`.
+
+[loop_iter.npk](../src/vm/loop_iter.npk) implements [ECMA-262 7.4.9 IteratorClose](https://262.ecma-international.org/17.0/#sec-iteratorclose) using reentrant `LoopIter` and `LoopClose` continuations rooted on `vm.operands`. On an incoming `Throw`, any throw while reading `return`, a non-callable `return`, a throw from `return()`, or a primitive return value is suppressed so the original exception and stack trace win. On `Transfer` or `Return`, a non-callable `return` or non-object `return()` result throws `TypeError`, and an error thrown by `return()` replaces the pending transfer or return. [Tracing](../src/driver/trace_output.npk) counts `Op.IterClose` as a handler entry with `flow`, `originSource` and `originPc`, and resuming a saved `Transfer` charges backedge work without overwriting branch traces recorded inside `return()`.
+
 ### Arguments properties
 
 [Indexed storage](../src/heap/indexed.npk) starts with the supplied count, the deletable `length` entry and the actual arguments. A call that only uses indices and length needs no separate name table. Only the final occurrence of a repeated parameter can map, and only if the caller supplied that argument. A write to that entry updates its live cell. [Descriptor lookup](../src/object/ordinary.npk) follows that cell for a read through a child as well. A child’s assignment creates its own property and leaves the parameter unchanged.

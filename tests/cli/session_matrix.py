@@ -945,6 +945,43 @@ def call_spread_programs():
         ]
 
 
+def for_of_programs():
+    # Retain iterators, per-iteration closures and globals across scripts
+    # and forced collection, covering all completion kinds and IteratorClose.
+    sources = (
+        "[18,24]",
+        "[,42]",
+        "'12'",
+        "{[Symbol.iterator](){let k=0;return {next(){n++;return k<2?{value:[18,24][k++],done:false}:{done:true}},return(){r++;return {}}}}}",
+        "{[Symbol.iterator](){let k=0;return {next(){n++;return k++<2?{value:42,done:false}:{done:true}},return(){r++;return 1}}}}",
+        "{[Symbol.iterator](){let k=0;return {next(){n++;return k++<2?{value:42,done:false}:{done:true}},return(){r++;throw 99}}}}",
+        "{[Symbol.iterator](){return {next(){n++;throw 7},return(){r++;return {}}}}}",
+        "null",
+    )
+    loops = (
+        ("for(let x of s){fns[fns.length]=()=>x;out+=+(x??0)}", "fns.length?(fns[0]()===undefined?undefined:+fns[0]()):-1"),
+        ("for(const x of s){out=+(x??0);break}", "out"),
+        ("for(var v of s){out+=+(v??0);if(n>1)break}", "v===undefined?undefined:+v"),
+        ("for(o.x of s){out=+(o.x??0);break}", "o.x===undefined?undefined:+o.x"),
+        ("function go(){for(let x of s){return +(x??0)}}out=go()", "out"),
+        ("try{for(let x of s){throw 42}}catch(e){out=typeof e==='number'?e:-2}", "out"),
+        ("outer:for(let x of [1,2]){for(let y of s){out+=x+(+(y??0));if(x===1)continue outer;break outer}}", "out"),
+        ("for(let x of s){try{out=+(x??0);break}finally{r+=10}}", "out"),
+    )
+    for src, (loop, read), strict, dynamic in product(sources, loops, ("", "'use strict';"), (False, True)):
+        run = ("eval(" + json.dumps(strict + loop) + ");n*100+r"
+               if dynamic else strict + loop + ";n*100+r")
+        yield [
+            "let n=0,r=0,out=0,fns=[],o={x:0};var v=-1;0",
+            "let s=" + src + ";n",
+            run,
+            "s=null;n*100+r",
+            read,
+            "let k=0;for(let z of [20,22])k+=z;k",
+            "r",
+        ]
+
+
 def reflect_call_programs():
     # The first script defines the callee. Later entries detach the
     # intrinsic, run the list getters and recover after a thrown call.
@@ -1413,9 +1450,9 @@ def main():
              *prototype_read_programs(), *prototype_change_programs(), *own_descriptor_programs(),
              *bulk_descriptor_programs(mapped_checks), *definition_programs(), *bulk_definition_programs(),
              *reflect_access_programs(), *enumeration_programs(), *object_prototype_programs(), *integrity_programs(),
-             *reflect_call_programs(), *iterable_programs(), *call_spread_programs()]
-    if len(cases) != 39308 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 39,308 distinct sessions")
+             *reflect_call_programs(), *iterable_programs(), *call_spread_programs(), *for_of_programs()]
+    if len(cases) != 39564 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 39,564 distinct sessions")
     # Bound the number of VM contexts in a single reference process as
     # the matrix grows. Each sequence still runs in one shared realm.
     expected = []
