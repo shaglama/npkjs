@@ -907,6 +907,44 @@ def iterable_programs():
                    + method + ";n", "r=" + call + ";n", "a=i=g=key=null;n", first, second, retry]
 
 
+def call_spread_programs():
+    # Retain closures, methods, constructors and iterators across scripts
+    # and forced collection, covering calls, optional calls and construction.
+    sources = (
+        "[18,22]", "[,40]", "'12'",
+        "{[Symbol.iterator](){let k=0;return {next(){n++;return k<2?{value:[18,22][k++],done:false}:{done:true}}}}}",
+        "{[Symbol.iterator](){return {next(){n++;throw 7}}}}",
+        "{[Symbol.iterator]:1}",
+        "null",
+        "[]",
+    )
+    forms = (
+        ("f(2,...s)", "r"),
+        ("o.add(...s)", "r"),
+        ("o?.add?.(...s)", "r"),
+        ("(o?.add)(...s)", "r"),
+        ("new F(...s)", "r?.v"),
+        ("new B(...s)", "r?.v"),
+        ("Reflect.apply(o.add,o,[...s])", "r"),
+        ("f.call(...[null,2,...s])", "r"),
+    )
+    for src, (call, read), strict, dynamic in product(sources, forms, ("", "'use strict';"), (False, True)):
+        if dynamic:
+            run = "r=eval(" + json.dumps(strict + call) + ");n"
+        else:
+            run = strict + "r=" + call + ";n"
+        yield [
+            "let n=0,r=0,f=(a,b,c)=>(a??0)+(+(b??0))+(+(c??0)),o={base:2,add(a,b){return this.base+(+(a??0))+(+(b??0))}};"
+            "function F(a,b){this.v=2+(+(a??0))+(+(b??0))}let B=F.bind(null);0",
+            "let s=" + src + ";n",
+            run,
+            "s=null;n",
+            read,
+            "f(2,...[18,22])",
+            "new F(...[18,22]).v",
+        ]
+
+
 def reflect_call_programs():
     # The first script defines the callee. Later entries detach the
     # intrinsic, run the list getters and recover after a thrown call.
@@ -1375,9 +1413,9 @@ def main():
              *prototype_read_programs(), *prototype_change_programs(), *own_descriptor_programs(),
              *bulk_descriptor_programs(mapped_checks), *definition_programs(), *bulk_definition_programs(),
              *reflect_access_programs(), *enumeration_programs(), *object_prototype_programs(), *integrity_programs(),
-             *reflect_call_programs(), *iterable_programs()]
-    if len(cases) != 39052 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 39,052 distinct sessions")
+             *reflect_call_programs(), *iterable_programs(), *call_spread_programs()]
+    if len(cases) != 39308 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 39,308 distinct sessions")
     # Bound the number of VM contexts in a single reference process as
     # the matrix grows. Each sequence still runs in one shared realm.
     expected = []

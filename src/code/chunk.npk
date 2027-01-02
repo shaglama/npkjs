@@ -14,12 +14,12 @@ pub enum:Op = {
     NewArray; ArrayItem; EndArray;
     ArrayBuilder; AppendArray; SpreadArray; FinishArray;
     NewObject; LiteralKey; DefineData; DefineMethod; DefineGetter; DefineSetter; SetPrototype; SpreadObject; EndObject;
-    Body; Argument; IfDefined; StartBody; Closure; Call; Construct; Return; NextIteration;
+    Body; Argument; IfDefined; StartBody; Closure; Call; Construct; CallSpread; ConstructSpread; Return; NextIteration;
     Try; Catch; Throw; Finally; Resume;
     Jump; JumpFalse; OptionalBase; OptionalMethod; And; Or; Coalesce; AndAssign; OrAssign; CoalesceAssign;
     Begin; Clear; Complete; Mark; Clause; Go; Unless; Transfer; Case; NoMatch;
     EnterSwitch; EnterWith; Enter; Leave; Init; Load; LoadType; LoadMethod; DeleteName; Target; Read; Store;
-    GetElement; ElementTarget; GetMethod; GetPair; BindMethod; CallMethod; DeleteElement; Has;
+    GetElement; ElementTarget; GetMethod; GetPair; BindMethod; CallMethod; CallMethodSpread; DeleteElement; Has;
     InstanceOf; BindInstance; ToBoolean;
     PreInc; PreDec; PostInc; PostDec;
     Pos; Neg; Not; BitNot; Void; TypeOf;
@@ -63,6 +63,8 @@ pub func:opcode_name = string(Op:op) never fails {
         (Op.Closure) { pass "Closure"; },
         (Op.Call) { pass "Call"; },
         (Op.Construct) { pass "Construct"; },
+        (Op.CallSpread) { pass "CallSpread"; },
+        (Op.ConstructSpread) { pass "ConstructSpread"; },
         (Op.Return) { pass "Return"; },
         (Op.NextIteration) { pass "NextIteration"; },
         (Op.Try) { pass "Try"; },
@@ -113,6 +115,7 @@ pub func:opcode_name = string(Op:op) never fails {
         (Op.GetPair) { pass "GetPair"; },
         (Op.BindMethod) { pass "BindMethod"; },
         (Op.CallMethod) { pass "CallMethod"; },
+        (Op.CallMethodSpread) { pass "CallMethodSpread"; },
         (Op.PreInc) { pass "PreInc"; },
         (Op.PreDec) { pass "PreDec"; },
         (Op.PostInc) { pass "PostInc"; },
@@ -945,7 +948,8 @@ func:mark_tail_calls = NIL(Chunk->:c, List<StackMap>->:maps) never fails {
         pc -= 1i64;
         Instruction:ins = c.instructions[pc];
         bool:jump = ins.op == Op.Jump;
-        if (!jump && ins.op != Op.Call && ins.op != Op.CallMethod) { continue; }
+        if (!jump && ins.op != Op.Call && ins.op != Op.CallMethod
+            && ins.op != Op.CallSpread && ins.op != Op.CallMethodSpread) { continue; }
         StackMap:m = (<-maps)[pc];
         if (m.height < 0i64 || m.body == SCRIPT_SCOPE || m.handler >= 0i64
             || !c.plan.scopes[m.body].strict) { continue; }
@@ -957,6 +961,20 @@ func:mark_tail_calls = NIL(Chunk->:c, List<StackMap>->:maps) never fails {
         }
     }
     pass NIL;
+};
+
+func:protected_base = int64(Chunk->:c, List<StackMap>->:maps, int64:floor, int64:target) never fails {
+    if (target < 0i64) { pass floor; }
+    int64:base = (<-maps)[target].height;
+    Op:op = c.instructions[target].op;
+    if (op == Op.BindInstance) { pass base - 1i64; }
+    if (op == Op.GetMethod || op == Op.LoadMethod) {
+        int64:consumed = is (op == Op.GetMethod) : c.instructions[target].operand : 0i64;
+        pass base + 2i64 - consumed;
+    }
+    if (op == Op.NewObject || op == Op.ArrayBuilder || op == Op.NewArray) { pass base + 1i64; }
+    if (op == Op.AppendArray || op == Op.SpreadArray) { pass base - 1i64; }
+    pass base;
 };
 
 // Zero means invalid. Keep at least one operand slot even for a chunk
@@ -995,7 +1013,7 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
         int64:floor = is (script_control || (<-maps)[pc].body != SCRIPT_SCOPE) : 1i64 : 0i64;
         int64:height = (<-maps)[pc].height;
         int64:target = (<-maps)[pc].target;
-        int64:base = is (target < 0i64) : floor : (<-maps)[target].height;
+        int64:base = raw protected_base(c, maps, floor, target);
         // GetMethod consumes either the receiver or receiver and key,
         // then protects the receiver and callee through all arguments.
         // BindMethod protects two values already present at the join.
@@ -1003,11 +1021,6 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
         bool:instance = target >= 0i64 && c.instructions[target].op == Op.BindInstance;
         bool:method = target >= 0i64 && (instance || c.instructions[target].op == Op.GetMethod
             || c.instructions[target].op == Op.LoadMethod || c.instructions[target].op == Op.BindMethod);
-        if (instance) { base -= 1i64; }
-        else if (method && c.instructions[target].op != Op.BindMethod) {
-            int64:consumed = is (c.instructions[target].op == Op.GetMethod) : c.instructions[target].operand : 0i64;
-            base += 2i64 - consumed;
-        }
         // Object and key markers protect ordinary operand slots. They
         // form a verifier-only chain, so joins cannot interchange two
         // partially built literals or consume a key as an assignment.
@@ -1018,9 +1031,6 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
         bool:building = target >= 0i64 && c.instructions[target].op == Op.ArrayBuilder;
         bool:appended = target >= 0i64 && (c.instructions[target].op == Op.AppendArray
             || c.instructions[target].op == Op.SpreadArray);
-        if (literal || building || (array_marker && c.instructions[target].op == Op.NewArray)) { base += 1i64; }
-        // Each dynamic marker consumed its input but retained the builder.
-        if (appended) { base -= 1i64; }
         bool:read = target >= 0i64 && c.instructions[target].op == Op.Read;
         // The Read map points at its corresponding Target.
         int64:origin = is (read) : (<-maps)[target].target : target;
@@ -1082,6 +1092,33 @@ pub func:verify_maps = int64(Chunk->:c, Heap->:h, int64:source_len, List<StackMa
             if (!method || height - base != ins.operand) { pass 0i64; }
             height = base - 1i64;
             target = (<-maps)[target].target;
+        } else if (op == Op.CallSpread || op == Op.CallMethodSpread || op == Op.ConstructSpread) {
+            if ((!building && !appended) || target >= pc || height != base) { pass 0i64; }
+            int64:n = 0i64;
+            bool:spread = false;
+            while (c.instructions[target].op != Op.ArrayBuilder) decreases target {
+                if (remaining_items == 0i64 || c.instructions[target].operand != 0i64) { pass 0i64; }
+                remaining_items -= 1i64;
+                if (c.instructions[target].op == Op.SpreadArray) { spread = true; }
+                n += 1i64;
+                target = (<-maps)[target].target;
+            }
+            if (!spread || n != c.instructions[target].operand) { pass 0i64; }
+            int64:before_builder = (<-maps)[target].height;
+            int64:outer = (<-maps)[target].target;
+            int64:outer_base = raw protected_base(c, maps, floor, outer);
+            if (op == Op.CallMethodSpread) {
+                if (outer < 0i64) { pass 0i64; }
+                Op:outer_op = c.instructions[outer].op;
+                if ((outer_op != Op.GetMethod && outer_op != Op.LoadMethod && outer_op != Op.BindMethod)
+                    || before_builder != outer_base) { pass 0i64; }
+                height = outer_base - 1i64;
+                target = (<-maps)[outer].target;
+            } else {
+                if (before_builder <= outer_base) { pass 0i64; }
+                height = before_builder;
+                target = outer;
+            }
         } else if (op == Op.Const || op == Op.Undefined || op == Op.This || op == Op.Load
             || op == Op.LoadType || op == Op.DeleteName || op == Op.Closure) {
             if (op == Op.Closure && c.plan.scopes[raw closure_entry(@c.plan, ins.operand)].key_name

@@ -174,7 +174,8 @@ def check_literals(check, fail):
     fail("({a:1,...o})", 10, "name is not defined", 1, "ReferenceError")
     fail("({...{get x(){throw 42}}})", 15, "42", 1, "Uncaught")
     fail("({...})", 6, "expected expression")
-    fail("({...f(...x)})", 8, "unsupported token", 4, "Unsupported")
+    fail("({...f(`a${1}`)})", 8, "unsupported template literal", 4, "Unsupported")
+    check(["--gc-stress", "-p", "({...((a,b)=>({a,b}))(...[40,2])}).a+({...((a,b)=>({a,b}))(...[40,2])}).b"], b"42\n")
     check(["-p", "({__proto__:function(){}}).constructor===Function"], b"true\n")
     check(["--gc-stress", "-p", "function f(){return {__proto__:arguments}}f(42)[0]"], b"42\n")
 

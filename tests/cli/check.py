@@ -43,6 +43,7 @@ from object_iterables import check_object_iterables
 from reflect_calls import check_reflect_calls
 from script_properties import check_script_properties
 from global_builtins import check_global_builtins
+from call_spread import check_call_spread
 from optional import check_optional
 from parameters import check_parameters
 from receivers import check_receivers
@@ -127,6 +128,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     check_reflect_calls(check, fail)
     check_script_properties(check, fail)
     check_global_builtins(check, fail)
+    check_call_spread(check, fail)
     check_object_iterables(check, fail)
     check_console(check, fail)
     check_conversion(check, fail)
@@ -411,7 +413,7 @@ with tempfile.TemporaryDirectory(dir="build") as directory:
     fail("'use strict'; delete ((x))", 15, "cannot delete a name in strict mode")
     check(["-p", "(x/*\n*/++)"], code=1, error=b"<eval>:2:3: SyntaxError: expected ')'\n")
     check(["-p", "(1);(console.log((2),));((3))"], b"2\n3\n")
-    fail("console.log(7); console.log(...xs)", 29, "unsupported token", 4, "Unsupported")
+    fail("console.log(7); console.log(`a${1}`)", 29, "unsupported template literal", 4, "Unsupported")
     fail("console.log(7); new console.log(2)", 17, "value is not a constructor", 1, "TypeError", b"7\n")
     check(["-p", "console.log(7); 1**2"], b'7\n1\n')
     fail("console.log(7); a?.x=1", 21, "invalid assignment target")

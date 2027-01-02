@@ -201,6 +201,108 @@ func:builders = int32() never fails {
         || (raw close_array(@h, NO_ROOTS, r.value)) != ValueStatus.Ok
         || (raw array_length(@h, r.value)) != MAX_LENGTH || h.builders.count != 0i64
         || !(raw verify_heap(@h)) || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64) { pass 51i32; }
+    // Direct unit checks for take_arguments: unpack, zero args, work/stack limits and invalid states.
+    List<Value>:ops = raw list_init::<Value>(4i64);
+    ValueResult:a1 = raw open_array(@h, NO_ROOTS, 1i64);
+    if (a1.status != ValueStatus.Ok) { pass 58i32; }
+    drop list_push(@ops, UNDEFINED);
+    drop list_push(@ops, a1.value);
+    if ((raw append_array(@h, NO_ROOTS, raw number_value(40.0f64))) != ValueStatus.Ok
+        || (raw append_array(@h, NO_ROOTS, raw number_value(2.0f64))) != ValueStatus.Ok) { pass 59i32; }
+    // Stack limit check leaves the builder intact for teardown.
+    if ((raw take_arguments(@h, a1.value, @ops, MAX_STACK_SLOTS - 2i64)) != ValueStatus.RangeError
+        || h.builders.count != 1i64 || ops.count != 2i64) { pass 60i32; }
+    // Work limit check also leaves the builder intact.
+    h.work = raw new_work(1i64);
+    if ((raw take_arguments(@h, a1.value, @ops, 0i64)) != ValueStatus.Limit
+        || !h.work.denied || h.builders.count != 1i64 || ops.count != 2i64) { pass 61i32; }
+    h.work = raw new_work(DEFAULT_WORK_LIMIT);
+    // Wrong owner is rejected.
+    if ((raw take_arguments(@h, UNDEFINED, @ops, 0i64)) != ValueStatus.Invalid) { pass 62i32; }
+    if ((raw take_arguments(@h, a1.value, @ops, 0i64)) != ValueStatus.Ok
+        || h.builders.count != 0i64 || ops.count != 3i64
+        || ops[1i64].number != 40.0f64 || ops[2i64].number != 2.0f64) { pass 63i32; }
+    // A builder with an elision gap must be rejected by take_arguments.
+    ValueResult:a2 = raw open_array(@h, NO_ROOTS, 1i64);
+    if (a2.status != ValueStatus.Ok || (raw array_gap(@h, 1i64)) != ValueStatus.Ok) { pass 64i32; }
+    drop list_push(@ops, a2.value);
+    if ((raw take_arguments(@h, a2.value, @ops, 0i64)) != ValueStatus.Invalid) { pass 65i32; }
+    drop discard_arrays(@h, 0i64);
+    drop list_clear(@ops);
+    if (!(raw verify_heap(@h)) || !(raw collect_heap(@h, NO_ROOTS)) || h.live != 0i64 || h.aux_bytes != 0i64) { pass 66i32; }
+    pass 0i32;
+};
+
+// Verify bytecode structure, stack maps, tail eligibility and malformed
+// rejection across CallSpread, CallMethodSpread and ConstructSpread.
+func:call_spread_maps = int32() never fails {
+    Heap:h = (raw new_heap(65536i64)) ??! Unreachable;
+    // Plain spread call with mixed regular and spread items.
+    string:s1 = "f(1,...a)";
+    Chunk:c1 = raw compile(@h, s1);
+    List<StackMap>:m1 = raw list_init::<StackMap>(c1.instructions.count);
+    if (c1.instructions.count != 8i64 || (raw verify_maps(@c1, @h, s1.len, @m1)) != 3i64
+        || c1.instructions[1i64].op != Op.ArrayBuilder || c1.instructions[1i64].operand != 2i64
+        || c1.instructions[3i64].op != Op.AppendArray || c1.instructions[3i64].operand != 0i64
+        || c1.instructions[5i64].op != Op.SpreadArray || c1.instructions[5i64].operand != 0i64
+        || c1.instructions[6i64].op != Op.CallSpread || c1.instructions[6i64].operand != 0i64
+        || m1[6i64].target != 5i64 || m1[6i64].height != 2i64 || m1[7i64].target != -1i64 || m1[7i64].height != 1i64) {
+        pass 67i32;
+    }
+    // Reject non-zero operand, gap on Append/Spread, missing spread, wrong builder count, and CallMethodSpread without method.
+    int64[6]:pts1 = [6i64, 3i64, 5i64, 5i64, 1i64, 6i64];
+    Op[6]:ops1 = [Op.CallSpread, Op.AppendArray, Op.SpreadArray, Op.AppendArray, Op.ArrayBuilder, Op.CallMethodSpread];
+    int64[6]:args1 = [1i64, 1i64, 1i64, 0i64, 1i64, 0i64];
+    for (int64:j in 0i64...pts1.len) {
+        int64:pc = pts1[j];
+        Instruction:saved = c1.instructions[pc];
+        c1.instructions[pc].op = ops1[j];
+        c1.instructions[pc].operand = args1[j];
+        if ((raw verify(@c1, @h, s1.len)) != 0i64) { pass 68i32; }
+        c1.instructions[pc] = saved;
+    }
+    // Method spread call protects the receiver/callee pair through the builder.
+    string:s2 = "o.m(...a)";
+    Chunk:c2 = raw compile(@h, s2);
+    List<StackMap>:m2 = raw list_init::<StackMap>(c2.instructions.count);
+    if (c2.instructions.count != 8i64 || (raw verify_maps(@c2, @h, s2.len, @m2)) != 4i64
+        || c2.instructions[2i64].op != Op.GetMethod || c2.instructions[3i64].op != Op.ArrayBuilder
+        || c2.instructions[5i64].op != Op.SpreadArray || c2.instructions[6i64].op != Op.CallMethodSpread
+        || m2[3i64].target != 2i64 || m2[6i64].target != 5i64 || m2[7i64].target != -1i64 || m2[7i64].height != 1i64) {
+        pass 69i32;
+    }
+    // CallSpread/ConstructSpread must NOT consume a protected GetMethod pair.
+    c2.instructions[6i64].op = Op.CallSpread;
+    if ((raw verify(@c2, @h, s2.len)) != 0i64) { pass 70i32; }
+    c2.instructions[6i64].op = Op.ConstructSpread;
+    if ((raw verify(@c2, @h, s2.len)) != 0i64) { pass 71i32; }
+    c2.instructions[6i64].op = Op.CallMethodSpread;
+    // Strict tail calls mark CallSpread and CallMethodSpread, but never ConstructSpread.
+    string:s3 = "'use strict';function f(a){return f(...a)}function g(o,a){return o.m(...a)}function h(F,a){return new F(...a)}";
+    Chunk:c3 = raw compile(@h, s3);
+    List<StackMap>:m3 = raw list_init::<StackMap>(c3.instructions.count);
+    if ((raw verify_maps(@c3, @h, s3.len, @m3)) == 0i64) { pass 72i32; }
+    bool:saw_call = false;
+    bool:saw_method = false;
+    bool:saw_construct = false;
+    for (int64:pc in 0i64...c3.instructions.count) {
+        Op:op = c3.instructions[pc].op;
+        if (op == Op.CallSpread) {
+            if (!m3[pc].tail) { pass 73i32; }
+            saw_call = true;
+        } else if (op == Op.CallMethodSpread) {
+            if (!m3[pc].tail) { pass 74i32; }
+            saw_method = true;
+        } else if (op == Op.ConstructSpread) {
+            if (m3[pc].tail) { pass 75i32; }
+            saw_construct = true;
+        }
+    }
+    if (!saw_call || !saw_method || !saw_construct) { pass 76i32; }
+    // Member access + spread call still triggers needs_compiler.
+    string:s4 = "({})['constructor'](...[])";
+    Chunk:c4 = raw compile(@h, s4);
+    if (!(raw needs_compiler(@c4))) { pass 77i32; }
     pass 0i32;
 };
 
@@ -367,6 +469,8 @@ pub func:check_literals = int32() never fails {
     r = raw array_maps();
     if (r != 0i32) { pass r; }
     r = raw builder_maps();
+    if (r != 0i32) { pass r; }
+    r = raw call_spread_maps();
     if (r != 0i32) { pass r; }
     r = raw builders();
     if (r != 0i32) { pass r; }

@@ -225,6 +225,25 @@ def check_traces(check, binary, work):
     assert (code, out, error) == (0, b"42\nundefined\n", None)
     assert [s["op"] for s in steps] == ["Load", "Const", "GetMethod", "Const", "CallMethod", "End"]
 
+    # Spread calls and construction trace one builder and one call instruction,
+    # retain tail annotations across strict calls, and never duplicate on conversion.
+    source = "'use strict';function f(n,a){return n?f(...[n-1,a+1]):a}f(2,40)"
+    code, out, error, steps, _, _ = observe(binary, work, source, flags=("--gc-stress",))
+    assert (code, out, error) == (0, b"42\n", None)
+    assert max(s["depth"] for s in steps) == 1
+    assert [(s["op"], s["offset"]) for s in steps if s.get("tail")] == [("CallSpread", source.index("(..."))] * 2
+    source = "'use strict';let o={f(n,a){return n?this.f(...[n-1,a+1]):a}};o.f(2,40)"
+    code, out, error, steps, _, _ = observe(binary, work, source, flags=("--gc-stress",))
+    assert (code, out, error) == (0, b"42\n", None)
+    assert max(s["depth"] for s in steps) == 1
+    assert [(s["op"], s["offset"]) for s in steps if s.get("tail")] == [("CallMethodSpread", source.index("(..."))] * 2
+    source = "new (1).constructor(...[{valueOf(){return 42}}]).valueOf()"
+    code, out, error, steps, _, _ = observe(binary, work, source, flags=("--gc-stress",))
+    assert (code, out, error) == (0, b"42\n", None)
+    assert [s["op"] for s in steps if s["op"] in {"ArrayBuilder", "SpreadArray", "ConstructSpread"}] == [
+        "ArrayBuilder", "SpreadArray", "ConstructSpread"]
+    assert [s["depth"] for s in steps if s["op"] == "Return"] == [1]
+
     # Observe labelled break and continue with a live closure. Compare
     # all seven counters against the same untraced run in each GC mode.
     demo = Path("examples/tickets.js").read_text(encoding="utf-8")

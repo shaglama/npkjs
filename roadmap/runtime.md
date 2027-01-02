@@ -168,7 +168,9 @@ The body’s declarations are invisible to the defaults. In `let x=7; function f
 
 [Array iterators](engine.md#array-iterators) support `values()`, `keys()`, `entries()` and `[Symbol.iterator]()`. Each call starts a new cursor. Call its `next()` for a `{value, done}` result. The iterator's own `[Symbol.iterator]()` call returns that same iterator. A detached `next` or a receiver that merely inherits from an iterator throws `TypeError`. An ordinary array-like object can borrow a method, for example `({length: 1, 0: 42, read: [].values}).read().next().value`. The shell still lacks `for…of` and general iterator helpers.
 
-[Array spread](engine.md#array-spread) consumes arrays, strings, iterators, arguments objects and user-defined synchronous iterables. A hole in the source can yield an inherited value or `undefined`. Each yield creates an own element. An elision outside the spread still creates a hole. The iterator method runs with the original source as receiver. Its result and each `next()` result must be objects. An exception stops the literal before subsequent initializers or assignment. Spread in calls remains pending.
+[Array spread](engine.md#array-spread) consumes arrays, strings, iterators, arguments objects and user-defined synchronous iterables. A hole in the source can yield an inherited value or `undefined`. Each yield creates an own element. An elision outside the spread still creates a hole. The iterator method runs with the original source as receiver. Its result and each `next()` result must be objects. An exception stops the literal before subsequent initializers or assignment.
+
+[Spread arguments](engine.md#spread-arguments) apply the same iterator protocol to calls (`f(a, ...xs)`), method calls (`o.m(...xs)`), optional calls (`f?.(...xs)`, `o?.m(...xs)`, `o.m?.(...xs)`) and construction (`new F(...xs)`). The callee and receiver evaluate before the argument list; an optional short-circuit skips every argument and spread expression. All arguments and iterators complete before checking callability or constructibility. Direct `eval(...args)` follows [ECMA-262 13.3.6.1](https://262.ecma-international.org/17.0/#sec-function-calls-runtime-semantics-evaluation), taking the first expanded argument in the caller's environment while `eval?.(...args)` and `(0, eval)(...args)` remain indirect. Strict tail calls in `return f(...xs)` and `return o.m(...xs)` reuse the active frame.
 
 [Strings](engine.md#string-iterators) use the same iterator protocol. For `[..."🌍"]` the default iterator yields one string of length two. An isolated surrogate survives as one unit. The iterator captures its text when called, so a later change to the binding or conversion method cannot change the remaining values. Replacing or deleting the method affects new spreads.
 
@@ -200,7 +202,7 @@ Each ordinary guest function starts with a writable, non-enumerable, non-configu
 
 ### Function.prototype.call
 
-[`fn.call(receiver, arg1, arg2)`](engine.md#functionprototypecall) evaluates all supplied arguments before checking whether `fn` is callable. The first argument supplies the receiver and defaults to `undefined`. Only the remaining arguments count toward the target’s `arguments.length`. Pass them individually because spread in call expressions is still pending.
+[`fn.call(receiver, arg1, arg2)`](engine.md#functionprototypecall) evaluates all supplied arguments before checking whether `fn` is callable. The first argument supplies the receiver and defaults to `undefined`. Only the remaining arguments count toward the target’s `arguments.length`.
 
 A strict ordinary function sees the exact receiver. A non-strict function substitutes the realm’s global object for `null` or `undefined` and boxes other primitives once. Arrows keep their lexical receiver. Built-ins perform their own checks, so `Object.prototype.toString.call(null)` returns `"[object Null]"`. Calling `eval` this way is always indirect.
 
@@ -453,7 +455,7 @@ Display Numbers with the [decimal formatter](engine.md#number-conversion) and pr
 
 The [heap budget](engine.md#heap-contracts) defaults to 64 MiB. After an allocating instruction publishes its result, the VM checks the collection threshold. It starts at half the configured byte limit. Each [collection](engine.md#garbage-collection) moves it halfway from retained bytes to the limit. If a reservation would exceed the budget, [collect and retry](engine.md#allocation-and-recovery) the reservation once. A collection during an instruction also satisfies the threshold check at its end. A stale traced handle gives `InternalError`. Exhausting the heap or work allowance reports `LimitError` and exits 6. A compile-time refusal produces no output. A runtime refusal preserves effects of already executed instructions.
 
-Limit expression depth to 128 and input to 1 MiB. Async arrows, spread arguments, `for…in` and `for…of` still produce an unsupported-feature diagnostic before the first effect.
+Limit expression depth to 128 and input to 1 MiB. Async arrows, `for…in` and `for…of` still produce an unsupported-feature diagnostic before the first effect.
 
 | Invocation or input | Observable result |
 | --- | --- |

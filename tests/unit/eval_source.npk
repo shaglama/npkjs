@@ -662,6 +662,19 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     status = raw sweep(shard, "Object.defineProperty(this,'Symbol',{value:42,writable:false,configurable:false});"
         + "try{eval('var leak=1;function Symbol(){}')}catch{!Object.hasOwn(this,'leak')?Symbol:0}");
     if (status != 0i32) { pass status; }
+    // Spread calls and construction compiling code inside an iterator getter,
+    // direct eval with spread, and wrapper conversion resumption.
+    status = raw sweep(shard, "let f=(a,b)=>a+b;f(...{[Symbol.iterator](){return {n:0,next(){return {done:this.n++>0,"
+        + "get value(){return eval('40')}}}}}},2)");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "function F(a,b){this.v=a+b}"
+        + "new F(...{[Symbol.iterator](){return {n:0,next(){return {done:this.n++>0,get value(){return eval('19')}}}}}},23).v");
+    if (status != 0i32) { pass status; }
+    // Stress collections reclaim temporary iterator keys between array steps.
+    status = raw sweep_requests(shard, "let x=1;function f(){let x=42;return eval(...['x'])}f()", 2i64);
+    if (status != 0i32) { pass status; }
+    status = raw sweep_requests(shard, "(1).constructor(...[{valueOf(){return eval('42')}}])", 2i64);
+    if (status != 0i32) { pass status; }
     status = raw sweep(shard, "Function(42n)()===undefined?42:0");
     if (status != 0i32) { pass status; }
     // Discard a saved throw before compiling. The next replacement

@@ -1352,6 +1352,26 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             }
             continue;
         }
+        bool:spread_call = !forwarding && !iterating && !source_call
+            && (op == Op.CallSpread || op == Op.CallMethodSpread || op == Op.ConstructSpread);
+        if (spread_call) {
+            if (!resuming) {
+                Value:owner = vm.operands[vm.operands.count - 1i64];
+                ValueStatus:s = raw take_arguments(h, owner, @vm.operands, targets.count);
+                if (s == ValueStatus.RangeError) {
+                    drop diagnose(d, LIMIT_ERROR, ins.lo, "stack limit exceeded");
+                    pass EMPTY_COMPLETION;
+                }
+                if (s != ValueStatus.Ok) {
+                    drop failure(h, d, ins, s);
+                    continue;
+                }
+            }
+            if (op == Op.CallSpread) { op = Op.Call; }
+            else if (op == Op.CallMethodSpread) { op = Op.CallMethod; }
+            else { op = Op.Construct; }
+            ins.op = op;
+        }
         bool:invoke = !forwarding && !iterating && !source_call && (op == Op.Call || op == Op.CallMethod || op == Op.Construct);
         int64:before = h.gc.cycles;
         int64:requests = h.alloc.requests;
@@ -1403,6 +1423,14 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 request = job;
                 continue;
             }
+        }
+        if (spread_call && access == Access.None) {
+            int64:slot = base + (<-view.maps)[at].height - 2i64;
+            if (slot < base || slot >= vm.operands.count) {
+                drop diagnose(d, INTERNAL, ins.lo, "invalid spread call stack");
+                pass EMPTY_COMPLETION;
+            }
+            ins.operand = vm.operands.count - slot - 1i64;
         }
         Forward?:forwarded = NIL;
         if (invoke && access == Access.None && op != Op.Construct) {
@@ -2058,6 +2086,12 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                         continue;
                     }
                     int64:target = (<-view.maps)[at].target;
+                    if (c.instructions[at].op == Op.CallMethodSpread) {
+                        while (c.instructions[target].op != Op.ArrayBuilder) decreases target {
+                            target = (<-view.maps)[target].target;
+                        }
+                        target = (<-view.maps)[target].target;
+                    }
                     // Both handles are live in the same heap. An outer
                     // pending reference cannot make a plain call direct.
                     // An optional call is indirect even through a grouped
