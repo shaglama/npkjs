@@ -106,7 +106,7 @@ func:intrinsic = ValueResult(Heap->:h, Chunk->:c, VmRoots->:vm, Builtin:kind, Va
 };
 
 func:install_globals = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:builtins, Entry:init,
-    int64->:declaration) never fails {
+    bool:session, bool:shared) never fails {
     int64:id = c.plan.scopes[GLOBAL_OBJECT].first;
     while (id >= 0i64) decreases c.plan.bindings.count - id {
         Binding:b = c.plan.bindings[id];
@@ -117,27 +117,35 @@ func:install_globals = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics
             r = raw value_ok(init.new_target);
         } else if (b.kind == BindingKind.Receiver && init.inherited.kind != ValueKind.Empty) {
             r = raw value_ok(init.inherited);
-        } else if (b.kind == BindingKind.GlobalThis || b.kind == BindingKind.Receiver) {
+        } else if (b.kind == BindingKind.Receiver) {
+            r = raw global_receiver(h, c, vm);
+        } else if (session) {
+            continue;
+        } else if (b.kind == BindingKind.GlobalThis) {
+            if (shared && vm.published) { continue; }
             r = raw global_receiver(h, c, vm);
         } else if (raw eval_binding(b)) {
+            if (shared && vm.published) { continue; }
             r = raw intrinsic(h, c, vm, Builtin.Eval, @builtins.evaluator);
-        } else if (b.reflect_name || raw object_binding(b) || raw console_binding(b) || raw symbol_binding(b) || raw array_binding(b)) {
+        } else if (raw constructor_binding(b)) {
+            if (shared && vm.published) { continue; }
+            r = raw intrinsic(h, c, vm, Builtin.Function, @builtins.function_constructor);
+        } else if (b.kind == BindingKind.Reflect || b.kind == BindingKind.ReflectVar
+            || raw object_binding(b) || raw console_binding(b) || raw symbol_binding(b) || raw array_binding(b)) {
             ValueStatus:s = raw ensure_realm(h, c, vm, builtins);
             if (s != ValueStatus.Ok) { pass s; }
+            if (shared && c.plan.eval_code) { continue; }
             if (raw object_binding(b)) { r = raw value_ok(builtins.object_constructor); }
             else {
                 RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                     operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-                if (b.reflect_name) {
-                    if (b.declared) { <-declaration = binding; }
-                    r = raw reflect_object(h, views, builtins);
-                    if (r.status == ValueStatus.Ok && b.kind == BindingKind.Function) { continue; }
-                } else if (raw symbol_binding(b)) { r = raw symbol_constructor(h, views, builtins); }
+                if (b.kind == BindingKind.Reflect || b.kind == BindingKind.ReflectVar) { r = raw reflect_object(h, views, builtins); }
+                else if (raw symbol_binding(b)) { r = raw symbol_constructor(h, views, builtins); }
                 else if (raw array_binding(b)) { r = raw array_constructor(h, views, builtins); }
                 else { r = raw console_object(h, views, builtins); }
             }
-        } else if (raw constructor_binding(b)) {
-            r = raw intrinsic(h, c, vm, Builtin.Function, @builtins.function_constructor);
+            if (r.status != ValueStatus.Ok) { pass r.status; }
+            if (shared) { continue; }
         } else { continue; }
         if (r.status != ValueStatus.Ok) { pass r.status; }
         // A global var redeclaration already owns an initialized slot.
@@ -305,7 +313,7 @@ fixed Entry:PLAIN_ENTRY = Entry{ binding: -1i64, input: UNDEFINED, runner: false
     new_target: EMPTY_COMPLETION, outer: UNDEFINED, outer_owner: 0i32 };
 
 func:start_script = bool(Heap->:h, Chunk->:script, VmRoots->:vm, Entry:init, Intrinsics->:builtins,
-    int64->:declaration, Diagnostic->:d) never fails {
+    bool:session, bool:shared, Diagnostic->:d) never fails {
     d.source = script.plan.owner;
     if (!(raw needs_records(@script.plan))) { pass true; }
     ValueStatus:status;
@@ -315,7 +323,7 @@ func:start_script = bool(Heap->:h, Chunk->:script, VmRoots->:vm, Entry:init, Int
         status = raw enter_linked_body(h, views, @script.plan, SCRIPT_SCOPE, init.outer, init.outer_owner);
         if (status == ValueStatus.Ok) { status = raw instantiate(h, views, @script.plan, GLOBAL_OBJECT, 0i64); }
     }
-    if (status == ValueStatus.Ok) { status = raw install_globals(h, script, vm, builtins, init, declaration); }
+    if (status == ValueStatus.Ok) { status = raw install_globals(h, script, vm, builtins, init, session, shared); }
     if (status == ValueStatus.Ok && init.binding >= 0i64) {
         Value:v = init.input;
         if (init.runner) {
@@ -897,26 +905,22 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
     }
     VmRoots:vm = raw new_vm_roots(peak);
     if (receiver.kind != ValueKind.Undefined) { drop list_push(@vm.realms, receiver); }
-    int64:declaration = -1i64;
-    if (!(raw start_script(h, (raw view_code(code, active)).chunk, @vm, init, builtins, @declaration, d))) { pass EMPTY_COMPLETION; }
+    bool:session = globals != NIL;
+    bool:shared = session || code.program == NIL || raw allows_compilation(code);
+    if (!(raw start_script(h, (raw view_code(code, active)).chunk, @vm, init, builtins, session, shared, d))) { pass EMPTY_COMPLETION; }
     if (globals != NIL) {
-        drop link_script(h, code, active, globals ??! Unreachable, receiver, d);
+        drop link_script(h, code, active, globals ??! Unreachable, builtins, d);
         if (d.code != OK) { pass EMPTY_COMPLETION; }
     }
     // Native programs deliberately isolate the bindings of each
     // registered unit. Only shell entry scripts use this record.
-    if (code.program == NIL || (globals == NIL && raw allows_compilation(code))) {
+    if (shared && !session) {
         Chunk->:entry = (raw view_code(code, active)).chunk;
         drop stage_script(h, @entry.plan, @vm);
         if (builtins.object_prototype.kind == ValueKind.Object) {
-            ValueStatus:s = raw publish_script_properties(h, entry.constants[0i64...entry.constants.count], @vm, builtins.global_object);
+            ValueStatus:s = raw publish_script_properties(h, entry.constants[0i64...entry.constants.count], @vm, builtins);
             if (s != ValueStatus.Ok) { drop property_error(h, d, 0i64, s); pass EMPTY_COMPLETION; }
         }
-    }
-    if (globals == NIL && declaration >= 0i64) {
-        Chunk->:entry = (raw view_code(code, active)).chunk;
-        ValueStatus:s = raw declare_reflect(h, entry, @vm, builtins, declaration, init.binding == declaration);
-        if (s != ValueStatus.Ok) { drop property_error(h, d, 0i64, s); pass EMPTY_COMPLETION; }
     }
     List<Target>:targets = raw list_init::<Target>(4i64);
     List<Frame>:frames = raw list_init::<Frame>(4i64);
@@ -1001,8 +1005,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                     base = slot;
                     active = index;
                     pc = 0i64;
-                    int64:staged = -1i64;
-                    if (!(raw start_script(h, script, @vm, child, builtins, @staged, d))) {
+                    if (!(raw start_script(h, script, @vm, child, builtins, session, shared, d))) {
                         pass EMPTY_COMPLETION;
                     }
                     if (declarations.count > 0i64) {
@@ -1286,7 +1289,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 },
                 (Target.Name(name)) {
                     Chunk->:owner = (raw view_code(code, name.code_index)).chunk;
-                    Value:key = raw global_property_key(h, @owner.plan, name.ref, @vm, builtins);
+                    Value:key = raw global_property_key(h, @owner.plan, name.ref, @vm);
                     if (key.kind != ValueKind.Missing) {
                         OwnResult:entry = raw global_entry(h, c, @vm, builtins, key, d, ins.lo);
                         if (d.code != OK) { continue; }
@@ -1473,16 +1476,18 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
             pick (target) {
                 (Target.Name(name)) {
                     Chunk->:owner = (raw view_code(code, name.code_index)).chunk;
-                    Value:key = raw global_property_key(h, @owner.plan, name.ref, @vm, builtins);
+                    Value:key = raw global_property_key(h, @owner.plan, name.ref, @vm);
                     if (key.kind != ValueKind.Missing) {
                         RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                             operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-                        r = raw delete_realm_property(h, views, builtins, builtins.global_object, key);
+                        ValueStatus:es = raw ensure_own_method(h, views, builtins, builtins.global_object, key);
+                        if (es != ValueStatus.Ok) { r = ValueResult{ status: es, value: EMPTY_COMPLETION }; }
+                        else { r = raw delete_realm_property(h, views, builtins, builtins.global_object, key); }
                     } else {
                         r = raw delete_reference(h, @owner.plan, name.ref);
                         if (vm.track_globals && !vm.published && r.status == ValueStatus.Ok && r.value.boolean
-                            && owner.plan.bindings[name.ref.binding].kind == BindingKind.Implicit) {
-                            drop remove_dormant(h, @vm, name.ref, owner.plan.bindings[name.ref.binding]);
+                            && raw global_property_binding(@owner.plan, owner.plan.bindings[name.ref.binding])) {
+                            drop remove_dormant(h, @owner.plan, @vm, name.ref, owner.plan.bindings[name.ref.binding]);
                         }
                     }
                 },
@@ -1715,7 +1720,7 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                 (Target.Name(name)) {
                     Chunk->:owner = (raw view_code(code, name.code_index)).chunk;
                     ValueStatus:status;
-                    Value:key = raw global_property_key(h, @owner.plan, name.ref, @vm, builtins);
+                    Value:key = raw global_property_key(h, @owner.plan, name.ref, @vm);
                     if (key.kind != ValueKind.Missing) {
                         bool:protect = op != Op.Store && v.kind == ValueKind.BigInt;
                         if (protect) { drop list_push(@vm.operands, v); }
@@ -1727,12 +1732,12 @@ func:dispatch = Value(Dispatch->:code, int64:active, int64:peak, Entry:init, Val
                         status = ValueStatus.Ok;
                     } else {
                         bool:track = vm.track_globals && !vm.published
-                            && owner.plan.bindings[name.ref.binding].kind == BindingKind.Implicit;
+                            && raw global_property_binding(@owner.plan, owner.plan.bindings[name.ref.binding]);
                         bool:was_absent = track
                             && (raw read_reference(h, @owner.plan, name.ref, false)).status == ValueStatus.ReferenceError;
                         status = raw write_reference(h, @owner.plan, name.ref, v, false);
-                        if (was_absent && status == ValueStatus.Ok) {
-                            drop note_dormant_slot(h, @vm, name.ref, owner.plan.bindings[name.ref.binding]);
+                        if (track && status == ValueStatus.Ok) {
+                            drop note_dormant_write(h, @owner.plan, @vm, name.ref, owner.plan.bindings[name.ref.binding], was_absent);
                         }
                     }
                     if (status != ValueStatus.Ok) {

@@ -2,6 +2,7 @@ mod:spread;
 
 use "./roots.npk".*;
 use "./elements.npk".*;
+use "./own_keys.npk".*;
 use "./realm.npk".*;
 use "../contracts.npk".*;
 use "../code/chunk.npk".*;
@@ -86,7 +87,7 @@ func:snapshot_indexed = ValueResult(Heap->:h, RootViews:views, Value:source, Spr
     pass raw value_ok((raw reference_value(ValueKind.Object, handle)) ??! Unreachable);
 };
 
-func:begin_spread = ValueResult(Heap->:h, RootViews:views, Value:target, Value:source, Spread->:job) never fails {
+func:begin_spread = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b, Value:target, Value:source, Spread->:job) never fails {
     if ((raw indexed_kind(h, source)) != IndexedKind.None) {
         if ((raw indexed_state(h, source)).custom) { pass raw snapshot_indexed(h, views, source, job); }
         ValueStatus:status = raw copy_indexed(h, views, target, source);
@@ -103,6 +104,25 @@ func:begin_spread = ValueResult(Heap->:h, RootViews:views, Value:target, Value:s
     pick (h.cells[i].fields) {
         (Fields.Exception(_)) { pass raw value_ok(UNDEFINED); },
         (*) {}
+    }
+    InitialRange:order = raw initial_range(b, source);
+    if (order.first < order.stop) {
+        int64:n = raw own_count(h, source);
+        bool:ordered = false;
+        for (int64:j in 0i64...n) {
+            ValueResult:k = raw own_key(h, views, source, j);
+            if (k.status != ValueStatus.Ok) { pass k; }
+            int64:idx = raw initial_index(h, order, k.value);
+            if (idx >= 0i64 && !(raw has_initial(b.removed_initial_keys, idx))) {
+                ValueResult:en = raw query_own(h, source, k.value, true);
+                if (en.status != ValueStatus.Ok) { pass en; }
+                if (en.value.boolean) { ordered = true; break; }
+            }
+        }
+        if (ordered) {
+            job.prefix = 0i64;
+            pass raw save_own_keys(h, views, b, source, @job.count);
+        }
     }
     pass raw snapshot_keys(h, views, source, @job.prefix, @job.count);
 };
@@ -144,7 +164,7 @@ pub func:spread_object = Access(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:
         {
             RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
                 operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-            r = raw begin_spread(h, views, vm.operands[job.slot], source, @job);
+            r = raw begin_spread(h, views, b, vm.operands[job.slot], source, @job);
         }
         if (r.status != ValueStatus.Ok) { drop property_error(h, d, at, r.status); pass Access.None; }
         drop list_push(@vm.operands, r.value);

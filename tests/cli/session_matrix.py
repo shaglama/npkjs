@@ -108,6 +108,62 @@ def global_property_programs():
         yield [start, first, call + ";0", "read()", later, "read()", "hits*10+(Object.hasOwn(this,'x')?1:0)"]
 
 
+def builtin_global_programs():
+    # Keep helper references in lexical bindings so mutating or deleting
+    # Object, eval, Function or Reflect never breaks later observations.
+    setup_helpers = ("let E=eval,F=Function,D=Object.defineProperty,G=Object.getOwnPropertyDescriptor,"
+                     "H=Object.hasOwn,P=Object.preventExtensions,S=Object.seal,Z=Object.freeze,"
+                     "R={set:Reflect.set,del:Reflect.deleteProperty,def:Reflect.defineProperty},"
+                     "g=this;")
+    writable = ("Object", "Function", "Array", "Symbol", "globalThis", "Reflect", "eval", "console")
+    for name, init, change, dynamic, after in product(
+            writable,
+            ("0", "this[k]=40;0", "delete this[k]?1:0", "D(this,k,{value:40,writable:false,configurable:false});0"),
+            ("var N;0", "function N(){return 42}0", "let N=42;0", "N=42"),
+            (False, True),
+            ("delete this[k]?1:0", "N=17")):
+        act = change.replace("N", name)
+        if dynamic:
+            act = "E(" + json.dumps(act) + ")"
+        post = after.replace("N", name)
+        # Calling built-in Object/Function/Array/etc. with () would allocate or
+        # throw (Symbol), so inspect typeof and numeric values safely instead.
+        safe_obs = (f"let d=G(this,k),v=typeof {name}==='number'?{name}"
+                    f":typeof {name}==='undefined'?-1:typeof {name}==='function'?(H(this,k)&&d&&d.enumerable?{name}():2):3;"
+                    f"(d?(d.writable?1:0)+(d.enumerable?2:0)+(d.configurable?4:0):8)*100+v")
+        yield [setup_helpers + f"let k={json.dumps(name)};0", init, act, safe_obs, post, safe_obs,
+               "this===g?(H(this,k)?1:0):-1"]
+
+    # Fixed read-only globals: undefined, Infinity, NaN.
+    for name, init, change, dynamic in product(
+            ("undefined", "Infinity", "NaN"),
+            ("0", "this[k]=42;0", "D(this,k,{value:this[k]});0", "Z(this);0"),
+            ("var N=42;0", "function N(){return 42}0", "let N=42;0", "'use strict';this[k]=42"),
+            (False, True)):
+        act = change.replace("N", name)
+        if dynamic:
+            act = "E(" + json.dumps(act) + ")"
+        yield [setup_helpers + f"let k={json.dumps(name)};0", init, act,
+               "let d=G(this,k);(d.writable?1:0)+(d.enumerable?2:0)+(d.configurable?4:0)",
+               "R.set(this,k,1)||R.del(this,k)||R.def(this,k,{value:1})?1:0",
+               "let o=Object.create(this);o[k]=1;H(o,k)?1:0",
+               "this===g&&H(this,k)?42:0"]
+
+    # Lazy deletion, recreation, integrity locks and preserved intrinsic identity.
+    for name, init, follow, guard in product(
+            writable,
+            ("0", "this[k]=40;0", "delete this[k]?1:0", "E('delete '+k)?1:0"),
+            ("E('var '+k+'=42');0", "E('function '+k+'(){return 42}');0", "delete N?1:0", "N=42"),
+            ("0", "P(this);0")):
+        act = follow.replace("N", name)
+        safe_obs = (f"let d=G(this,k),v=typeof {name}==='number'?{name}"
+                    f":typeof {name}==='undefined'?-1:typeof {name}==='function'?(H(this,k)&&d&&d.enumerable?{name}():2):3;"
+                    f"(d?(d.writable?1:0)+(d.enumerable?2:0)+(d.configurable?4:0):8)*100+v")
+        yield [setup_helpers + f"let k={json.dumps(name)};0", init, guard, act, safe_obs,
+               "F('return this')()===g&&E('this')===g?1:0",
+               "H(this,k)?(G(this,k).configurable?2:1):0"]
+
+
 def member_programs():
     # Keep an alias to the original receiver while a call rebinds both
     # operands and overwrites the property. Read all effects in later
@@ -1304,7 +1360,8 @@ process.stdout.write(JSON.stringify(results));
 
 def main():
     mapped_checks = {}
-    cases = [*programs(), *dynamic_programs(), *deletion_programs(), *global_property_programs(), *member_programs(),
+    cases = [*programs(), *dynamic_programs(), *deletion_programs(), *global_property_programs(),
+             *builtin_global_programs(), *member_programs(),
              *console_programs(), *optional_programs(), *presence_programs(), *accessor_programs(),
              *length_programs(), *wrapper_programs(), *string_programs(), *primitive_programs(), *symbol_programs(),
              *tag_programs(), *literal_programs(), *method_programs(), *spread_programs(), *array_programs(),
@@ -1319,8 +1376,8 @@ def main():
              *bulk_descriptor_programs(mapped_checks), *definition_programs(), *bulk_definition_programs(),
              *reflect_access_programs(), *enumeration_programs(), *object_prototype_programs(), *integrity_programs(),
              *reflect_call_programs(), *iterable_programs()]
-    if len(cases) != 38188 or len({tuple(case) for case in cases}) != len(cases):
-        raise AssertionError("expected 38,188 distinct sessions")
+    if len(cases) != 39052 or len({tuple(case) for case in cases}) != len(cases):
+        raise AssertionError("expected 39,052 distinct sessions")
     # Bound the number of VM contexts in a single reference process as
     # the matrix grows. Each sequence still runs in one shared realm.
     expected = []
@@ -1340,7 +1397,12 @@ def main():
         # GlobalDeclarationInstantiation throws TypeError when
         # CanDeclareGlobalFunction returns false. Node v22.22.1 instead
         # reports SyntaxError. Compare all subsequent effects as usual.
-        if sources[1:3] == ["Object.defineProperty(this,'x',{value:40});0", "function x(){return 42}0"]:
+        if (sources[1:3] == ["Object.defineProperty(this,'x',{value:40});0", "function x(){return 42}0"]
+                or (sources[1] == "D(this,k,{value:40,writable:false,configurable:false});0"
+                    and sources[2].startswith("function ") and sources[2].endswith("(){return 42}0"))
+                or (sources[2] in ("function undefined(){return 42}0",
+                                   "function Infinity(){return 42}0",
+                                   "function NaN(){return 42}0"))):
             if want[2] not in ("SyntaxError", "TypeError"):
                 raise AssertionError((sources, want))
             blocked += 1
@@ -1362,8 +1424,8 @@ def main():
             want[index] = value
     if len(mapped_checks) != 16 or fields != 44:
         raise AssertionError(f"expected 44 field checks in 16 sessions, got {fields} in {len(mapped_checks)}")
-    if blocked != 32:
-        raise AssertionError(f"expected 32 blocked functions, checked {blocked}")
+    if blocked != 60:
+        raise AssertionError(f"expected 60 blocked functions, checked {blocked}")
     if receivers != 32:
         raise AssertionError(f"expected 32 strict tag receivers, checked {receivers}")
     print("Reference", subprocess.check_output(["node", "--version"], text=True).strip(),

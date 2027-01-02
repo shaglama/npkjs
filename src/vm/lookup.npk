@@ -68,12 +68,11 @@ pub func:added_index = int64(Heap->:h, List<AddedName>->:added, string:w,
 // Scope resolution still chooses the binding, including a lexical
 // shadow from another script. Consult the property key at the point
 // of access. A suspended assignment can span realm initialization.
-pub func:global_property_key = Value(Heap->:h, Plan->:q, Reference:r, VmRoots->:vm, Intrinsics->:b) never fails {
+pub func:global_property_key = Value(Heap->:h, Plan->:q, Reference:r, VmRoots->:vm) never fails {
     if (r.binding < 0i64) { pass MISSING; }
     if (r.context.kind == ValueKind.String) { pass (raw reference_value(ValueKind.String, r.context)) ??! Unreachable; }
     Binding:binding = q.bindings[r.binding];
-    if (binding.reflect_name) { pass b.reflect_key; }
-    if (!vm.published || (binding.property_id < 0i32 && binding.kind != BindingKind.Implicit)) { pass MISSING; }
+    if (!vm.published || !(raw global_property_binding(q, binding))) { pass MISSING; }
     pass (raw read_reference(h, q, r, false)).value;
 };
 
@@ -91,37 +90,6 @@ pub func:global_entry = OwnResult(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics-
         pass OwnResult{ status: ValueStatus.Invalid, at: -1i64, property: NIL };
     }
     pass raw read_lookup(h, views, found);
-};
-
-// A host input or hoisted function replaces the initial property.
-// A var creates a permanent property only if an earlier script deleted it.
-pub func:declare_reflect = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b,
-    int64:id, bool:input) never fails {
-    if (id < 0i64) { pass ValueStatus.Ok; }
-    BindingKind:k = c.plan.bindings[id].kind;
-    if (k == BindingKind.Reflect) { pass ValueStatus.Ok; }
-    ValueStatus:s = raw ensure_realm(h, c, vm, b);
-    if (s != ValueStatus.Ok) { pass s; }
-    RootViews:views = RootViews{ constants: c.constants[0i64...c.constants.count],
-        operands: vm.operands[0i64...vm.operands.count], realms: vm.realms[0i64...vm.realms.count] };
-    ValueResult:initial = raw reflect_object(h, views, b);
-    if (initial.status != ValueStatus.Ok) { pass initial.status; }
-    OwnResult:own = raw get_own(h, views, b.global_object, b.reflect_key);
-    if (own.status != ValueStatus.Ok) { pass own.status; }
-    if (k != BindingKind.Function && own.property != NIL && !input) { pass ValueStatus.Ok; }
-    Descriptor:desc = EMPTY_DESCRIPTOR;
-    if (own.property == NIL || k == BindingKind.Function) {
-        desc = raw literal_data(UNDEFINED);
-        desc.configurable = c.plan.eval_code && (own.property == NIL || (own.property ??! Unreachable).configurable);
-    }
-    if (k == BindingKind.Function || input) {
-        ValueResult:v = raw read_binding(h, @c.plan, id, false);
-        if (v.status != ValueStatus.Ok) { pass v.status; }
-        desc.value = v.value;
-    }
-    ValueResult:r = raw define_own(h, views, b.global_object, b.reflect_key, desc);
-    if (r.status == ValueStatus.Ok && !r.value.boolean) { pass ValueStatus.TypeError; }
-    pass r.status;
 };
 
 pub func:write_global = WriteStep(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsics->:b, Value:key,
@@ -148,31 +116,28 @@ func:global_target = Target(Heap->:h, List<Source>->:sources, VmRoots->:vm, Glob
         int64:i = raw find_global(g, sources, w, hash, @h.work);
         if (h.work.denied) { drop diagnose(d, LIMIT_ERROR, ins.lo, "work limit exceeded"); }
         if (i >= 0i64) { pass Target.Name(raw global_location(g.slots[i], local.ref.strict)); }
-        if (b.kind == BindingKind.Implicit || b.kind == BindingKind.Reflect) {
-            // A generated unit may be the first code to mention a name.
-            // Pin just its key. Resolving a target cannot create a property.
-            RootViews:views = RootViews{ constants: NIL, operands: vm.operands[0i64...vm.operands.count],
-                realms: vm.realms[0i64...vm.realms.count] };
-            ValueResult:key = raw session_key(h, views, w);
-            if (key.status != ValueStatus.Ok) {
-                drop diagnose_limit(h, d, ins.lo, "global key exceeds budget");
-                pass Target.Unresolvable;
-            }
-            Value[1]:pin = [key.value];
-            if (!(raw pin_values(h, views, pin[0i64...1i64], d))) { pass Target.Unresolvable; }
-            drop publish_eval_global(g, local.code_index, origin, local.ref.binding, b.token, hash, key.value);
-            local.ref.context = key.value.handle;
-            local.ref.deletable = true;
-            pass Target.Name(local);
+        // A generated unit may be the first code to mention a name.
+        // Pin just its key. Resolving a target cannot create a property.
+        RootViews:views = RootViews{ constants: NIL, operands: vm.operands[0i64...vm.operands.count],
+            realms: vm.realms[0i64...vm.realms.count] };
+        ValueResult:key = raw session_key(h, views, w);
+        if (key.status != ValueStatus.Ok) {
+            drop diagnose_limit(h, d, ins.lo, "global key exceeds budget");
+            pass Target.Unresolvable;
         }
+        Value[1]:pin = [key.value];
+        if (!(raw pin_values(h, views, pin[0i64...1i64], d))) { pass Target.Unresolvable; }
+        drop publish_eval_global(g, local.code_index, origin, local.ref.binding, b.token, hash, key.value);
+        local.ref.context = key.value.handle;
+        local.ref.deletable = true;
+        pass Target.Name(local);
     } else {
-        if (vm.published && b.kind == BindingKind.Reflect) { pass Target.Name(local); }
         int64:i = raw added_index(h, @vm.added, w, hash, ins.lo, d);
         if (i >= 0i64) {
             local.ref.context = vm.realms[i + 1i64].handle;
             pass Target.Name(local);
         }
-        if (d.code == OK && vm.published && b.kind == BindingKind.Implicit) {
+        if (d.code == OK && vm.published) {
             ValueResult:key;
             {
                 RootViews:views = RootViews{ constants: NIL, operands: vm.operands[0i64...vm.operands.count],
@@ -188,7 +153,8 @@ func:global_target = Target(Heap->:h, List<Source>->:sources, VmRoots->:vm, Glob
                 pass Target.Unresolvable;
             }
             drop list_push(@vm.realms, key.value);
-            drop list_push(@vm.added, AddedName{ name: w + "", hash: hash, span: b.token.hi - b.token.lo, property: true, created: false });
+            drop list_push(@vm.added, AddedName{ name: w + "", hash: hash, span: b.token.hi - b.token.lo,
+                property: true, created: false, builtin: raw global_initial_index(w), state: BuiltinState.Pristine });
             local.ref.context = key.value.handle;
             local.ref.deletable = true;
             pass Target.Name(local);
@@ -207,22 +173,10 @@ func:global_target = Target(Heap->:h, List<Source>->:sources, VmRoots->:vm, Glob
             drop diagnose(d, INTERNAL, ins.lo, "invalid eval global");
             pass Target.Name(local);
         }
-        if (globals != NIL) {
-            // Root growth can collect during a nested RHS. All program
-            // pools are pinned, but the operand stack is live as well.
-            RootViews:views = RootViews{ constants: NIL, operands: vm.operands[0i64...vm.operands.count],
-                realms: vm.realms[0i64...vm.realms.count] };
-            Value[1]:pin = [cell];
-            if (raw pin_values(h, views, pin[0i64...1i64], d)) {
-                drop publish_eval_global(globals ??! Unreachable, local.code_index, origin,
-                    local.ref.binding, b.token, hash, cell);
-            }
-        } else {
-            drop list_push(@vm.realms, cell);
-            drop list_push(@vm.added, AddedName{ name: w + "", hash: hash, span: b.token.hi - b.token.lo,
-                property: b.kind == BindingKind.Implicit, created: false });
-            local.ref.context = cell.handle;
-        }
+        drop list_push(@vm.realms, cell);
+        drop list_push(@vm.added, AddedName{ name: w + "", hash: hash, span: b.token.hi - b.token.lo,
+            property: true, created: false, builtin: raw global_initial_index(w), state: BuiltinState.Pristine });
+        local.ref.context = cell.handle;
     }
     pass Target.Name(local);
 };
@@ -664,7 +618,7 @@ pub func:name_target = Target(Heap->:h, Dispatch->:code, int64:active, Chunk->:c
             (Target.Name(name)) {
                 Chunk->:owner = (raw view_code(code, name.code_index)).chunk;
                 if (name.ref.deletable) {
-                    Value:key = raw global_property_key(h, @owner.plan, name.ref, vm, builtins);
+                    Value:key = raw global_property_key(h, @owner.plan, name.ref, vm);
                     if (key.kind != ValueKind.Missing) {
                         OwnResult:entry = raw global_entry(h, c, vm, builtins, key, d, ins.lo);
                         if (d.code != OK) { pass Target.Unresolvable; }

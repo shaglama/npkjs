@@ -6,14 +6,19 @@ use "../heap/slots.npk".*;
 use "../syntax/tokens.npk".*;
 use "../value/value.npk".*;
 
+// Dormant shell state for a writable realm built-in global before the
+// global object is materialized. Tracks attribute and key-order changes.
+#[derive(Copy)]
+pub enum:BuiltinState = { Pristine; Replaced; Hoisted; EvalFunc; Deleted; Recreated; };
+
 // A write or eval declaration for a spelling absent from the entry plan
 // promotes its cell or caches its property key. The parallel realm root
 // lives at realms[i+1].
-pub struct:AddedName = { string:name; int64:hash; int64:span; bool:property; bool:created; };
+pub struct:AddedName = { string:name; int64:hash; int64:span; bool:property; bool:created; int64:builtin; BuiltinState:state; };
 
 // Until the receiver needs ordinary property operations the live
 // entry record owns each value and every captured cell below.
-pub struct:ScriptProperty = { string:name; int64:slot; Value:cell; bool:created; };
+pub struct:ScriptProperty = { string:name; int64:slot; Value:cell; bool:created; int64:builtin; BuiltinState:state; };
 
 // Runtime creation order for configurable globals created before the
 // realm activates: either an entry-script implicit or an eval-added name.

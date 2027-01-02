@@ -1109,10 +1109,51 @@ func:iterable_methods = int32(bool:stress) never fails {
     pass 0i32;
 };
 
+// Verify the initial key order, descriptors and lazy deletion of all
+// eleven realm globals on the session receiver across collections.
+func:global_builtins = int32(bool:stress) never fails {
+    Session:s = (raw new_session(262144i64)) ??! Unreachable;
+    s.program.heap.alloc.stress = stress;
+    Diagnostic:d = raw no_error();
+    Value:v = raw execute_script(@s, "order", "let k=Reflect.ownKeys(this);"
+        + "k.length===11&&k[0]==='Object'&&k[1]==='Function'&&k[2]==='Array'"
+        + "&&k[3]==='Infinity'&&k[4]==='NaN'&&k[5]==='undefined'&&k[6]==='Symbol'"
+        + "&&k[7]==='globalThis'&&k[8]==='Reflect'&&k[9]==='eval'&&k[10]==='console'?42:0", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64) { pass 115i32; }
+    v = raw execute_script(@s, "descriptors", "let d=Object.getOwnPropertyDescriptors(this);"
+        + "d.Object.value===Object&&d.Object.configurable&&!d.Object.enumerable"
+        + "&&d.Function.value===Function&&d.Array.value===Array&&d.Symbol.value===Symbol"
+        + "&&d.globalThis.value===this&&d.Reflect.value===Reflect&&d.eval.value===eval"
+        + "&&d.console.value===console&&!d.undefined.writable&&!d.undefined.configurable"
+        + "&&!d.Infinity.writable&&!d.Infinity.configurable&&!d.NaN.writable&&!d.NaN.configurable?42:0", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64
+        || !(raw collect_heap(@s.program.heap, NO_ROOTS)) || !(raw verify_heap(@s.program.heap))) { pass 116i32; }
+    v = raw execute_script(@s, "delete", "let o=Object;delete this.Object;delete this.Array;"
+        + "delete this.Symbol;delete this.console;o.keys({}).length===0?42:0", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64
+        || !(raw collect_heap(@s.program.heap, NO_ROOTS)) || !(raw verify_heap(@s.program.heap))) { pass 117i32; }
+    v = raw execute_script(@s, "absent", "typeof Object==='undefined'&&typeof Array==='undefined'"
+        + "&&typeof Symbol==='undefined'&&typeof console==='undefined'"
+        + "&&!Reflect.has(this,'Object')&&!Reflect.has(this,'Array')?42:0", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64 || !(raw finish(@s))) { pass 118i32; }
+    // Delete a lazy built-in before its first read and verify no resurrection.
+    Session:t = (raw new_session(262144i64)) ??! Unreachable;
+    t.program.heap.alloc.stress = stress;
+    v = raw execute_script(@t, "lazy", "delete this.Array&&delete this.Symbol&&delete this.console?42:0", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64
+        || !(raw collect_heap(@t.program.heap, NO_ROOTS)) || !(raw verify_heap(@t.program.heap))) { pass 119i32; }
+    v = raw execute_script(@t, "after", "typeof Array==='undefined'&&typeof Symbol==='undefined'"
+        + "&&typeof console==='undefined'&&Reflect.ownKeys(this).length===8?42:0", @d);
+    if (d.code != OK || v.kind != ValueKind.Number || v.number != 42.0f64 || !(raw finish(@t))) { pass 120i32; }
+    pass 0i32;
+};
+
 pub func:check_realms = int32() never fails {
     for (int64:i in 0i64...2i64) {
         bool:stress = i == 1i64;
-        int32:r = raw iterable_methods(stress);
+        int32:r = raw global_builtins(stress);
+        if (r != 0i32) { pass r; }
+        r = raw iterable_methods(stress);
         if (r != 0i32) { pass r; }
         r = raw reflect_calls(stress);
         if (r != 0i32) { pass r; }

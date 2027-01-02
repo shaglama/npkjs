@@ -36,16 +36,31 @@ func:keep_key = ValueStatus(Heap->:h, RootViews:views, Value:key) never fails {
     pass ValueStatus.Ok;
 };
 
-// Publish global Reflect before opening a temporary scope. Its two
-// persistent pins must stay in the realm and out of the key vector.
+// Publish lazy realm intrinsics before opening a temporary key scope.
+// Their persistent pins must stay in the realm and out of the key vector.
 pub func:prepare_own_keys = ValueStatus(Heap->:h, RootViews:views, Intrinsics->:b, Value:owner) never fails {
     // Symbol.hasInstance is normally installed on first use of Symbol
     // or instanceof. Enumeration can expose the key before either.
     if (owner.handle.slot.index == b.function_prototype.handle.slot.index) {
         pass (raw has_instance_key(h, views, b)).status;
     }
-    if (owner.handle.slot.index == b.global_object.handle.slot.index && b.reflect.kind == ValueKind.Undefined) {
-        pass (raw reflect_object(h, views, b)).status;
+    if (owner.handle.slot.index == b.global_object.handle.slot.index) {
+        if (!(raw has_initial(b.object_methods, GLOBAL_ARRAY))) {
+            ValueStatus:s = (raw array_constructor(h, views, b)).status;
+            if (s != ValueStatus.Ok) { pass s; }
+        }
+        if (!(raw has_initial(b.object_methods, GLOBAL_SYMBOL))) {
+            ValueStatus:s = (raw symbol_constructor(h, views, b)).status;
+            if (s != ValueStatus.Ok) { pass s; }
+        }
+        if (!(raw has_initial(b.object_methods, GLOBAL_REFLECT))) {
+            ValueStatus:s = (raw reflect_object(h, views, b)).status;
+            if (s != ValueStatus.Ok) { pass s; }
+        }
+        if (!(raw has_initial(b.object_methods, GLOBAL_CONSOLE))) {
+            ValueStatus:s = (raw console_object(h, views, b)).status;
+            if (s != ValueStatus.Ok) { pass s; }
+        }
     }
     pass ValueStatus.Ok;
 };
@@ -70,7 +85,7 @@ pub func:snapshot_own_keys = ValueStatus(Heap->:h, RootViews:views, Intrinsics->
             first += 1i64;
         }
         for (int64:i in order.first...order.stop) {
-            if ((b.removed_initial_keys & raw initial_bit(i)) != 0u64) { continue; }
+            if (raw has_initial(b.removed_initial_keys, i)) { continue; }
             HeapHandle?:ref = raw intern_utf8(h, views, INITIAL_NAMES[i].name);
             if (ref == NIL) { pass (raw allocation_refusal(h)).status; }
             Value:key = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
@@ -87,7 +102,7 @@ pub func:snapshot_own_keys = ValueStatus(Heap->:h, RootViews:views, Intrinsics->
         ValueResult:r = is (indexed) : raw indexed_own_key(h, views, owner, i) : raw own_key(h, views, owner, i);
         if (r.status != ValueStatus.Ok) { pass r.status; }
         int64:index = raw initial_index(h, order, r.value);
-        if (index >= 0i64 && (b.removed_initial_keys & raw initial_bit(index)) == 0u64) { continue; }
+        if (index >= 0i64 && !(raw has_initial(b.removed_initial_keys, index))) { continue; }
         ValueStatus:s = raw keep_key(h, views, r.value);
         if (s != ValueStatus.Ok) { pass s; }
     }

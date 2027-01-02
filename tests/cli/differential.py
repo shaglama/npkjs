@@ -540,7 +540,8 @@ console.log(JSON.stringify(inputs.map(source => {
     try {
         const script = new Script(source);
         const options = { displayErrors: false };
-        if (['Script declarations', 'Implicit globals', 'Eval global declarations'].includes(process.argv[1])) {
+        if (['Script declarations', 'Implicit globals', 'Eval global declarations',
+             'Built-in global properties'].includes(process.argv[1])) {
             // A contextified sandbox intercepts descriptor and deletion
             // operations and cannot be frozen like an ordinary global.
             const vm = require('node:vm');
@@ -1875,6 +1876,60 @@ for setup in ("", "x=40;", "this.x=40;", "var x=40;", "let x=40;",
                         "try{" + after + "}catch{console.log('after')}"
                         "console.log(Object.hasOwn(this,'x'));typeof x")
 compare_effects("Eval global declarations", eval_globals)
+
+# Exercise all eleven built-in realm globals across declarations, lazy
+# replacement, deletion, recreation, integrity locks and eval.
+builtin_globals = []
+bh = ("let E=eval,F=Function,D=Object.defineProperty,G=Object.getOwnPropertyDescriptor,"
+      "H=Object.hasOwn,P=Object.preventExtensions,S=Object.seal,Z=Object.freeze,"
+      "R={set:Reflect.set,del:Reflect.deleteProperty,def:Reflect.defineProperty,"
+      "get:Reflect.getOwnPropertyDescriptor},L=console.log,g=this;")
+writable_builtins = ("Object", "Function", "Array", "Symbol", "globalThis", "Reflect", "eval", "console")
+for name, decl, action, guard in product(
+        writable_builtins,
+        ("", "var N;", "function N(){return 42}", "let N=42;"),
+        ("this[k]=40", "delete this[k]", "def(this,k,{value:40,writable:false,configurable:false})",
+         "ev('function N(){return 42}')"),
+        ("", "frz(this);")):
+    if name == "eval" and ("ev(" in action):
+        continue
+    d_code = decl.replace("N", name)
+    a_code = action.replace("N", name)
+    def_fn = "Reflect.defineProperty" if name == "Object" else "Object.defineProperty"
+    get_fn = "Reflect.getOwnPropertyDescriptor" if name == "Object" else "Object.getOwnPropertyDescriptor"
+    has_fn = "Reflect.has" if name == "Object" else "Object.hasOwn"
+    frz_fn = "Reflect.preventExtensions" if name == "Object" else "Object.freeze"
+    ev_fn = "this.eval" if decl.startswith("let ") and name == "eval" else "eval"
+    builtin_globals.append(
+        d_code + f"let k={json.dumps(name)},g=this,err=false,def={def_fn},get={get_fn},"
+        f"has={has_fn},frz={frz_fn},ev={ev_fn};{guard}try{{{a_code}}}catch{{err=true}}"
+        f"let desc=get(this,k);let out=''+err+','+has(this,k)+','+(desc?desc.writable:0)"
+        f"+','+(desc?desc.enumerable:0)+','+(desc?desc.configurable:0)+','+(this===g)"
+        f"+','+(typeof {name}==='number'?{name}:typeof {name});out")
+for name, setup, action, guard, strict in product(
+        writable_builtins,
+        ("", "this[k]=40;", "delete this[k];", "D(this,k,{value:40,writable:false,configurable:false});"),
+        ("E('var N')", "E('var N=42')", "E('function N(){return 42}')",
+         "E('delete N')", "N=42", "R.del(this,k)"),
+        ("", "P(this);"), ("", "'use strict';")):
+    a_code = action.replace("N", name)
+    builtin_globals.append(
+        strict + bh + f"let k={json.dumps(name)},err=false;{setup}{guard}"
+        f"try{{{a_code}}}catch{{err=true}}L(err);L(H(this,k));"
+        f"let desc=G(this,k);L(desc?desc.enumerable:0);L(desc?desc.configurable:0);"
+        f"L(F('return this')()===g);typeof {name}==='number'?{name}:typeof {name}")
+for name, guard, action, strict in product(
+        ("undefined", "Infinity", "NaN"),
+        ("", "P(this);", "S(this);", "Z(this);"),
+        ("this[k]=1", "delete this[k]", "R.set(this,k,1)", "R.del(this,k)",
+         "R.def(this,k,{value:1})", "R.def(this,k,{value:this[k]})",
+         "E('var '+k+'=1')", "E('function '+k+'(){}')"),
+        ("", "'use strict';")):
+    builtin_globals.append(
+        strict + bh + f"let k={json.dumps(name)},err=false;{guard}try{{L({action})}}"
+        f"catch{{err=true}}L(err);let desc=G(this,k);"
+        f"L(desc.writable);L(desc.enumerable);L(desc.configurable);H(this,k)")
+compare_effects("Built-in global properties", builtin_globals)
 
 # Observe the original exception, cleanup receiver, number of arguments
 # and inside-out order even if the return getter or method throws.

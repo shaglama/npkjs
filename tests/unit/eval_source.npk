@@ -650,6 +650,18 @@ pub func:check_source_sweeps = int32(int64:shard) never fails {
     status = raw sweep(shard, "let n=0;Object.defineProperty(this,'x',{get(){n++;return 40},"
         + "set(v){n+=v},configurable:true});x+=eval('delete this.x;2');x===42?n+41:0");
     if (status != 0i32) { pass status; }
+    // Built-in realm globals across dormant writes, deletion, hoisting and
+    // rollback when eval declares a blocked built-in function.
+    status = raw sweep(shard, "globalThis=40;eval('var Object=this.Object;globalThis+=2');this.globalThis");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "delete globalThis;eval('var globalThis=42');"
+        + "Object.getOwnPropertyDescriptor(this,'globalThis').configurable?this.globalThis:0");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "function Array(){return 40}eval('var x=2');!delete Array?this.Array()+x:0");
+    if (status != 0i32) { pass status; }
+    status = raw sweep(shard, "Object.defineProperty(this,'Symbol',{value:42,writable:false,configurable:false});"
+        + "try{eval('var leak=1;function Symbol(){}')}catch{!Object.hasOwn(this,'leak')?Symbol:0}");
+    if (status != 0i32) { pass status; }
     status = raw sweep(shard, "Function(42n)()===undefined?42:0");
     if (status != 0i32) { pass status; }
     // Discard a saved throw before compiling. The next replacement

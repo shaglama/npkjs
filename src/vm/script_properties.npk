@@ -1,6 +1,7 @@
 mod:script_properties;
 
 use "../work.npk".*;
+use "../code/program.npk".*;
 use "../resolve/layout.npk".*;
 use "../heap/slots.npk".*;
 use "../heap/allocate.npk".*;
@@ -17,21 +18,35 @@ use "./roots.npk".*;
 // A captured binding's cell lives in the entry context, which stays
 // rooted until the shell returns. Never save a pointer to a code unit
 // or a heap slot across a guest call.
-func:stage = NIL(Heap->:h, Plan->:q, List<ScriptProperty>->:out, Binding:b) never fails {
+func:stage = NIL(Heap->:h, Plan->:q, List<ScriptProperty>->:out, Binding:b, string:name,
+    int64:builtin, BuiltinState:state) never fails {
     Value:cell = UNDEFINED;
     if (b.cell >= 0i64) {
         Value:ctx = h.records[0i64].slots[q.scopes[GLOBAL_OBJECT].count];
         cell = raw context_link(h, ctx, b.cell + 1i64);
     }
-    string:name = q.identifiers[b.property_id => int64] + "";
-    drop list_push(out, ScriptProperty{ name: move(name), slot: b.slot, cell: cell, created: false });
+    drop list_push(out, ScriptProperty{ name: name + "", slot: b.slot, cell: cell,
+        created: false, builtin: builtin, state: state });
+    pass NIL;
+};
+
+func:stage_implicit = NIL(Heap->:h, Plan->:q, VmRoots->:vm, Binding:b, string:name,
+    int64:builtin, BuiltinState:state) never fails {
+    if (vm.implicit_by_slot.count == 0i64) {
+        int64:slots = q.scopes[GLOBAL_OBJECT].count;
+        drop list_reserve(@vm.implicit_by_slot, slots);
+        for (int64:j in 0i64...slots) { drop list_push(@vm.implicit_by_slot, -1i64); }
+    }
+    vm.implicit_by_slot[b.slot] = vm.implicits.count;
+    drop stage(h, q, @vm.implicits, b, name, builtin, state);
     pass NIL;
 };
 
 // The last function declaration for a spelling wins. Walk those
 // winners in source order before any vars, even when a preceding var
 // or superseded function first reserved the binding. Implicit names
-// stay separate so resolving one never creates an own property.
+// and writable realm built-ins stay separate so resolving one never
+// creates or eagerly installs an own property.
 pub func:stage_script = NIL(Heap->:h, Plan->:q, VmRoots->:vm) never fails {
     vm.track_globals = true;
     if (q.scopes.count == 0i64 || q.eval_code) { pass NIL; }
@@ -49,20 +64,30 @@ pub func:stage_script = NIL(Heap->:h, Plan->:q, VmRoots->:vm) never fails {
         id = b.next;
     }
     for (int64:i in 0i64...functions.count) {
-        if (functions[i] >= 0i64) { drop stage(h, q, @vm.declarations, q.bindings[functions[i]]); }
+        if (functions[i] >= 0i64) {
+            Binding:b = q.bindings[functions[i]];
+            string:built = raw builtin_global_name(q, b);
+            if (built.len > 0i64) {
+                int64:gi = raw global_initial_index(built);
+                drop stage_implicit(h, q, vm, b, built, gi, BuiltinState.Hoisted);
+            } else {
+                drop stage(h, q, @vm.declarations, b, q.identifiers[b.property_id => int64], -1i64, BuiltinState.Pristine);
+            }
+        }
     }
     id = q.scopes[GLOBAL_OBJECT].first;
     while (id >= 0i64) decreases q.bindings.count - id {
         Binding:b = q.bindings[id];
-        if (b.property_id >= 0i32 && b.kind == BindingKind.Var) { drop stage(h, q, @vm.declarations, b); }
-        else if (b.property_id >= 0i32 && b.kind == BindingKind.Implicit) {
-            if (vm.implicit_by_slot.count == 0i64) {
-                int64:slots = q.scopes[GLOBAL_OBJECT].count;
-                drop list_reserve(@vm.implicit_by_slot, slots);
-                for (int64:j in 0i64...slots) { drop list_push(@vm.implicit_by_slot, -1i64); }
+        string:built = raw builtin_global_name(q, b);
+        if (built.len > 0i64) {
+            if (b.kind != BindingKind.Function) {
+                int64:gi = raw global_initial_index(built);
+                drop stage_implicit(h, q, vm, b, built, gi, BuiltinState.Pristine);
             }
-            vm.implicit_by_slot[b.slot] = vm.implicits.count;
-            drop stage(h, q, @vm.implicits, b);
+        } else if (b.property_id >= 0i32 && b.kind == BindingKind.Var) {
+            drop stage(h, q, @vm.declarations, b, q.identifiers[b.property_id => int64], -1i64, BuiltinState.Pristine);
+        } else if (b.property_id >= 0i32 && b.kind == BindingKind.Implicit) {
+            drop stage_implicit(h, q, vm, b, q.identifiers[b.property_id => int64], -1i64, BuiltinState.Pristine);
         }
         id = b.next;
     }
@@ -86,8 +111,8 @@ func:find_dormant_cell = DormantOrigin?(VmRoots->:vm, Value:cell) never fails {
     pass NIL;
 };
 
-func:find_dormant = DormantOrigin?(Heap->:h, VmRoots->:vm, Reference:r, Binding:b) never fails {
-    if (b.property_id >= 0i32 && b.slot >= 0i64 && b.slot < vm.implicit_by_slot.count) {
+func:find_dormant = DormantOrigin?(Heap->:h, Plan->:q, VmRoots->:vm, Reference:r, Binding:b) never fails {
+    if (!q.eval_code && b.owner == GLOBAL_OBJECT && b.slot >= 0i64 && b.slot < vm.implicit_by_slot.count) {
         int64:index = vm.implicit_by_slot[b.slot];
         if (index >= 0i64) { pass DormantOrigin{ added: false, index: index }; }
     }
@@ -116,22 +141,7 @@ func:record_origin = NIL(VmRoots->:vm, DormantOrigin:origin) never fails {
     pass NIL;
 };
 
-pub func:note_dormant_cell = NIL(VmRoots->:vm, Value:cell) never fails {
-    DormantOrigin?:hit = raw find_dormant_cell(vm, cell);
-    if (hit != NIL) { drop record_origin(vm, hit ??! Unreachable); }
-    pass NIL;
-};
-
-pub func:note_dormant_slot = NIL(Heap->:h, VmRoots->:vm, Reference:r, Binding:b) never fails {
-    DormantOrigin?:hit = raw find_dormant(h, vm, r, b);
-    if (hit != NIL) { drop record_origin(vm, hit ??! Unreachable); }
-    pass NIL;
-};
-
-pub func:remove_dormant = NIL(Heap->:h, VmRoots->:vm, Reference:r, Binding:b) never fails {
-    DormantOrigin?:hit = raw find_dormant(h, vm, r, b);
-    if (hit == NIL) { pass NIL; }
-    DormantOrigin:target = hit ??! Unreachable;
+func:drop_origin = NIL(VmRoots->:vm, DormantOrigin:target) never fails {
     if (target.added) {
         if (!vm.added[target.index].created) { pass NIL; }
         vm.added[target.index].created = false;
@@ -149,6 +159,74 @@ pub func:remove_dormant = NIL(Heap->:h, VmRoots->:vm, Reference:r, Binding:b) ne
     pass NIL;
 };
 
+func:note_origin_write = NIL(VmRoots->:vm, DormantOrigin:origin, bool:was_absent) never fails {
+    if (origin.added) {
+        if (vm.added[origin.index].builtin < 0i64) {
+            if (was_absent) { drop record_origin(vm, origin); }
+        } else if (vm.added[origin.index].state == BuiltinState.Pristine) {
+            vm.added[origin.index].state = BuiltinState.Replaced;
+        } else if (vm.added[origin.index].state == BuiltinState.Deleted) {
+            vm.added[origin.index].state = BuiltinState.Recreated;
+            drop record_origin(vm, origin);
+        }
+    } else {
+        if (vm.implicits[origin.index].builtin < 0i64) {
+            if (was_absent) { drop record_origin(vm, origin); }
+        } else if (vm.implicits[origin.index].state == BuiltinState.Pristine) {
+            vm.implicits[origin.index].state = BuiltinState.Replaced;
+        } else if (vm.implicits[origin.index].state == BuiltinState.Deleted) {
+            vm.implicits[origin.index].state = BuiltinState.Recreated;
+            drop record_origin(vm, origin);
+        }
+    }
+    pass NIL;
+};
+
+pub func:note_dormant_cell = NIL(VmRoots->:vm, Value:cell) never fails {
+    DormantOrigin?:hit = raw find_dormant_cell(vm, cell);
+    if (hit != NIL) { drop note_origin_write(vm, hit ??! Unreachable, true); }
+    pass NIL;
+};
+
+pub func:note_dormant_eval_func = NIL(VmRoots->:vm, Value:cell) never fails {
+    DormantOrigin?:hit = raw find_dormant_cell(vm, cell);
+    if (hit == NIL) { pass NIL; }
+    DormantOrigin:origin = hit ??! Unreachable;
+    if (origin.added) {
+        if (vm.added[origin.index].builtin >= 0i64
+            && (vm.added[origin.index].state == BuiltinState.Pristine
+                || vm.added[origin.index].state == BuiltinState.Replaced)) {
+            vm.added[origin.index].state = BuiltinState.EvalFunc;
+        }
+    } else {
+        if (vm.implicits[origin.index].builtin >= 0i64
+            && (vm.implicits[origin.index].state == BuiltinState.Pristine
+                || vm.implicits[origin.index].state == BuiltinState.Replaced)) {
+            vm.implicits[origin.index].state = BuiltinState.EvalFunc;
+        }
+    }
+    pass NIL;
+};
+
+pub func:note_dormant_write = NIL(Heap->:h, Plan->:q, VmRoots->:vm, Reference:r, Binding:b, bool:was_absent) never fails {
+    DormantOrigin?:hit = raw find_dormant(h, q, vm, r, b);
+    if (hit != NIL) { drop note_origin_write(vm, hit ??! Unreachable, was_absent); }
+    pass NIL;
+};
+
+pub func:remove_dormant = NIL(Heap->:h, Plan->:q, VmRoots->:vm, Reference:r, Binding:b) never fails {
+    DormantOrigin?:hit = raw find_dormant(h, q, vm, r, b);
+    if (hit == NIL) { pass NIL; }
+    DormantOrigin:target = hit ??! Unreachable;
+    drop drop_origin(vm, target);
+    if (target.added) {
+        if (vm.added[target.index].builtin >= 0i64) { vm.added[target.index].state = BuiltinState.Deleted; }
+    } else {
+        if (vm.implicits[target.index].builtin >= 0i64) { vm.implicits[target.index].state = BuiltinState.Deleted; }
+    }
+    pass NIL;
+};
+
 func:pin_name = ValueStatus(Heap->:h, RootViews:views, string:name) never fails {
     HeapHandle?:ref = raw intern_utf8(h, views, name);
     if (ref == NIL) { pass (raw allocation_refusal(h)).status; }
@@ -160,8 +238,8 @@ func:pin_name = ValueStatus(Heap->:h, RootViews:views, string:name) never fails 
 };
 
 // Reject duplicate staged spellings and check whether existing receiver
-// keys (such as an eagerly installed Reflect) are disjoint interned
-// strings that can stay in place before the new properties.
+// keys are disjoint interned strings that can stay in place before the
+// new properties.
 func:can_append = bool?(Heap->:h, int64:owner, int64:base) never fails {
     buffer:seen = buffer_new(h.cells.count);
     for (int64:i in 0i64...seen.len) { seen[i] = 0u8; }
@@ -201,15 +279,74 @@ func:store_key = NIL(Heap->:h, int64:slot, Value:cell, Value:key) never fails {
     pass NIL;
 };
 
+func:pristine_builtin_value = Value(Intrinsics->:b, int64:builtin) never fails {
+    if (builtin < GLOBAL_FIRST || builtin >= GLOBAL_STOP || raw has_initial(b.object_methods, builtin)) { pass MISSING; }
+    Value:v = UNDEFINED;
+    if (builtin == GLOBAL_OBJECT_CTOR) { v = b.object_constructor; }
+    else if (builtin == GLOBAL_FUNCTION) { v = b.function_constructor; }
+    else if (builtin == GLOBAL_ARRAY) { v = b.arrays.constructor; }
+    else if (builtin == GLOBAL_SYMBOL) { v = b.symbols.constructor; }
+    else if (builtin == GLOBAL_GLOBALTHIS) { v = b.global_object; }
+    else if (builtin == GLOBAL_REFLECT) { v = b.reflect; }
+    else if (builtin == GLOBAL_EVAL) { v = b.evaluator; }
+    else if (builtin == GLOBAL_CONSOLE) { v = b.console; }
+    pass is (v.kind == ValueKind.Object) : v : MISSING;
+};
+
+func:needs_builtin_entry = bool(Intrinsics->:b, int64:builtin, BuiltinState:state) never fails {
+    if (builtin < 0i64) { pass false; }
+    if (state == BuiltinState.Pristine) { pass (raw pristine_builtin_value(b, builtin)).kind != ValueKind.Missing; }
+    pass state == BuiltinState.Replaced || state == BuiltinState.Hoisted || state == BuiltinState.EvalFunc;
+};
+
+func:publish_builtin_entry = ValueStatus(Heap->:h, RootViews:views, Value:receiver,
+    Value:key, Value:v, BuiltinState:state, bool:fresh, List<OwnEntry>->:items) never fails {
+    if (v.kind == ValueKind.Uninitialized) { pass ValueStatus.Invalid; }
+    bool:enumerable = state == BuiltinState.Hoisted || state == BuiltinState.EvalFunc;
+    bool:configurable = state != BuiltinState.Hoisted;
+    if (fresh) {
+        Property:p = Property{ enumerable: enumerable, configurable: configurable,
+            body: PropertyBody.Data(DataProperty{ value: v, writable: true }) };
+        drop list_push(items, OwnEntry{ key: key, property: p });
+        pass ValueStatus.Ok;
+    }
+    Descriptor:d = raw literal_data(v);
+    d.enumerable = enumerable;
+    d.configurable = configurable;
+    ValueResult:r = raw define_own(h, views, receiver, key, d);
+    if (r.status != ValueStatus.Ok) { pass r.status; }
+    if (!r.value.boolean) { pass ValueStatus.TypeError; }
+    pass ValueStatus.Ok;
+};
+
+func:record_builtin_bits = NIL(Intrinsics->:b, int64:builtin, BuiltinState:state, bool:installed) never fails {
+    if (builtin < 0i64) { pass NIL; }
+    if (installed || state != BuiltinState.Pristine) {
+        b.object_methods = raw set_initial(b.object_methods, builtin);
+    }
+    if (state == BuiltinState.Deleted || state == BuiltinState.Recreated) {
+        b.removed_initial_keys = raw set_initial(b.removed_initial_keys, builtin);
+    }
+    pass NIL;
+};
+
 // A fresh receiver needs just one table reservation. Never expose an
 // incomplete table to the collector, even when a built-in is present.
-pub func:publish_script_properties = ValueStatus(Heap->:h, Value[]?:constants, VmRoots->:vm, Value:receiver) never fails {
+pub func:publish_script_properties = ValueStatus(Heap->:h, Value[]?:constants, VmRoots->:vm, Intrinsics->:b) never fails {
     if (!vm.track_globals || vm.published) { pass ValueStatus.Ok; }
+    Value:receiver = b.global_object;
     int64:decls = vm.declarations.count;
     int64:implicits = vm.implicits.count;
     int64:added_props = 0i64;
+    int64:built_count = 0i64;
+    for (int64:i in 0i64...implicits) {
+        if (raw needs_builtin_entry(b, vm.implicits[i].builtin, vm.implicits[i].state)) { built_count += 1i64; }
+    }
     for (int64:i in 0i64...vm.added.count) {
-        if (vm.added[i].property) { added_props += 1i64; }
+        if (vm.added[i].property) {
+            added_props += 1i64;
+            if (raw needs_builtin_entry(b, vm.added[i].builtin, vm.added[i].state)) { built_count += 1i64; }
+        }
     }
     if (decls + implicits + added_props == 0i64) {
         vm.published = true;
@@ -241,7 +378,7 @@ pub func:publish_script_properties = ValueStatus(Heap->:h, Value[]?:constants, V
         int64:owner = raw slot_index(h, receiver.handle, ValueKind.Object);
         bool?:append = raw can_append(h, owner, base);
         if (append == NIL) { pass ValueStatus.Invalid; }
-        int64:pub_count = decls + vm.created.count;
+        int64:pub_count = decls + built_count + vm.created.count;
         if (pub_count > 0i64) {
             int64:count = pub_count + (raw own_count(h, receiver));
             if (count > 4294967295i64 || !(raw charge_work(@h.work, count))) { pass ValueStatus.Limit; }
@@ -261,6 +398,26 @@ pub func:publish_script_properties = ValueStatus(Heap->:h, Value[]?:constants, V
                     },
                     (*) { !!! Unreachable; }
                 }
+            }
+            // Place ready realm built-ins before declarations so global
+            // lookups stay O(1) even alongside thousands of script vars.
+            for (int64:i in 0i64...implicits) {
+                BuiltinState:st = vm.implicits[i].state;
+                if (!(raw needs_builtin_entry(b, vm.implicits[i].builtin, st))) { continue; }
+                Value:key = (raw reference_value(ValueKind.String, h.roots[base + decls + i])) ??! Unreachable;
+                Value:v = is (st == BuiltinState.Pristine) : raw pristine_builtin_value(b, vm.implicits[i].builtin)
+                    : raw read_staged(h, vm.implicits[i].slot, vm.implicits[i].cell);
+                ValueStatus:s = raw publish_builtin_entry(h, views, receiver, key, v, st, fresh, @items);
+                if (s != ValueStatus.Ok) { pass s; }
+            }
+            for (int64:i in 0i64...vm.added.count) {
+                BuiltinState:st = vm.added[i].state;
+                if (!vm.added[i].property || !(raw needs_builtin_entry(b, vm.added[i].builtin, st))) { continue; }
+                Value:key = (raw reference_value(ValueKind.String, h.roots[base + added_slots[i]])) ??! Unreachable;
+                Value:v = is (st == BuiltinState.Pristine) : raw pristine_builtin_value(b, vm.added[i].builtin)
+                    : raw read_staged(h, -1i64, vm.realms[i + 1i64]);
+                ValueStatus:s = raw publish_builtin_entry(h, views, receiver, key, v, st, fresh, @items);
+                if (s != ValueStatus.Ok) { pass s; }
             }
             for (int64:i in 0i64...decls) {
                 Value:key = (raw reference_value(ValueKind.String, h.roots[base + i])) ??! Unreachable;
@@ -306,18 +463,22 @@ pub func:publish_script_properties = ValueStatus(Heap->:h, Value[]?:constants, V
             }
         }
     }
-    // Every original slot, captured cell and eval-added entry now holds
-    // the interned key so saved references and closures share one property.
+    // Commit built-in initial-key masks only after the table reservation
+    // succeeds, and convert every staged slot/cell to its interned key.
     for (int64:i in 0i64...decls) {
         Value:key = (raw reference_value(ValueKind.String, h.roots[base + i])) ??! Unreachable;
         drop store_key(h, vm.declarations[i].slot, vm.declarations[i].cell, key);
     }
     for (int64:i in 0i64...implicits) {
+        bool:installed = raw needs_builtin_entry(b, vm.implicits[i].builtin, vm.implicits[i].state);
+        drop record_builtin_bits(b, vm.implicits[i].builtin, vm.implicits[i].state, installed);
         Value:key = (raw reference_value(ValueKind.String, h.roots[base + decls + i])) ??! Unreachable;
         drop store_key(h, vm.implicits[i].slot, vm.implicits[i].cell, key);
     }
     for (int64:i in 0i64...vm.added.count) {
         if (!vm.added[i].property) { continue; }
+        bool:installed = raw needs_builtin_entry(b, vm.added[i].builtin, vm.added[i].state);
+        drop record_builtin_bits(b, vm.added[i].builtin, vm.added[i].state, installed);
         Value:key = (raw reference_value(ValueKind.String, h.roots[base + added_slots[i]])) ??! Unreachable;
         Value:cell = vm.realms[i + 1i64];
         if (cell.kind == ValueKind.Captured) {

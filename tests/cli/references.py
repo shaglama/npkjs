@@ -92,7 +92,7 @@ def check_references(check, fail):
     output = (b"1. Deposit 125 cents\n2. Withdrawal 50 cents\n"
               b"Net change = 75 cents\nClosing balance = 9007199254741068 cents\n")
     check([demo], output)
-    check(["--gc-stress", "--stats", demo], output, stats={"requests": 81, "collections": 81})
+    check(["--gc-stress", "--stats", demo], output, stats={"requests": 83, "collections": 83})
     source = "let x=3n; { let y=x++; x += (x = y + 1n); } x"
     flags = ["--stats", "--gc-stress"]
     exact = check([*flags, "-p", source], b"8n\n", stats={"work": 52, "instructions": 20, "requests": 11})

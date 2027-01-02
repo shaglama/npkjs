@@ -494,7 +494,7 @@ pub func:ensure_function_method = ValueStatus(Heap->:h, RootViews:views, Intrins
 // creation order. Builtin.None means this entry needs no lazy method.
 // The index selects a bit in both object_methods and removed_initial_keys.
 pub struct:InitialName = { string:name; Builtin:method; };
-pub fixed InitialName[61]:INITIAL_NAMES = [
+pub fixed InitialName[71]:INITIAL_NAMES = [
     InitialName{ name: "length", method: Builtin.None },
     InitialName{ name: "name", method: Builtin.None },
     InitialName{ name: "prototype", method: Builtin.None },
@@ -549,8 +549,6 @@ pub fixed InitialName[61]:INITIAL_NAMES = [
     InitialName{ name: "set", method: Builtin.ReflectSet },
     InitialName{ name: "setPrototypeOf", method: Builtin.ReflectSetPrototypeOf },
 
-    InitialName{ name: "Reflect", method: Builtin.None },
-
     // Function methods use ensure_function_method. The three guarded
     // descriptors have known, non-enumerable names even before their
     // values are available for inspection.
@@ -562,7 +560,20 @@ pub fixed InitialName[61]:INITIAL_NAMES = [
     InitialName{ name: "apply", method: Builtin.None },
     InitialName{ name: "bind", method: Builtin.None },
     InitialName{ name: "call", method: Builtin.None },
-    InitialName{ name: "toString", method: Builtin.None }
+    InitialName{ name: "toString", method: Builtin.None },
+
+    // Realm global properties materialized lazily on globalThis.
+    InitialName{ name: "Object", method: Builtin.None },
+    InitialName{ name: "Function", method: Builtin.None },
+    InitialName{ name: "Array", method: Builtin.None },
+    InitialName{ name: "Infinity", method: Builtin.None },
+    InitialName{ name: "NaN", method: Builtin.None },
+    InitialName{ name: "undefined", method: Builtin.None },
+    InitialName{ name: "Symbol", method: Builtin.None },
+    InitialName{ name: "globalThis", method: Builtin.None },
+    InitialName{ name: "Reflect", method: Builtin.None },
+    InitialName{ name: "eval", method: Builtin.None },
+    InitialName{ name: "console", method: Builtin.None }
 ];
 
 #[derive(Copy)]
@@ -573,8 +584,8 @@ pub func:initial_range = InitialRange(Intrinsics->:b, Value:owner) never fails {
     if (id == b.object_constructor.handle.slot.index) { pass InitialRange{ first: 0i64, stop: 26i64 }; }
     if (id == b.object_prototype.handle.slot.index) { pass InitialRange{ first: 26i64, stop: 38i64 }; }
     if (id == b.reflect.handle.slot.index) { pass InitialRange{ first: 38i64, stop: 51i64 }; }
-    if (id == b.global_object.handle.slot.index) { pass InitialRange{ first: 51i64, stop: 52i64 }; }
-    if (id == b.function_prototype.handle.slot.index) { pass InitialRange{ first: 52i64, stop: 61i64 }; }
+    if (id == b.function_prototype.handle.slot.index) { pass InitialRange{ first: 51i64, stop: 60i64 }; }
+    if (id == b.global_object.handle.slot.index) { pass InitialRange{ first: GLOBAL_FIRST, stop: GLOBAL_STOP }; }
     pass InitialRange{ first: 0i64, stop: 0i64 };
 };
 
@@ -587,17 +598,14 @@ pub func:initial_index = int64(Heap->:h, InitialRange:order, Value:key) never fa
     pass -1i64;
 };
 
-pub func:initial_bit = uint64(int64:i) never fails {
-    pass 1u64 << (i =>! uint64);
-};
-
 // Successful deletion retires the original position permanently.
 // Replacing a property in place preserves that position.
 pub func:delete_realm_property = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b, Value:owner, Value:key) never fails {
     int64:i = raw initial_index(h, raw initial_range(b, owner), key);
     ValueResult:r = raw delete_own(h, views, owner, key);
     if (i >= 0i64 && r.status == ValueStatus.Ok && r.value.boolean) {
-        b.removed_initial_keys = b.removed_initial_keys | raw initial_bit(i);
+        b.removed_initial_keys = raw set_initial(b.removed_initial_keys, i);
+        b.object_methods = raw set_initial(b.object_methods, i);
     }
     pass r;
 };
@@ -605,17 +613,16 @@ pub func:delete_realm_property = ValueResult(Heap->:h, RootViews:views, Intrinsi
 // Each method can be installed, replaced and deleted independently.
 // Keep a bit after deletion so a later lookup cannot resurrect it.
 #[derive(Copy)]
-struct:LazyMethod = { uint64:bit; Builtin:kind; Value:owner; };
-fixed LazyMethod:NO_METHOD = LazyMethod{ bit: 0u64, kind: Builtin.None, owner: MISSING };
+struct:LazyMethod = { int64:index; Builtin:kind; Value:owner; };
+fixed LazyMethod:NO_METHOD = LazyMethod{ index: -1i64, kind: Builtin.None, owner: MISSING };
 
 // Resolve only on reaching the owner. Object and Reflect have distinct
 // functions with the same name.
 func:lazy_method = LazyMethod(Heap->:h, Intrinsics->:b, Value:owner, Value:key) never fails {
     int64:i = raw initial_index(h, raw initial_range(b, owner), key);
     if (i < 0i64 || INITIAL_NAMES[i].method == Builtin.None) { pass NO_METHOD; }
-    uint64:bit = raw initial_bit(i);
-    if ((b.object_methods & bit) != 0u64) { pass NO_METHOD; }
-    pass LazyMethod{ bit: bit, kind: INITIAL_NAMES[i].method, owner: owner };
+    if (raw has_initial(b.object_methods, i)) { pass NO_METHOD; }
+    pass LazyMethod{ index: i, kind: INITIAL_NAMES[i].method, owner: owner };
 };
 
 // Publish both endpoints together. The caller roots the key and
@@ -646,16 +653,15 @@ func:materialize_method = ValueStatus(Heap->:h, RootViews:views, Intrinsics->:b,
         string:name = (raw to_utf8(h, key.handle, Utf8Policy.Strict)) ??! Unreachable;
         s = raw install_method(h, views, m.owner, b.function_prototype, m.kind, name, false);
     }
-    if (s == ValueStatus.Ok) { b.object_methods = b.object_methods | m.bit; }
+    if (s == ValueStatus.Ok) { b.object_methods = raw set_initial(b.object_methods, m.index); }
     pass s;
 };
 
-// Install the entire namespace before publishing its global property.
-// Its rooted identity survives assignment and deletion. Keep the name
-// rooted too so identifier operations need no guest allocation to read it.
+// Build the Reflect namespace on demand. Its rooted identity survives
+// assignment and deletion on globalThis.
 pub func:reflect_object = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b) never fails {
     if (b.reflect.kind == ValueKind.Object) { pass raw value_ok(b.reflect); }
-    if (b.global_object.kind != ValueKind.Object || !(raw scope_active(h))) { pass INVALID_VALUE; }
+    if (b.object_prototype.kind != ValueKind.Object || !(raw scope_active(h))) { pass INVALID_VALUE; }
     RootScope:scope = raw begin_roots(h);
     bool:published = false;
     defer { if (!published && !(raw end_roots(h, scope))) { !!! Unreachable; } }
@@ -666,25 +672,73 @@ pub func:reflect_object = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b)
     }
     if (s == ValueStatus.Ok) { s = raw prototype_tag(h, views, obj, "Reflect"); }
     if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
-    HeapHandle?:ref = raw intern_utf8(h, views, "Reflect");
-    if (ref == NIL) { pass raw allocation_refusal(h); }
-    Value:key = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
-    Value[1]:group = [key];
-    if (!(raw root_values(h, views, group[0i64...1i64]))) { pass raw allocation_refusal(h); }
-    Descriptor:d = raw literal_data(obj);
-    d.enumerable = false;
-    s = raw required(raw define_own(h, views, b.global_object, key, d));
-    if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
     if (!(raw commit_roots(h, scope))) { !!! Unreachable; }
     published = true;
     b.reflect = obj;
-    b.reflect_key = key;
     pass raw value_ok(obj);
 };
 
-func:pending_reflect = bool(Heap->:h, Intrinsics->:b, Value:key) never fails {
-    pass b.reflect.kind == ValueKind.Undefined && key.kind == ValueKind.String
-        && raw ascii_matches(h, key.handle, 0i64, raw unit_count(h, key.handle), "Reflect");
+// Materialize one initial global property on globalThis, building any
+// lazy intrinsic outside the temporary key scope so realm pins survive.
+// Returns the live interned key (or MISSING if already installed).
+pub func:materialize_global = ValueResult(Heap->:h, RootViews:views, Intrinsics->:b, int64:i) never fails {
+    if (i < GLOBAL_FIRST || i >= GLOBAL_STOP || b.global_object.kind != ValueKind.Object) { pass INVALID_VALUE; }
+    if (raw has_initial(b.object_methods, i)) { pass raw value_ok(MISSING); }
+    Value:v = UNDEFINED;
+    bool:writable = true;
+    bool:configurable = true;
+    if (i == GLOBAL_OBJECT_CTOR) { v = b.object_constructor; }
+    else if (i == GLOBAL_FUNCTION) { v = b.function_constructor; }
+    else if (i == GLOBAL_ARRAY) {
+        ValueResult:r = raw array_constructor(h, views, b);
+        if (r.status != ValueStatus.Ok) { pass r; }
+        v = r.value;
+    } else if (i == GLOBAL_INFINITY) {
+        v = raw number_value(1.0f64 / 0.0f64);
+        writable = false;
+        configurable = false;
+    } else if (i == GLOBAL_NAN) {
+        v = raw number_value(0.0f64 / 0.0f64);
+        writable = false;
+        configurable = false;
+    } else if (i == GLOBAL_UNDEFINED) {
+        v = UNDEFINED;
+        writable = false;
+        configurable = false;
+    } else if (i == GLOBAL_SYMBOL) {
+        ValueResult:r = raw symbol_constructor(h, views, b);
+        if (r.status != ValueStatus.Ok) { pass r; }
+        v = r.value;
+    } else if (i == GLOBAL_GLOBALTHIS) { v = b.global_object; }
+    else if (i == GLOBAL_REFLECT) {
+        ValueResult:r = raw reflect_object(h, views, b);
+        if (r.status != ValueStatus.Ok) { pass r; }
+        v = r.value;
+    } else if (i == GLOBAL_EVAL) { v = b.evaluator; }
+    else if (i == GLOBAL_CONSOLE) {
+        ValueResult:r = raw console_object(h, views, b);
+        if (r.status != ValueStatus.Ok) { pass r; }
+        v = r.value;
+    } else { pass INVALID_VALUE; }
+    Value:key = UNDEFINED;
+    {
+        Value[1]:pending = [v];
+        RootScope:scope = raw begin_roots(h);
+        defer { if (!(raw end_roots(h, scope))) { !!! Unreachable; } }
+        if (!(raw root_values(h, views, pending[0i64...1i64]))) { pass raw allocation_refusal(h); }
+        HeapHandle?:ref = raw intern_utf8(h, views, INITIAL_NAMES[i].name);
+        if (ref == NIL) { pass raw allocation_refusal(h); }
+        key = (raw reference_value(ValueKind.String, ref ??! Unreachable)) ??! Unreachable;
+        Descriptor:d = EMPTY_DESCRIPTOR;
+        d.value = v;
+        d.writable = writable;
+        d.enumerable = false;
+        d.configurable = configurable;
+        ValueStatus:s = raw required(raw define_own(h, views, b.global_object, key, d));
+        if (s != ValueStatus.Ok) { pass ValueResult{ status: s, value: EMPTY_COMPLETION }; }
+    }
+    b.object_methods = raw set_initial(b.object_methods, i);
+    pass raw value_ok(key);
 };
 
 // Some intrinsic properties are known but lack a complete descriptor.
@@ -695,12 +749,16 @@ pub func:pending_descriptor = bool(Heap->:h, Intrinsics->:b, Value:base, Value:k
 
 // A delete or an own query must also see methods before their first read.
 pub func:ensure_own_method = ValueStatus(Heap->:h, RootViews:views, Intrinsics->:b, Value:owner, Value:key) never fails {
-    if (owner.handle.slot.index == b.global_object.handle.slot.index && raw pending_reflect(h, b, key)) {
-        pass (raw reflect_object(h, views, b)).status;
+    if (owner.handle.slot.index == b.global_object.handle.slot.index) {
+        int64:gi = raw initial_index(h, InitialRange{ first: GLOBAL_FIRST, stop: GLOBAL_STOP }, key);
+        if (gi >= 0i64 && !(raw has_initial(b.object_methods, gi))) {
+            pass (raw materialize_global(h, views, b, gi)).status;
+        }
+        pass ValueStatus.Ok;
     }
     if ((raw builtin_of(h, owner)) == Builtin.FunctionPrototype) { pass raw ensure_function_method(h, views, b, key); }
     LazyMethod:m = raw lazy_method(h, b, owner, key);
-    if (m.bit == 0u64) { pass ValueStatus.Ok; }
+    if (m.index < 0i64) { pass ValueStatus.Ok; }
     pass raw materialize_method(h, views, b, m, key);
 };
 
@@ -722,20 +780,22 @@ func:lookup_error = PropertyLookup(ValueStatus:s) never fails {
 pub func:realm_lookup = PropertyLookup(Heap->:h, RootViews:views, Intrinsics->:b, Value:owner,
     Value:key, bool:overrides_only, PendingMember->:pending) never fails {
     <-pending = PendingMember.None;
-    bool:global = raw pending_reflect(h, b, key);
     // A deferred method or array graph may add live cells. All objects
     // already in the chain plus the new array prototype bound the walk.
     for (int64:i in 0i64...h.live + 1i64) {
         PropertyLookup:found = raw lookup_member(h, owner, key);
         if (!(raw lookup_missed(found))) { pass found; }
         uint32:id = owner.handle.slot.index;
-        if (global && id == b.global_object.handle.slot.index) {
-            ValueResult:r = raw reflect_object(h, views, b);
-            if (r.status != ValueStatus.Ok) { pass raw lookup_error(r.status); }
-            pass raw lookup_member(h, owner, b.reflect_key);
+        if (id == b.global_object.handle.slot.index) {
+            int64:gi = raw initial_index(h, InitialRange{ first: GLOBAL_FIRST, stop: GLOBAL_STOP }, key);
+            if (gi >= 0i64 && !(raw has_initial(b.object_methods, gi))) {
+                ValueResult:r = raw materialize_global(h, views, b, gi);
+                if (r.status != ValueStatus.Ok) { pass raw lookup_error(r.status); }
+                pass raw lookup_member(h, owner, r.value);
+            }
         }
         LazyMethod:method = raw lazy_method(h, b, owner, key);
-        if (method.bit != 0u64) {
+        if (method.index >= 0i64) {
             ValueStatus:s = raw materialize_method(h, views, b, method, key);
             if (s != ValueStatus.Ok) { pass raw lookup_error(s); }
             pass raw lookup_member(h, owner, key);
@@ -1013,7 +1073,7 @@ pub func:ensure_realm = ValueStatus(Heap->:h, Chunk->:c, VmRoots->:vm, Intrinsic
         ValueStatus:s = raw build_realm(h, views, @r.value, builtins);
         if (s != ValueStatus.Ok) { pass s; }
     }
-    pass raw publish_script_properties(h, c.constants[0i64...c.constants.count], vm, r.value);
+    pass raw publish_script_properties(h, c.constants[0i64...c.constants.count], vm, builtins);
 };
 
 // Sessions and native hosts may request a fresh realm before dispatch.

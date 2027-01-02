@@ -33,26 +33,71 @@ pub struct:WrapperIntrinsics = { Value:constructor; Value:prototype; };
 fixed WrapperIntrinsics:NO_WRAPPER = WrapperIntrinsics{ constructor: UNDEFINED, prototype: UNDEFINED };
 
 #[derive(Copy)]
+pub struct:KeyMask = { uint64:lo; uint64:hi; };
+pub fixed KeyMask:EMPTY_KEYS = KeyMask{ lo: 0u64, hi: 0u64 };
+
+pub func:has_initial = bool(KeyMask:m, int64:i) never fails {
+    if (i < 64i64) { pass (m.lo & (1u64 << (i =>! uint64))) != 0u64; }
+    pass (m.hi & (1u64 << ((i - 64i64) =>! uint64))) != 0u64;
+};
+
+pub func:set_initial = KeyMask(KeyMask:m, int64:i) never fails {
+    if (i < 64i64) { m.lo = m.lo | (1u64 << (i =>! uint64)); }
+    else { m.hi = m.hi | (1u64 << ((i - 64i64) =>! uint64)); }
+    pass m;
+};
+
+// Indices of the realm's initial global properties in INITIAL_NAMES.
+pub fixed int64:GLOBAL_FIRST = 60i64;
+pub fixed int64:GLOBAL_OBJECT_CTOR = 60i64;
+pub fixed int64:GLOBAL_FUNCTION = 61i64;
+pub fixed int64:GLOBAL_ARRAY = 62i64;
+pub fixed int64:GLOBAL_INFINITY = 63i64;
+pub fixed int64:GLOBAL_NAN = 64i64;
+pub fixed int64:GLOBAL_UNDEFINED = 65i64;
+pub fixed int64:GLOBAL_SYMBOL = 66i64;
+pub fixed int64:GLOBAL_GLOBALTHIS = 67i64;
+pub fixed int64:GLOBAL_REFLECT = 68i64;
+pub fixed int64:GLOBAL_EVAL = 69i64;
+pub fixed int64:GLOBAL_CONSOLE = 70i64;
+pub fixed int64:GLOBAL_STOP = 71i64;
+
+pub func:global_initial_index = int64(string:w) never fails {
+    if (string_equals(w, "Object")) { pass GLOBAL_OBJECT_CTOR; }
+    if (string_equals(w, "Function")) { pass GLOBAL_FUNCTION; }
+    if (string_equals(w, "Array")) { pass GLOBAL_ARRAY; }
+    if (string_equals(w, "Infinity")) { pass GLOBAL_INFINITY; }
+    if (string_equals(w, "NaN")) { pass GLOBAL_NAN; }
+    if (string_equals(w, "undefined")) { pass GLOBAL_UNDEFINED; }
+    if (string_equals(w, "Symbol")) { pass GLOBAL_SYMBOL; }
+    if (string_equals(w, "globalThis")) { pass GLOBAL_GLOBALTHIS; }
+    if (string_equals(w, "Reflect")) { pass GLOBAL_REFLECT; }
+    if (string_equals(w, "eval")) { pass GLOBAL_EVAL; }
+    if (string_equals(w, "console")) { pass GLOBAL_CONSOLE; }
+    pass -1i64;
+};
+
+#[derive(Copy)]
 pub struct:Intrinsics = {
     WrapperIntrinsics:numbers; WrapperIntrinsics:booleans; WrapperIntrinsics:bigints; WrapperIntrinsics:strings;
     WrapperIntrinsics:symbols; WrapperIntrinsics:arrays;
     Value:array_values; Value:iterator_prototype; Value:array_iterator_prototype; Value:string_iterator_prototype;
     Value:object_prototype; Value:function_prototype; Value:has_instance; Value:throw_type_error;
-    Value:global_object; Value:reflect; Value:reflect_key;
+    Value:global_object; Value:reflect;
     Value:object_constructor; Value:function_constructor; Value:evaluator; Value:console;
     bool:call_installed;
     bool:apply_installed;
     bool:bind_installed;
-    uint64:object_methods;
-    uint64:removed_initial_keys;
+    KeyMask:object_methods;
+    KeyMask:removed_initial_keys;
 };
 pub fixed Intrinsics:NO_INTRINSICS = Intrinsics{
     numbers: NO_WRAPPER, booleans: NO_WRAPPER, bigints: NO_WRAPPER, strings: NO_WRAPPER, symbols: NO_WRAPPER, arrays: NO_WRAPPER,
     array_values: UNDEFINED, iterator_prototype: UNDEFINED, array_iterator_prototype: UNDEFINED, string_iterator_prototype: UNDEFINED,
     object_prototype: UNDEFINED, function_prototype: UNDEFINED, has_instance: UNDEFINED, throw_type_error: UNDEFINED,
-    global_object: UNDEFINED, reflect: UNDEFINED, reflect_key: UNDEFINED,
+    global_object: UNDEFINED, reflect: UNDEFINED,
     object_constructor: UNDEFINED, function_constructor: UNDEFINED, evaluator: UNDEFINED, console: UNDEFINED,
-    call_installed: false, apply_installed: false, bind_installed: false, object_methods: 0u64, removed_initial_keys: 0u64
+    call_installed: false, apply_installed: false, bind_installed: false, object_methods: EMPTY_KEYS, removed_initial_keys: EMPTY_KEYS
 };
 
 pub struct:Program = {
